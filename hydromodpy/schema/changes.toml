@@ -1220,3 +1220,10 @@ since = "2.0.2"
 effect = "label"
 quantities = []
 text = "An end of the cost_profile interval of a calibrated value is marked as reaching the bound of its range when no solved trial lies beyond it. It was marked only when a trial sat exactly on the bound, which a design drawn over the whole box (lhs, lhs_zoom, random_search, scipy_de) never does, so a band that ran to a bound was reported as closed. A local search (scipy_nelder_mead, cma_es) keeps the old rule, since its band may stop where it stopped looking. The interval itself and the calibrated value do not change, and a session sealed before keeps the flag it was written with."
+
+[[recipe]]
+id = "sites_read_from_project_toml_only"
+since = "2.0.2"
+effect = "refusal"
+quantities = []
+text = "hmp check and hmp run --dry-run refuse a [sites] section written in a file other than project.toml, and say to move it there. They used to expand the plan from that file, while hmp run reads [sites] from project.toml only and then stopped with 'project.toml declares no [sites]'."

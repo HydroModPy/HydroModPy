@@ -603,6 +603,14 @@ def expand_plan(
     head = find_sites_file(chain)
     if head is None:
         raise SitesProjectError(f"{path}: no [sites] section in the file or its base_config chain")
+    if head.path.resolve() != (root / PROJECT_MARKER_FILENAME).resolve():
+        # The launcher, the status and the stale-plan check read [sites] from project.toml
+        # only, so a plan expanded from another file would pass here and fail at the launch.
+        raise SitesProjectError(
+            f"{head.path.name} declares [sites], and a [sites] project reads it from "
+            f"{PROJECT_MARKER_FILENAME} at its root. Move [sites] into "
+            f"{PROJECT_MARKER_FILENAME}; the model it shares can stay in a base_config."
+        )
     doc = merge_toml_chain(chain[: chain.index(head) + 1], root=ROOT_CONFIG)
     if "site" in doc:
         raise SitesProjectError(

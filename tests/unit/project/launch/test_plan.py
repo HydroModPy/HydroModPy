@@ -314,6 +314,18 @@ def test_refusals(tmp_path: Path, name: str) -> None:
         expand_plan(project, project / "project.toml")
 
 
+def test_sites_outside_project_toml_refused(tmp_path: Path) -> None:
+    # hmp run reads [sites] from project.toml only, so the plan refuses it elsewhere.
+    project = write_sites_project(tmp_path)
+    (project / "launch.toml").write_text(
+        (project / "project.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (project / "project.toml").write_text("", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"launch.toml declares \[sites\].*Move \[sites\]"):
+        expand_plan(project, project / "launch.toml")
+
+
 def _two_columns_one_blank(project: Path) -> None:
     text = (project / "project.toml").read_text(encoding="utf-8")
     text = text.replace("[sites.bind]\n", '[sites.bind]\n"site.label" = ["gauge", "k"]\n')
