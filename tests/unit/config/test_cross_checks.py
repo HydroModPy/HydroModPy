@@ -588,6 +588,7 @@ ORDER = (
     "refuse_a_soil_run_the_time_cannot_carry",
     "refuse_a_recharge_the_model_would_not_read",
     "refuse_a_recharge_formula_the_run_cannot_take",
+    "refuse_a_volume_closure_the_run_cannot_take",
     "refuse_a_comparison_the_run_cannot_make",
     "refuse_a_soil_raster_without_the_soil",
     "refuse_a_soil_value_its_map_replaces",
@@ -1164,6 +1165,58 @@ ROWS += [
         'write [simulation.time] step_value = "1 day" in a transient run',
     ),
 ]
+
+
+def _closure(**data: Any) -> SimpleNamespace:
+    from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
+
+    return _ns(
+        volume_closure=VolumeClosureConfig(factor=1.1),
+        recharge=_ns(formula=None),
+        types=["recharge"],
+        **data,
+    )
+
+
+def _recharge_flow(documents: SimpleNamespace, factor: float = 1.0) -> SimpleNamespace:
+    rates = _ns(recharge=_ns(factor=factor, soil=None))
+    return _ns(sinks_sources=rates, flow_regime="transient")
+
+
+ROWS += [
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside the soil",
+        lambda d: _document(d.soil, data=_closure()),
+        "already closes the budget through ru",
+    ),
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside a recharge factor",
+        lambda d: _document(d.plain, data=_closure(), flow=_recharge_flow(d, factor=1.3)),
+        "flow.sinks_sources.recharge.factor = 1.3 both multiply the recharge",
+    ),
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside a recharge formula",
+        lambda d: _document(
+            d.plain,
+            data=_ns(**{**vars(_closure()), "recharge": _ns(formula="turc")}),
+            flow=_recharge_flow(d),
+        ),
+        "formula replaces it after the load",
+    ),
+]
+
+
+def test_a_volume_closure_passes_beside_a_loaded_recharge(documents: SimpleNamespace) -> None:
+    document = _document(documents.plain, data=_closure(), flow=_recharge_flow(documents))
+
+    CROSS_RULES["refuse_a_volume_closure_the_run_cannot_take"].rule(document, sealed=False)
+
+
+def test_no_volume_closure_passes_the_rule(documents: SimpleNamespace) -> None:
+    CROSS_RULES["refuse_a_volume_closure_the_run_cannot_take"].rule(documents.soil, sealed=False)
 
 
 def test_a_baseflow_index_passes_a_daily_transient_run(documents: SimpleNamespace) -> None:

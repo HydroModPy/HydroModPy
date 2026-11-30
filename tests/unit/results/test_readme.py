@@ -388,3 +388,39 @@ def test_replay_lineage_without_a_basis():
     assert "read from a run of version 2.0.0a5, values none" in text
     assert "class bit" not in text and "class deviation" not in text
     assert "moved:" not in text
+
+
+@pytest.mark.parametrize(
+    ("closure", "line"),
+    [
+        (
+            {
+                "factor": 1.127,
+                "source": "computed",
+                "station": "J301433001",
+                "window_start": "2010-01-01",
+                "window_end": "2020-12-31",
+                "n_days": 4018,
+            },
+            "- forcing corrected: recharge and runoff multiplied by F = 1.127, computed against "
+            "J301433001 over 2010-01-01 to 2020-12-31 (4018 days), so the scores on that window "
+            "are not independent of the gauge",
+        ),
+        (
+            {"factor": 1.12, "source": "written"},
+            "- forcing corrected: recharge and runoff multiplied by F = 1.12, written by hand "
+            "in [data.volume_closure]",
+        ),
+    ],
+    ids=["computed", "written"],
+)
+def test_the_run_readme_says_the_forcing_was_corrected(closure: dict, line: str) -> None:
+    record = make_record(checks=make_checks(volume_closure=closure))
+    plain = make_record()
+
+    corrected, untouched = (
+        render_run_readme(item, None, LABEL, manifest_sha256="0" * 64) for item in (record, plain)
+    )
+
+    assert line in corrected
+    assert "forcing corrected" not in untouched

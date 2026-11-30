@@ -666,6 +666,11 @@ data.temperature.sources.source_unit	str | None	None	stable
 data.temperature.sources.station_ids	list[str] | None	None	stable
 data.temperature.sources.url	str | None	None	stable
 data.types	list[str]	[]	stable
+data.volume_closure	table | None	None	stable
+data.volume_closure.factor	float | Literal['gauge']	<required>	stable
+data.volume_closure.window	table | None	None	stable
+data.volume_closure.window.end	date	<required>	stable
+data.volume_closure.window.start	date	<required>	stable
 data.water_quality	table | None	None	stable
 data.water_quality.date_end	str | None	None	stable
 data.water_quality.date_start	str | None	None	stable

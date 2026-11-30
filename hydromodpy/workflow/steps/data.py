@@ -7,6 +7,7 @@ A way to bind loaded data is a function of this module that calls the binder of
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -81,6 +82,7 @@ from hydromodpy.model.forcing.soil_config import (
 from hydromodpy.model.forcing.soil_forcing import compute_soil_forcings, ru_ladder
 from hydromodpy.model.forcing.soil_grids import load_forcing_grid, window_days
 from hydromodpy.model.forcing.soil_ru_budget import ru_closing_budget
+from hydromodpy.model.forcing.volume_closure import close_the_volume
 from hydromodpy.results.products.key import array_digest, product_key
 from hydromodpy.workflow.cited_inputs import cited_input_digests
 from hydromodpy.workflow.products import ask
@@ -161,6 +163,10 @@ def step_data_loading(ctx: WorkflowContext) -> None:
         cited_by=cited_input_digests,
     )
     loader.load_all(ctx)
+    closure_config = getattr(getattr(ctx.cfg, "data", None), "volume_closure", None)
+    ctx.setup.volume_closure = None
+    if closure_config is not None:
+        _close_the_volume(ctx, closure_config)
     scenario = getattr(
         getattr(getattr(getattr(ctx.cfg, "flow", None), "sinks_sources", None), "recharge", None),
         "scenario",
@@ -242,6 +248,25 @@ def step_data_loading(ctx: WorkflowContext) -> None:
         notes = law_notes + notes
         ctx.setup.recharge_estimates = rows
         progress.after_phase(partial(_log_block, estimate_lines(rows, notes)))
+
+
+def _close_the_volume(ctx: WorkflowContext, config) -> None:
+    """Multiply the loaded recharge and runoff by F, and keep the record on the setup."""
+    data = ctx.loaded_data
+    window = None
+    if config.from_gauge and config.window is None:
+        start, end = _resolved_window(ctx).to_date_bounds()
+        window = (date.fromisoformat(start), date.fromisoformat(end))
+    closure, data.recharge, data.runoff = close_the_volume(
+        config,
+        recharge=data.recharge,
+        runoff=getattr(data, "runoff", None),
+        hydrometry=getattr(data, "hydrometry", None),
+        area_km2=getattr(ctx.setup.geographic, "catch_area", None),
+        default_window=window,
+    )
+    ctx.setup.volume_closure = closure
+    logger.warning(closure.warning())
 
 
 def _gauge_ratio_lines(ctx: WorkflowContext, days, area_km2) -> tuple[str, ...]:

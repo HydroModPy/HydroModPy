@@ -325,6 +325,19 @@ def _check_parameters(cfg: Any, calibration: Any) -> list[Diagnostic]:
                 )
             )
             continue
+        if target == RECHARGE_FACTOR_PATH and (
+            getattr(getattr(cfg, "data", None), "volume_closure", None) is not None
+        ):
+            findings.append(
+                finding(
+                    "error",
+                    where,
+                    "moves the recharge factor, and [data.volume_closure] already multiplies the "
+                    "recharge by one number. Remove [data.volume_closure], or calibrate "
+                    "something else.",
+                )
+            )
+            continue
         if target == RECHARGE_FACTOR_PATH and (not has_a_rate or RECHARGE_VALUES_PATH in targets):
             reason = (
                 "the cost sees the product of the two, an exact ridge, so calibrate one"

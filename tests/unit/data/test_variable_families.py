@@ -26,8 +26,8 @@ from hydromodpy.data.source.registry import data_sources
 from hydromodpy.data.workspace import scaffold
 from hydromodpy.schema.sources import source_entry
 
-# The two fields of [data] that configure the planner, not a variable.
-_PLANNER_FIELDS = {"types", "inference_mode"}
+# The fields of [data] that configure the planner or the forcing, not a variable.
+_PLANNER_FIELDS = {"types", "inference_mode", "volume_closure"}
 # The one field of LoadedDataContext that records the load, not a variable.
 _LOAD_STATE_FIELDS = {"loaded_plan_types"}
 

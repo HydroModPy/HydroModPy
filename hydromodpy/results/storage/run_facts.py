@@ -30,7 +30,7 @@ from hydromodpy.core.state.layout import INTERNAL_DIRNAME, RUN_INTERNAL_CHECKPOI
 from hydromodpy.core.version import __version__ as HMP_VERSION
 from hydromodpy.results.identity import Identity
 from hydromodpy.results.metric_rule import DateWindow, MetricScore
-from hydromodpy.results.record.checks import CalibratedBy, Validity
+from hydromodpy.results.record.checks import CalibratedBy, Validity, VolumeClosureCheck
 from hydromodpy.results.record.manifest import (
     FlowRegime,
     InputEntry,
@@ -159,6 +159,7 @@ class RunFacts(HydroModelBase):
     budget_threshold_pct: float | None = None
     validities: list[Validity] = Field(default_factory=list)
     bounds_hit: list[str] = Field(default_factory=list)
+    volume_closure: VolumeClosureCheck | None = None
     score: MetricScore | None = None
     calibrated: list[CalibratedParameter] = Field(
         default_factory=list, description="Parameters a calibration set; their rows say so"
@@ -221,6 +222,7 @@ class RunFacts(HydroModelBase):
             budget_threshold_pct=checks.budget_threshold_pct,
             validities=list(checks.validities),
             bounds_hit=list(checks.bounds_hit),
+            volume_closure=checks.volume_closure,
             score=seal.score,
             calibrated=[
                 CalibratedParameter(name=row.name, zone=row.zone)

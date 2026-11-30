@@ -119,6 +119,8 @@ class SetupContext:
     # None outside soil mode. Assigned on every binder call, never mutated.
     soil_forcings: Any = None
     ru_closure: Any = None  # the ru closing the budget against the gauge, or None
+    # What [data.volume_closure] did (model.forcing.volume_closure.VolumeClosure), or None.
+    volume_closure: Any = None
     recharge_estimates: Any = None  # rows of [recharge_estimates], or None
     # The recharge and runoff [recharge_estimates] compare_loaded set aside from a soil
     # run, (recharge, runoff) load results the model never receives, or None.

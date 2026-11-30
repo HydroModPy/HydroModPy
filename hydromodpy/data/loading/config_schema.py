@@ -24,6 +24,7 @@ from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.data.loading._dispatch import VARIABLE_SPECS, get_config_class
 from hydromodpy.data.variables.dem.config import DemConfig
 from hydromodpy.data.variables.geology.config import GeologyConfig
+from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
 
 # The sibling typed configs are referenced only as forward refs in the field
 # declarations below; they are imported lazily at runtime (inside
@@ -262,6 +263,17 @@ class DataConfig(HydroModelBase):
         ),
     )
 
+    volume_closure: Annotated[VolumeClosureConfig | None, Profile.USER] = Field(
+        default=None,
+        description=(
+            "Volume closure: the loaded recharge and runoff are multiplied by one factor F "
+            "so their multi-year mean matches the gauged discharge (Abherve 2022, eq. 12). "
+            "The section turns it on. Alone or with a window, F is computed against the "
+            "gauge in [data.hydrometry]; with factor, F is written by hand and no gauge is "
+            "read."
+        ),
+    )
+
     @field_validator("types", mode="before")
     @classmethod
     def _validate_types_list(cls, value):
@@ -337,6 +349,25 @@ class DataConfig(HydroModelBase):
                 continue
             if not isinstance(section_value, dict):
                 raise ValueError(f"data.{type_name} must be a mapping when provided")
+        return self
+
+    @model_validator(mode="after")
+    def _volume_closure_has_what_it_reads(self) -> DataConfig:
+        closure = self.volume_closure
+        if closure is None:
+            return self
+        if "recharge" not in self.types:
+            raise ValueError(
+                "[data.volume_closure] multiplies the loaded recharge, and data.types does not "
+                'list "recharge". Add "recharge" with its [data.recharge] section, or remove '
+                "[data.volume_closure]."
+            )
+        if closure.from_gauge and "hydrometry" not in self.types:
+            raise ValueError(
+                "[data.volume_closure] computes F against the gauge, and data.types does not "
+                'list "hydrometry". Add "hydrometry" with its [data.hydrometry] section, or '
+                "write factor = <number> to skip the gauge."
+            )
         return self
 
     def with_resolved_types(

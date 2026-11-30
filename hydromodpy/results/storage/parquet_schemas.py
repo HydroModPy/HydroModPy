@@ -597,6 +597,22 @@ def _checks_fields() -> list[pa.Field]:
             nullable=True,
             metadata=_field_meta(description="False for a dirty checkout or an editable install"),
         ),
+        pa.field(
+            "volume_closure_factor",
+            pa.float64(),
+            nullable=True,
+            metadata=_field_meta(
+                description="Factor that multiplied recharge and runoff; null without a closure"
+            ),
+        ),
+        pa.field(
+            "volume_closure_source",
+            pa.string(),
+            nullable=True,
+            metadata=_field_meta(
+                description="How that factor was set, computed or written; null without a closure"
+            ),
+        ),
     ]
 
 

@@ -52,6 +52,7 @@ from hydromodpy.config.hydromodpy_config import HydroModPyConfig
 from hydromodpy.core.diagnostic import Diagnostic
 from hydromodpy.core.exceptions import ConfigError, OptimizerError
 from hydromodpy.core.time.window import nominal_step_days
+from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
 from hydromodpy.model.sinks_sources.recharge import FlowRechargeConfig
 from hydromodpy.project.facade import Project
 from hydromodpy.project.trial_pipeline import fill_trial_pipeline
@@ -788,6 +789,19 @@ def test_recharge_factor_needs_a_free_rate(project, values, said) -> None:
 
     assert [item.severity for item in findings] == (["error"] if said else [])
     assert said is None or said in findings[0].detail
+
+
+def test_recharge_factor_is_refused_beside_a_volume_closure() -> None:
+    project = sinks_project(recharge=FlowRechargeConfig(values=1.0))
+    project.data = SimpleNamespace(volume_closure=VolumeClosureConfig(factor=1.1))
+    calibration = CalibrationConfig.model_validate(
+        {"parameters": {"recharge.factor": {"path": "flow.sinks_sources.recharge.factor"}}}
+    )
+
+    findings = preflight._check_parameters(project, calibration)
+
+    assert [item.severity for item in findings] == ["error"]
+    assert "[data.volume_closure] already multiplies the recharge" in findings[0].detail
 
 
 def _two_bounds(tmp_path: Path, method: str, moved: str, weights: str = "0.5") -> str:

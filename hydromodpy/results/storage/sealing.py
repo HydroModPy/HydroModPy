@@ -250,6 +250,7 @@ def build_record(store: RunStore, *, ended_at: datetime) -> RunRecord:
         validities=list(facts.validities),
         bounds_hit=list(facts.bounds_hit),
         code_reproducible=identity.code_reproducible,
+        volume_closure=facts.volume_closure,
     )
     return RunRecord(
         derive_rule_version=DERIVE_RULE_VERSION,

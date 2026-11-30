@@ -502,6 +502,32 @@ def refuse_a_recharge_the_model_would_not_read(cfg: Any, *, sealed: bool) -> Non
         )
 
 
+def refuse_a_volume_closure_the_run_cannot_take(cfg: Any, *, sealed: bool) -> None:
+    """Refuse ``[data.volume_closure]`` beside what already sets or replaces the volume."""
+    if cfg.data.volume_closure is None:
+        return
+    written = "[data.volume_closure]"
+    recharge = getattr(cfg.flow.sinks_sources, "recharge", None)
+    if soil_reservoir_of(cfg.flow) is not None:
+        raise ValueError(
+            f"{written} multiplies a loaded recharge, and [flow.sinks_sources.recharge.soil] "
+            "computes the recharge and already closes the budget through ru. Remove "
+            f"{written}, or remove the soil section."
+        )
+    if recharge is not None and recharge.factor != 1.0:
+        raise ValueError(
+            f"{written} and flow.sinks_sources.recharge.factor = {recharge.factor!r} both "
+            "multiply the recharge, and one number must hold it. Remove "
+            f"flow.sinks_sources.recharge.factor, or remove {written}."
+        )
+    if getattr(cfg.data.recharge, "formula", None) is not None:
+        raise ValueError(
+            f"{written} multiplies the loaded recharge, and [data.recharge] formula replaces "
+            f"it after the load, so the factor would not reach the model. Remove {written}, "
+            "or load the recharge from a source instead of a formula."
+        )
+
+
 def refuse_a_recharge_formula_the_run_cannot_take(cfg: Any, *, sealed: bool) -> None:
     """Refuse a yearly recharge formula outside a steady run, or beside what replaces it."""
     formula = getattr(getattr(cfg.data, "recharge", None), "formula", None)
@@ -1120,6 +1146,7 @@ CROSS_RULES: dict[str, CrossRule] = {
         ),
         CrossRule(refuse_a_recharge_the_model_would_not_read, _reads("flow", "data")),
         CrossRule(refuse_a_recharge_formula_the_run_cannot_take, _reads("flow", "data")),
+        CrossRule(refuse_a_volume_closure_the_run_cannot_take, _reads("flow", "data")),
         CrossRule(
             refuse_a_comparison_the_run_cannot_make, _reads("flow", "data", "recharge_estimates")
         ),
@@ -1228,6 +1255,7 @@ __all__ = [
     "refuse_a_solver_that_cannot_read_the_mesh",
     "refuse_a_station_other_than_the_gauge",
     "refuse_a_time_the_run_does_not_hold",
+    "refuse_a_volume_closure_the_run_cannot_take",
     "refuse_an_angle_with_a_depth_profile",
     "refuse_an_export_that_cannot_be_written",
     "refuse_an_overview_without_its_section",

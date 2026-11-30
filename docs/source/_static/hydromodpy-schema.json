@@ -3752,6 +3752,40 @@
         }
       }
     },
+    "ClosureWindow": {
+      "additionalProperties": false,
+      "description": "A closed range of days, ``start`` and ``end`` included.",
+      "properties": {
+        "start": {
+          "description": "First day F is computed on, as an ISO 8601 date.",
+          "examples": [
+            "2010-01-01"
+          ],
+          "format": "date",
+          "title": "Start",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "end": {
+          "description": "Last day F is computed on, included, as an ISO 8601 date.",
+          "examples": [
+            "2020-12-31"
+          ],
+          "format": "date",
+          "title": "End",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "ClosureWindow",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "ConcentrationTransportParametersConfig": {
       "additionalProperties": false,
       "description": "Configuration payload shared by concentration transport solvers.\n\nMODFLOW 6 GWT and MODFLOW-NWT MT3DMS keep their own time base, the SI second. Every\nrate here is per second, whatever the unit of the timestep of ``[simulation.time]``,\nand the ``unit`` of each field says it. Only ``[transport.modflow6_prt]`` counts in\ndays, with the unit explicit in the key or in the text.",
@@ -5239,6 +5273,19 @@
           ],
           "default": null,
           "description": "SCS curve number (AMC II), read by the soil reservoir in place of its curve_number ([flow.sinks_sources.recharge.soil]): a raster, or a land cover (OCS GE, WorldCover, a raster of a named legend) read in the GCN250 table.",
+          "x-hmp-profile": "user"
+        },
+        "volume_closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VolumeClosureConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Volume closure: the loaded recharge and runoff are multiplied by one factor F so their multi-year mean matches the gauged discharge (Abherve 2022, eq. 12). The section turns it on. Alone or with a window, F is computed against the gauge in [data.hydrometry]; with factor, F is written by hand and no gauge is read.",
           "x-hmp-profile": "user"
         }
       },
@@ -28809,6 +28856,59 @@
           "items": {
             "$ref": "#/$defs/SurfaceLayerConfig"
           }
+        }
+      }
+    },
+    "VolumeClosureConfig": {
+      "additionalProperties": false,
+      "description": "Multiply the loaded recharge and runoff by one factor F that closes the volume.",
+      "properties": {
+        "factor": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "const": "gauge",
+              "type": "string"
+            }
+          ],
+          "description": "Where F comes from, required. \"gauge\" computes it as the mean gauged discharge depth over the mean of recharge plus runoff on the window. A number is F written by hand: no gauge is read and no window is allowed.",
+          "examples": [
+            "gauge",
+            1.12
+          ],
+          "title": "Factor",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosureWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Days F is computed on when factor = \"gauge\", as {start, end}, both included. Unset, it is the simulation window. At least one year of days with a gauge, a recharge and a runoff is needed. The scores computed on this window are no longer independent of the gauge.",
+          "examples": [
+            {
+              "end": "2020-12-31",
+              "start": "2010-01-01"
+            }
+          ],
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "VolumeClosureConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
         }
       }
     },

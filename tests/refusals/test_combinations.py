@@ -518,3 +518,108 @@ def test_a_flow_that_does_not_read_the_soil_refuses_it_by_name(
 ) -> None:
     with pytest.raises(IncompatibleCapabilitiesError, match="soil"):
         _load(tmp_path, SOIL, backend=backend)
+
+
+# --- volume closure: valid alone, refused beside what already sets the volume ------------
+
+WINDOW = {"start": "2010-01-01", "end": "2011-12-31"}
+CLOSURE_DATA = {
+    "types": ["recharge", "hydrometry"],
+    "recharge": {"sources": [{"source": "sim2", "extent": "watershed"}]},
+    "hydrometry": {"sources": [{"source": "hubeau", "station_ids": ["J301433001"]}]},
+}
+CLOSURE_REFUSALS = [
+    pytest.param(
+        {"data": {**CLOSURE_DATA, "volume_closure": {"factor": 1.1, "window": WINDOW}}},
+        "window is read only when",
+        id="a factor with a window",
+    ),
+    pytest.param(
+        {
+            "data": {
+                "types": ["hydrometry"],
+                "hydrometry": CLOSURE_DATA["hydrometry"],
+                "volume_closure": {"factor": "gauge"},
+            }
+        },
+        'data.types does not list "recharge"',
+        id="no recharge in data.types",
+    ),
+    pytest.param(
+        {
+            "data": {
+                "types": ["recharge"],
+                "recharge": CLOSURE_DATA["recharge"],
+                "volume_closure": {"factor": "gauge"},
+            }
+        },
+        'data.types does not list "hydrometry"',
+        id="a computed factor without a gauge",
+    ),
+    pytest.param(
+        {
+            **SOIL,
+            "data": {
+                **SOIL["data"],
+                "types": [*SOIL["data"]["types"], "recharge"],
+                "recharge": CLOSURE_DATA["recharge"],
+                "volume_closure": {"factor": 1.1},
+            },
+        },
+        "already closes the budget through ru",
+        id="beside the soil reservoir",
+    ),
+    pytest.param(
+        {
+            "data": {**CLOSURE_DATA, "volume_closure": {"factor": "gauge"}},
+            "flow": {"sinks_sources": {"recharge": {"factor": 1.3}}},
+        },
+        "both multiply the recharge",
+        id="beside a recharge factor",
+    ),
+    pytest.param(
+        {
+            "data": {
+                **CLOSURE_DATA,
+                "volume_closure": {"factor": 1.1},
+                "recharge": {"formula": "turc"},
+            }
+        },
+        "formula replaces it after the load",
+        id="beside a recharge formula",
+    ),
+]
+
+
+@pytest.mark.parametrize(("extra", "fragment"), CLOSURE_REFUSALS)
+def test_a_volume_closure_is_refused_with_the_key_to_change(
+    tmp_path: Path, extra: dict[str, Any], fragment: str
+) -> None:
+    with pytest.raises(ConfigValidationError) as caught:
+        _load(tmp_path, extra)
+
+    assert caught.value.code == "HMPY.E101"
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [{"factor": "gauge"}, {"factor": 1.12}, {"factor": "gauge", "window": WINDOW}],
+    ids=["gauge", "written", "gauge on a window"],
+)
+def test_a_volume_closure_alone_is_accepted_and_survives_the_frozen_document(
+    tmp_path: Path, section: dict[str, Any]
+) -> None:
+    from hydromodpy.workflow.steps.prepare_solver.freeze import portable_config_document
+
+    config = _load(tmp_path, {"data": {**CLOSURE_DATA, "volume_closure": section}})
+    run_dir = tmp_path / "runs" / "frozen"
+    run_dir.mkdir(parents=True)
+    sealed = run_dir / "config.toml"
+    sealed.write_text(portable_config_document(config, run_dir, tmp_path), encoding="utf-8")
+
+    again = HydroModPyConfig.from_toml(sealed)
+
+    assert config.data.volume_closure is not None
+    assert "volume_closure" in sealed.read_text(encoding="utf-8")
+    assert again.data.volume_closure == config.data.volume_closure
