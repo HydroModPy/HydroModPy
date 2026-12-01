@@ -59,13 +59,15 @@ IDENTITY_COLUMNS: Final[frozenset[str]] = frozenset(
         "site_fingerprint",
         "mesh_hash",
         "code_reproducible",
+        "volume_closure_factor",
     }
 )
 """Columns that carry an identity, a clock or a name, never a quantity.
 
 The value digests of a seal read every floating column of every table except
 these. The list is the one ``refhash/1`` excludes, one set because a digest
-skips a column by its name whatever table holds it.
+skips a column by its name whatever table holds it. ``volume_closure_factor``
+scales the forcing a run reads, so a factor that moves already moves its fields.
 """
 
 CLOCK_ROWS: Final[tuple[tuple[str, str, str], ...]] = (

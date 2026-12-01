@@ -1404,3 +1404,10 @@ since = "2.0.2"
 effect = "refusal"
 quantities = []
 text = "Among the chronicles of one station in a folder that have the same dates, the one with the finest step is read, its step read in its first dates. Two such chronicles, a daily and a monthly one, were refused. A period averages a finer record and could only hold a coarser one."
+
+[[recipe]]
+id = "value_digests_skip_the_volume_closure_factor"
+since = "2.0.2"
+effect = "layout"
+quantities = []
+text = "The value digests of a seal no longer read the volume_closure_factor column of simulation.parquet. The factor scales the recharge and runoff a run reads, so a factor that moves already moves the fields. The replay of a run of 2.0.0, which has no such column, was told a deviation for that column alone. A run sealed with the column replays with it listed as removed."
