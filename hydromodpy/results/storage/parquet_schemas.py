@@ -94,378 +94,208 @@ def _schema_metadata(
     return {k.encode("utf-8"): v.encode("utf-8") for k, v in payload.items()}
 
 
-def _field_meta(**kwargs: str) -> dict[bytes, bytes]:
-    """Encode per-field metadata as bytes-keyed pairs."""
-    return {k.encode("utf-8"): str(v).encode("utf-8") for k, v in kwargs.items()}
+_STR = pa.string()
+_F64 = pa.float64()
+_I32 = pa.int32()
+_I64 = pa.int64()
+_BOOL = pa.bool_()
+_DATE = pa.date32()
+_TS = pa.timestamp("ms", tz="UTC")
 
 
-TIMESERIES_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
+def _col(
+    name: str,
+    arrow_type: pa.DataType,
+    nullable: bool,
+    description: str | None = None,
+    *,
+    unit: str | None = None,
+    allowed: str | None = None,
+) -> pa.Field:
+    """Build one column with its unit, allowed values and description as field metadata."""
+    payload = {"unit": unit, "allowed": allowed, "description": description}
+    metadata = {k.encode("utf-8"): v.encode("utf-8") for k, v in payload.items() if v is not None}
+    return pa.field(name, arrow_type, nullable=nullable, metadata=metadata or None)
+
+
+def _schema(name: str, *, pk: tuple[str, ...], columns: list[pa.Field]) -> pa.Schema:
+    """Build the schema of one table, its name and primary key in the metadata."""
+    return pa.schema(columns, metadata=_schema_metadata(name, pk=pk))
+
+
+TIMESERIES_SCHEMA: Final[pa.Schema] = _schema(
+    "timeseries",
+    pk=("sim_id", "station_id", "variable", "source", "timestep"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col(
             "station_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "Gauge id, reach_id of sfr_reaches for a stream reach, or catchment "
-                    "for the whole catchment"
-                )
-            ),
+            _STR,
+            False,
+            "Gauge id, reach_id of sfr_reaches for a stream reach, or catchment for the whole catchment",
         ),
-        pa.field(
-            "variable",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Physical variable name, the same for both sources"),
-        ),
-        pa.field(
+        _col("variable", _STR, False, "Physical variable name, the same for both sources"),
+        _col(
             "source",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                allowed="simulated|observed",
-                description="Where the value comes from: the run or a measurement",
-            ),
+            _STR,
+            False,
+            "Where the value comes from: the run or a measurement",
+            allowed="simulated|observed",
         ),
-        pa.field(
-            "component",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Optional sub-component label"),
-        ),
-        pa.field(
-            "timestep",
-            pa.int64(),
-            nullable=False,
-            metadata=_field_meta(description="Integer time index, zero-based"),
-        ),
-        pa.field(
-            "time",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Calendar time in UTC"),
-        ),
-        pa.field(
-            "value",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Observed or simulated value"),
-        ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Unit of the value, in udunits spelling"),
-        ),
+        _col("component", _STR, True, "Optional sub-component label"),
+        _col("timestep", _I64, False, "Integer time index, zero-based"),
+        _col("time", _TS, True, "Calendar time in UTC"),
+        _col("value", _F64, False, "Observed or simulated value"),
+        _col("unit", _STR, True, "Unit of the value, in udunits spelling"),
     ],
-    metadata=_schema_metadata(
-        "timeseries",
-        pk=("sim_id", "station_id", "variable", "source", "timestep"),
-    ),
 )
 """Per-simulation timeseries observations and outputs."""
 
 
-BUDGETS_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "timestep",
-            pa.int64(),
-            nullable=False,
-            metadata=_field_meta(description="Integer time index"),
-        ),
-        pa.field(
+BUDGETS_SCHEMA: Final[pa.Schema] = _schema(
+    "budgets",
+    pk=("sim_id", "timestep", "zone_id", "component"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("timestep", _I64, False, "Integer time index"),
+        _col(
             "zone_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "Area the row sums: catchment, domain, or sfr:<network> for the "
-                    "exchange of one stream network"
-                )
-            ),
+            _STR,
+            False,
+            "Area the row sums: catchment, domain, or sfr:<network> for the exchange of one stream network",
         ),
-        pa.field(
-            "component",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Budget component name (e.g. recharge, drain)"),
-        ),
-        pa.field(
-            "flux_in",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(unit="m3 s-1", description="Inflow flux"),
-        ),
-        pa.field(
-            "flux_out",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(unit="m3 s-1", description="Outflow flux"),
-        ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Flux unit"),
-        ),
+        _col("component", _STR, False, "Budget component name (e.g. recharge, drain)"),
+        _col("flux_in", _F64, True, "Inflow flux", unit="m3 s-1"),
+        _col("flux_out", _F64, True, "Outflow flux", unit="m3 s-1"),
+        _col("unit", _STR, True, "Flux unit"),
     ],
-    metadata=_schema_metadata(
-        "budgets",
-        pk=("sim_id", "timestep", "zone_id", "component"),
-    ),
 )
 """Per-simulation water budget per zone and component."""
 
 
-MASS_BALANCE_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "timestep",
-            pa.int64(),
-            nullable=False,
-            metadata=_field_meta(description="Integer time index"),
-        ),
-        pa.field(
+MASS_BALANCE_SCHEMA: Final[pa.Schema] = _schema(
+    "mass_balance",
+    pk=("sim_id", "timestep", "quantity"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("timestep", _I64, False, "Integer time index"),
+        _col(
             "quantity",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Balanced quantity: 'water' (GWF volume budget) or "
-                "'solute' (GWT mass budget)"
-            ),
+            _STR,
+            False,
+            "Balanced quantity: 'water' (GWF volume budget) or 'solute' (GWT mass budget)",
         ),
-        pa.field(
+        _col(
             "total_in",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Total inflow; per-row unit in the 'unit' column "
-                "(m3/s for water, mass/s for solute)"
-            ),
+            _F64,
+            True,
+            "Total inflow; per-row unit in the 'unit' column (m3/s for water, mass/s for solute)",
         ),
-        pa.field(
+        _col(
             "total_out",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Total outflow; per-row unit in the 'unit' column "
-                "(m3/s for water, mass/s for solute)"
-            ),
+            _F64,
+            True,
+            "Total outflow; per-row unit in the 'unit' column (m3/s for water, mass/s for solute)",
         ),
-        pa.field(
+        _col(
             "storage_in",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Rate the storage releases into the system (STORAGE "
-                "terms under IN); per-row unit in the 'unit' column"
-            ),
+            _F64,
+            True,
+            "Rate the storage releases into the system (STORAGE terms under IN); per-row unit in the 'unit' column",
         ),
-        pa.field(
+        _col(
             "storage_out",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Rate the storage takes from the system (STORAGE "
-                "terms under OUT); per-row unit in the 'unit' column"
-            ),
+            _F64,
+            True,
+            "Rate the storage takes from the system (STORAGE terms under OUT); per-row unit in the 'unit' column",
         ),
-        pa.field(
+        _col(
             "percent_error",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                unit="percent",
-                description="Mass balance residual, expressed in percent",
-            ),
+            _F64,
+            True,
+            "Mass balance residual, expressed in percent",
+            unit="percent",
         ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Flux unit for *_in and *_out columns"),
-        ),
+        _col("unit", _STR, True, "Flux unit for *_in and *_out columns"),
     ],
-    metadata=_schema_metadata(
-        "mass_balance",
-        pk=("sim_id", "timestep", "quantity"),
-    ),
 )
 """Per-simulation global mass balance summary (water and solute budgets)."""
 
 
-METRICS_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "station_id",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Station the metric refers to, when applicable"),
-        ),
-        pa.field(
-            "variable",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Variable the metric refers to"),
-        ),
-        pa.field(
-            "metric",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Metric name (NSE, KGE, RMSE, ...)"),
-        ),
-        pa.field(
-            "value",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Numerical metric value, null when it cannot be computed"
-            ),
-        ),
-        pa.field(
+METRICS_SCHEMA: Final[pa.Schema] = _schema(
+    "metrics",
+    pk=("sim_id", "station_id", "variable", "metric", "window_name"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("station_id", _STR, True, "Station the metric refers to, when applicable"),
+        _col("variable", _STR, True, "Variable the metric refers to"),
+        _col("metric", _STR, False, "Metric name (NSE, KGE, RMSE, ...)"),
+        _col("value", _F64, True, "Numerical metric value, null when it cannot be computed"),
+        _col(
             "window_name",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Name of the period, 'metrics' for [metrics] window; "
-                "null on a number of the run itself"
-            ),
+            _STR,
+            True,
+            "Name of the period, 'metrics' for [metrics] window; null on a number of the run itself",
         ),
-        pa.field(
+        _col(
             "window_role",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                allowed="calibration|validation|evaluation",
-                description="What the period is for; another word reads as it is",
-            ),
+            _STR,
+            True,
+            "What the period is for; another word reads as it is",
+            allowed="calibration|validation|evaluation",
         ),
-        pa.field(
-            "window_start",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="First day of the period"),
-        ),
-        pa.field(
-            "window_end",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="Last day of the period, included"),
-        ),
-        pa.field(
-            "n_samples",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(description="Number of samples used"),
-        ),
-        pa.field(
+        _col("window_start", _DATE, True, "First day of the period"),
+        _col("window_end", _DATE, True, "Last day of the period, included"),
+        _col("n_samples", _I64, True, "Number of samples used"),
+        _col(
             "n_clipped",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Negative values clipped to zero before a log-scale score; "
-                "null on a metric that never clips"
-            ),
+            _I64,
+            True,
+            "Negative values clipped to zero before a log-scale score; null on a metric that never clips",
         ),
-        pa.field(
+        _col(
             "n_sim_nan",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Periods of the window dropped because the simulated value is "
-                "NaN (a dry cell); null when not counted"
-            ),
+            _I64,
+            True,
+            "Periods of the window dropped because the simulated value is NaN (a dry cell); null when not counted",
         ),
-        pa.field(
-            "metric_rule_version",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Version of the rule of the score"),
-        ),
-        pa.field(
-            "valid_from",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=False,
-            metadata=_field_meta(description="Validity start, UTC"),
-        ),
+        _col("metric_rule_version", _STR, True, "Version of the rule of the score"),
+        _col("valid_from", _TS, False, "Validity start, UTC"),
     ],
-    metadata=_schema_metadata(
-        "metrics",
-        pk=("sim_id", "station_id", "variable", "metric", "window_name"),
-    ),
 )
 """Per-simulation calibration and validation metrics."""
 
 
-PARAMETERS_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "param_name",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Parameter name as the solver builder knows it"),
-        ),
-        pa.field(
+PARAMETERS_SCHEMA: Final[pa.Schema] = _schema(
+    "parameters",
+    pk=("sim_id", "param_name", "zone_id"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("param_name", _STR, False, "Parameter name as the solver builder knows it"),
+        _col(
             "zone_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Zone the value applies to, or catchment for a uniform parameter"
-            ),
+            _STR,
+            False,
+            "Zone the value applies to, or catchment for a uniform parameter",
         ),
-        pa.field(
-            "value",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(description="Numerical parameter value"),
-        ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Physical unit of the value"),
-        ),
-        pa.field(
+        _col("value", _F64, True, "Numerical parameter value"),
+        _col("unit", _STR, True, "Physical unit of the value"),
+        _col(
             "parameterization",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                description="How the value was obtained (uniform, zonal, calibrated, ...)"
-            ),
+            _STR,
+            True,
+            "How the value was obtained (uniform, zonal, calibrated, ...)",
         ),
-        pa.field(
-            "valid_from",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Timestamp the value became current, UTC"),
-        ),
-        pa.field(
+        _col("valid_from", _TS, True, "Timestamp the value became current, UTC"),
+        _col(
             "origin",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                allowed="declared|site_table|site_override|recipe|calibrated",
-                description="Where the value came from: the file, the site table, a site "
-                "override, the recipe, or the calibration that promoted this run",
-            ),
+            _STR,
+            False,
+            "Where the value came from: the file, the site table, a site override, the recipe, or the calibration that promoted this run",
+            allowed="declared|site_table|site_override|recipe|calibrated",
         ),
-        pa.field(
-            "calibrated",
-            pa.bool_(),
-            nullable=False,
-            metadata=_field_meta(description="True when a calibration set the value"),
-        ),
+        _col("calibrated", _BOOL, False, "True when a calibration set the value"),
     ],
-    metadata=_schema_metadata(
-        "parameters",
-        pk=("sim_id", "param_name", "zone_id"),
-    ),
 )
 """Per-run parameter values, one row per parameter and present zone.
 
@@ -475,250 +305,126 @@ not appended to during the run, so it is not a Parquet *view*: it stays out of
 """
 
 
-def _checks_fields() -> list[pa.Field]:
-    """The flattened ``checks`` block of the seal, one column per fact."""
-    return [
-        pa.field(
-            "budget_pct",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(unit="percent", description="Water-budget discrepancy"),
-        ),
-        pa.field(
-            "budget_threshold_pct",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(unit="percent", description="Discrepancy the user accepts"),
-        ),
-        pa.field(
-            "converged",
-            pa.bool_(),
-            nullable=True,
-            metadata=_field_meta(description="Solver convergence reported by the backend"),
-        ),
-        pa.field(
-            "obs_coverage",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(description="Share of the score window covered by observations"),
-        ),
-        pa.field(
-            "score_window_start",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="First day of the window the run was scored on"),
-        ),
-        pa.field(
-            "score_window_end",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="Last day of the window the run was scored on"),
-        ),
-        pa.field(
-            "n_samples",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(description="Samples the score used"),
-        ),
-        pa.field(
-            "calibrated_by_session_id",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Session that promoted this run"),
-        ),
-        pa.field(
-            "calibrated_by_phase",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Phase of that session"),
-        ),
-        pa.field(
-            "calibrated_by_trial",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(description="Trial of that session"),
-        ),
-        pa.field(
-            "calibrated_by_session_status",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                allowed="completed|partial|aborted",
-                description="How that session ended",
-            ),
-        ),
-        pa.field(
-            "calibrated_by_window_start",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="First day of the window that session scored"),
-        ),
-        pa.field(
-            "calibrated_by_window_end",
-            pa.date32(),
-            nullable=True,
-            metadata=_field_meta(description="Last day of the window that session scored"),
-        ),
-        pa.field(
-            "calibrated_by_metric",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Name of the cost of the case of this run"),
-        ),
-        pa.field(
-            "calibrated_by_cost",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(description="Cost of the case of this run at its trial"),
-        ),
-        pa.field(
-            "validities_failed",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Names of the validities that failed, comma separated; null when none"
-            ),
-        ),
-        pa.field(
-            "fatal_failed",
-            pa.bool_(),
-            nullable=False,
-            metadata=_field_meta(description="True when a fatal validity failed"),
-        ),
-        pa.field(
-            "bounds_hit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Calibrated parameters that sit on a bound, comma separated; null when none"
-            ),
-        ),
-        pa.field(
-            "code_reproducible",
-            pa.bool_(),
-            nullable=True,
-            metadata=_field_meta(description="False for a dirty checkout or an editable install"),
-        ),
-        pa.field(
-            "volume_closure_factor",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Factor that multiplied recharge and runoff; null without a closure"
-            ),
-        ),
-        pa.field(
-            "volume_closure_source",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(
-                description="How that factor was set, computed or written; null without a closure"
-            ),
-        ),
-    ]
+_CHECK_FIELDS: Final[tuple[pa.Field, ...]] = (
+    _col("budget_pct", _F64, True, "Water-budget discrepancy", unit="percent"),
+    _col("budget_threshold_pct", _F64, True, "Discrepancy the user accepts", unit="percent"),
+    _col("converged", _BOOL, True, "Solver convergence reported by the backend"),
+    _col("obs_coverage", _F64, True, "Share of the score window covered by observations"),
+    _col("score_window_start", _DATE, True, "First day of the window the run was scored on"),
+    _col("score_window_end", _DATE, True, "Last day of the window the run was scored on"),
+    _col("n_samples", _I64, True, "Samples the score used"),
+    _col("calibrated_by_session_id", _STR, True, "Session that promoted this run"),
+    _col("calibrated_by_phase", _STR, True, "Phase of that session"),
+    _col("calibrated_by_trial", _I64, True, "Trial of that session"),
+    _col(
+        "calibrated_by_session_status",
+        _STR,
+        True,
+        "How that session ended",
+        allowed="completed|partial|aborted",
+    ),
+    _col("calibrated_by_window_start", _DATE, True, "First day of the window that session scored"),
+    _col("calibrated_by_window_end", _DATE, True, "Last day of the window that session scored"),
+    _col("calibrated_by_metric", _STR, True, "Name of the cost of the case of this run"),
+    _col("calibrated_by_cost", _F64, True, "Cost of the case of this run at its trial"),
+    _col(
+        "validities_failed",
+        _STR,
+        True,
+        "Names of the validities that failed, comma separated; null when none",
+    ),
+    _col("fatal_failed", _BOOL, False, "True when a fatal validity failed"),
+    _col(
+        "bounds_hit",
+        _STR,
+        True,
+        "Calibrated parameters that sit on a bound, comma separated; null when none",
+    ),
+    _col("code_reproducible", _BOOL, True, "False for a dirty checkout or an editable install"),
+    _col(
+        "volume_closure_factor",
+        _F64,
+        True,
+        "Factor that multiplied recharge and runoff; null without a closure",
+    ),
+    _col(
+        "volume_closure_source",
+        _STR,
+        True,
+        "How that factor was set, computed or written; null without a closure",
+    ),
+)
+"""The flattened ``checks`` block of the seal, one column per fact."""
 
 
-CHECK_COLUMNS: Final[tuple[str, ...]] = tuple(field.name for field in _checks_fields())
+CHECK_COLUMNS: Final[tuple[str, ...]] = tuple(field.name for field in _CHECK_FIELDS)
 """Column names of the flattened ``checks`` block, in order."""
 
 
-SIMULATION_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "name",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Run name, with its _vN"),
-        ),
-        pa.field("name_stem", pa.string(), nullable=False),
-        pa.field("version_int", pa.int32(), nullable=False),
-        pa.field("project", pa.string(), nullable=False),
-        pa.field("site", pa.string(), nullable=True, metadata=_field_meta(description="Site name")),
-        pa.field("site_fingerprint", pa.string(), nullable=True),
-        pa.field(
-            "recipe",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Recipe of a planned case"),
-        ),
-        pa.field("case_id", pa.string(), nullable=False),
-        pa.field(
-            "rel_dir",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Run directory, relative to the project root"),
-        ),
-        pa.field("attempt", pa.int32(), nullable=False),
-        pa.field("attempt_id", pa.string(), nullable=False),
-        pa.field("solver", pa.string(), nullable=False),
-        pa.field("solver_category", pa.string(), nullable=True),
-        pa.field(
+SIMULATION_SCHEMA: Final[pa.Schema] = _schema(
+    "simulation",
+    pk=("sim_id",),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("name", _STR, False, "Run name, with its _vN"),
+        _col("name_stem", _STR, False),
+        _col("version_int", _I32, False),
+        _col("project", _STR, False),
+        _col("site", _STR, True, "Site name"),
+        _col("site_fingerprint", _STR, True),
+        _col("recipe", _STR, True, "Recipe of a planned case"),
+        _col("case_id", _STR, False),
+        _col("rel_dir", _STR, False, "Run directory, relative to the project root"),
+        _col("attempt", _I32, False),
+        _col("attempt_id", _STR, False),
+        _col("solver", _STR, False),
+        _col("solver_category", _STR, True),
+        _col(
             "status",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                allowed="completed",
-                description="Always completed: only a completed run is sealed",
-            ),
+            _STR,
+            False,
+            "Always completed: only a completed run is sealed",
+            allowed="completed",
         ),
-        pa.field("flow_regime", pa.string(), nullable=True),
-        pa.field("mesh_topology", pa.string(), nullable=True),
-        pa.field("mesh_hash", pa.string(), nullable=True),
-        pa.field("n_cells", pa.int64(), nullable=True),
-        pa.field("n_layers", pa.int32(), nullable=True),
-        pa.field("n_timesteps", pa.int64(), nullable=True),
-        pa.field("crs_wkt", pa.string(), nullable=True),
-        pa.field("crs_epsg", pa.int32(), nullable=True),
-        pa.field("bbox_xmin", pa.float64(), nullable=True),
-        pa.field("bbox_ymin", pa.float64(), nullable=True),
-        pa.field("bbox_xmax", pa.float64(), nullable=True),
-        pa.field("bbox_ymax", pa.float64(), nullable=True),
-        pa.field("period_start", pa.timestamp("ms", tz="UTC"), nullable=True),
-        pa.field("period_end", pa.timestamp("ms", tz="UTC"), nullable=True),
-        pa.field("time_unit", pa.string(), nullable=True),
-        pa.field("config_source", pa.string(), nullable=True),
-        pa.field("parent_sim_id", pa.string(), nullable=True),
-        pa.field(
-            "lineage_kind",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(allowed="rerun|promoted|trial|version|replay|published"),
-        ),
-        pa.field("session_id", pa.string(), nullable=True),
-        pa.field("hydromodpy_version", pa.string(), nullable=False),
-        pa.field("created_at", pa.timestamp("ms", tz="UTC"), nullable=False),
-        pa.field("started_at", pa.timestamp("ms", tz="UTC"), nullable=True),
-        pa.field("ended_at", pa.timestamp("ms", tz="UTC"), nullable=True),
-        pa.field("duration_s", pa.float64(), nullable=True),
-        pa.field("description", pa.string(), nullable=True),
-        pa.field("scientific_objective", pa.string(), nullable=True),
-        pa.field("contact_email", pa.string(), nullable=True),
-        pa.field("doi", pa.string(), nullable=True),
-        *_checks_fields(),
-        pa.field(
+        _col("flow_regime", _STR, True),
+        _col("mesh_topology", _STR, True),
+        _col("mesh_hash", _STR, True),
+        _col("n_cells", _I64, True),
+        _col("n_layers", _I32, True),
+        _col("n_timesteps", _I64, True),
+        _col("crs_wkt", _STR, True),
+        _col("crs_epsg", _I32, True),
+        _col("bbox_xmin", _F64, True),
+        _col("bbox_ymin", _F64, True),
+        _col("bbox_xmax", _F64, True),
+        _col("bbox_ymax", _F64, True),
+        _col("period_start", _TS, True),
+        _col("period_end", _TS, True),
+        _col("time_unit", _STR, True),
+        _col("config_source", _STR, True),
+        _col("parent_sim_id", _STR, True),
+        _col("lineage_kind", _STR, True, allowed="rerun|promoted|trial|version|replay|published"),
+        _col("session_id", _STR, True),
+        _col("hydromodpy_version", _STR, False),
+        _col("created_at", _TS, False),
+        _col("started_at", _TS, True),
+        _col("ended_at", _TS, True),
+        _col("duration_s", _F64, True),
+        _col("description", _STR, True),
+        _col("scientific_objective", _STR, True),
+        _col("contact_email", _STR, True),
+        _col("doi", _STR, True),
+        *_CHECK_FIELDS,
+        _col(
             "nse",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="NSE at the declared station over the declared window; null without a window"
-            ),
+            _F64,
+            True,
+            "NSE at the declared station over the declared window; null without a window",
         ),
-        pa.field(
-            "score_station",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Station the headline score was read at"),
-        ),
-        pa.field(
-            "score_variable",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Variable the headline score was read on"),
-        ),
-        pa.field("metric_rule_version", pa.string(), nullable=True),
+        _col("score_station", _STR, True, "Station the headline score was read at"),
+        _col("score_variable", _STR, True, "Variable the headline score was read on"),
+        _col("metric_rule_version", _STR, True),
     ],
-    metadata=_schema_metadata("simulation", pk=("sim_id",)),
 )
 """The one-row index payload of a run, written at seal time from its ``RunRecord``.
 
@@ -731,143 +437,47 @@ Parquet *view* either: one file per run, read back whole by the indexer.
 """
 
 
-PROVENANCE_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "variable",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Variable name the record describes"),
-        ),
-        pa.field(
+PROVENANCE_SCHEMA: Final[pa.Schema] = _schema(
+    "provenance",
+    pk=("sim_id", "variable", "source_ref"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("variable", _STR, False, "Variable name the record describes"),
+        _col(
             "source_type",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                allowed="http_api|custom_file|data_manager|derived|cache",
-                description="Source category",
-            ),
+            _STR,
+            False,
+            "Source category",
+            allowed="http_api|custom_file|data_manager|derived|cache",
         ),
-        pa.field(
-            "source_ref",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Free-form reference (URL or path)"),
-        ),
-        pa.field(
-            "source_sha256",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="SHA-256 of the source artifact, hex digest"),
-        ),
-        pa.field(
-            "loader_name",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Loader implementation identifier"),
-        ),
-        pa.field(
-            "loader_version",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Loader semantic version"),
-        ),
-        pa.field(
-            "fetched_at",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Fetch timestamp, UTC"),
-        ),
-        pa.field(
-            "period_start",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Time coverage start"),
-        ),
-        pa.field(
-            "period_end",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Time coverage end"),
-        ),
-        pa.field(
-            "payload_sha256",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="SHA-256 of the materialized array payload"),
-        ),
-        pa.field(
-            "n_records",
-            pa.int64(),
-            nullable=True,
-            metadata=_field_meta(description="Cardinality of the materialized payload"),
-        ),
-        pa.field(
-            "stats",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="JSON-encoded summary statistics"),
-        ),
+        _col("source_ref", _STR, False, "Free-form reference (URL or path)"),
+        _col("source_sha256", _STR, True, "SHA-256 of the source artifact, hex digest"),
+        _col("loader_name", _STR, True, "Loader implementation identifier"),
+        _col("loader_version", _STR, True, "Loader semantic version"),
+        _col("fetched_at", _TS, True, "Fetch timestamp, UTC"),
+        _col("period_start", _TS, True, "Time coverage start"),
+        _col("period_end", _TS, True, "Time coverage end"),
+        _col("payload_sha256", _STR, True, "SHA-256 of the materialized array payload"),
+        _col("n_records", _I64, True, "Cardinality of the materialized payload"),
+        _col("stats", _STR, True, "JSON-encoded summary statistics"),
     ],
-    metadata=_schema_metadata(
-        "provenance",
-        pk=("sim_id", "variable", "source_ref"),
-    ),
 )
 """Per-simulation provenance records for inputs and derived arrays."""
 
 
-OBSERVATION_POINTS_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "station_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Id of the declared observation point"),
-        ),
-        pa.field(
-            "x",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Easting in the simulation CRS"),
-        ),
-        pa.field(
-            "y",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Northing in the simulation CRS"),
-        ),
-        pa.field(
-            "cell_id",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Zero-based mesh cell holding the point"),
-        ),
-        pa.field(
-            "layer",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Zero-based layer the point is read in"),
-        ),
-        pa.field(
-            "crs_wkt",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="CRS of x and y, as WKT or an authority code"),
-        ),
-        pa.field(
-            "crs_epsg",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(description="EPSG code of the CRS when known"),
-        ),
+OBSERVATION_POINTS_SCHEMA: Final[pa.Schema] = _schema(
+    "observation_points",
+    pk=("sim_id", "station_id"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("station_id", _STR, False, "Id of the declared observation point"),
+        _col("x", _F64, False, "Easting in the simulation CRS"),
+        _col("y", _F64, False, "Northing in the simulation CRS"),
+        _col("cell_id", _I32, False, "Zero-based mesh cell holding the point"),
+        _col("layer", _I32, False, "Zero-based layer the point is read in"),
+        _col("crs_wkt", _STR, False, "CRS of x and y, as WKT or an authority code"),
+        _col("crs_epsg", _I32, True, "EPSG code of the CRS when known"),
     ],
-    metadata=_schema_metadata(
-        "observation_points",
-        pk=("sim_id", "station_id"),
-    ),
 )
 """Per-run declared observation points: where the model was probed.
 
@@ -878,94 +488,25 @@ index finds the points again with the files themselves.
 """
 
 
-DATA_INVENTORY_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "row_kind",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="One of family, station or well"),
-        ),
-        pa.field(
-            "family",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Data family: hydrometry, recharge, pumping..."),
-        ),
-        pa.field(
-            "source",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Sources of the family, comma separated, or empty"),
-        ),
-        pa.field(
-            "item_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Station or well id, empty for a family row"),
-        ),
-        pa.field(
-            "name",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Name of the station or the well when it has one"),
-        ),
-        pa.field(
-            "x",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(description="Easting of a station or a well, in crs_epsg"),
-        ),
-        pa.field(
-            "y",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(description="Northing of a station or a well, in crs_epsg"),
-        ),
-        pa.field(
-            "crs_epsg",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(description="EPSG code of x and y when known"),
-        ),
-        pa.field(
-            "first",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="First instant covered, UTC"),
-        ),
-        pa.field(
-            "last",
-            pa.timestamp("ms", tz="UTC"),
-            nullable=True,
-            metadata=_field_meta(description="Last instant covered, UTC"),
-        ),
-        pa.field(
-            "records",
-            pa.int64(),
-            nullable=False,
-            metadata=_field_meta(description="Objects loaded: points and fields, or 1 for a row"),
-        ),
-        pa.field(
-            "mean_value",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Mean recharge in mm/year, or mean pumping flux in unit"
-            ),
-        ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Unit of mean_value"),
-        ),
+DATA_INVENTORY_SCHEMA: Final[pa.Schema] = _schema(
+    "data_inventory",
+    pk=("sim_id", "row_kind", "family", "source", "item_id"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("row_kind", _STR, False, "One of family, station or well"),
+        _col("family", _STR, False, "Data family: hydrometry, recharge, pumping..."),
+        _col("source", _STR, False, "Sources of the family, comma separated, or empty"),
+        _col("item_id", _STR, False, "Station or well id, empty for a family row"),
+        _col("name", _STR, True, "Name of the station or the well when it has one"),
+        _col("x", _F64, True, "Easting of a station or a well, in crs_epsg"),
+        _col("y", _F64, True, "Northing of a station or a well, in crs_epsg"),
+        _col("crs_epsg", _I32, True, "EPSG code of x and y when known"),
+        _col("first", _TS, True, "First instant covered, UTC"),
+        _col("last", _TS, True, "Last instant covered, UTC"),
+        _col("records", _I64, False, "Objects loaded: points and fields, or 1 for a row"),
+        _col("mean_value", _F64, True, "Mean recharge in mm/year, or mean pumping flux in unit"),
+        _col("unit", _STR, True, "Unit of mean_value"),
     ],
-    metadata=_schema_metadata(
-        "data_inventory",
-        pk=("sim_id", "row_kind", "family", "source", "item_id"),
-    ),
 )
 """What a data overview loaded: one row per family, per station and per well.
 
@@ -974,117 +515,42 @@ this view, so the sealed directory holds every figure the page shows.
 """
 
 
-SFR_REACHES_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
+SFR_REACHES_SCHEMA: Final[pa.Schema] = _schema(
+    "sfr_reaches",
+    pk=("sim_id", "reach_id"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col(
             "reach_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "Id of the reach, <network_id>:<reach>; its station_id in the timeseries table"
-                )
-            ),
+            _STR,
+            False,
+            "Id of the reach, <network_id>:<reach>; its station_id in the timeseries table",
         ),
-        pa.field(
-            "network_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Id of the SFR network the reach belongs to"),
-        ),
-        pa.field(
+        _col("network_id", _STR, False, "Id of the SFR network the reach belongs to"),
+        _col(
             "reach",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "Reach number, from 1 and increasing downstream, as the TOML "
-                    "upstream and downstream lists write it"
-                )
-            ),
+            _I32,
+            False,
+            "Reach number, from 1 and increasing downstream, as the TOML upstream and downstream lists write it",
         ),
-        pa.field(
-            "cell2d",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(description="Mesh cell carrying the reach; null when unconnected"),
-        ),
-        pa.field(
-            "layer",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(description="Zero-based layer the reach exchanges with"),
-        ),
-        pa.field(
-            "rtp",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Streambed top elevation, model length units"),
-        ),
-        pa.field(
-            "rbth",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Streambed thickness; MODFLOW switches connection at rtp - rbth"
-            ),
-        ),
-        pa.field(
-            "rlen",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Reach length inside its cell"),
-        ),
-        pa.field(
-            "rwid",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Reach width"),
-        ),
-        pa.field(
-            "rgrd",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Reach gradient, dimensionless"),
-        ),
-        pa.field(
-            "rhk",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Streambed hydraulic conductivity, m/s"),
-        ),
-        pa.field(
-            "manning",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Manning roughness of the reach"),
-        ),
-        pa.field(
-            "strahler",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Strahler order read at the link outlet"),
-        ),
-        pa.field(
-            "ustrf",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="Fraction of upstream flow routed into the reach"),
-        ),
-        pa.field(
+        _col("cell2d", _I32, True, "Mesh cell carrying the reach; null when unconnected"),
+        _col("layer", _I32, True, "Zero-based layer the reach exchanges with"),
+        _col("rtp", _F64, False, "Streambed top elevation, model length units"),
+        _col("rbth", _F64, False, "Streambed thickness; MODFLOW switches connection at rtp - rbth"),
+        _col("rlen", _F64, False, "Reach length inside its cell"),
+        _col("rwid", _F64, False, "Reach width"),
+        _col("rgrd", _F64, False, "Reach gradient, dimensionless"),
+        _col("rhk", _F64, False, "Streambed hydraulic conductivity, m/s"),
+        _col("manning", _F64, False, "Manning roughness of the reach"),
+        _col("strahler", _I32, False, "Strahler order read at the link outlet"),
+        _col("ustrf", _F64, False, "Fraction of upstream flow routed into the reach"),
+        _col(
             "downstream",
-            pa.list_(pa.int32()),
-            nullable=False,
-            metadata=_field_meta(
-                description="Numbers of the reaches this reach drains into; empty at an outlet"
-            ),
+            pa.list_(_I32),
+            False,
+            "Numbers of the reaches this reach drains into; empty at an outlet",
         ),
     ],
-    metadata=_schema_metadata(
-        "sfr_reaches",
-        pk=("sim_id", "reach_id"),
-    ),
 )
 """Resolved geometry of every SFR reach, as written into the MODFLOW package.
 
@@ -1094,202 +560,104 @@ connection threshold ``rtp - rbth`` sits. Every figure that wants to draw the
 streambed reads it here.
 """
 
-SOIL_BUDGET_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
+
+SOIL_BUDGET_SCHEMA: Final[pa.Schema] = _schema(
+    "soil_budget",
+    pk=("sim_id", "column_id", "year"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col(
             "column_id",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    'Soil column as "<cell_index>.<class_index>", or "catchment" for the basin mean'
-                )
-            ),
+            _STR,
+            False,
+            'Soil column as "<cell_index>.<class_index>", or "catchment" for the basin mean',
         ),
-        pa.field(
-            "cell_index",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Flat (y, x) index of the SAFRAN cell; null on the basin row"
-            ),
+        _col(
+            "cell_index", _I32, True, "Flat (y, x) index of the SAFRAN cell; null on the basin row"
         ),
-        pa.field(
-            "class_index",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Soil capacity class inside the cell; null on the basin row"
-            ),
+        _col(
+            "class_index", _I32, True, "Soil capacity class inside the cell; null on the basin row"
         ),
-        pa.field(
-            "x",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Cell center x, CRS of the run; null on the basin row"
-            ),
-        ),
-        pa.field(
-            "y",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Cell center y, CRS of the run; null on the basin row"
-            ),
-        ),
-        pa.field(
+        _col("x", _F64, True, "Cell center x, CRS of the run; null on the basin row"),
+        _col("y", _F64, True, "Cell center y, CRS of the run; null on the basin row"),
+        _col(
             "available_water_capacity",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="Soil available water capacity; weighted mean on the basin row",
-            ),
+            _F64,
+            False,
+            "Soil available water capacity; weighted mean on the basin row",
+            unit="mm",
         ),
-        pa.field(
-            "basin_weight",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Weight of the column in the basin row; 1 on the basin row"
-            ),
+        _col(
+            "basin_weight", _F64, False, "Weight of the column in the basin row; 1 on the basin row"
         ),
-        pa.field(
-            "year", pa.int32(), nullable=False, metadata=_field_meta(description="Calendar year")
-        ),
-        pa.field(
-            "days",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Days of that year inside the run; below 365 for a partial year"
-            ),
-        ),
-        pa.field(
-            "precipitation",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="Precipitation over the days of the row"),
-        ),
-        pa.field(
-            "etp",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="ETP as loaded, before kc"),
-        ),
-        pa.field(
-            "etr",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="Actual evapotranspiration of the soil"),
-        ),
-        pa.field(
-            "residual_etp",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="ETP the soil left unmet"),
-        ),
-        pa.field(
-            "recharge",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="Recharge sent to the water table"),
-        ),
-        pa.field(
+        _col("year", _I32, False, "Calendar year"),
+        _col("days", _I32, False, "Days of that year inside the run; below 365 for a partial year"),
+        _col("precipitation", _F64, False, "Precipitation over the days of the row", unit="mm"),
+        _col("etp", _F64, False, "ETP as loaded, before kc", unit="mm"),
+        _col("etr", _F64, False, "Actual evapotranspiration of the soil", unit="mm"),
+        _col("residual_etp", _F64, False, "ETP the soil left unmet", unit="mm"),
+        _col("recharge", _F64, False, "Recharge sent to the water table", unit="mm"),
+        _col(
             "runoff",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description=(
-                    "Runoff of the sealed share, the routed curve-number share and the quick share"
-                ),
-            ),
+            _F64,
+            False,
+            "Runoff of the sealed share, the routed curve-number share and the quick share",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "runoff_cn",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="Curve-number share of runoff alone; 0 when curve_number is off",
-            ),
+            _F64,
+            False,
+            "Curve-number share of runoff alone; 0 when curve_number is off",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "runoff_quick",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description=(
-                    "Soil excess beyond the infiltration ratio, run off on the day; 0 when "
-                    "the ratio is 1"
-                ),
-            ),
+            _F64,
+            False,
+            "Soil excess beyond the infiltration ratio, run off on the day; 0 when the ratio is 1",
+            unit="mm",
         ),
-        pa.field(
-            "soil_storage_change",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="Change of the soil storage over the row"),
+        _col(
+            "soil_storage_change", _F64, False, "Change of the soil storage over the row", unit="mm"
         ),
-        pa.field(
+        _col(
             "transit_storage_change",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(unit="mm", description="Change of the transit store over the row"),
+            _F64,
+            False,
+            "Change of the transit store over the row",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "cn_storage_change",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="Change of the curve-number routing store over the row; "
-                "0 when curve_number is off",
-            ),
+            _F64,
+            False,
+            "Change of the curve-number routing store over the row; 0 when curve_number is off",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "lag_storage_change",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="Change of the runoff_lag delay line over the row; "
-                "0 when runoff_lag is 0",
-            ),
+            _F64,
+            False,
+            "Change of the runoff_lag delay line over the row; 0 when runoff_lag is 0",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "snow_storage_change",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="Change of the snow pack over the row; 0 when the snow is off",
-            ),
+            _F64,
+            False,
+            "Change of the snow pack over the row; 0 when the snow is off",
+            unit="mm",
         ),
-        pa.field(
+        _col(
             "balance_residual",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(
-                unit="mm",
-                description="P - ETR - recharge - runoff - storage changes; zero to machine precision",
-            ),
+            _F64,
+            False,
+            "P - ETR - recharge - runoff - storage changes; zero to machine precision",
+            unit="mm",
         ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Unit of the water depths of the row, mm"),
-        ),
+        _col("unit", _STR, False, "Unit of the water depths of the row, mm"),
     ],
-    metadata=_schema_metadata(
-        "soil_budget",
-        pk=("sim_id", "column_id", "year"),
-    ),
 )
 """Annual soil-reservoir budget, one row per column and calendar year.
 
@@ -1299,46 +667,22 @@ mode.
 """
 
 
-MESH_CELL_FAMILIES_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "family",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Name of the cell family, e.g. rivers"),
-        ),
-        pa.field(
-            "chain_id",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Id of the chain inside its family"),
-        ),
-        pa.field(
-            "position",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Rank of the cell along the chain, 0 upstream"),
-        ),
-        pa.field(
-            "cell_id",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Cell, as its rank on the face axis of the fields"),
-        ),
-        pa.field(
+MESH_CELL_FAMILIES_SCHEMA: Final[pa.Schema] = _schema(
+    "mesh_cell_families",
+    pk=("sim_id", "family", "chain_id", "position"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("family", _STR, False, "Name of the cell family, e.g. rivers"),
+        _col("chain_id", _I32, False, "Id of the chain inside its family"),
+        _col("position", _I32, False, "Rank of the cell along the chain, 0 upstream"),
+        _col("cell_id", _I32, False, "Cell, as its rank on the face axis of the fields"),
+        _col(
             "offset_m",
-            pa.float64(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Distance from the cell center to the family line, m; null when the chain gives none"
-            ),
+            _F64,
+            True,
+            "Distance from the cell center to the family line, m; null when the chain gives none",
         ),
     ],
-    metadata=_schema_metadata(
-        "mesh_cell_families",
-        pk=("sim_id", "family", "chain_id", "position"),
-    ),
 )
 """Ordered cells of every cell-intent family of the mesh (the rasterized river).
 
@@ -1347,70 +691,27 @@ keeps the order along the line, which a bit field cannot. Absent when the mesh h
 no cell chain.
 """
 
-MESH_FACE_FAMILIES_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
-            "face_row",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Row of the face in the mesh family table"),
-        ),
-        pa.field(
-            "family",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="Name of the face family, e.g. rivers"),
-        ),
-        pa.field(
-            "edge_id",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Rank of the face in the mesh/edge_* arrays"),
-        ),
-        pa.field(
-            "node_a",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="First vertex of the face"),
-        ),
-        pa.field(
-            "node_b",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Second vertex of the face"),
-        ),
-        pa.field(
-            "cell_a",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(description="Cell on the left of the oriented family line"),
-        ),
-        pa.field(
+
+MESH_FACE_FAMILIES_SCHEMA: Final[pa.Schema] = _schema(
+    "mesh_face_families",
+    pk=("sim_id", "face_row"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col("face_row", _I32, False, "Row of the face in the mesh family table"),
+        _col("family", _STR, False, "Name of the face family, e.g. rivers"),
+        _col("edge_id", _I32, False, "Rank of the face in the mesh/edge_* arrays"),
+        _col("node_a", _I32, False, "First vertex of the face"),
+        _col("node_b", _I32, False, "Second vertex of the face"),
+        _col("cell_a", _I32, False, "Cell on the left of the oriented family line"),
+        _col(
             "cell_b",
-            pa.int32(),
-            nullable=False,
-            metadata=_field_meta(
-                description="Cell on the right of the oriented family line, -1 on the boundary"
-            ),
+            _I32,
+            False,
+            "Cell on the right of the oriented family line, -1 on the boundary",
         ),
-        pa.field(
-            "zone_left",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Zone on the left of the line; null when unknown"),
-        ),
-        pa.field(
-            "zone_right",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Zone on the right of the line; null when unknown"),
-        ),
+        _col("zone_left", _STR, True, "Zone on the left of the line; null when unknown"),
+        _col("zone_right", _STR, True, "Zone on the right of the line; null when unknown"),
     ],
-    metadata=_schema_metadata(
-        "mesh_face_families",
-        pk=("sim_id", "face_row"),
-    ),
 )
 """Every mesh face that lies on a face-intent family line (lakes, geology, boundaries).
 
@@ -1427,71 +728,29 @@ mesh has no such face; a run sealed before that layout has neither table nor the
 # ``geopandas.read_parquet`` and expect at least a ``geometry`` column (WKB) plus
 # the attributes the producing step attached; they are keyed logically by
 # ``(sim_id, feature_name)`` via the ``geographic_features`` catalog table.
-
-
-RECHARGE_ESTIMATES_SCHEMA: Final[pa.Schema] = pa.schema(
-    [
-        pa.field("sim_id", pa.string(), nullable=False),
-        pa.field(
+RECHARGE_ESTIMATES_SCHEMA: Final[pa.Schema] = _schema(
+    "recharge_estimates",
+    pk=("sim_id", "method", "station", "year", "month", "quantity"),
+    columns=[
+        _col("sim_id", _STR, False),
+        _col(
             "method",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "Estimator of [recharge_estimates], a soil law, a loaded product, run for "
-                    "the run's own water, input for the weather, or water_balance"
-                )
-            ),
+            _STR,
+            False,
+            "Estimator of [recharge_estimates], a soil law, a loaded product, run for the run's own water, input for the weather, or water_balance",
         ),
-        pa.field(
-            "station",
-            pa.string(),
-            nullable=True,
-            metadata=_field_meta(description="Piezometer of a wtf row; null otherwise"),
-        ),
-        pa.field(
-            "year",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(description="Calendar year; null for a value of the whole record"),
-        ),
-        pa.field(
-            "month",
-            pa.int32(),
-            nullable=True,
-            metadata=_field_meta(
-                description="Month, 1 to 12, of a monthly row; null for a yearly row"
-            ),
-        ),
-        pa.field(
+        _col("station", _STR, True, "Piezometer of a wtf row; null otherwise"),
+        _col("year", _I32, True, "Calendar year; null for a value of the whole record"),
+        _col("month", _I32, True, "Month, 1 to 12, of a monthly row; null for a yearly row"),
+        _col(
             "quantity",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(
-                description=(
-                    "recharge, effective_rainfall, runoff, baseflow_index, "
-                    "recession_constant, bfi_max, infiltration_ratio, factor, precipitation, "
-                    "etp, rain_minus_etr or gauged_discharge"
-                )
-            ),
+            _STR,
+            False,
+            "recharge, effective_rainfall, runoff, baseflow_index, recession_constant, bfi_max, infiltration_ratio, factor, precipitation, etp, rain_minus_etr or gauged_discharge",
         ),
-        pa.field(
-            "value",
-            pa.float64(),
-            nullable=False,
-            metadata=_field_meta(description="The number, in the unit of the row"),
-        ),
-        pa.field(
-            "unit",
-            pa.string(),
-            nullable=False,
-            metadata=_field_meta(description="mm for a depth over the year, - for a ratio"),
-        ),
+        _col("value", _F64, False, "The number, in the unit of the row"),
+        _col("unit", _STR, False, "mm for a depth over the year, - for a ratio"),
     ],
-    metadata=_schema_metadata(
-        "recharge_estimates",
-        pk=("sim_id", "method", "station", "year", "month", "quantity"),
-    ),
 )
 
 
@@ -1509,6 +768,7 @@ VIEW_SCHEMAS: Final[dict[str, pa.Schema]] = {
     "mesh_cell_families": MESH_CELL_FAMILIES_SCHEMA,
     "mesh_face_families": MESH_FACE_FAMILIES_SCHEMA,
 }
+"""Map of per-simulation view name to declared :class:`pa.Schema`."""
 
 TABLE_SCHEMAS: Final[dict[str, pa.Schema]] = {
     **VIEW_SCHEMAS,
@@ -1522,9 +782,6 @@ def column_unit(table: str, column: str) -> str:
     """Return the unit of *column* of *table* from the schema metadata, ``""`` when absent."""
     metadata = TABLE_SCHEMAS[table].field(column).metadata or {}
     return metadata.get(b"unit", b"").decode("utf-8")
-
-
-"""Map of per-simulation view name to declared :class:`pa.Schema`."""
 
 
 def schema_for(view_name: str) -> pa.Schema:
