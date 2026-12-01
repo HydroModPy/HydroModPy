@@ -180,7 +180,7 @@ changed. To accept it, regenerate the files and commit them with the change:
 
 .. code-block:: bash
 
-   python -m tools.surface_snapshot
+   python -m tools.dev regen
 
 The command refuses to drop a stable TOML key that has no row in the migration table
 that rewrites it, because a form the loader only refuses is no migration. A key it drops

@@ -56,6 +56,7 @@ from tests.conftest import _WHITEBOX_XDIST_GROUP_TEST_FILES
 from tests.unit.architecture import _scan
 from tests.unit.architecture._scan import PKG_ROOT, REPO_ROOT, Rule, offences, parse
 from tools import surface_snapshot as surface
+from tools.dev.regen import COMMAND as REGEN
 from tools.docs.contribute_data import env_var_references
 
 pytestmark = pytest.mark.fast
@@ -86,7 +87,7 @@ def test_a_surface_equals_its_snapshot(name: str) -> None:
     assert not difference, (
         f"tests/unit/architecture/surface/{name} no longer matches this build:\n"
         f"{difference.describe()}\n"
-        f"If this is on purpose, run `{surface.REGENERATE}` and commit the files. A removed "
+        f"If this is on purpose, run `{REGEN}` and commit the files. A removed "
         "public name goes in the changelog with its replacement, and a removed TOML key needs "
         "its [[migration]] row in hydromodpy/schema/changes.toml first. From the first stable "
         "version on, a removed Python name or hmp flag needs its entry in hydromodpy/_lazy.py "
@@ -1010,9 +1011,12 @@ def test_each_field_new_since_2_0_0_keeps_the_numbers_of_2_0_at_its_default(
     unused = [pattern for pattern in NEW_FIELDS if not any(fnmatchcase(p, pattern) for p in added)]
 
     assert faults == [], (
-        "A field new since 2.0.0 has no reviewed default. Add its line to NEW_FIELDS with "
-        "the reason its default keeps the numbers of a pre-release of 2.0, or write a [[default]] row in "
-        "hydromodpy/schema/changes.toml."
+        "A field new since 2.0.0 has no reviewed default:\n  "
+        + "\n  ".join(faults)
+        + "\nAdd its line to NEW_FIELDS in tests/unit/architecture/test_surfaces.py, with "
+        "the reason its default keeps the numbers of a pre-release of 2.0, for example\n"
+        '    "section.key": (_UNSET, "unset, the model reads as in 2.0"),\n'
+        "or write a [[default]] row in hydromodpy/schema/changes.toml."
     )
     assert unused == [], f"{unused} match no field new since 2.0.0: remove their lines."
 
@@ -1029,7 +1033,7 @@ def test_the_numbers_block_of_the_changelog_is_the_one_the_register_writes() -> 
 
     text = CHANGELOG.read_text(encoding="utf-8")
 
-    assert rewrite(text) == text, "Run python -m tools.changes_changelog --write."
+    assert rewrite(text) == text, f"The Numbers block is stale. Run `{REGEN}`."
 
 
 # ---------------------------------------------------------------------------

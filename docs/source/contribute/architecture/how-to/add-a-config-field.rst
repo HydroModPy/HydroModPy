@@ -100,9 +100,7 @@ Add a new section
    row in ``SECTIONS``. ``from_toml`` and ``check`` walk that one table.
 3. If a launcher dispatches on the section, wire it in
    ``hydromodpy/project/dispatch/workflow.py``.
-4. Regenerate the committed JSON Schema with ``python -m tools.docs.schema_export``.
-   ``tests/unit/docs/test_docs_config_consistency.py`` fails while the file in
-   ``docs/source/_static/`` differs from what the code exports.
+4. Run ``python -m tools.dev regen``, as for any new field (see below).
 
 Describe the field
 ------------------
@@ -163,6 +161,25 @@ Build the documentation (``make -C docs html-strict``) to check the page of the
 section. The build fails on a cited key that does not exist. The tree of the whole
 file, :doc:`/reference/parameters/explorer`, shows the key in context.
 
+Regenerate the committed files
+------------------------------
+
+A new key changes files that the code generates and that a gate compares: the TOML
+surface ``tests/unit/architecture/surface/toml_fields.tsv`` and the JSON Schema of
+``docs/source/_static/``. One command writes them all again, and ``--check`` lists the
+stale ones in a few seconds without writing anything.
+
+.. code-block:: bash
+
+   python -m tools.dev regen --check
+   python -m tools.dev regen
+
+One file stays to write by hand, because it records a decision. A key new since 2.0.0
+needs its line in ``NEW_FIELDS`` of ``tests/unit/architecture/test_surfaces.py``, with
+its default and the reason a file of 2.0 keeps its numbers at that default. When the
+default moves a number, write a ``[[default]]`` row in ``hydromodpy/schema/changes.toml``
+instead, and run the command again so the changelog follows.
+
 Test
 ----
 
@@ -196,7 +213,7 @@ so a file written for 2.0.0 loads in every 2.x. In one change:
    meaning)`` of ``hydromodpy/calibration/config_terms.py`` writes that sentence.
 3. Name the old path in ``renamed_from`` on the new field, so the changes page lists
    the rename.
-4. Run ``python -m tools.surface_snapshot``. It refuses a removed stable key that has
+4. Run ``python -m tools.dev regen``. It refuses a removed stable key that has
    no such row, and it records the key in ``removed_toml_keys.tsv``.
 5. Write the old and the new name under ``Changed`` in the changelog.
 
