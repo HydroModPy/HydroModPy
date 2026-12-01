@@ -45,6 +45,7 @@ kind = "homogeneous"
 value = "0.012 -"
 
 [flow.bc.drainage]
+enabled = true
 application_domain = "top"
 value = "1.0e-5 m2/s"
 kind = "drain"

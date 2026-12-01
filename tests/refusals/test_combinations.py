@@ -46,8 +46,8 @@ QUESTION_16 = (
     "soil_first_year_beside_a_cyclic_aquifer",
 )
 FLOWS = tuple(solvers.names("flow"))
-LAKE = {"bedleak": 0.1, "initial_stage": "85 m"}
-WALL = {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
+LAKE = {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}
+WALL = {"enabled": True, "line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
 K_FIELD = {"kind": "homogeneous", "value": "1e-5 m/s"}
 SOIL = {
     "simulation": {
@@ -64,7 +64,7 @@ SOIL = {
     },
     "flow": {
         "first_period_steady": False,
-        "sinks_sources": {"recharge": {"soil": {"ru": "150 mm"}}},
+        "sinks_sources": {"recharge": {"enabled": True, "soil": {"ru": "150 mm"}}},
     },
 }
 SURFACES = {
@@ -79,15 +79,20 @@ SURFACES = {
 
 # One row per trait of SUPPORTS: a document that uses it, under MODFLOW 6.
 TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
-    "west_side": {"flow": {"bc": {"west_side": {"value": "10 m"}}}},
-    "east_side": {"flow": {"bc": {"east_side": {"value": "10 m"}}}},
-    "north_side": {"flow": {"bc": {"north_side": {"value": "10 m"}}}},
-    "south_side": {"flow": {"bc": {"south_side": {"value": "10 m"}}}},
-    "stream": {"flow": {"bc": {"stream": {"value": "10 m"}}}},
-    "ocean": {"flow": {"bc": {"ocean": {"value": "0 m"}}}},
-    "drainage": {"flow": {"bc": {"drainage": {}}}},
+    "west_side": {"flow": {"bc": {"west_side": {"enabled": True, "value": "10 m"}}}},
+    "east_side": {"flow": {"bc": {"east_side": {"enabled": True, "value": "10 m"}}}},
+    "north_side": {"flow": {"bc": {"north_side": {"enabled": True, "value": "10 m"}}}},
+    "south_side": {"flow": {"bc": {"south_side": {"enabled": True, "value": "10 m"}}}},
+    "stream": {"flow": {"bc": {"stream": {"enabled": True, "value": "10 m"}}}},
+    "ocean": {"flow": {"bc": {"ocean": {"enabled": True, "value": "0 m"}}}},
+    "drainage": {"flow": {"bc": {"drainage": {"enabled": True}}}},
     "lake": {"flow": {"sinks_sources": {"lakes": {"lac": LAKE}}}},
-    "sfr": {"flow": {"bc": {"drainage": {}}, "sinks_sources": {"sfr": {"main": {}}}}},
+    "sfr": {
+        "flow": {
+            "bc": {"drainage": {"enabled": True}},
+            "sinks_sources": {"sfr": {"main": {"enabled": True}}},
+        }
+    },
     "sink_fill": {"solver": {"sink_fill": True}},
     "drain_band_depth_m": {"solver": {"drain_band_depth_m": 0.5}},
     "drain_bed_thickness_m": {"solver": {"drain_bed_thickness_m": 0.5}},
@@ -96,22 +101,25 @@ TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
     "steady_start": {"flow": {"ic": {"kind": "steady_state"}}},
     "cyclic_start": {"flow": {"ic": {"kind": "spinup_cyclic"}}},
     "prior_state": {"flow": {"restart_from": "runs/spinup/fields.zarr"}},
-    "recharge": {"flow": {"sinks_sources": {"recharge": {}}}},
+    "recharge": {"flow": {"sinks_sources": {"recharge": {"enabled": True}}}},
     "wells": {
         "flow": {
             "sinks_sources": {
                 "wells": {
                     "w1": {
+                        "enabled": True,
                         "location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0},
                         "flux": -1.0,
                     }
                 }
-            }
+            },
         }
     },
-    "etp": {"flow": {"sinks_sources": {"etp": {}}}},
+    "etp": {"flow": {"sinks_sources": {"etp": {"enabled": True}}}},
     "flow_barriers": {"flow": {"sinks_sources": {"flow_barriers": {"wall": WALL}}}},
-    "cutoff_wall": {"flow": {"sinks_sources": {"lakes": {"lac": {**LAKE, "cutoff_wall": WALL}}}}},
+    "cutoff_wall": {
+        "flow": {"sinks_sources": {"lakes": {"lac": {**LAKE, "cutoff_wall": WALL}}}},
+    },
     "soil": SOIL,
     "properties": {"flow": {"param": {"K": {"field": K_FIELD}}}},
     "k_tensor": {
@@ -453,7 +461,9 @@ SOIL_REFUSALS = [
         _soil_with(
             flow={
                 "first_period_steady": False,
-                "sinks_sources": {"recharge": {"soil": {"ru": "150 mm", "spinup": "sometimes"}}},
+                "sinks_sources": {
+                    "recharge": {"enabled": True, "soil": {"ru": "150 mm", "spinup": "sometimes"}}
+                },
             }
         ),
         'write "first_year" to repeat the first year',
@@ -486,7 +496,7 @@ SOIL_REFUSALS = [
         _soil_with(
             flow={
                 **SOIL["flow"],
-                "bc": {"drainage": {}},
+                "bc": {"drainage": {"enabled": True}},
                 "sinks_sources": {
                     **SOIL["flow"]["sinks_sources"],
                     "lakes": {"lac": LAKE},
@@ -572,7 +582,7 @@ CLOSURE_REFUSALS = [
     pytest.param(
         {
             "data": {**CLOSURE_DATA, "volume_closure": {"factor": "gauge"}},
-            "flow": {"sinks_sources": {"recharge": {"factor": 1.3}}},
+            "flow": {"sinks_sources": {"recharge": {"enabled": True, "factor": 1.3}}},
         },
         "both multiply the recharge",
         id="beside a recharge factor",

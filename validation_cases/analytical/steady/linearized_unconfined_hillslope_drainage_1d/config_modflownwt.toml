@@ -51,14 +51,17 @@ kind = "custom"
 value = "6.25 m"
 
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "7.25 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "5.25 m"
 
 [flow.bc.drainage]
+enabled = true
 application_domain = "top"
 kind = "drain"
 # No conductance: each drain takes C = K * cell_area / solver.drain_bed_thickness_m,

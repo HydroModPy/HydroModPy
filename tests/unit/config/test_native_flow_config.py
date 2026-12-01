@@ -64,13 +64,14 @@ def test_flow_bc_native_round_trip_dirichlet_and_cauchy() -> None:
     cfg = FlowConfig.model_validate(
         {
             "bc": {
-                "ocean": {"kind": "dirichlet", "value": 0.0},
-                "stream": {"kind": "dirichlet", "value": 1.0},
-                "north_side": {"kind": "dirichlet", "value": 2.0},
-                "south_side": {"kind": "dirichlet", "value": 3.0},
-                "east_side": {"kind": "dirichlet", "value": 4.0},
-                "west_side": {"kind": "dirichlet", "value": 5.0},
+                "ocean": {"enabled": True, "kind": "dirichlet", "value": 0.0},
+                "stream": {"enabled": True, "kind": "dirichlet", "value": 1.0},
+                "north_side": {"enabled": True, "kind": "dirichlet", "value": 2.0},
+                "south_side": {"enabled": True, "kind": "dirichlet", "value": 3.0},
+                "east_side": {"enabled": True, "kind": "dirichlet", "value": 4.0},
+                "west_side": {"enabled": True, "kind": "dirichlet", "value": 5.0},
                 "drainage": {
+                    "enabled": True,
                     "kind": "drain",
                     "value": "10 cm2/day",
                     "application_domain": "top",
@@ -141,7 +142,9 @@ def test_no_opaque_dicts_in_root_schema() -> None:
 
 
 def test_inline_line_and_hydchr_validate() -> None:
-    wall = FlowBarrierConfig(line=[[0.0, 0.0], [10.0, 0.0]], depths=[10.0], hydchr=1e-9)
+    wall = FlowBarrierConfig(
+        enabled=True, line=[[0.0, 0.0], [10.0, 0.0]], depths=[10.0], hydchr=1e-9
+    )
     assert wall.effective_hydchr() == pytest.approx(1e-9)
     assert wall.line_path is None
 
@@ -149,20 +152,27 @@ def test_inline_line_and_hydchr_validate() -> None:
 def test_hydchr_unit_is_converted_to_per_second() -> None:
     # 1/day at 8.64e-5 is 1e-9 1/s.
     wall = FlowBarrierConfig(
-        line=[[0.0, 0.0], [1.0, 1.0]], depths=[5.0], hydchr=8.64e-5, hydchr_unit="1/day"
+        enabled=True,
+        line=[[0.0, 0.0], [1.0, 1.0]],
+        depths=[5.0],
+        hydchr=8.64e-5,
+        hydchr_unit="1/day",
     )
     assert wall.effective_hydchr() == pytest.approx(1e-9)
 
 
 def test_k_and_thickness_derive_hydchr() -> None:
     # hydchr = K / thickness = 1e-8 (m/s) / 0.5 (m) = 2e-8 1/s.
-    wall = FlowBarrierConfig(line=[[0.0, 0.0], [10.0, 0.0]], depths=[5.0], k=1e-8, thickness=0.5)
+    wall = FlowBarrierConfig(
+        enabled=True, line=[[0.0, 0.0], [10.0, 0.0]], depths=[5.0], k=1e-8, thickness=0.5
+    )
     assert wall.effective_hydchr() == pytest.approx(2e-8)
 
 
 def test_k_unit_is_converted() -> None:
     # 0.864 m/day = 1e-5 m/s; over 1 m thickness => 1e-5 1/s.
     wall = FlowBarrierConfig(
+        enabled=True,
         line=[[0.0, 0.0], [10.0, 0.0]],
         depths=[5.0],
         k=0.864,
@@ -190,14 +200,19 @@ def test_k_unit_is_converted() -> None:
 )
 def test_invalid_configs_are_rejected(kwargs: dict) -> None:
     with pytest.raises(ValidationError):
-        FlowBarrierConfig(**kwargs)
+        FlowBarrierConfig(enabled=True, **kwargs)
 
 
 def test_general_flow_barriers_mapping_validates() -> None:
     ss = FlowSinksSourcesConfig.model_validate(
         {
             "flow_barriers": {
-                "wall_a": {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [8.0], "hydchr": 1e-9}
+                "wall_a": {
+                    "enabled": True,
+                    "line": [[0.0, 0.0], [10.0, 0.0]],
+                    "depths": [8.0],
+                    "hydchr": 1e-9,
+                }
             }
         }
     )

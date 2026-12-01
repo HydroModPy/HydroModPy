@@ -50,14 +50,17 @@ kind = "custom"
 value = "5.0 m"
 
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "5.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "5.0 m"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "mean"
 
 [data]

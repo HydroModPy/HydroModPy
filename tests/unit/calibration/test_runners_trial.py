@@ -407,7 +407,7 @@ def config_with(tmp_path: Path, **flow: object) -> HydroModPyConfig:
 
 @needs_pipeline
 def test_factor_reaches_fork(tmp_path) -> None:
-    cfg = config_with(tmp_path, sinks_sources={"recharge": {"values": 2.0}})
+    cfg = config_with(tmp_path, sinks_sources={"recharge": {"enabled": True, "values": 2.0}})
     stub, _ = counting_steps_context(tmp_path, earliest=6)
     paths = {"recharge.factor": "flow.sinks_sources.recharge.factor"}
     base = replace(stub, base_cfg=cfg, override_paths=paths)

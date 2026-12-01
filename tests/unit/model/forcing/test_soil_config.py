@@ -93,7 +93,7 @@ def test_recharge_rate_beside_a_soil_reservoir_is_refused():
         "or remove the soil section to impose this rate."
     )
     with pytest.raises(ValidationError, match=re.escape(text)):
-        FlowRechargeConfig(values=2.0, soil=SoilReservoirConfig(ru=100.0))
+        FlowRechargeConfig(enabled=True, values=2.0, soil=SoilReservoirConfig(ru=100.0))
 
 
 BOUNDS = [
@@ -157,7 +157,7 @@ def one_year_window() -> ResolvedSimulationTimeWindow:
 
 
 def flow_with_soil(*, flow_regime: str, first_period_steady: bool) -> FlowConfig:
-    recharge = FlowRechargeConfig(soil=SoilReservoirConfig(ru=100.0))
+    recharge = FlowRechargeConfig(enabled=True, soil=SoilReservoirConfig(ru=100.0))
     flow = FlowConfig.homogeneous(K=1e-4, flow_regime=flow_regime)
     return flow.model_copy(
         update={

@@ -65,7 +65,7 @@ ATTACHMENTS = [
 
 @pytest.mark.parametrize(("bind", "argument", "value", "key"), ATTACHMENTS)
 def test_lake_attachments(bind, argument, value, key) -> None:
-    flow = SimpleNamespace(sinks_sources={"lakes": {"reservoir": {}}})
+    flow = SimpleNamespace(sinks_sources={"lakes": {"reservoir": {"enabled": True}}})
     assert bind(flow=flow, **{argument: {"reservoir": value}}) is True
     assert flow.sinks_sources["lakes"]["reservoir"][key] == value
 
@@ -76,9 +76,11 @@ def test_lake_attachments(bind, argument, value, key) -> None:
 def test_cutoff_wall_inline_line() -> None:
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 1e-6,
             "initial_stage": "81.82 m",
             "cutoff_wall": {
+                "enabled": True,
                 "line": [[331142.0, 6780439.3], [331119.4, 6780718.7]],
                 "depths": [10.0],
                 "hydchr": 1e-9,
@@ -96,13 +98,17 @@ def test_cutoff_wall_inline_line() -> None:
 
 
 def test_no_cutoff_wall_is_noop() -> None:
-    lake = FlowLakeConfig.model_validate({"bedleak": 1e-6, "initial_stage": "81.82 m"})
+    lake = FlowLakeConfig.model_validate(
+        {"enabled": True, "bedleak": 1e-6, "initial_stage": "81.82 m"}
+    )
     flow = SimpleNamespace(sinks_sources={"lakes": {"reservoir": lake}})
     assert apply_cutoff_wall_to_flow(flow=flow) is False
 
 
 def test_flow_barrier_line_and_config() -> None:
-    barrier = FlowBarrierConfig(line=[[0.0, 0.0], [10.0, 0.0]], depths=[5.0], hydchr=1e-9)
+    barrier = FlowBarrierConfig(
+        enabled=True, line=[[0.0, 0.0], [10.0, 0.0]], depths=[5.0], hydchr=1e-9
+    )
     flow = SimpleNamespace(sinks_sources={"flow_barriers": {"wall_a": barrier}})
 
     assert apply_flow_barriers_to_flow(flow=flow) is True
@@ -167,9 +173,16 @@ def _flow(offset: float, **wall: object) -> SimpleNamespace:
     coords = [list(xy) for xy in trace(offset).coords]
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 1e-6,
             "initial_stage": "81 m",
-            "cutoff_wall": {"line": coords, "depths": [10.0], "hydchr": 1e-9, **wall},
+            "cutoff_wall": {
+                "enabled": True,
+                "line": coords,
+                "depths": [10.0],
+                "hydchr": 1e-9,
+                **wall,
+            },
         }
     )
     payload = {name: getattr(lake, name) for name in type(lake).model_fields}

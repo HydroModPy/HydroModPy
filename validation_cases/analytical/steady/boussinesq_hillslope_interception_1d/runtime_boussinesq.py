@@ -235,13 +235,14 @@ def run_boussinesq_hillslope_interception_case(
                     "ic": {"kind": "custom", "value": EAST_HEAD_M},
                     "sinks_sources": {
                         "recharge": {
+                            "enabled": True,
                             "values": mm_day_to_m_s(RECHARGE_MM_DAY),
                             "first_clim": "mean",
                             "units": "m/s",
                         }
                     },
                     "bc": {
-                        "east_side": {"value": EAST_HEAD_M},
+                        "east_side": {"enabled": True, "value": EAST_HEAD_M},
                     },
                 },
                 flow_regime="steady",

@@ -97,7 +97,7 @@ path = "workspace:runoff_custom_NANCON_20000101_20021231_M.csv"
 # recharge.
 [flow]
 flow_regime = "transient"
-first_period_steady = true
+first_period_steady = true # No period adds to the steady state, but the first period is solved in steady state.
 param_list = ["K", "Sy", "Ss"]
 
 # py1_run_and_plot.py gives Sy three values: 0.001, 0.05 and 0.3.
@@ -119,10 +119,12 @@ value = 1e-5
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # January 2000 is solved in steady state under the recharge of January, so the
 # run starts from a wet winter water table.
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 
 # The figures land in runs/nancon_intermittence_mf6/figures/. Each one that

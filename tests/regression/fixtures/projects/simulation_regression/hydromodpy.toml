@@ -77,16 +77,19 @@ min_factor = 5e-2
 kind = "top"
 
 [flow.bc.ocean]
+enabled = true
 value = "1.0 m"
 data_value = true
 kind = "dirichlet"
 
 [flow.bc.drainage]
+enabled = true
 application_domain = "top"
 value = "0.0 m2/s"
 kind = "drain"
 
 [flow.sinks_sources.wells.W1]
+enabled = true
 units = "m3/day"
 
 [flow.sinks_sources.wells.W1.location]
@@ -102,6 +105,7 @@ aggregate = "mean"
 kind = "csv"
 
 [flow.sinks_sources.wells.W2]
+enabled = true
 units = "m3/day"
 
 [flow.sinks_sources.wells.W2.location]
@@ -115,4 +119,5 @@ aggregate = "mean"
 kind = "csv"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "mean"

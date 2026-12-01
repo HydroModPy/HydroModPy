@@ -28,6 +28,7 @@ value = 1e-5
 
 # The series loaded below replaces the rate of step 1, so that rate goes.
 [flow.sinks_sources.recharge]
+enabled = true
 values__delete = true
 
 # A list replaces the parent's, so the four families are written out.

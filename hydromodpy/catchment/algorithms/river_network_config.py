@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
@@ -26,11 +26,15 @@ class RiverNetworkConfig(HydroModelBase):
     pruning and Strahler/link rasters for downstream diagnostics.
     """
 
+    model_switch_written: ClassVar[bool] = True
+
     enabled: Annotated[bool, Profile.USER] = Field(
         default=False,
         description=(
             "Enable DEM-based river-network extraction from flow accumulation "
-            "during geographic preprocessing."
+            "during geographic preprocessing. "
+            "Written whenever the table writes another key, so the table never "
+            "switches the step by itself."
         ),
     )
     threshold_mode: Annotated[Literal["area_km2", "cells"], Profile.USER] = Field(

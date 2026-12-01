@@ -407,7 +407,7 @@ def make_flow(case: RechargeCase, *, profile: bool) -> Flow:
                 "ic": {"kind": "top"},
                 "flow_regime": "transient",
                 "first_period_steady": False,
-                "sinks_sources": {"recharge": {"values": 0.0}},
+                "sinks_sources": {"recharge": {"enabled": True, "values": 0.0}},
             }
         )
     )

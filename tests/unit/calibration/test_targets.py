@@ -74,7 +74,7 @@ def config_with_k_written_as(tmp_path, *, value: object, unit: str | None = None
 
 def soil_project() -> _Project:
     soil = SoilReservoirConfig(ru=150.0)
-    recharge = FlowRechargeConfig(soil=soil)
+    recharge = FlowRechargeConfig(enabled=True, soil=soil)
     sinks_sources = FlowSinksSourcesConfig(recharge=recharge)
     flow = FlowConfig.homogeneous(K=1e-4).model_copy(update={"sinks_sources": sinks_sources})
     return _Project(flow)
@@ -186,7 +186,7 @@ def test_recharge_target_unit(units: str) -> None:
             },
         }
     )
-    cfg.flow.sinks_sources.recharge = FlowRechargeConfig(units=units, values=1.0)
+    cfg.flow.sinks_sources.recharge = FlowRechargeConfig(enabled=True, units=units, values=1.0)
 
     found = {target.path: target for target in calibration_targets(cfg)}
 

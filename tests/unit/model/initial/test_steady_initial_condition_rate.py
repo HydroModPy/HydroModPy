@@ -44,7 +44,9 @@ def test_a_bare_number_is_read_in_metres_per_second() -> None:
 def test_the_prescribed_rate_replaces_a_scalar_recharge_payload() -> None:
     # first_clim alone is ignored for a scalar payload, so the values must move too.
     recharge = _steady_recharge(
-        FlowRechargeConfig(values=1e-9, units="m/s"), source="prescribed", rate="500 mm/yr"
+        FlowRechargeConfig(enabled=True, values=1e-9, units="m/s"),
+        source="prescribed",
+        rate="500 mm/yr",
     )
 
     assert recharge.values == pytest.approx(500 * _MM_PER_YEAR_IN_M_PER_S, rel=1e-9)
@@ -53,7 +55,9 @@ def test_the_prescribed_rate_replaces_a_scalar_recharge_payload() -> None:
 
 def test_the_prescribed_rate_is_written_in_the_payload_unit() -> None:
     recharge = _steady_recharge(
-        FlowRechargeConfig(values=[1.0, 2.0], units="mm/day"), source="prescribed", rate="500 mm/yr"
+        FlowRechargeConfig(enabled=True, values=[1.0, 2.0], units="mm/day"),
+        source="prescribed",
+        rate="500 mm/yr",
     )
 
     assert recharge.values == pytest.approx(500.0 / 365.25, rel=1e-9)

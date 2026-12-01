@@ -118,6 +118,7 @@ def run_boussinesq_hillslope_sloping_substratum_case(
             "ic": {"kind": "custom", "value": INITIAL_HEAD_M},
             "sinks_sources": {
                 "recharge": {
+                    "enabled": True,
                     "values": recharge_series_m_s,
                     "first_clim": "first",
                     "units": "m/s",
@@ -125,9 +126,11 @@ def run_boussinesq_hillslope_sloping_substratum_case(
             },
             "bc": {
                 "east_side": {
+                    "enabled": True,
                     "value": EAST_HEAD_M,
                 },
                 "drainage": {
+                    "enabled": True,
                     "application_domain": "top",
                     "value": DRAINAGE_CONDUCTANCE_M2_S,
                 },

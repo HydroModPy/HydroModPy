@@ -106,14 +106,19 @@ kind = "homogeneous"
 unit = "m-1"
 value = 1e-5
 
+[flow.sinks_sources.recharge]
+enabled = true
+
 [flow.sinks_sources.recharge.soil]
 ru = "150 mm"
 spinup = "none"
 transit_time = "5 days"
 
 [flow.sinks_sources.etp]
+enabled = true
 
 [flow.bc.drainage]
+enabled = true
 
 [display]
 enabled = false

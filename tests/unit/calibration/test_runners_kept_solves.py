@@ -148,9 +148,9 @@ def test_kept_solve_pickles_with_model(tmp_path: Path) -> None:
     # with conn.send, which pickles them.
     model = make_model(
         properties=Properties(profiles={"K": 1e-5}, overrides={"K": 2e-5}),
-        lakes={"lake": {"bedleak": 1.0}},
-        sfr={"reach": {"streambed_k": 2.0}},
-        flow_barriers={"wall": {"hydchr": 3.0}},
+        lakes={"lake": {"enabled": True, "bedleak": 1.0}},
+        sfr={"reach": {"enabled": True, "streambed_k": 2.0}},
+        flow_barriers={"wall": {"enabled": True, "hydchr": 3.0}},
         initial=PriorState(head=[[1.0, 2.0]], lake_stages={"lake": 4.0}, path="prior"),
     )
     folder = _folder(tmp_path, "trial_1")

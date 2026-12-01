@@ -131,13 +131,14 @@ def run_boussinesq_brutsaert_recession_case(
                     "ic": {"kind": "custom", "value": float(east_head_m)},
                     "sinks_sources": {
                         "recharge": {
+                            "enabled": True,
                             "values": _mm_day_to_m_s(steady_recharge_mm_day),
                             "first_clim": "mean",
                             "units": "m/s",
                         }
                     },
                     "bc": {
-                        "east_side": {"value": float(east_head_m)},
+                        "east_side": {"enabled": True, "value": float(east_head_m)},
                     },
                 },
                 flow_regime="steady",
@@ -178,7 +179,7 @@ def run_boussinesq_brutsaert_recession_case(
                     "flow_regime": "transient",
                     "ic": {"kind": "custom", "value": float(east_head_m)},
                     "bc": {
-                        "east_side": {"value": float(east_head_m)},
+                        "east_side": {"enabled": True, "value": float(east_head_m)},
                     },
                 },
                 flow_regime="transient",

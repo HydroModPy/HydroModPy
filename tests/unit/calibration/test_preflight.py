@@ -766,7 +766,7 @@ path = "flow.sinks_sources.recharge.factor"
 
 
 def _factor_beside(regime: str, moved: str, scored: str = "@NETROOT\n@GAP") -> str:
-    head = f'[flow]\nflow_regime = "{regime}"\n[flow.sinks_sources.recharge]\nvalues = 1.0\n'
+    head = f'[flow]\nflow_regime = "{regime}"\n[flow.sinks_sources.recharge]\nvalues = 1.0\nenabled = true\n'
     return f"{head}@GRID\n{moved}{_FACTOR}{scored}\n"
 
 
@@ -774,9 +774,17 @@ def _factor_beside(regime: str, moved: str, scored: str = "@NETROOT\n@GAP") -> s
     ("project", "values", "said"),
     [
         (soil_project(), False, "there is no rate to multiply"),
-        (sinks_project(recharge=FlowRechargeConfig()), False, "there is no rate to multiply"),
-        (sinks_project(recharge=FlowRechargeConfig(values=1.0)), True, "an exact ridge"),
-        (sinks_project(recharge=FlowRechargeConfig(values=1.0)), False, None),
+        (
+            sinks_project(recharge=FlowRechargeConfig(enabled=True)),
+            False,
+            "there is no rate to multiply",
+        ),
+        (
+            sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0)),
+            True,
+            "an exact ridge",
+        ),
+        (sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0)), False, None),
     ],
 )
 def test_recharge_factor_needs_a_free_rate(project, values, said) -> None:
@@ -792,7 +800,7 @@ def test_recharge_factor_needs_a_free_rate(project, values, said) -> None:
 
 
 def test_recharge_factor_is_refused_beside_a_volume_closure() -> None:
-    project = sinks_project(recharge=FlowRechargeConfig(values=1.0))
+    project = sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0))
     project.data = SimpleNamespace(volume_closure=VolumeClosureConfig(factor=1.1))
     calibration = CalibrationConfig.model_validate(
         {"parameters": {"recharge.factor": {"path": "flow.sinks_sources.recharge.factor"}}}
@@ -847,6 +855,7 @@ def test_network_search_limits(tmp_path, doc, severity, said) -> None:
 
 _SFR_DOC = """
 [flow.sinks_sources.sfr.net]
+enabled = true
 @GRID
 @K
 @NET

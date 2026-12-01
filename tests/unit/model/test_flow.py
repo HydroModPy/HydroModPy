@@ -33,7 +33,11 @@ def _normalized(recharge: FlowRechargeConfig) -> FlowRechargeConfig:
 
 
 def _flow(**sections) -> Flow:
-    return Flow(FlowConfig(sinks_sources=FlowSinksSourcesConfig(**sections)))
+    rates = {
+        name: {"enabled": True, **table} if name in ("recharge", "etp") else table
+        for name, table in sections.items()
+    }
+    return Flow(FlowConfig(sinks_sources=FlowSinksSourcesConfig(**rates)))
 
 
 WELL_FLUXES = [
@@ -44,7 +48,7 @@ WELL_FLUXES = [
 
 @pytest.mark.parametrize(("flux", "expected_m3_s"), WELL_FLUXES)
 def test_well_flux_in_m3_s(flux, expected_m3_s):
-    flow = _flow(wells={"W1": {"location": CELL, "flux": flux, "units": "m3/day"}})
+    flow = _flow(wells={"W1": {"enabled": True, "location": CELL, "flux": flux, "units": "m3/day"}})
 
     well = flow.sinks_sources["wells"]["W1"]
     assert well.units == "m3/s"
@@ -53,7 +57,9 @@ def test_well_flux_in_m3_s(flux, expected_m3_s):
 
 def test_well_forcing_without_flux():
     forcing = {"kind": "constant", "value": -100.0}
-    flow = _flow(wells={"W1": {"location": CELL, "units": "m3/day", "forcing": forcing}})
+    flow = _flow(
+        wells={"W1": {"enabled": True, "location": CELL, "units": "m3/day", "forcing": forcing}}
+    )
 
     well = flow.sinks_sources["wells"]["W1"]
     assert well.flux is None
@@ -96,7 +102,9 @@ def test_rate_in_m_s(section, payload, expected_m_s):
 
 
 def test_first_period_follows_the_payload_unit():
-    normalized = _normalized(FlowRechargeConfig(values=[1.0, 2.0], first_clim=2.0, units="mm/day"))
+    normalized = _normalized(
+        FlowRechargeConfig(enabled=True, values=[1.0, 2.0], first_clim=2.0, units="mm/day")
+    )
 
     assert normalized.units == "m/s"
     assert normalized.first_clim == pytest.approx(2.0 * _MM_PER_DAY_IN_M_PER_S)
@@ -104,7 +112,7 @@ def test_first_period_follows_the_payload_unit():
 
 def test_si_payload_is_unchanged():
     normalized = _normalized(
-        FlowRechargeConfig(values=[1e-8, 2e-8], first_clim=1.5e-8, units="m/s")
+        FlowRechargeConfig(enabled=True, values=[1e-8, 2e-8], first_clim=1.5e-8, units="m/s")
     )
 
     assert normalized.first_clim == pytest.approx(1.5e-8)
@@ -112,7 +120,7 @@ def test_si_payload_is_unchanged():
 
 UNIT_REFUSALS = [
     pytest.param(
-        {"wells": {"W1": {"location": CELL, "flux": -100.0, "units": "foo/day"}}},
+        {"wells": {"W1": {"enabled": True, "location": CELL, "flux": -100.0, "units": "foo/day"}}},
         "flow.sinks_sources.wells.W1.units must be compatible with m3/s",
         id="unknown well units",
     ),
@@ -178,7 +186,7 @@ def _grid() -> LoadResult:
 def _bound(source: LoadResult, factor: float) -> FlowRechargeConfig:
     """Bind a source to a flow that declares ``factor``, and normalize as the flow does."""
     seen: list[FlowRechargeConfig] = []
-    recharge = FlowRechargeConfig(factor=factor)
+    recharge = FlowRechargeConfig(enabled=True, factor=factor)
     flow = SimpleNamespace(
         active_sinks_sources=["recharge"],
         sinks_sources={},
@@ -204,11 +212,11 @@ def test_factor_scales_a_loaded_source() -> None:
 
 def test_factor_one_moves_nothing() -> None:
     rates = {"values": _RATES, "first_clim": 0.7, "units": "mm/day"}
-    plain = _normalized(FlowRechargeConfig(**rates))
-    unit = _normalized(FlowRechargeConfig(**rates, factor=1.0))
+    plain = _normalized(FlowRechargeConfig(enabled=True, **rates))
+    unit = _normalized(FlowRechargeConfig(enabled=True, **rates, factor=1.0))
     assert (plain.values, plain.first_clim) == (unit.values, unit.first_clim)
 
-    station = _normalized(FlowRechargeConfig(values=_RATES, units="mm/day")).values
+    station = _normalized(FlowRechargeConfig(enabled=True, values=_RATES, units="mm/day")).values
     assert np.asarray(_bound(_station(), 1.0).values).tolist() == station
     grid = _grid()
     assert _bound(grid, 1.0).heterogeneous_source is grid
@@ -223,7 +231,7 @@ def test_factor_one_moves_nothing() -> None:
 )
 def test_factor_refusals(written, said) -> None:
     with pytest.raises(ValidationError, match=said):
-        FlowRechargeConfig(**written)
+        FlowRechargeConfig(enabled=True, **written)
 
 
 @pytest.mark.parametrize(
@@ -234,4 +242,4 @@ def test_factor_refusals(written, said) -> None:
     ],
 )
 def test_peak_rate(written, peak) -> None:
-    assert FlowRechargeConfig(**written).peak_rate_mm_day() == pytest.approx(peak)
+    assert FlowRechargeConfig(enabled=True, **written).peak_rate_mm_day() == pytest.approx(peak)

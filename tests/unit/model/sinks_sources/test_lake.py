@@ -19,7 +19,9 @@ SEASONS = {"DJF": 0.01, "MAM": 0.03, "JJA": 0.05, "SON": 0.02}
 
 
 def lake(**forcings: object) -> FlowLakeConfig:
-    return FlowLakeConfig.model_validate({"initial_stage": 100.0, "bedleak": 1e-6, **forcings})
+    return FlowLakeConfig.model_validate(
+        {"enabled": True, "initial_stage": 100.0, "bedleak": 1e-6, **forcings}
+    )
 
 
 def constant(value: float) -> dict:

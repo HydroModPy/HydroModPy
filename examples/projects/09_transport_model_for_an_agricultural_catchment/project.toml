@@ -148,9 +148,11 @@ value = 1e-10
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # The first week is solved under the mean recharge of the year.
 [flow.sinks_sources.recharge]
+enabled = true
 
 # The nitrate in kg/m3: 0.1 is 100 mg/L in the aquifer at the start, 0.05 is
 # 50 mg/L in the recharge. The figures draw it in mg/L. The rates of GWT are

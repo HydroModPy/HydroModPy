@@ -460,6 +460,7 @@ def run_boussinesq_circular_island_piecewise_k_case(
                         "ic": {"kind": "custom", "value": 1.0},
                         "sinks_sources": {
                             "recharge": {
+                                "enabled": True,
                                 "values": recharge_rate_m_s,
                                 "first_clim": "mean",
                                 "units": "m/s",
@@ -467,7 +468,10 @@ def run_boussinesq_circular_island_piecewise_k_case(
                             "wells": wells_payload,
                         },
                         "bc": {
-                            "ocean": {"value": float(reference_cfg["sea_level_m"])},
+                            "ocean": {
+                                "enabled": True,
+                                "value": float(reference_cfg["sea_level_m"]),
+                            },
                         },
                     },
                     flow_regime="steady",

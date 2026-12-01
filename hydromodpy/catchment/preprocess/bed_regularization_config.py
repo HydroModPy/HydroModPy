@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 from pydantic import Field
 
@@ -33,13 +33,17 @@ class BedRegularizationConfig(HydroModelBase):
     channel tree, the catchment and the mesh never read that copy.
     """
 
+    model_switch_written: ClassVar[bool] = True
+
     enabled: Annotated[bool, Profile.USER] = Field(
         default=False,
         description=(
             "Regularise the channel bed of the model top: the least-change fit of "
             "the ground that never rises downstream along the channel tree, with "
             "the crossing notches as gaps and the declared weirs and dams as "
-            "drops. Needs [geographic.river_network] enabled."
+            "drops. Needs [geographic.river_network] enabled. "
+            "Written whenever the table writes another key, so the table never "
+            "switches the step by itself."
         ),
     )
     min_slope: Annotated[float, Profile.USER] = Field(

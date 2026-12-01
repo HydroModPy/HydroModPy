@@ -789,9 +789,9 @@ def test_row_reaches_the_helpers() -> None:
 
 APPLIED = [
     pytest.param(
-        {"flow": {"bc": {"r": {}}}},
+        {"flow": {"bc": {"r": {"enabled": True}}}},
         "2.0",
-        {"flow": {"bc": {"r": {"y": 1}}}, "solver": {"x": 0.5}},
+        {"flow": {"bc": {"r": {"enabled": True, "y": 1}}}, "solver": {"x": 0.5}},
         ["solver.x", "flow.bc.r.y"],
         id="an older edition, the key not written",
     ),
@@ -1102,3 +1102,59 @@ def test_pre_release_sealed_run_refused() -> None:
 def test_fixing_a_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         fix_config_file(tmp_path / "nope.toml")
+
+
+# A key a table may no longer leave out: switch.{*}.enabled became required in 2.0.2, and a
+# file written before meant true by leaving it out.
+FILL_REGISTER = read(
+    HEAD
+    + '[[migration]]\ndocument = "config"\nkey = "switch.{*}.enabled"\nold_value = true\n'
+    + 'since = "2.0.2"\n'
+)
+
+
+def test_a_switch_left_out_reads_with_its_old_value_and_a_warning(tmp_path: Path) -> None:
+    doc = tomllib.loads("[switch.a]\nx = 1\n[switch.b]\nenabled = false\n")
+
+    with pytest.warns(ConfigKeyRenamedWarning, match=r"write enabled = true in \[switch\.a\]"):
+        migrate_config_doc_on_load(doc, source=tmp_path / "project.toml", register=FILL_REGISTER)
+
+    assert doc == {"switch": {"a": {"enabled": True, "x": 1}, "b": {"enabled": False}}}
+
+
+def test_a_sealed_run_reads_the_switch_in_silence() -> None:
+    doc = tomllib.loads("[switch.a]\n")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        migrate_sealed_config_doc(doc, register=FILL_REGISTER, optional_sections=())
+
+    assert doc == {"switch": {"a": {"enabled": True}}}
+
+
+def test_a_switch_the_parent_writes_holds_for_the_child(tmp_path: Path) -> None:
+    """The doctor writes a switch once, in the first file of the chain that holds the table."""
+    parent, child = _chain(
+        tmp_path, "[switch.a]\nenabled = false\n[switch.b]\n", "[switch.a]\nx = 1\n[switch.c]\n"
+    )
+
+    fix_config_chain(child, register=FILL_REGISTER)
+
+    assert tomllib.loads(parent.read_text(encoding="utf-8"))["switch"] == {
+        "a": {"enabled": False},
+        "b": {"enabled": True},
+    }
+    assert tomllib.loads(child.read_text(encoding="utf-8"))["switch"] == {
+        "a": {"x": 1},
+        "c": {"enabled": True},
+    }
+
+
+def test_the_doctor_writes_a_switch_first_in_its_table(tmp_path: Path) -> None:
+    file = _write(tmp_path, "# the drain\n[switch.a]\nx = 1\n\n# next\n[switch.b]\n")
+
+    fix_config_chain(file, register=FILL_REGISTER)
+
+    assert file.read_text(encoding="utf-8") == (
+        "# the drain\n[switch.a]\nenabled = true\nx = 1\n\n# next\n[switch.b]\nenabled = true\n"
+    )

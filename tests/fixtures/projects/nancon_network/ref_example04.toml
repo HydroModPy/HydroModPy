@@ -197,8 +197,10 @@ value = 1e-5
 # ---------------------------------------------------------------------- simulation
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 [simulation]
 name = "nancon_ref_ex04"
 description = "Nancon - replique MF6 de example_04_calibration.py, K puis Sy par Nelder-Mead."

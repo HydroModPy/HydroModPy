@@ -886,10 +886,13 @@ def _explained(path: str, old: Any, new: Any) -> bool:
     for row in REGISTER.defaults:
         if fnmatchcase(path, _registry_path(row.key)) and (row.old, row.new) == (old, new):
             return True
+    # A key that became required has no default left, and its fill row keeps the old one.
     return any(
-        row.shape == "value"
-        and fnmatchcase(path, _registry_path(str(row.key)))
-        and (row.old_value, row.new_value) == (old, new)
+        fnmatchcase(path, _registry_path(str(row.key)))
+        and (
+            (row.shape == "value" and (row.old_value, row.new_value) == (old, new))
+            or (row.shape == "fill" and (row.old_value, new) == (old, None))
+        )
         for row in migrations_of("config")
     )
 

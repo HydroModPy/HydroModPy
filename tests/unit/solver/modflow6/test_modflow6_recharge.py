@@ -81,6 +81,7 @@ def test_recharge_from_flow_config() -> None:
     model.inputs = replace(
         model.inputs,
         recharge=FlowRechargeConfig(
+            enabled=True,
             values=pd.Series([0.5, 0.3], dtype=float),
             first_clim="first",
             units="mm/day",
@@ -150,6 +151,7 @@ def test_point_recharge_on_a_triangle_mesh() -> None:
     model.inputs = replace(
         model.inputs,
         recharge=FlowRechargeConfig(
+            enabled=True,
             values=0.0,
             heterogeneous_source=LoadResult(points=[point]),
             interpolation_method="nearest",
@@ -583,7 +585,9 @@ def test_dated_recharge_on_the_period_starts() -> None:
     dates = pd.DatetimeIndex(["2003-01-01", "2003-02-01"])
     model.inputs = replace(
         model.inputs,
-        recharge=FlowRechargeConfig(values=pd.Series([0.5, 0.3], index=dates), units="mm/day"),
+        recharge=FlowRechargeConfig(
+            enabled=True, values=pd.Series([0.5, 0.3], index=dates), units="mm/day"
+        ),
         active_sinks_sources=("recharge",),
     )
 

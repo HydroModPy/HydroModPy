@@ -138,7 +138,7 @@ def rectify_payload(row: int, col: int) -> FlowReachNetworkConfig:
         upstream=[],
         downstream=[],
     )
-    return FlowReachNetworkConfig(reaches=[reach], rectify_on_mesh=True)
+    return FlowReachNetworkConfig(enabled=True, reaches=[reach], rectify_on_mesh=True)
 
 
 def write_raster(path, data, *, origin, pixel_m, nodata=None, age_s=0.0) -> None:

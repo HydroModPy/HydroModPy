@@ -27,8 +27,8 @@ sha256 = "20d7aa6d0f968e1994c2c9e29ea81f0bc998325ec09e8246e2dca792529a3869"
 [[example.file]]
 repo_path = "examples/projects/00_quick_test_of_wide_hydromodpy_capabilities/project.toml"
 dest = "projects/00_quick_test_of_wide_hydromodpy_capabilities/project.toml"
-size = 6202
-sha256 = "4db5f8d884c44e0e086207092ae83316bdfee25f74e1834ddd1fa26ae14850c8"
+size = 6262
+sha256 = "e164572f817cdb91e6f06a23ff437ecbfd8166e9d2d877c601d5a1b7fe438da8"
 
 [[example.file]]
 repo_path = "examples/projects/00_quick_test_of_wide_hydromodpy_capabilities/py1_run_and_plot.py"
@@ -89,8 +89,8 @@ sha256 = "c82c8f8f0186ca54718bc7212c7906cc031789bb3bf77f5f13f86b79434f69c1"
 [[example.file]]
 repo_path = "examples/projects/01_simplified_example_presented_in_the_paper/project.toml"
 dest = "projects/01_simplified_example_presented_in_the_paper/project.toml"
-size = 5220
-sha256 = "a90de0afce06cbec52cc0e94b88d815434dc3810611be705a6832439e9383a73"
+size = 5250
+sha256 = "2323c2c1ad7a4deb555c51d175f12d149c8593ea2bd11d3e649f0e494da112cd"
 
 [[example.file]]
 repo_path = "examples/projects/01_simplified_example_presented_in_the_paper/py1_run_and_plot.py"
@@ -137,8 +137,8 @@ sha256 = "43a23366592bb8dc207a5e910eced7c2aa875bac9c71eb0890a5997f2714c392"
 [[example.file]]
 repo_path = "examples/projects/02_basic_features_and_overview_of_possibilities/project.toml"
 dest = "projects/02_basic_features_and_overview_of_possibilities/project.toml"
-size = 4648
-sha256 = "a25e93748c9e462e7ba9cfd90c94a7babc00c0d5f4bd245ff1e6c565cba49c90"
+size = 4678
+sha256 = "0fafc6c5fd1244dbeb0655b0d212198ee063c3f0e0006f44666baa225f69456b"
 
 [[example.file]]
 repo_path = "examples/projects/02_basic_features_and_overview_of_possibilities/py1_run_and_plot.py"
@@ -181,8 +181,8 @@ sha256 = "eb0c7e49836bf166826a62c9b82bdfab3fbe63a88190bccbfaa4651bdd0ed2f3"
 [[example.file]]
 repo_path = "examples/projects/03_hydrographic_network_in_steady_state/project.toml"
 dest = "projects/03_hydrographic_network_in_steady_state/project.toml"
-size = 3721
-sha256 = "fddce2c2aa6e8f5f0f57b2a76ea73365ab62adc633a692c76716fedb66dbb597"
+size = 3751
+sha256 = "5c950b3f989f92fb45d5620dff774ede3a4336b1cb4b2e03ded2ef28c5abab46"
 
 [[example.file]]
 repo_path = "examples/projects/03_hydrographic_network_in_steady_state/py1_run_and_plot.py"
@@ -219,8 +219,8 @@ sha256 = "ca5a08f97b47e9ace5fa59c6ed31990aa132732af7e967b34ef5c1252c543b51"
 [[example.file]]
 repo_path = "examples/projects/04_streamflow_intermittence_in_transient/project.toml"
 dest = "projects/04_streamflow_intermittence_in_transient/project.toml"
-size = 6054
-sha256 = "f73bcbcef59a310354865e5e9903d081d544ffbc4f006c6bdc1fa6b404d96691"
+size = 6170
+sha256 = "70150a8211ada467f3c8d0b68af45c8b72355bb0da12f6959380eb218f5db4a6"
 
 [[example.file]]
 repo_path = "examples/projects/04_streamflow_intermittence_in_transient/py1_run_and_plot.py"
@@ -287,8 +287,8 @@ sha256 = "688a455cc2ce0b2992c2cfa11cd2bf5db41d7c7387037a81e58ee52e88fbeaeb"
 [[example.file]]
 repo_path = "examples/projects/05_piezometry_in_a_heterogeneous_coastal_aquifer/project.toml"
 dest = "projects/05_piezometry_in_a_heterogeneous_coastal_aquifer/project.toml"
-size = 6813
-sha256 = "b341904d5561fd35e66aad4ad4032904294ba3c3041dfceef8ed0431027f120f"
+size = 6858
+sha256 = "54b6f07c3c1b821b949705eb52217913a1b5c5508cc06dff4646d214bb45f467"
 
 [[example.file]]
 repo_path = "examples/projects/05_piezometry_in_a_heterogeneous_coastal_aquifer/py1_run_and_plot.py"
@@ -381,8 +381,8 @@ sha256 = "e293fecbd60556c011aaf7b8448fed9132ee5b2792269be0c221fb2eee0eea1b"
 [[example.file]]
 repo_path = "examples/projects/06_particle_tracking_and_residence_times/project.toml"
 dest = "projects/06_particle_tracking_and_residence_times/project.toml"
-size = 5136
-sha256 = "bfbca0baff5f6f2a49c7545584711e1d0f335cf7e5ff3275d680f3bc352236c7"
+size = 5166
+sha256 = "7debfd070c160134103fad5265c494adfde55241709f12774cd943e17de93b83"
 
 [[example.file]]
 repo_path = "examples/projects/06_particle_tracking_and_residence_times/py1_run_and_plot.py"
@@ -413,8 +413,8 @@ sha256 = "988075b79b46d928cc823b47da9e4ef896e3ccdce4f86f06c779729897d272a5"
 [[example.file]]
 repo_path = "examples/projects/07_analytical_solution_for_streamflow_recession/project.toml"
 dest = "projects/07_analytical_solution_for_streamflow_recession/project.toml"
-size = 9162
-sha256 = "f26ae14a3813eb74b88b72bee89f53b5383fdd4cb5324421d45937e3bb4c97d0"
+size = 9207
+sha256 = "2f32ee7cdc135647df6069899d03f24c1643a5f17e71937d20efbef0218eb4fa"
 
 [[example.file]]
 repo_path = "examples/projects/07_analytical_solution_for_streamflow_recession/py1_run_and_plot.py"
@@ -439,8 +439,8 @@ sha256 = "2c6e4c4e7527be01e7224999ecf4881137aa8ea8dca368c198f6a96ad6681260"
 [[example.file]]
 repo_path = "examples/projects/08_exponential_distribution_of_residence_times/project.toml"
 dest = "projects/08_exponential_distribution_of_residence_times/project.toml"
-size = 3686
-sha256 = "765baf16e8173bdaf5be113f811d6b30e6a4de07a78e132cc4e6c2ffc880c386"
+size = 3731
+sha256 = "e214d80534612ccb308923abac88a7fe94ca5dc273545b515a217cfc19d88c3c"
 
 [[example.file]]
 repo_path = "examples/projects/08_exponential_distribution_of_residence_times/py1_run_and_plot.py"
@@ -465,8 +465,8 @@ sha256 = "3c9701b016d88c489cea5c199c1ab7ad84af3f3ac97270e5691a30e5f2df3692"
 [[example.file]]
 repo_path = "examples/projects/09_transport_model_for_an_agricultural_catchment/project.toml"
 dest = "projects/09_transport_model_for_an_agricultural_catchment/project.toml"
-size = 8374
-sha256 = "73f93e4390a9e68008ccdc74d23abd6beb4e859c0675d120a85de113f3782c85"
+size = 8404
+sha256 = "b211e5874a1c33cb6aac49706319e5b7a350cbc431646686e122c50d88e23492"
 
 [[example.file]]
 repo_path = "examples/projects/09_transport_model_for_an_agricultural_catchment/py1_run_and_plot.py"
@@ -523,8 +523,8 @@ sha256 = "5869248ba503626cd0dc227c9922747e60276b424d67df620df5cb84940f6196"
 [[example.file]]
 repo_path = "examples/projects/10_coupling_with_land_surface_model_pyhelp/project.toml"
 dest = "projects/10_coupling_with_land_surface_model_pyhelp/project.toml"
-size = 5279
-sha256 = "6d6d2516d5d7473723332046a6e28781cc663f3be4f40683ecee32a43ab8f5a3"
+size = 5309
+sha256 = "6b05803e08de60b794c1b28588eab577a8f9516467aed3f49bc22f453b05688e"
 
 [[example.file]]
 repo_path = "examples/projects/10_coupling_with_land_surface_model_pyhelp/py1_run_and_plot.py"
@@ -579,8 +579,8 @@ sha256 = "3740eda086c4f1244bb15432d040ba0fa176da0047862016b4fa9b83cabbe3d5"
 [[example.file]]
 repo_path = "examples/projects/11_run_from_scratch_without_plots/project.toml"
 dest = "projects/11_run_from_scratch_without_plots/project.toml"
-size = 3500
-sha256 = "a4857294af908ce863ee33a2f7c884db135037b998b08c20c88bf05585dc239c"
+size = 3530
+sha256 = "74061e4bcbe5f03be1d45641bc8260038d48d3d8d7ab41b5028cf1a34242f04a"
 
 [[example.file]]
 repo_path = "examples/projects/11_run_from_scratch_without_plots/py1_run.py"

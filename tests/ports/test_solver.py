@@ -375,8 +375,8 @@ def test_an_extractor_reads_back_each_backend(key: str) -> None:
     assert callable(getattr(extractors.get(key), "extract", None))
 
 
-LAKE = {"bedleak": 0.1, "initial_stage": "85 m"}
-WALL = {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
+LAKE = {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}
+WALL = {"enabled": True, "line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
 K_FIELD = {"kind": "homogeneous", "value": "1e-5 m/s"}
 SOIL_DATA = {
     "types": ["precipitation", "etp"],
@@ -390,13 +390,21 @@ def _flow(**flow: Any) -> dict[str, Any]:
 
 
 TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
-    **{side: _flow(bc={side: {"value": "10 m"}}) for side in ("west_side", "east_side")},
-    **{side: _flow(bc={side: {"value": "10 m"}}) for side in ("north_side", "south_side")},
-    "stream": _flow(bc={"stream": {"value": "10 m"}}),
-    "ocean": _flow(bc={"ocean": {"value": "0 m"}}),
-    "drainage": _flow(bc={"drainage": {}}),
+    **{
+        side: _flow(bc={side: {"enabled": True, "value": "10 m"}})
+        for side in ("west_side", "east_side")
+    },
+    **{
+        side: _flow(bc={side: {"enabled": True, "value": "10 m"}})
+        for side in ("north_side", "south_side")
+    },
+    "stream": _flow(bc={"stream": {"enabled": True, "value": "10 m"}}),
+    "ocean": _flow(bc={"ocean": {"enabled": True, "value": "0 m"}}),
+    "drainage": _flow(bc={"drainage": {"enabled": True}}),
     "lake": _flow(sinks_sources={"lakes": {"lac": LAKE}}),
-    "sfr": _flow(bc={"drainage": {}}, sinks_sources={"sfr": {"main": {}}}),
+    "sfr": _flow(
+        bc={"drainage": {"enabled": True}}, sinks_sources={"sfr": {"main": {"enabled": True}}}
+    ),
     "sink_fill": {"solver": {"sink_fill": True}},
     "drain_band_depth_m": {"solver": {"drain_band_depth_m": 0.5}},
     "drain_bed_thickness_m": {"solver": {"drain_bed_thickness_m": 0.5}},
@@ -405,13 +413,19 @@ TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
     "steady_start": _flow(ic={"kind": "steady_state"}),
     "cyclic_start": _flow(ic={"kind": "spinup_cyclic"}),
     "prior_state": _flow(restart_from="runs/spinup/fields.zarr"),
-    "recharge": _flow(sinks_sources={"recharge": {}}),
+    "recharge": _flow(sinks_sources={"recharge": {"enabled": True}}),
     "wells": _flow(
         sinks_sources={
-            "wells": {"w1": {"location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0}, "flux": -1.0}}
+            "wells": {
+                "w1": {
+                    "enabled": True,
+                    "location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0},
+                    "flux": -1.0,
+                }
+            }
         }
     ),
-    "etp": _flow(sinks_sources={"etp": {}}),
+    "etp": _flow(sinks_sources={"etp": {"enabled": True}}),
     "flow_barriers": _flow(sinks_sources={"flow_barriers": {"wall": WALL}}),
     "cutoff_wall": _flow(sinks_sources={"lakes": {"lac": {**LAKE, "cutoff_wall": WALL}}}),
     "soil": {
@@ -425,7 +439,7 @@ TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
         "data": SOIL_DATA,
         "flow": {
             "first_period_steady": False,
-            "sinks_sources": {"recharge": {"soil": {"ru": "150 mm"}}},
+            "sinks_sources": {"recharge": {"enabled": True, "soil": {"ru": "150 mm"}}},
         },
     },
     "k_tensor": _flow(
@@ -930,7 +944,7 @@ def _played(
         model = make_model(
             geometry=one_cell_geometry(),
             time=ModelTime(grid=time_grid(5.0, 5.0), regime="transient", first_period_steady=False),
-            recharge=FlowRechargeConfig(units="m/s", values=[1.5e-8, 3.0e-8]),
+            recharge=FlowRechargeConfig(enabled=True, units="m/s", values=[1.5e-8, 3.0e-8]),
         )
 
         def solve_with(model: Any, solve: bool) -> SolverRun:
@@ -1249,7 +1263,9 @@ def test_a_transport_follows_its_flow_and_writes_only_what_it_declares(
 
 ISLAND_BOUNDARIES: dict[str, dict[str, Any]] = {
     **{name: TRAIT_DOCUMENTS[name] for name in FLOW_BOUNDARY_DEFINITIONS},
-    "stream": _flow(bc={"stream": {"value": "10 m", "support_label": "west_side"}}),
+    "stream": _flow(
+        bc={"stream": {"enabled": True, "value": "10 m", "support_label": "west_side"}}
+    ),
 }
 """The table of each boundary on the island. The island holds no stream line, so the
 stream boundary reads the cells of its west side."""

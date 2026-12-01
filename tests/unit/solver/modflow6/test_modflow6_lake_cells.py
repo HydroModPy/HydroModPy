@@ -344,8 +344,8 @@ def test_occupied_layers_default_to_a_surface_lake() -> None:
         inputs=make_model(
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
             lakes={
-                "surface": {"polygon": None, "bedleak": 0.1},
-                "deep": {"polygon": None, "bedleak": 0.1, "occupied_layers": 3},
+                "surface": {"enabled": True, "polygon": None, "bedleak": 0.1},
+                "deep": {"enabled": True, "polygon": None, "bedleak": 0.1, "occupied_layers": 3},
             },
         ),
     )

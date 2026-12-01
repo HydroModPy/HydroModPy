@@ -891,7 +891,7 @@ flow.bc	dict[Literal['west_side', 'east_side', 'north_side', 'south_side', 'stre
 flow.bc.application_domain	str | None	None	stable
 flow.bc.data_value	bool	False	stable
 flow.bc.description	str	''	stable
-flow.bc.enabled	bool	True	stable
+flow.bc.enabled	bool	<required>	stable
 flow.bc.forcing	table | None	None	stable
 flow.bc.forcing.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.bc.forcing.by_month	dict[int, float] | None	None	stable
@@ -981,7 +981,7 @@ flow.restart_from.path	str | None	None	stable
 flow.restart_from.sim_id	str | None	None	stable
 flow.sinks_sources	table	<table>	stable
 flow.sinks_sources.etp	table | None	None	stable
-flow.sinks_sources.etp.enabled	bool	True	stable
+flow.sinks_sources.etp.enabled	bool	<required>	stable
 flow.sinks_sources.etp.extinction_depth	float	2.0	stable
 flow.sinks_sources.etp.first_clim	str | float	'mean'	stable
 flow.sinks_sources.etp.heterogeneous_source	Any	None	stable
@@ -995,7 +995,7 @@ flow.sinks_sources.flow_barriers.auto	bool	False	experimental
 flow.sinks_sources.flow_barriers.base_elevation	float | None	None	experimental
 flow.sinks_sources.flow_barriers.crest_elevation	float | None	None	experimental
 flow.sinks_sources.flow_barriers.depths	list[float] | None	None	experimental
-flow.sinks_sources.flow_barriers.enabled	bool	True	experimental
+flow.sinks_sources.flow_barriers.enabled	bool	<required>	experimental
 flow.sinks_sources.flow_barriers.hydchr	float | None	None	experimental
 flow.sinks_sources.flow_barriers.hydchr_unit	str	'1/s'	experimental
 flow.sinks_sources.flow_barriers.k	float | None	None	experimental
@@ -1019,7 +1019,7 @@ flow.sinks_sources.lakes.cutoff_wall.auto	bool	False	experimental
 flow.sinks_sources.lakes.cutoff_wall.base_elevation	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.crest_elevation	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.depths	list[float] | None	None	experimental
-flow.sinks_sources.lakes.cutoff_wall.enabled	bool	True	experimental
+flow.sinks_sources.lakes.cutoff_wall.enabled	bool	<required>	experimental
 flow.sinks_sources.lakes.cutoff_wall.hydchr	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.hydchr_unit	str	'1/s'	experimental
 flow.sinks_sources.lakes.cutoff_wall.k	float | None	None	experimental
@@ -1029,7 +1029,7 @@ flow.sinks_sources.lakes.cutoff_wall.line_path	Path | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.snap_tolerance	float	50.0	experimental
 flow.sinks_sources.lakes.cutoff_wall.thickness	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.thickness_unit	str	'm'	experimental
-flow.sinks_sources.lakes.enabled	bool	True	stable
+flow.sinks_sources.lakes.enabled	bool	<required>	stable
 flow.sinks_sources.lakes.evaporation	table | None	None	stable
 flow.sinks_sources.lakes.evaporation.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.sinks_sources.lakes.evaporation.by_month	dict[int, float] | None	None	stable
@@ -1227,7 +1227,7 @@ flow.sinks_sources.lakes.withdrawal.units	str | None	None	stable
 flow.sinks_sources.lakes.withdrawal.value	float | str	<required>	stable
 flow.sinks_sources.lakes.withdrawal.value_column	str	'value'	stable
 flow.sinks_sources.recharge	table | None	None	stable
-flow.sinks_sources.recharge.enabled	bool	True	stable
+flow.sinks_sources.recharge.enabled	bool	<required>	stable
 flow.sinks_sources.recharge.factor	float	1.0	stable
 flow.sinks_sources.recharge.first_clim	str | float	'mean'	stable
 flow.sinks_sources.recharge.heterogeneous_source	Any	None	stable
@@ -1295,7 +1295,7 @@ flow.sinks_sources.sfr.diversions.divflow.value	float | str	<required>	stable
 flow.sinks_sources.sfr.diversions.divflow.value_column	str	'value'	stable
 flow.sinks_sources.sfr.diversions.reach	int	<required>	stable
 flow.sinks_sources.sfr.diversions.to_reach	int	<required>	stable
-flow.sinks_sources.sfr.enabled	bool	True	stable
+flow.sinks_sources.sfr.enabled	bool	<required>	stable
 flow.sinks_sources.sfr.evaporation	table | None	None	stable
 flow.sinks_sources.sfr.evaporation.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.sinks_sources.sfr.evaporation.by_month	dict[int, float] | None	None	stable
@@ -1457,7 +1457,7 @@ flow.sinks_sources.sfr.width.value	Any	<required>	stable
 flow.sinks_sources.sfr.width.widths	dict[int, Any]	<required>	stable
 flow.sinks_sources.wells	dict[str, table]	{}	stable
 flow.sinks_sources.wells.description	str	''	stable
-flow.sinks_sources.wells.enabled	bool	True	stable
+flow.sinks_sources.wells.enabled	bool	<required>	stable
 flow.sinks_sources.wells.flux	float | list[float] | None	None	stable
 flow.sinks_sources.wells.forcing	table | None	None	stable
 flow.sinks_sources.wells.forcing.aggregate	Literal['mean', 'last']	'mean'	stable

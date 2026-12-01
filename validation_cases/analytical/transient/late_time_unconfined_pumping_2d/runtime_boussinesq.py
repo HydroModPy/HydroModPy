@@ -343,6 +343,7 @@ def run_boussinesq_late_time_unconfined_pumping_case(
                         "sinks_sources": {
                             "wells": {
                                 "P1": {
+                                    "enabled": True,
                                     "location": {
                                         "kind": "absolute_xy",
                                         "x": float(reference_cfg["center_x_m"]),
@@ -354,10 +355,10 @@ def run_boussinesq_late_time_unconfined_pumping_case(
                             }
                         },
                         "bc": {
-                            "west_side": {"value": base_head_m},
-                            "east_side": {"value": base_head_m},
-                            "north_side": {"value": base_head_m},
-                            "south_side": {"value": base_head_m},
+                            "west_side": {"enabled": True, "value": base_head_m},
+                            "east_side": {"enabled": True, "value": base_head_m},
+                            "north_side": {"enabled": True, "value": base_head_m},
+                            "south_side": {"enabled": True, "value": base_head_m},
                         },
                     },
                     flow_regime="transient",

@@ -493,19 +493,19 @@ class FlowConfig(HydroModelBase):
 
     Parameters are declared in `param_list` (ordered list of ids), and
     parameter payloads are stored in `param`. A boundary or a sink is active when
-    it is declared and does not say ``enabled = false``: :attr:`active_bc` and
+    its table says ``enabled = true``: :attr:`active_bc` and
     :attr:`active_sinks_sources` read that from the tables, and no list says it.
     """
 
     model_refused_keys: ClassVar[Mapping[str, str]] = {
         "active_bc": (
-            "a boundary is active when its table is declared. Write [flow.bc.<id>], or "
-            "enabled = false in a table to keep it and switch it off."
+            "a boundary is active when its table says so. Write [flow.bc.<id>] with "
+            "enabled = true, or enabled = false to keep it and switch it off."
         ),
         "active_sinks_sources": (
-            "a sink or a source is active when its table is declared. Write "
-            "[flow.sinks_sources.<name>], or enabled = false in a table to keep it and "
-            "switch it off."
+            "a sink or a source is active when its table says so. Write "
+            "[flow.sinks_sources.<name>] with enabled = true, or enabled = false to keep "
+            "it and switch it off."
         ),
         **{old: f"it moved under [solver], as {new}." for old, new in FLOW_RUNTIME_KEYS.items()},
     }
@@ -585,9 +585,9 @@ class FlowConfig(HydroModelBase):
             "- ``[flow.bc.<id>]``, one block per boundary, keyed by what it is. "
             "Canonical ids: ``drainage``, ``ocean``, ``stream``, ``north_side``, "
             "``south_side``, ``east_side``, ``west_side``\n"
-            "- declaring a block is what activates the boundary, and "
-            "``enabled = false`` switches it off. An empty block is enough for a "
-            "boundary the registry describes entirely, such as a drainage\n"
+            "- each block writes ``enabled = true`` to build the boundary, or "
+            "``enabled = false`` to keep it and build nothing. A boundary the registry "
+            "describes entirely, such as a drainage, needs no other key\n"
             "\n"
             "**Common keys**\n"
             "\n"

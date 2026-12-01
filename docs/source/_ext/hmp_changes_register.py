@@ -42,6 +42,8 @@ def _form(row: changes.Migration) -> str:
         return f"{row.old} -> {row.new}"
     if row.shape == "value":
         return f"{row.key}: {_show(row.old_value)} -> {_show(row.new_value)}"
+    if row.shape == "fill":
+        return f"{row.key}: unwritten -> {_show(row.old_value)}, now required"
     return f"{row.old} (left)"
 
 

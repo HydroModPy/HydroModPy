@@ -21,6 +21,7 @@ step_value = "1 day"
 window_length = "1 year"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 ```
 

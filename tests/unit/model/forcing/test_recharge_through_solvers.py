@@ -72,7 +72,7 @@ def source_grid() -> SimpleNamespace:
 
 
 def test_solvers_agree_on_steady_rate():
-    cfg = FlowRechargeConfig(values=RATES, first_clim="mean", units="m/s")
+    cfg = FlowRechargeConfig(enabled=True, values=RATES, first_clim="mean", units="m/s")
     adapter = FlowToModflowAdapter(
         model=make_model(
             recharge=cfg,

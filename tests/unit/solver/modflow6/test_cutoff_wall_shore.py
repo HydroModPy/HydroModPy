@@ -80,7 +80,7 @@ def _built(engine: str, offset: float, *, snapped: bool = True) -> SimpleNamespa
     coords = [list(xy) for xy in declared.coords]
     payload = {
         "polygon": wall.polygon,
-        "cutoff_wall": CutoffWallConfig(line=coords, depths=[8.0], hydchr=1e-9),
+        "cutoff_wall": CutoffWallConfig(enabled=True, line=coords, depths=[8.0], hydchr=1e-9),
         "cutoff_wall_trace": declared,
         "cutoff_wall_line": line,
         "cutoff_wall_shore": shore,

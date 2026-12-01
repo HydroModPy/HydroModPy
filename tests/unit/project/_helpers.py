@@ -37,6 +37,7 @@ buff_area = "20%"
 
 [geographic.river_network]
 threshold_area_km2 = 0.5
+enabled = false
 
 [domain]
 
@@ -57,8 +58,10 @@ kind = "homogeneous"
 value = "1e-5 m/s"
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 
 [mesh]
 engine = "triangle"

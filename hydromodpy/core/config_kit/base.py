@@ -189,6 +189,25 @@ class HydroModelBase(BaseModel):
                 raise ValueError(f"{key!r} is not accepted any more: {advice}")
         return data
 
+    model_switch_written: ClassVar[bool] = False
+    """Whether a written table of this model must write its ``enabled`` switch.
+
+    For a table that is always there, off by default, so ``enabled`` keeps a
+    default. Once the file writes any key of it, it writes the switch too, and the
+    table never switches a step on or off by itself.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_an_unwritten_switch(cls, data: Any) -> Any:
+        if cls.model_switch_written and isinstance(data, Mapping) and data:
+            if "enabled" not in data:
+                raise ValueError(
+                    "this table writes no enabled: write enabled = true to run its step, "
+                    "or enabled = false to leave it off unless another setting needs it."
+                )
+        return data
+
     @model_validator(mode="before")
     @classmethod
     def _refuse_quoted_booleans(cls, data: Any) -> Any:

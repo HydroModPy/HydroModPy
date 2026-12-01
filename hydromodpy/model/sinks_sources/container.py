@@ -72,22 +72,24 @@ class FlowSinksSourcesConfig(HydroModelBase):
     wells: Annotated[dict[str, FlowWellConfig], Profile.USER] = Field(
         default_factory=dict,
         description=(
-            "Mapping of well ids to typed well payloads. A well declared here is active, "
-            "unless it says enabled = false."
+            "Mapping of well ids to typed well payloads. Each well says enabled = true "
+            "to pump or inject, or false to stay in the file and do nothing."
         ),
     )
     lakes: Annotated[dict[str, FlowLakeConfig], Profile.USER] = Field(
         default_factory=dict,
         description=(
-            "Mapping of lake ids to typed lake / reservoir payloads. A lake declared here "
-            "is active, unless it says enabled = false. It needs MODFLOW 6."
+            "Mapping of lake ids to typed lake / reservoir payloads. Each lake says "
+            "enabled = true to be built, or false to stay in the file and build nothing. "
+            "It needs MODFLOW 6."
         ),
     )
     sfr: Annotated[dict[str, FlowReachNetworkConfig], Profile.USER] = Field(
         default_factory=dict,
         description=(
-            "Mapping of stream-network ids to typed SFR payloads. A network declared here "
-            "is active, unless it says enabled = false. It needs MODFLOW 6."
+            "Mapping of stream-network ids to typed SFR payloads. Each network says "
+            "enabled = true to be built, or false to stay in the file and build nothing. "
+            "It needs MODFLOW 6."
         ),
     )
     flow_barriers: Annotated[dict[str, FlowBarrierConfig], Profile.USER] = Field(
@@ -101,16 +103,17 @@ class FlowSinksSourcesConfig(HydroModelBase):
     recharge: Annotated[FlowRechargeConfig | None, Profile.USER] = Field(
         default=None,
         description=(
-            "Diffuse recharge. The table is what activates it, so an empty table takes "
-            "its rate from [data.recharge] or the soil section. Absent, the recharge is "
-            "zero in every period."
+            "Diffuse recharge, built when its table says enabled = true. With no values, "
+            "it takes its rate from [data.recharge] or the soil section. Absent or "
+            "enabled = false, the recharge is zero in every period."
         ),
     )
     etp: Annotated[FlowEtpConfig | None, Profile.USER] = Field(
         default=None,
         description=(
-            "Diffuse evapotranspiration. The table is what activates it, so an empty table "
-            "takes its rate from [data.etp]. Absent, no EVT package draws it."
+            "Diffuse evapotranspiration, built when its table says enabled = true. With "
+            "no values, it takes its rate from [data.etp]. Absent or enabled = false, no "
+            "EVT package draws it."
         ),
     )
 

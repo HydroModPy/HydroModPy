@@ -443,10 +443,10 @@ class FlowLakeConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether this lake is built. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether this lake is built: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
     bedleak: Annotated[float, Profile.USER] = Field(

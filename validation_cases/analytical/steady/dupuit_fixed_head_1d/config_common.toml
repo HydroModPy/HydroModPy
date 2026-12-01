@@ -47,10 +47,12 @@ kind = "custom"
 value = "7.5 m"
 
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "10.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "5.0 m"
 

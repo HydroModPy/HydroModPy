@@ -106,10 +106,12 @@ value = 1e-5
 # derives it from K, C = K * cell_area / drain_bed_thickness_m (1 m by default):
 # the drain follows K, which is why the network stage identifies K/R.
 [flow.bc.drainage]
+enabled = true
 
 # January 2000 is solved in steady state under the recharge of January, so the
 # run starts from a wet winter water table.
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 
 [display]

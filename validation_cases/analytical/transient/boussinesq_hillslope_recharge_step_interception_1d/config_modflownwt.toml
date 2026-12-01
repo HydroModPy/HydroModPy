@@ -70,16 +70,19 @@ kind = "custom"
 value = "5.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "5.0 m"
 
 [flow.bc.drainage]
+enabled = true
 application_domain = "top"
 kind = "drain"
 # No conductance: each drain takes C = K * cell_area / b with b = 1 m.
 value = "0.0 m2/s"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "mean"
 
 [data]

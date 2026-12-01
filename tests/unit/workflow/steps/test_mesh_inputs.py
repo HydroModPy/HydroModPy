@@ -45,10 +45,10 @@ def test_barrier_lines() -> None:
     flow = SimpleNamespace(
         sinks_sources={
             "lakes": {
-                "a": {"polygon": _LAKE, "cutoff_wall_line": wall},
-                "b": {"polygon": _LAKE},
+                "a": {"enabled": True, "polygon": _LAKE, "cutoff_wall_line": wall},
+                "b": {"enabled": True, "polygon": _LAKE},
             },
-            "flow_barriers": {"f": {"barrier": object(), "line": fence}},
+            "flow_barriers": {"f": {"enabled": True, "barrier": object(), "line": fence}},
         }
     )
 

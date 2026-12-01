@@ -68,7 +68,7 @@ schema = "hydromodpy.changes.v1"
 
 # One key that moves, in the TOML grammar (document = "config") or in a stored
 # document (document = "manifest", "published", "sidecar", ...). The commit that
-# moves or retires the key adds its row, one row per key. Three shapes:
+# moves or retires the key adds its row, one row per key. Four shapes:
 #
 # A key that moves. Its sub-keys keep their names.
 # [[migration]]
@@ -92,6 +92,14 @@ schema = "hydromodpy.changes.v1"
 # key = "<section>.<key>"
 # old_value = "<old>"
 # new_value = "<new>"
+# since = "2.0.0"
+#
+# A key a table may no longer leave out. A file written before reads with old_value,
+# the default it was written against. A live file is told to write the key.
+# [[migration]]
+# document = "config"
+# key = "<section>.<key>"
+# old_value = true
 # since = "2.0.0"
 #
 # Any shape may add rule = "<name>" when one row cannot say the whole change. The
@@ -1227,3 +1235,86 @@ since = "2.0.2"
 effect = "refusal"
 quantities = []
 text = "hmp check and hmp run --dry-run refuse a [sites] section written in a file other than project.toml, and say to move it there. They used to expand the plan from that file, while hmp run reads [sites] from project.toml only and then stopped with 'project.toml declares no [sites]'."
+
+[[recipe]]
+id = "switches_enter_the_request_id"
+since = "2.0.2"
+effect = "identity"
+quantities = []
+text = "The request id of a run or of a calibration session changes once for a configuration that holds a boundary, a sink or a source, because the document it reads now writes its enabled switch. An unchanged file computes its run again once, under the next version of its name, and its numbers do not move. On example 04 the id goes from 4734042b to 1c046a30."
+
+# A table that switches a process writes enabled = true or false since 2.0.2. It
+# switched the process on by being written, or the geographic steps off by leaving
+# the key out. A file written before reads with that old meaning and a warning.
+
+[[migration]]
+document = "config"
+key = "flow.bc.{*}.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.recharge.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.etp.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.wells.{*}.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.cutoff_wall.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.sfr.{*}.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.flow_barriers.{*}.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "geographic.river_network.enabled"
+old_value = false
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "geographic.enforce_lakes.enabled"
+old_value = false
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "geographic.crossings.enabled"
+old_value = false
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "geographic.bed_regularization.enabled"
+old_value = false
+since = "2.0.2"

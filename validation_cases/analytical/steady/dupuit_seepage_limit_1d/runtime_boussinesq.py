@@ -192,7 +192,12 @@ def run_boussinesq_seepage_limit_case(
         {
             "flow_regime": "steady",
             "sinks_sources": {
-                "recharge": {"values": recharge, "first_clim": "mean", "units": "m/s"}
+                "recharge": {
+                    "enabled": True,
+                    "values": recharge,
+                    "first_clim": "mean",
+                    "units": "m/s",
+                }
             },
         },
         flow_regime="steady",

@@ -148,7 +148,7 @@ def _fake_run(
         ),
         config_snapshot={
             "data": {"recharge": {"sources": [{"station_ids": ["R1"]}]}},
-            "geographic": {"river_network": {"threshold_area_km2": 0.5}},
+            "geographic": {"river_network": {"enabled": False, "threshold_area_km2": 0.5}},
         },
         geographic=_no_geographic,
         parameters=pd.DataFrame(

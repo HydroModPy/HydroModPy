@@ -45,8 +45,8 @@ def run_boussinesq_dupuit_fixed_head_case(
         "flow_regime": "transient" if use_ts_vi else "steady",
         "ic": {"kind": "custom", "value": 0.5 * (west_head_m + east_head_m)},
         "bc": {
-            "west_side": {"value": west_head_m},
-            "east_side": {"value": east_head_m},
+            "west_side": {"enabled": True, "value": west_head_m},
+            "east_side": {"enabled": True, "value": east_head_m},
         },
     }
     boussinesq_settings: dict[str, object] = {"backend": str(runtime_backend)}

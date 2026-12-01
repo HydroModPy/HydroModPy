@@ -67,10 +67,10 @@ class FlowRechargeConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether the model receives this recharge. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether the model receives this recharge: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
     values: Annotated[Any, Profile.USER] = Field(

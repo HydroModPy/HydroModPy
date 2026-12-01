@@ -89,7 +89,7 @@ def test_refused_issue_fields(change: str, fault: str):
         read(text)
 
 
-LAKE = "[flow.sinks_sources.lakes.pond]\nstage = 1.0\n"
+LAKE = "[flow.sinks_sources.lakes.pond]\nstage = 1.0\nenabled = true\n"
 CYCLIC = '[flow.ic.h]\nkind = "spinup_cyclic"\n'
 
 

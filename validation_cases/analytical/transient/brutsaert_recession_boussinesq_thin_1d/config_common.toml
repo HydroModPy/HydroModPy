@@ -79,6 +79,7 @@ value = "0.5 m"
 # Brutsaert-Nieber condition h = 0 that gives -dQ/dt = a Q^(3/2). An outlet
 # head above the substratum would add a linear regime: 1 m gave b = 1.08.
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 
 [flow.bc.east_side.forcing]
@@ -87,6 +88,7 @@ value = 0.0
 units = "m"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 negative_to_evt = true
 

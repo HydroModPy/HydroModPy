@@ -179,25 +179,27 @@ def project_reading(unit: str, value: float) -> object:
 
 def project_with_soil() -> _Project:
     soil = SoilReservoirConfig(ru=150.0)
-    sinks_sources = FlowSinksSourcesConfig(recharge=FlowRechargeConfig(soil=soil))
+    sinks_sources = FlowSinksSourcesConfig(recharge=FlowRechargeConfig(enabled=True, soil=soil))
     flow = FlowConfig.homogeneous(K=1e-4).model_copy(update={"sinks_sources": sinks_sources})
     return _Project(flow)
 
 
 def project_without_soil() -> _Project:
-    sinks_sources = FlowSinksSourcesConfig(recharge=FlowRechargeConfig())
+    sinks_sources = FlowSinksSourcesConfig(recharge=FlowRechargeConfig(enabled=True))
     flow = FlowConfig.homogeneous(K=1e-4).model_copy(update={"sinks_sources": sinks_sources})
     return _Project(flow)
 
 
 def lake_project(unit: str = "1/day") -> _Project:
     return sinks_project(
-        lakes={"cheze": {"bedleak": 0.01, "bedleak_unit": unit, "initial_stage": 45.0}}
+        lakes={
+            "cheze": {"enabled": True, "bedleak": 0.01, "bedleak_unit": unit, "initial_stage": 45.0}
+        }
     )
 
 
 def barrier(**values: object) -> dict[str, object]:
-    return {"line": [[0.0, 0.0], [10.0, 10.0]], "depths": [5.0], **values}
+    return {"enabled": True, "line": [[0.0, 0.0], [10.0, 10.0]], "depths": [5.0], **values}
 
 
 def catalog(project: object) -> dict:
@@ -250,7 +252,9 @@ def geometry_project_file(tmp_path: Path, depth_model: str, calibration: str) ->
 FIELD_UNITS = [
     pytest.param(lake_project("1/day"), "cheze.bedleak", "1/day", id="lake bed leakance"),
     pytest.param(
-        sinks_project(sfr={"main": {"streambed_k": 0.5, "streambed_k_unit": "m/day"}}),
+        sinks_project(
+            sfr={"main": {"enabled": True, "streambed_k": 0.5, "streambed_k_unit": "m/day"}}
+        ),
         "main.streambed_k",
         "m/day",
         id="streambed conductivity",
@@ -271,6 +275,7 @@ FIELD_UNITS = [
         sinks_project(
             wells={
                 "w1": {
+                    "enabled": True,
                     "location": {"kind": "cell", "cell": [0, 1, 1]},
                     "flux": -100.0,
                     "units": "m3/day",
@@ -354,7 +359,7 @@ SOIL_RESOLVES = [
     pytest.param(
         "extinction_depth",
         [0.5, 25.0],
-        sinks_project(etp=FlowEtpConfig()),
+        sinks_project(etp=FlowEtpConfig(enabled=True)),
         "flow.sinks_sources.etp.extinction_depth",
         "m",
         id="EVT extinction depth",
@@ -368,7 +373,10 @@ SOIL_PAST_THE_REGISTRY = [
     pytest.param("ru", [30, 2000], soil_project(), id="soil capacity"),
     pytest.param("impervious_fraction", [0.0, 1.0], soil_project(), id="impervious fraction of 1"),
     pytest.param(
-        "extinction_depth", [0.5, 500.0], sinks_project(etp=FlowEtpConfig()), id="extinction depth"
+        "extinction_depth",
+        [0.5, 500.0],
+        sinks_project(etp=FlowEtpConfig(enabled=True)),
+        id="extinction depth",
     ),
 ]
 
@@ -761,7 +769,9 @@ def test_thickness_on_flat_substratum_refused(tmp_path: Path) -> None:
 
 def test_extinction_depth_unit() -> None:
     # Not the mm/day that FlowEtpConfig declares for its `values` payload.
-    target = catalog(sinks_project(etp=FlowEtpConfig(extinction_depth=3.0)))["etp.extinction_depth"]
+    target = catalog(sinks_project(etp=FlowEtpConfig(enabled=True, extinction_depth=3.0)))[
+        "etp.extinction_depth"
+    ]
 
     assert target.units == "m"
     assert target.registry_id == "extinction_depth"
@@ -841,7 +851,7 @@ def test_refusals(calibration, project, error, message) -> None:
 def project_with_soil_maps(**soil: object) -> _Project:
     project = project_with_soil()
     sinks_sources = FlowSinksSourcesConfig(
-        recharge=FlowRechargeConfig(soil=SoilReservoirConfig(ru=150.0, **soil))
+        recharge=FlowRechargeConfig(enabled=True, soil=SoilReservoirConfig(ru=150.0, **soil))
     )
     project.flow = project.flow.model_copy(update={"sinks_sources": sinks_sources})
     project.data = SimpleNamespace(impervious=object(), curve_number=object())

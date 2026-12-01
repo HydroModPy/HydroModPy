@@ -93,8 +93,10 @@ value = 0.1
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 
 # One particle in each cell, carried by the flow until it leaves the aquifer.
 # The porosity is Sy.

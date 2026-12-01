@@ -65,6 +65,7 @@ _SHAPES: dict[str, frozenset[str]] = {
     "move": frozenset({"old", "new"}),
     "retire": frozenset({"old", "instead"}),
     "value": frozenset({"key", "old_value", "new_value"}),
+    "fill": frozenset({"key", "old_value"}),
 }
 _SHAPE_FIELDS = frozenset().union(*_SHAPES.values())
 
@@ -141,10 +142,14 @@ class Migration:
     rule: str | None = None
 
     @property
-    def shape(self) -> Literal["move", "retire", "value"]:
-        """``move`` for a key at a new path, ``retire`` for a key that leaves, ``value``."""
+    def shape(self) -> Literal["move", "retire", "value", "fill"]:
+        """``move`` for a key at a new path, ``retire`` for a key that leaves, ``value``.
+
+        ``fill`` is a key a file may no longer leave out: an older file that leaves it
+        out is read with ``old_value``, the default it was written against.
+        """
         if self.key is not None:
-            return "value"
+            return "value" if self.new_value is not None else "fill"
         return "retire" if self.instead is not None else "move"
 
 
@@ -240,8 +245,8 @@ def _migration_errors(row: dict[str, Any], where: str) -> tuple[list[str], tuple
     shape = next((name for name, fields in _SHAPES.items() if fields == present), None)
     if shape is None:
         return [
-            f"{where}: a migration row has exactly one shape, old+new, old+instead or "
-            f"key+old_value+new_value, got {sorted(present)}"
+            f"{where}: a migration row has exactly one shape, old+new, old+instead, "
+            f"key+old_value+new_value or key+old_value, got {sorted(present)}"
         ], None
     errors: list[str] = []
     if "sealed" in row and (shape != "retire" or row["sealed"] != "drop"):
@@ -258,6 +263,11 @@ def _migration_errors(row: dict[str, Any], where: str) -> tuple[list[str], tuple
         if row["old_value"] == row["new_value"]:
             errors.append(f"{where}: old_value and new_value are the same value")
         return errors, (document, "key", row["key"], repr(row["old_value"]))
+    if shape == "fill":
+        errors.extend(_path_errors(row, "key", where))
+        if not isinstance(row["old_value"], str | int | float | bool):
+            errors.append(f"{where}: old_value must be a string, a number or a boolean")
+        return errors, (document, "fill", row["key"])
     errors.extend(_path_errors(row, "old", where))
     if shape == "move":
         errors.extend(_path_errors(row, "new", where))
@@ -385,6 +395,8 @@ def apply_rows(
             _move(result, row.old, row.new)
         elif row.shape == "retire":
             _retire(result, row.old)
+        elif row.shape == "fill":
+            _filled(result, row.key, row.old_value)
         else:
             _renamed_value(result, row.key, row.old_value, row.new_value)
         if row.rule is not None:
@@ -420,6 +432,12 @@ def _renamed_value(document: dict[str, Any], path: str, old_value: Any, new_valu
     for container, key in _slots(document, path):
         if container.get(key) == old_value:
             container[key] = new_value
+
+
+def _filled(document: dict[str, Any], path: str, old_value: Any) -> None:
+    """Write *old_value* at *path* in each object that holds the parent and leaves the key out."""
+    for container, key in _slots(document, path):
+        container.setdefault(key, old_value)
 
 
 def _slots(document: dict[str, Any], path: str) -> list[tuple[dict[str, Any], str]]:

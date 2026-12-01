@@ -558,6 +558,9 @@ declares it also reads the rain and the ETP in `[data]`, and no recharge.
 
 ```{hmp-toml}
 # not checked: the section alone, without the rain and the ETP it reads
+[flow.sinks_sources.recharge]
+enabled = true
+
 [flow.sinks_sources.recharge.soil]
 ru = "150 mm"
 alpha = 0.45

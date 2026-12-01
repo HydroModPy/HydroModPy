@@ -79,16 +79,19 @@ value = 1e-5
 # The stream is a fixed head of 0 m on the west edge, level with the base of the aquifer. The
 # other edges are closed.
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "0.0 m"
 
 # The water that reaches the ground drains there. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # One value per day, ten per line. The first 30 days receive 33 mm/day and the 970 days
 # after receive nothing. The steady first period takes the mean of the series, 0.99 mm/day.
 [flow.sinks_sources.recharge]
+enabled = true
 units = "mm/day"
 first_clim = "mean"
 values = [

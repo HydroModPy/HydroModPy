@@ -31,12 +31,15 @@ def with_wells(model, wells: dict):
 
 
 def flux_well(location: dict, flux=-1.0) -> FlowWellConfig:
-    return FlowWellConfig(location=location, flux=flux)
+    return FlowWellConfig(enabled=True, location=location, flux=flux)
 
 
 def daily_well(location: dict, value: float = -86400.0) -> FlowWellConfig:
     return FlowWellConfig(
-        location=location, units="m3/day", forcing={"kind": "constant", "value": value}
+        enabled=True,
+        location=location,
+        units="m3/day",
+        forcing={"kind": "constant", "value": value},
     )
 
 

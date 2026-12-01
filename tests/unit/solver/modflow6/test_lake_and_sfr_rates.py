@@ -73,7 +73,7 @@ def test_sfr_rate_reaches_every_reach_in_m_per_s() -> None:
 
 def test_steady_variant_has_one_lake_period() -> None:
     model = make_model(
-        lakes={"l": {"runoff": {"kind": "values", "values": [0.0] * 51 + [52.0]}}},
+        lakes={"l": {"enabled": True, "runoff": {"kind": "values", "values": [0.0] * 51 + [52.0]}}},
         time=ModelTime(
             grid=SimpleNamespace(period_lengths_seconds=np.full(52, 7 * 86400.0)),
             regime="transient",

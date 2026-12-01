@@ -288,8 +288,12 @@ if _UNKNOWN_RULES:
     raise ValueError(f"changes.toml names rules that RULES lacks: {sorted(_UNKNOWN_RULES)}")
 
 
-def _rows(doc: Any, *, sealed: bool, register: Register) -> list[str]:
-    """Apply the config rows of *register* to *doc*, in place, and return what changed."""
+def _rows(doc: Any, *, sealed: bool, register: Register, fills: bool = True) -> list[str]:
+    """Apply the config rows of *register* to *doc*, in place, and return what changed.
+
+    *fills* is false for one layer of a chain: a key a table must write may sit in
+    another layer, so only the merged document says that it is missing.
+    """
     changes: list[str] = []
     ran: set[str] = set()
     for row in migrations_of("config", register):
@@ -301,6 +305,9 @@ def _rows(doc: Any, *, sealed: bool, register: Register) -> list[str]:
             changes.extend(_as_told(row, _move(doc, row), sealed=sealed))
         elif row.shape == "value":
             changes.extend(_as_told(row, _rename_value(doc, row), sealed=sealed))
+        elif row.shape == "fill":
+            if fills:
+                changes.extend(_as_told(row, _fill(doc, row), sealed=sealed))
         else:
             changes.extend(_retire(doc, row, sealed=sealed))
     changes.extend(_rewrite_dotted_paths(doc, sealed=sealed, register=register))
@@ -389,6 +396,40 @@ def _rename_value(doc: Any, row: Migration) -> list[str]:
             label = f"{where}.{name}" if where else name
             changes.append(f"{label}: {row.old_value!r} -> {row.new_value!r}")
     return changes
+
+
+def _fill(doc: Any, row: Migration) -> list[str]:
+    """Write ``row.old_value`` at ``row.key`` in each table of its scope that leaves it out.
+
+    The key became required in ``row.since``. A file written before reads with the
+    default it was written against, and a live one is told to write it.
+    """
+    scope, _, name = str(row.key).rpartition(".")
+    changes: list[str] = []
+    for where, table in _tables_at(doc, scope) if scope else [("", doc)]:
+        if name in table:
+            continue
+        _write_first(table, name, row.old_value)
+        changes.append(_fill_change(where, name, row.old_value))
+    return changes
+
+
+def _write_first(table: Any, name: str, value: Any) -> None:
+    """Write *value* under *name* as the first line of *table*, where a reader looks."""
+    body = getattr(table, "value", None)
+    if hasattr(body, "_insert_at") and getattr(body, "body", None):
+        body._insert_at(0, name, tomlkit.item(value))
+        return
+    table[name] = value
+
+
+def _fill_change(where: str, name: str, value: Any) -> str:
+    """Say which key a table must now write, and the value it was read with."""
+    written = str(value).lower() if isinstance(value, bool) else value
+    return (
+        f"{where}.{name} -> {written} (a table no longer switches itself on or off: "
+        f"write {name} = {written} in [{where}])"
+    )
 
 
 def _retire(doc: Any, row: Migration, *, sealed: bool) -> list[str]:
@@ -722,7 +763,7 @@ def migrate_layers(layers: Sequence[Layer], *, register: Register = REGISTER) ->
     refuse_prerelease_forms(layers, register=register)
     changes: list[str] = []
     for source, doc in layers:
-        own = _rows(doc, sealed=_is_sealed(source), register=register)
+        own = _rows(doc, sealed=_is_sealed(source), register=register, fills=False)
         _tell(source, [c for c in own if CANNOT_REWRITE not in c or isinstance(c, _Retired)])
         changes.extend(own)
     return changes
@@ -869,7 +910,11 @@ def fix_config_chain(
     refuse_prerelease_forms(layers, register=register)
     # The loader applies the same rows to each file alone, so a rewrite file by file
     # reads as the chain did.
-    changes = {file: _rows(doc, sealed=False, register=register) for file, doc in layers}
+    changes = {
+        file: _rows(doc, sealed=False, register=register, fills=False) for file, doc in layers
+    }
+    for file, filled in _fill_chain(layers, register=register).items():
+        changes[file].extend(filled)
     for file, doc in docs.items():
         if any(CANNOT_REWRITE not in change for change in changes[file]):
             if diffs is not None:
@@ -877,6 +922,31 @@ def fix_config_chain(
             if not dry_run:
                 file.write_text(tomlkit.dumps(doc), encoding="utf-8")
     return changes
+
+
+def _fill_chain(layers: Sequence[Layer], *, register: Register) -> dict[Any, list[str]]:
+    """Write each key a ``fill`` row asks for in the first layer that holds its table.
+
+    A key one layer writes holds for the whole chain, so it is written nowhere else.
+    """
+    filled: dict[Any, list[str]] = {}
+    for row in migrations_of("config", register):
+        if row.shape != "fill":
+            continue
+        scope, _, name = str(row.key).rpartition(".")
+        first: dict[str, tuple[Any, Any]] = {}
+        written: set[str] = set()
+        for source, doc in layers:
+            for where, table in _tables_at(doc, scope):
+                first.setdefault(where, (source, table))
+                if name in table:
+                    written.add(where)
+        for where, (source, table) in first.items():
+            if where in written:
+                continue
+            _write_first(table, name, row.old_value)
+            filled.setdefault(source, []).append(_fill_change(where, name, row.old_value))
+    return filled
 
 
 def fix_config_file(path: str | Path) -> list[str]:

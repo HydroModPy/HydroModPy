@@ -503,9 +503,9 @@ page.
 
 Recharge and injection are positive when water enters the aquifer, and a well with
 a negative rate pumps. Where no boundary is activated, the edge of the domain
-carries no flow. A boundary or a sink is active when its table is declared, under
-{toml}`flow.bc.<name>` or `[flow.sinks_sources]`, and `enabled = false` keeps the table
-and switches it off.
+carries no flow. A boundary or a sink is active when its table, under
+{toml}`flow.bc.<name>` or `[flow.sinks_sources]`, says `enabled = true`, and
+`enabled = false` keeps the table and switches it off.
 
 (gwf-limits)=
 ## Limits

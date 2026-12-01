@@ -54,8 +54,9 @@ stores the generic payloads of ``hydromodpy/model/payloads.py`` (``InitialCondit
 Boundary ids
 ------------
 
-The public grammar is ``[flow.bc]``. A boundary is active when it is declared, and
-``enabled = false`` switches it off. ``active_bc`` is read from the tables in the same way.
+The public grammar is ``[flow.bc]``. A boundary is active when its table says
+``enabled = true``, a required key, and ``enabled = false`` switches it off. ``active_bc`` is
+read from the tables in the same way.
 
 Three objects give the runtime contract, all in
 ``hydromodpy/model/boundaries/boundary_condition_registry.py``.

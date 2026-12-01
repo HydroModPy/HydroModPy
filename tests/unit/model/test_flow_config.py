@@ -21,7 +21,7 @@ def build(section: dict[str, Any]) -> FlowConfig:
 
 
 def bc(**boundary: Any) -> dict[str, Any]:
-    return {"bc": boundary}
+    return {"bc": {name: {"enabled": True, **table} for name, table in boundary.items()}}
 
 
 def test_flow_param_accepts_inline_units_with_mixed_families() -> None:
@@ -230,6 +230,7 @@ def test_csv_forcings_resolve_against_the_toml_folder(layout) -> None:
     raw = {
         "lakes": {
             "lac0": {
+                "enabled": True,
                 "rainfall": csv("inputs/rain.csv"),
                 "outlet": {"kind": "specified", "forcing": csv("inputs/release.csv")},
                 "inflow": {
@@ -255,7 +256,7 @@ def test_csv_forcings_resolve_against_the_toml_folder(layout) -> None:
 @pytest.mark.unit
 def test_a_missing_csv_keeps_a_predictable_path(layout) -> None:
     base, data = layout
-    raw = {"lakes": {"lac0": {"rainfall": csv("absent.csv")}}}
+    raw = {"lakes": {"lac0": {"enabled": True, "rainfall": csv("absent.csv")}}}
     out = resolve_forcing_paths(raw, base_dir=base, workspace_data_dir=data)
     assert Path(out["lakes"]["lac0"]["rainfall"]["path_file"]) == (base / "absent.csv").resolve()
 
@@ -264,7 +265,7 @@ def test_a_missing_csv_keeps_a_predictable_path(layout) -> None:
 def test_a_csv_forcing_written_as_a_workspace_name_reads_the_forcing_folder(layout) -> None:
     # The folder is the role of the file, the one the run seals it under.
     base, data = layout
-    raw = {"lakes": {"lac0": {"rainfall": csv("workspace:rain.csv")}}}
+    raw = {"lakes": {"lac0": {"enabled": True, "rainfall": csv("workspace:rain.csv")}}}
     out = resolve_forcing_paths(raw, base_dir=base, workspace_data_dir=data)
     assert Path(out["lakes"]["lac0"]["rainfall"]["path_file"]) == data / "forcing" / "rain.csv"
 

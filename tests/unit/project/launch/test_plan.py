@@ -98,6 +98,7 @@ unit = "m/s"
 value = 5e-5
 
 [flow.bc.drainage]
+enabled = true
 {extra}
 [sites]
 table = "sites.csv"

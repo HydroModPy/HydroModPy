@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import Field
 
@@ -36,12 +36,16 @@ class CrossingNotchConfig(HydroModelBase):
     polygon on its channel reach is left alone and reported as ``dam_or_weir``.
     """
 
+    model_switch_written: ClassVar[bool] = True
+
     enabled: Annotated[bool, Profile.USER] = Field(
         default=False,
         description=(
             "Notch the ground at the crossings of the channel tree with the "
             "declared structures, then delineate again on the notched ground. "
-            "Needs [geographic.river_network] enabled."
+            "Needs [geographic.river_network] enabled. "
+            "Written whenever the table writes another key, so the table never "
+            "switches the step by itself."
         ),
     )
     path: Annotated[

@@ -567,8 +567,8 @@ def _boussinesq_step_rmse(workspace: Path, *, solver: str, substeps: int) -> flo
         "flow_regime": "transient",
         "ic": {"kind": "custom", "value": base_head},
         "bc": {
-            "west_side": {"value": float(reference["west_head_m"])},
-            "east_side": {"value": base_head},
+            "west_side": {"enabled": True, "value": float(reference["west_head_m"])},
+            "east_side": {"enabled": True, "value": base_head},
         },
     }
     settings: dict[str, object] = {}

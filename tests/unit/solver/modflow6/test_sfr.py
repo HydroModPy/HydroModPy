@@ -290,7 +290,7 @@ def two_terminal_two_lake_trace() -> SfrReachTrace:
 
 
 def explicit_payload(reaches: list[FlowReachConfig], **overrides) -> FlowReachNetworkConfig:
-    return FlowReachNetworkConfig(reaches=reaches, **overrides)
+    return FlowReachNetworkConfig(enabled=True, reaches=reaches, **overrides)
 
 
 def chain_reach(
@@ -778,7 +778,7 @@ def test_lake_outlet_mover_to_sfr(outlets: list[dict], records: list[list]) -> N
 def test_mover_to_reach_zero_is_refused() -> None:
     outlet = {"kind": "WEIR", "invert": 95.0, "width": 5.0, "lakeout": 0, "mover": {"reach": 0}}
     with pytest.raises(ValueError, match="reach"):
-        build_lake_mover_records(None, lakes={"lac0": {"outlets": [outlet]}})
+        build_lake_mover_records(None, lakes={"lac0": {"enabled": True, "outlets": [outlet]}})
 
 
 def test_sfr_builder_never_imports_the_lake_builder() -> None:

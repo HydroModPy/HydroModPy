@@ -313,6 +313,7 @@ param_list = ["K", "Sy"]
 # 0.9 m here, and it follows K.
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.param.K.field]
 kind = "homogeneous"
@@ -323,6 +324,7 @@ kind = "homogeneous"
 value = "0.12 -"
 
 [flow.sinks_sources.recharge]
+enabled = true
 values = 0.8
 units = "mm/day"
 

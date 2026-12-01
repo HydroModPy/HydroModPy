@@ -67,10 +67,12 @@ kind = "custom"
 value = "1.0 m"
 
 [flow.bc.ocean]
+enabled = true
 kind = "dirichlet"
 value = "0.0 m"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "mean"
 
 [[data.recharge.sources]]

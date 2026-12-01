@@ -1711,7 +1711,9 @@ parameters = ["K"]
 def prepared(monkeypatch) -> list[str]:
     """Prepare a model whose drains carry a fixed conductance, and record it."""
 
-    flow = FlowConfig.model_validate({"bc": {"drainage": {"kind": "drain", "value": 1e-3}}})
+    flow = FlowConfig.model_validate(
+        {"bc": {"drainage": {"enabled": True, "kind": "drain", "value": 1e-3}}}
+    )
     reached: list[str] = []
 
     def _prepare(cfg_path, **_kwargs):

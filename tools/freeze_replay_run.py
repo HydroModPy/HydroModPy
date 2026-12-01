@@ -123,11 +123,14 @@ value = "5e-6 m/s"
 [flow.bc.ocean]
 kind = "dirichlet"
 value = "0.0 m"
+enabled = true
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
 values = [1.0, 4.0, 2.0]
+enabled = true
 
 [domain.layers]
 nlay = 1

@@ -146,6 +146,7 @@ value = 5e-5
 
 [flow.bc.drainage]
 kind = "drain"
+enabled = true
 
 [sites]
 table = "sites.csv"

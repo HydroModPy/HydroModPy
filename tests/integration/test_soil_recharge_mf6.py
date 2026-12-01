@@ -177,7 +177,7 @@ def _build_and_run(ws: Path):
         from_soil_reservoir=True,
     )
     fake_flow.sinks_sources["recharge"] = FlowRechargeConfig(
-        values=0.0, heterogeneous_source=soil.recharge, interpolation_method="nearest"
+        enabled=True, values=0.0, heterogeneous_source=soil.recharge, interpolation_method="nearest"
     )
 
     model = SimpleNamespace(

@@ -384,15 +384,18 @@ def test_array_cut_on_first_axis(shape, cut_shape) -> None:
 
 def test_window_forcings_cut() -> None:
     whole = whole_model(
-        recharge=FlowRechargeConfig(values=[float(i) for i in range(12)], units="m/s"),
+        recharge=FlowRechargeConfig(
+            enabled=True, values=[float(i) for i in range(12)], units="m/s"
+        ),
         lakes={
             "L": {
+                "enabled": True,
                 "stage": 3.0,
                 "runoff_rate": {"kind": "values", "values": [float(i) for i in range(12)]},
                 "outlet": {"kind": "constant", "value": 1.0},
             }
         },
-        sfr={"S": {"runoff": {"kind": "values", "values": [1.0, 2.0, 3.0]}}},
+        sfr={"S": {"enabled": True, "runoff": {"kind": "values", "values": [1.0, 2.0, 3.0]}}},
         initial=HeadRule("top"),
     )
     grid = time_grid(*[30.0] * 6)
@@ -410,7 +413,7 @@ def test_window_forcings_cut() -> None:
 
 
 def test_constant_forcing_shared() -> None:
-    whole = whole_model(recharge=FlowRechargeConfig(values=2.0e-9, units="m/s"))
+    whole = whole_model(recharge=FlowRechargeConfig(enabled=True, values=2.0e-9, units="m/s"))
     window = window_model(whole, window_of(2, first=6, stop=12), grid=time_grid(*[30.0] * 6))
     assert window.recharge is whole.recharge
 

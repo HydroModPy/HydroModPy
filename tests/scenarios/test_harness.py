@@ -135,12 +135,12 @@ def test_every_backend_and_engine_is_played(registry):
 # Digests of the six islands, as the reference projects wrote them. A change of
 # a project text changes its digest, so this table is edited with the text.
 ISLAND_DIGESTS = {
-    "gwt": "85a6c50d5a525986326544ec26114fdb5697b0fb3478919123479d58bf342e80",
-    "nwt": "a217aa5ca3408dfa1484dfbb3836582df68b153647d1d0af31702e2bbda8302d",
-    "boussinesq": "b8b8ea245c619d8bd9caf3a7670abda9e1eebc80ed6cc2b707942b8dd9b173b3",
-    "spinup": "670b1e536a888265bb674c5a0adb9d2e913698479722740c46168d46a299fb89",
-    "calage": "adfabb52dccea078761acab5ea53b6120aaba88a235c976d8b6b699071f54fb5",
-    "calage_sy": "2b2e7d14cce593c58fdd2653cd998a8e3bc825463bbcec82480eb25887a4ff5c",
+    "gwt": "80ac9cd16a19744db23bbad38d101d4a06ce4f7c011d8e7bbf36d270c14eb95f",
+    "nwt": "0ae5d4b30fe7af8a101c4d322f8c68be39349e8b8adad898084be003a2758dac",
+    "boussinesq": "bb2a4e9375d70870bfc5446417d2e64e939b164349b87ebb85e607d66ad90777",
+    "spinup": "093d228504b5200d14a20f3d62f38dee6ddbd48e625463bf3a74439a66e0aba9",
+    "calage": "2374e241f3959575b6de8ac5ab25ed74ee6fb7b19c935d0e44236dd96ee11d7f",
+    "calage_sy": "ec95707475f00bcfafd957502c53ab62c31f6d7faa61c1fee69d345811eff6cd",
 }
 
 

@@ -79,12 +79,18 @@ def _model(active, networks):
 @pytest.mark.parametrize(
     ("model", "routes"),
     [
-        (_model(["sfr"], {"sfr": {"a": {}}}), True),
-        (_model(["SFR"], {"sfr": {"a": {"route_drainage": True}}}), True),
-        (_model(["sfr"], {"sfr": {"a": {"route_drainage": False}}}), False),
-        (_model(["sfr"], {"sfr": {"a": SimpleNamespace(route_drainage=False), "b": {}}}), False),
+        (_model(["sfr"], {"sfr": {"a": {"enabled": True}}}), True),
+        (_model(["SFR"], {"sfr": {"a": {"enabled": True, "route_drainage": True}}}), True),
+        (_model(["sfr"], {"sfr": {"a": {"enabled": True, "route_drainage": False}}}), False),
+        (
+            _model(
+                ["sfr"],
+                {"sfr": {"a": SimpleNamespace(route_drainage=False), "b": {"enabled": True}}},
+            ),
+            False,
+        ),
         (_model(["sfr"], {"sfr": {"a": SimpleNamespace(route_drainage=True)}}), True),
-        (_model(["lak"], {"sfr": {"a": {}}}), False),
+        (_model(["lak"], {"sfr": {"a": {"enabled": True}}}), False),
         (_model(["sfr"], {"sfr": {}}), False),
         (_model(["sfr"], None), False),
         (_model(None, None), False),

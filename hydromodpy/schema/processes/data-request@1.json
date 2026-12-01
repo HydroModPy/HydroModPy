@@ -8168,12 +8168,13 @@
                     "type": "number"
                   },
                   {
-                    "type": "null"
+                    "const": "gauge",
+                    "type": "string"
                   }
                 ],
-                "default": null,
-                "description": "F written by hand. Unset, F is computed as the mean gauged discharge depth over the mean of recharge plus runoff on the window. Written, no gauge is read and no window is allowed.",
+                "description": "Where F comes from, required. \"gauge\" computes it as the mean gauged discharge depth over the mean of recharge plus runoff on the window. A number is F written by hand: no gauge is read and no window is allowed.",
                 "examples": [
+                  "gauge",
                   1.12
                 ],
                 "title": "Factor",
@@ -8190,7 +8191,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Days F is computed on, as {start, end}, both included. Unset, it is the simulation window. At least one year of days with a gauge, a recharge and a runoff is needed. The scores computed on this window are no longer independent of the gauge.",
+                "description": "Days F is computed on when factor = \"gauge\", as {start, end}, both included. Unset, it is the simulation window. At least one year of days with a gauge, a recharge and a runoff is needed. The scores computed on this window are no longer independent of the gauge.",
                 "examples": [
                   {
                     "end": "2020-12-31",
@@ -8200,6 +8201,9 @@
                 "x-hmp-profile": "user"
               }
             },
+            "required": [
+              "factor"
+            ],
             "title": "VolumeClosureConfig",
             "type": "object"
           },

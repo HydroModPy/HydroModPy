@@ -187,6 +187,7 @@ _SOLVER_BLOCKS = {
     + """\
 [geographic.river_network]
 threshold_area_km2 = 0.02
+enabled = false
 
 [mesh]
 engine = "voronoi"

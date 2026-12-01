@@ -255,7 +255,9 @@ def test_piecewise_lake_forcing_drives_mf6_and_matches_resolver(tmp_path: Path) 
 
     # The production lake builder routes the same piecewise forcing to a TS6 series.
     model = _FakeModel(window, perlen)
-    rows, ts_series = build_lake_period_data(model, lakes={"lac0": {"inflow": forcing}})
+    rows, ts_series = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "inflow": forcing}}
+    )
     assert set(rows) == {0}
     assert rows[0] == [[0, "inflow", "lak0_inflow"]]
     assert isinstance(rows[0][0][2], str)
@@ -312,7 +314,9 @@ def test_inline_lake_forcing_drives_mf6_per_period(tmp_path: Path) -> None:
 
     model = _FakeModel(window, perlen)
     model.modflow_config = _FakeConfig(mode="inline", min_periods=0)
-    rows, ts_series = build_lake_period_data(model, lakes={"lac0": {"inflow": forcing}})
+    rows, ts_series = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "inflow": forcing}}
+    )
 
     # Period values are [5, 9, 3, 3]: inline emits on change, so the constant tail
     # (period 3 == period 2) collapses, leaving rows in periods 0, 1 and 2.

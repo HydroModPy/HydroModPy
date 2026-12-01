@@ -163,7 +163,7 @@ DOCUMENTS: dict[str, tuple[dict[str, Any], bool, list[tuple[str, str, str]]]] = 
         {
             "geographic": SYNTHETIC,
             "solver": {"backend": "modflow_nwt"},
-            "flow": {"sinks_sources": {"lakes": {"lac": {"bedleak": 1e-6}}}},
+            "flow": {"sinks_sources": {"lakes": {"lac": {"enabled": True, "bedleak": 1e-6}}}},
         },
         True,
         [("flow.sinks_sources.lakes.lac.initial_stage", "to_fill", "to_fill")],

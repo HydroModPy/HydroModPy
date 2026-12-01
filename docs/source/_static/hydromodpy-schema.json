@@ -300,7 +300,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Regularise the channel bed of the model top: the least-change fit of the ground that never rises downstream along the channel tree, with the crossing notches as gaps and the declared weirs and dams as drops. Needs [geographic.river_network] enabled.",
+          "description": "Regularise the channel bed of the model top: the least-change fit of the ground that never rises downstream along the channel tree, with the crossing notches as gaps and the declared weirs and dams as drops. Needs [geographic.river_network] enabled. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -4059,7 +4059,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Notch the ground at the crossings of the channel tree with the declared structures, then delineate again on the notched ground. Needs [geographic.river_network] enabled.",
+          "description": "Notch the ground at the crossings of the channel tree with the declared structures, then delineate again on the notched ground. Needs [geographic.river_network] enabled. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -4560,10 +4560,9 @@
       "description": "The flow barrier of a lake dam, laid on the lake shore.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this barrier is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this barrier is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -5468,10 +5467,9 @@
       "description": "An imposed head: the boundary cells keep the head the boundary gives.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the run builds this boundary. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the run builds this boundary: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -5502,7 +5500,7 @@
             }
           ],
           "default": null,
-          "description": "Boundary-condition value, scalar or one value per stress period. On a head boundary it is the head in metres; left out with no forcing, the table only activates the boundary and no constant head is built. On a drainage boundary it is a conductance in m2/s, and it may be left out: the run then derives it from the conductivity, C = K * cell_area / solver.drain_bed_thickness_m, which keeps the drain proportional to K and makes K/R the quantity a network calibration searches. A zero or negative number selects that same derivation, so it does NOT mean a closed boundary; write a positive conductance to impose one.",
+          "description": "Boundary-condition value, scalar or one value per stress period. On a head boundary it is the head in metres; left out with no forcing, the boundary is kept and no constant head is built. On a drainage boundary it is a conductance in m2/s, and it may be left out: the run then derives it from the conductivity, C = K * cell_area / solver.drain_bed_thickness_m, which keeps the drain proportional to K and makes K/R the quantity a network calibration searches. A zero or negative number selects that same derivation, so it does NOT mean a closed boundary; write a positive conductance to impose one.",
           "title": "Value",
           "x-hmp-profile": "user"
         },
@@ -5889,10 +5887,9 @@
       "description": "A drain with the linear exchange q = C (h - h_ref); MODFLOW builds a DRN.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the run builds this boundary. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the run builds this boundary: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -8957,10 +8954,9 @@
       "description": "Typed payload for one MODFLOW 6 horizontal flow barrier (HFB).\n\nThe barrier is a quasi-impermeable vertical wall on a polyline. It sits on\nthe mesh faces laid on the trace (the ``barriers`` family of a triangle or\nvoronoi mesh), or on the faces the trace crosses (a regular grid), and spans\nevery top layer down to ``depths`` below the model top, so the flow is\nblocked there and forced underneath. The dam cutoff wall is the lake-derived\nuse of this payload.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this barrier is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this barrier is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -9219,7 +9215,7 @@
     },
     "FlowConfig": {
       "additionalProperties": false,
-      "description": "Flow-process configuration.\n\nParameters are declared in `param_list` (ordered list of ids), and\nparameter payloads are stored in `param`. A boundary or a sink is active when\nit is declared and does not say ``enabled = false``: :attr:`active_bc` and\n:attr:`active_sinks_sources` read that from the tables, and no list says it.",
+      "description": "Flow-process configuration.\n\nParameters are declared in `param_list` (ordered list of ids), and\nparameter payloads are stored in `param`. A boundary or a sink is active when\nits table says ``enabled = true``: :attr:`active_bc` and\n:attr:`active_sinks_sources` read that from the tables, and no list says it.",
       "properties": {
         "flow_regime": {
           "default": "transient",
@@ -9328,7 +9324,7 @@
               }
             ]
           },
-          "description": "Mapping of flow boundary-condition payloads parsed from ``[flow.bc]``.\n\n**Supported TOML sections**\n\n- ``[flow.bc.<id>]``, one block per boundary, keyed by what it is. Canonical ids: ``drainage``, ``ocean``, ``stream``, ``north_side``, ``south_side``, ``east_side``, ``west_side``\n- declaring a block is what activates the boundary, and ``enabled = false`` switches it off. An empty block is enough for a boundary the registry describes entirely, such as a drainage\n\n**Common keys**\n\n- ``kind``: optional, the registry supplies it: ``dirichlet`` for an imposed head, ``drain`` for the linear drain ``q = C (h - h_ref)``\n- ``value``: optional on a drainage, where leaving it out derives the conductance from K; a head boundary with no value and no forcing builds no constant head\n- ``application_domain``: optional, the registry supplies it, and a value contradicting it is refused\n\n**Allowed application_domain values:** ``top``, ``north side``, ``south side``, ``east side``, ``west side``.\n\n**Default units:** ``m`` for dirichlet, ``m2/s`` for drain.\n\n**The drain under each solver:** the MODFLOW solvers build a ``DRN`` package. The Boussinesq solver takes its surface closure from the surface-interaction settings under [solver].",
+          "description": "Mapping of flow boundary-condition payloads parsed from ``[flow.bc]``.\n\n**Supported TOML sections**\n\n- ``[flow.bc.<id>]``, one block per boundary, keyed by what it is. Canonical ids: ``drainage``, ``ocean``, ``stream``, ``north_side``, ``south_side``, ``east_side``, ``west_side``\n- each block writes ``enabled = true`` to build the boundary, or ``enabled = false`` to keep it and build nothing. A boundary the registry describes entirely, such as a drainage, needs no other key\n\n**Common keys**\n\n- ``kind``: optional, the registry supplies it: ``dirichlet`` for an imposed head, ``drain`` for the linear drain ``q = C (h - h_ref)``\n- ``value``: optional on a drainage, where leaving it out derives the conductance from K; a head boundary with no value and no forcing builds no constant head\n- ``application_domain``: optional, the registry supplies it, and a value contradicting it is refused\n\n**Allowed application_domain values:** ``top``, ``north side``, ``south side``, ``east side``, ``west side``.\n\n**Default units:** ``m`` for dirichlet, ``m2/s`` for drain.\n\n**The drain under each solver:** the MODFLOW solvers build a ``DRN`` package. The Boussinesq solver takes its surface closure from the surface-interaction settings under [solver].",
           "propertyNames": {
             "enum": [
               "west_side",
@@ -9415,10 +9411,9 @@
       "description": "Typed payload for diffuse evapotranspiration over the model domain.\n\nDrives the MODFLOW EVT package. Conceptually parallel to\n:class:`FlowRechargeConfig`: scalar / list / mapping / runtime-series\npayloads are accepted and converted to SI ``m/s`` at runtime via\n``apply_etp_load_result_to_flow``. The actual conversion to a\nstress-period dictionary is handled by\n:class:`FlowToModflowAdapter._build_etp_payload`. This is the unique\nentry point for the EVT package.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the model takes this evapotranspiration. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the model takes this evapotranspiration: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -10290,10 +10285,9 @@
       "description": "Typed boundary-condition payload for one MODFLOW 6 LAK lake.\n\nThe lake exchanges with the aquifer through its CONNECTIONDATA, parameterized\nby ``bedleak`` (the lake-bed leakance, 1/T). ``initial_stage`` is the initial lake\nstage. ``outlets`` declare the surverse / spillway / controlled releases; the\ntransient forcings (``rainfall`` and ``evaporation`` as rates L/T, ``runoff``,\n``inflow`` and ``withdrawal`` as volumetric L^3/T) are optional runtime\ndeclarations resolved against ``[simulation.time]``.\n\nFile references (geometry polygon, bathymetry raster, stage-volume-area\nabacus, observed levels) are declared separately in the data layer.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this lake is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this lake is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -11818,10 +11812,9 @@
       "description": "Typed boundary-condition payload for one MODFLOW 6 SFR stream network.\n\nThe network is either traced automatically on A, the river network of\n``[geographic.river_network]`` (whose threshold is the only one), or supplied\nexplicitly through ``reaches``.\nReaches exchange with the aquifer through their streambed conductance\n(``streambed_k`` / ``streambed_thickness``) unless ``connected_to_aquifer`` is\nFalse. The transient forcings (``headwater_inflow``, ``runoff`` as volumetric\nL^3/T; ``rainfall``, ``evaporation`` as rates L/T) are optional runtime\ndeclarations resolved against ``[simulation.time]``.\n\n``outflow_to_lake`` is the only lake-aware field: when set, the terminal reach\nfeeds that lake (1-based) through an MVR record (SFR -> LAK). When None, the\nnetwork outflow leaves the model and SFR runs with no lake at all.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this stream network is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this stream network is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -12785,10 +12778,9 @@
       "description": "Typed payload for diffuse recharge over the model domain.\n\nRecharge drives RCHA under MODFLOW 6, RCH under MODFLOW-NWT and the recharge\nterm of the residual under Boussinesq. Each solver builds its own\nstress-period data from this payload. Negative values can be routed to EVT\nwhen ``negative_to_evt`` is enabled, under the two MODFLOW solvers only.\n\nAttributes\n----------\nvalues :\n    Recharge payload. Accepted forms:\n\n    - **scalar** ``float``: uniform rate applied to every stress period,\n    - **list / numpy array**: one value per stress period\n      (length must match ``nper``),\n    - **mapping** ``{period_index: value}``: one value for every stress\n      period, the keys counted from 0,\n    - **runtime series** (pandas-like object with ``.iloc``): used when\n      recharge is computed dynamically (e.g. from PyHELP output).\n\nfirst_clim : str | float\n    Rate of every steady stress period, taken from the rates of all the\n    periods (``hydromodpy.model.forcing.steady_periods``). A transient\n    period keeps its own rate. Options:\n\n    - ``\"mean\"``: time mean of the per-period rates, each weighted by its length\n      (default),\n    - ``\"first\"``: rate of period 0,\n    - *numeric*: that rate.\n\nunits : str\n    Physical units of ``values``. The flow runtime converts the payload\n    to SI ``m/s`` when the process is built.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the model receives this recharge. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the model receives this recharge: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -12961,7 +12953,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowWellConfig"
           },
-          "description": "Mapping of well ids to typed well payloads. A well declared here is active, unless it says enabled = false.",
+          "description": "Mapping of well ids to typed well payloads. Each well says enabled = true to pump or inject, or false to stay in the file and do nothing.",
           "title": "Wells",
           "type": "object",
           "x-hmp-profile": "user",
@@ -12982,7 +12974,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowLakeConfig"
           },
-          "description": "Mapping of lake ids to typed lake / reservoir payloads. A lake declared here is active, unless it says enabled = false. It needs MODFLOW 6.",
+          "description": "Mapping of lake ids to typed lake / reservoir payloads. Each lake says enabled = true to be built, or false to stay in the file and build nothing. It needs MODFLOW 6.",
           "title": "Lakes",
           "type": "object",
           "x-hmp-profile": "user",
@@ -13003,7 +12995,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowReachNetworkConfig"
           },
-          "description": "Mapping of stream-network ids to typed SFR payloads. A network declared here is active, unless it says enabled = false. It needs MODFLOW 6.",
+          "description": "Mapping of stream-network ids to typed SFR payloads. Each network says enabled = true to be built, or false to stay in the file and build nothing. It needs MODFLOW 6.",
           "title": "Sfr",
           "type": "object",
           "x-hmp-profile": "user",
@@ -13052,7 +13044,7 @@
             }
           ],
           "default": null,
-          "description": "Diffuse recharge. The table is what activates it, so an empty table takes its rate from [data.recharge] or the soil section. Absent, the recharge is zero in every period.",
+          "description": "Diffuse recharge, built when its table says enabled = true. With no values, it takes its rate from [data.recharge] or the soil section. Absent or enabled = false, the recharge is zero in every period.",
           "x-hmp-profile": "user"
         },
         "etp": {
@@ -13065,7 +13057,7 @@
             }
           ],
           "default": null,
-          "description": "Diffuse evapotranspiration. The table is what activates it, so an empty table takes its rate from [data.etp]. Absent, no EVT package draws it.",
+          "description": "Diffuse evapotranspiration, built when its table says enabled = true. With no values, it takes its rate from [data.etp]. Absent or enabled = false, no EVT package draws it.",
           "x-hmp-profile": "user"
         }
       },
@@ -13083,10 +13075,9 @@
       "description": "Typed payload for one pumping or injection well.\n\nA well is defined by its location (``location``) and its flux schedule\nover time (``flux``). ``location`` is a discriminated union with three\nvariants: ``cell`` for direct ``[lay, row, col]`` indexing, ``absolute_xy``\nfor projected coordinates, or ``relative_xy`` for normalized horizontal\ncoordinates. ``flux`` follows the MODFLOW sign convention: negative =\npumping, positive = injection. ``flux`` may be a scalar (constant rate)\nor a list with one value per stress period.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this well pumps or injects. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this well pumps or injects: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -15551,7 +15542,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Read the lake footprint polygons of lake_geometry_path as lakes of the ground, so the crossing notch and the bed regularisation leave them alone.",
+          "description": "Read the lake footprint polygons of lake_geometry_path as lakes of the ground, so the crossing notch and the bed regularisation leave them alone. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -23821,7 +23812,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Enable DEM-based river-network extraction from flow accumulation during geographic preprocessing.",
+          "description": "Enable DEM-based river-network extraction from flow accumulation during geographic preprocessing. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],

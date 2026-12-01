@@ -144,7 +144,7 @@ def drain_flow(value: float | None, *, active: bool = True):
     if value is not None:
         payload["bc"] = {"drainage": {"kind": "drain", "value": value, "enabled": active}}
     elif active:
-        payload["bc"] = {"drainage": {}}
+        payload["bc"] = {"drainage": {"enabled": True}}
     return FlowConfig.model_validate(payload)
 
 
@@ -182,10 +182,14 @@ def test_drain_conductances_pass(value, active, cfg):
 
 def release_flow(active_bc: list[str]):
     tables = {
-        "sfr": {"sinks_sources": {"sfr": {"main": {}}}},
-        "lake": {"sinks_sources": {"lakes": {"l1": {"bedleak": 1.0, "initial_stage": 1.0}}}},
-        "drainage": {"bc": {"drainage": {}}},
-        "west_side": {"bc": {"west_side": {"kind": "dirichlet"}}},
+        "sfr": {"sinks_sources": {"sfr": {"main": {"enabled": True}}}},
+        "lake": {
+            "sinks_sources": {
+                "lakes": {"l1": {"enabled": True, "bedleak": 1.0, "initial_stage": 1.0}}
+            }
+        },
+        "drainage": {"bc": {"drainage": {"enabled": True}}},
+        "west_side": {"bc": {"west_side": {"enabled": True, "kind": "dirichlet"}}},
     }
     payload: dict[str, dict] = {}
     for name in active_bc:

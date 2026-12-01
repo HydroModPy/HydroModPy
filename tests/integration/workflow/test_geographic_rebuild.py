@@ -63,8 +63,10 @@ kind = "homogeneous"
 value = "1e-5 m/s"
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 """
 
 

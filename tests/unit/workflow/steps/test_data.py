@@ -361,7 +361,7 @@ def _geographic_double(tmp_path: Path, *, threshold_cells: float = 50.0) -> Simp
 
 
 def _network_config(**overrides) -> FlowReachNetworkConfig:
-    payload = {"outflow_to_lake": 1}
+    payload = {"enabled": True, "outflow_to_lake": 1}
     payload.update(overrides)
     return FlowReachNetworkConfig(**payload)
 
@@ -371,7 +371,7 @@ def _flow_double(network: FlowReachNetworkConfig) -> SimpleNamespace:
         active_bc=["sfr", "lake"],
         sinks_sources={
             "sfr": {"net0": network},
-            "lakes": {"lac0": {"polygon": box(20.0, 0.0, 60.0, 12.0)}},
+            "lakes": {"lac0": {"enabled": True, "polygon": box(20.0, 0.0, 60.0, 12.0)}},
         },
     )
 

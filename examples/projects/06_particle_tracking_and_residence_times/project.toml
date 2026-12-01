@@ -87,10 +87,12 @@ value = 0.01
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # The mean of a monthly series of 10, 20, 30, 40, 50, 60, 60, 50, 40, 30, 20 and
 # 10 mm per month, divided by 30 days.
 [flow.sinks_sources.recharge]
+enabled = true
 units = "mm/day"
 values = [1.1666666667]
 

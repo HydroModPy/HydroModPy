@@ -83,6 +83,7 @@ outflow_to_lake = 1
 # it. The 1000 m default would read that feeder as the below-dam discharge
 # reach and route its flow out of the model instead of into the reservoir.
 outlet_keepout = "100 m"
+enabled = true
 
 # The routed surface runoff entering the network (distributed per reach by
 # length); the catchment baseflow adds to it through the streambed exchange.
@@ -165,9 +166,11 @@ kind = "top"
 [flow.bc.drainage]
 application_domain = "top"
 value = "0.0 m2/s"
+enabled = true
 
 [flow.sinks_sources.recharge]
 first_clim = "mean"
+enabled = true
 
 [flow.sinks_sources.lakes.{_LAKE_ID}]
 bedleak = 1e-10

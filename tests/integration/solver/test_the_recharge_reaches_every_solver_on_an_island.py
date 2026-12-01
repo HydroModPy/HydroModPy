@@ -243,7 +243,7 @@ def test_modpath_runs_without_drains_on_a_grid_that_is_not_the_dem(tmp_path: Pat
         "particles",
         solver="modflow_nwt",
         replacements=(
-            ("[flow.bc.drainage]\n\n", ""),
+            ("[flow.bc.drainage]\nenabled = true\n\n", ""),
             ('param_list = ["K"]', 'param_list = ["K", "Sy", "Ss"]'),
             (
                 '[[simulation.process]]\nid = "flow_main"\nkind = "flow"\n'

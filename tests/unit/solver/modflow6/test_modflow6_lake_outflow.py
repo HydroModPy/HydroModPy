@@ -60,6 +60,7 @@ def two_lake_model(*, lac0_outlets: list[dict], lac1_outlets: list[dict]) -> Sim
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
             lakes={
                 "lac0": {
+                    "enabled": True,
                     "polygon": Polygon([(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]),
                     "bedleak": 0.2,
                     "abacus": [(50.0, 0.0, 4.0), (90.0, 160.0, 4.0)],
@@ -67,6 +68,7 @@ def two_lake_model(*, lac0_outlets: list[dict], lac1_outlets: list[dict]) -> Sim
                     "outlets": lac0_outlets,
                 },
                 "lac1": {
+                    "enabled": True,
                     "polygon": Polygon([(2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0)]),
                     "bedleak": 0.2,
                     "abacus": [(50.0, 0.0, 9.0), (90.0, 360.0, 9.0)],
@@ -110,7 +112,7 @@ OUTLET_ROWS = [
 
 @pytest.mark.parametrize(("outlet", "row"), OUTLET_ROWS)
 def test_outlet_row(outlet, row) -> None:
-    rows = build_lake_outlets(None, lakes={"lac0": {"outlets": [outlet]}})
+    rows = build_lake_outlets(None, lakes={"lac0": {"enabled": True, "outlets": [outlet]}})
 
     assert [list(r) for r in rows] == [row]
 
@@ -215,6 +217,7 @@ def test_lak_args_attach_outlets_and_seconds_conversions() -> None:
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
             lakes={
                 "lac0": {
+                    "enabled": True,
                     "polygon": Polygon([(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)]),
                     "bedleak": 0.3,
                     "abacus": [(50.0, 0.0, 4.0), (100.0, 200.0, 4.0)],
@@ -465,6 +468,7 @@ def two_lake_mvr_sim(tmp_path, *, exe: str):
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
             lakes={
                 "lac0": {
+                    "enabled": True,
                     "polygon": None,
                     "bedleak": 0.01,
                     "abacus": abacus,
@@ -472,7 +476,13 @@ def two_lake_mvr_sim(tmp_path, *, exe: str):
                     "inflow": 0.5,
                     "outlets": [weir(width=5.0, mover=mover)],
                 },
-                "lac1": {"polygon": None, "bedleak": 0.01, "abacus": abacus, "initial_stage": 82.0},
+                "lac1": {
+                    "enabled": True,
+                    "polygon": None,
+                    "bedleak": 0.01,
+                    "abacus": abacus,
+                    "initial_stage": 82.0,
+                },
             },
         ),
         nper=1,

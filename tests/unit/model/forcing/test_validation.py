@@ -18,7 +18,7 @@ LABEL = "flow.sinks_sources.recharge.values"
 @pytest.mark.parametrize("key", ["january", "1.5", "-1", 1.5, True])
 def test_key_that_is_no_period_is_refused(key):
     with pytest.raises(ValidationError, match="period index"):
-        FlowRechargeConfig(values={key: 1.0})
+        FlowRechargeConfig(enabled=True, values={key: 1.0})
 
 
 def test_same_period_written_twice_is_refused():

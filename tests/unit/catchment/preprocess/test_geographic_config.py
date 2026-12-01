@@ -81,7 +81,12 @@ def test_notch_with_a_river_network() -> None:
     assert outlet_document(**_ON).crossings.enabled
     assert outlet_document(crossings={"enabled": False}).crossings.enabled is False
     notch = outlet_document(
-        crossings={"notch_width": "20 m", "bed_reach": "0.1 km", "max_depth": "2 m"}
+        crossings={
+            "enabled": False,
+            "notch_width": "20 m",
+            "bed_reach": "0.1 km",
+            "max_depth": "2 m",
+        }
     ).crossings
     assert (notch.notch_width, notch.bed_reach, notch.max_depth) == (20.0, 100.0, 2.0)
 
@@ -92,9 +97,19 @@ def test_notch_with_a_river_network() -> None:
         pytest.param(
             {"crossings": {"enabled": True}}, "river_network", id="notch-without-a-river-network"
         ),
-        pytest.param({"crossings": {"kinds": ["weir"]}}, "kinds", id="a-weir-is-not-a-kind"),
-        pytest.param({"crossings": {"depth": 3.0}}, "Extra inputs", id="an-unknown-notch-key"),
-        pytest.param({"crossings": {"max_depth": 0.0}}, "max_depth", id="a-notch-limit-of-0"),
+        pytest.param(
+            {"crossings": {"enabled": False, "kinds": ["weir"]}}, "kinds", id="a-weir-is-not-a-kind"
+        ),
+        pytest.param(
+            {"crossings": {"enabled": False, "depth": 3.0}},
+            "Extra inputs",
+            id="an-unknown-notch-key",
+        ),
+        pytest.param(
+            {"crossings": {"enabled": False, "max_depth": 0.0}},
+            "max_depth",
+            id="a-notch-limit-of-0",
+        ),
         pytest.param(
             _BED, r"needs\s+\[geographic.river_network\]", id="bed-without-the-river-network"
         ),

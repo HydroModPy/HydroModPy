@@ -49,14 +49,15 @@ def run_boussinesq_dupuit_uniform_recharge_case(
             "ic": {"kind": "custom", "value": constant_head_m},
             "sinks_sources": {
                 "recharge": {
+                    "enabled": True,
                     "values": mm_day_to_m_s(float(reference_cfg["recharge_mm_day"])),
                     "first_clim": "mean",
                     "units": "m/s",
                 }
             },
             "bc": {
-                "west_side": {"value": constant_head_m},
-                "east_side": {"value": float(reference_cfg["east_head"])},
+                "west_side": {"enabled": True, "value": constant_head_m},
+                "east_side": {"enabled": True, "value": float(reference_cfg["east_head"])},
             },
         },
         plan_name="Boussinesq Dupuit recharge validation",

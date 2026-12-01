@@ -43,8 +43,8 @@ def run_boussinesq_linearized_unconfined_boundary_step_case(
         "flow_regime": "transient",
         "ic": {"kind": "custom", "value": base_head_m},
         "bc": {
-            "west_side": {"value": float(reference_cfg["west_head_m"])},
-            "east_side": {"value": base_head_m},
+            "west_side": {"enabled": True, "value": float(reference_cfg["west_head_m"])},
+            "east_side": {"enabled": True, "value": base_head_m},
         },
     }
     boussinesq_settings: dict[str, object] = {"backend": str(runtime_backend)}

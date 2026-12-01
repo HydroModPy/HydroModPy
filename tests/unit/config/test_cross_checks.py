@@ -46,8 +46,8 @@ from hydromodpy.solver.base.registry import solvers
 from tests._helpers.fake_solvers import fake_adapter
 
 SHIPPED_FLOWS = ("boussinesq", "modflow6", "modflow_nwt")
-LAKE = {"bedleak": 0.1, "initial_stage": "85 m"}
-WALL = {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
+LAKE = {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}
+WALL = {"enabled": True, "line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
 K_FIELD = {"kind": "homogeneous", "value": "1e-5 m/s"}
 PROFILE = {"kind": "exponential", "characteristic_depth": "15 m"}
 SOIL = {
@@ -65,7 +65,7 @@ SOIL = {
     },
     "flow": {
         "first_period_steady": False,
-        "sinks_sources": {"recharge": {"soil": {"ru": "150 mm"}}},
+        "sinks_sources": {"recharge": {"enabled": True, "soil": {"ru": "150 mm"}}},
     },
 }
 SURFACES = {
@@ -81,16 +81,33 @@ SURFACES = {
 # One row per trait: a document that uses it under MODFLOW 6, and what the refusal
 # names as written by the file.
 TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
-    "west_side": ({"flow": {"bc": {"west_side": {"value": "10 m"}}}}, "flow.bc.west_side"),
-    "east_side": ({"flow": {"bc": {"east_side": {"value": "10 m"}}}}, "flow.bc.east_side"),
-    "north_side": ({"flow": {"bc": {"north_side": {"value": "10 m"}}}}, "flow.bc.north_side"),
-    "south_side": ({"flow": {"bc": {"south_side": {"value": "10 m"}}}}, "flow.bc.south_side"),
-    "stream": ({"flow": {"bc": {"stream": {"value": "10 m"}}}}, "flow.bc.stream"),
-    "ocean": ({"flow": {"bc": {"ocean": {"value": "0 m"}}}}, "flow.bc.ocean"),
-    "drainage": ({"flow": {"bc": {"drainage": {}}}}, "flow.bc.drainage"),
+    "west_side": (
+        {"flow": {"bc": {"west_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.west_side",
+    ),
+    "east_side": (
+        {"flow": {"bc": {"east_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.east_side",
+    ),
+    "north_side": (
+        {"flow": {"bc": {"north_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.north_side",
+    ),
+    "south_side": (
+        {"flow": {"bc": {"south_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.south_side",
+    ),
+    "stream": ({"flow": {"bc": {"stream": {"enabled": True, "value": "10 m"}}}}, "flow.bc.stream"),
+    "ocean": ({"flow": {"bc": {"ocean": {"enabled": True, "value": "0 m"}}}}, "flow.bc.ocean"),
+    "drainage": ({"flow": {"bc": {"drainage": {"enabled": True}}}}, "flow.bc.drainage"),
     "lake": ({"flow": {"sinks_sources": {"lakes": {"lac": LAKE}}}}, "flow.sinks_sources.lakes"),
     "sfr": (
-        {"flow": {"bc": {"drainage": {}}, "sinks_sources": {"sfr": {"main": {}}}}},
+        {
+            "flow": {
+                "bc": {"drainage": {"enabled": True}},
+                "sinks_sources": {"sfr": {"main": {"enabled": True}}},
+            }
+        },
         "flow.sinks_sources.sfr",
     ),
     "sink_fill": ({"solver": {"sink_fill": True}}, "solver.sink_fill"),
@@ -107,13 +124,17 @@ TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
     "steady_start": ({"flow": {"ic": {"kind": "steady_state"}}}, "flow.ic.kind = 'steady_state'"),
     "cyclic_start": ({"flow": {"ic": {"kind": "spinup_cyclic"}}}, "flow.ic.kind = 'spinup_cyclic'"),
     "prior_state": ({"flow": {"restart_from": "runs/spinup/fields.zarr"}}, "flow.restart_from"),
-    "recharge": ({"flow": {"sinks_sources": {"recharge": {}}}}, "flow.sinks_sources.recharge"),
+    "recharge": (
+        {"flow": {"sinks_sources": {"recharge": {"enabled": True}}}},
+        "flow.sinks_sources.recharge",
+    ),
     "wells": (
         {
             "flow": {
                 "sinks_sources": {
                     "wells": {
                         "w1": {
+                            "enabled": True,
                             "location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0},
                             "flux": -1.0,
                         }
@@ -123,7 +144,7 @@ TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
         },
         "flow.sinks_sources.wells",
     ),
-    "etp": ({"flow": {"sinks_sources": {"etp": {}}}}, "flow.sinks_sources.etp"),
+    "etp": ({"flow": {"sinks_sources": {"etp": {"enabled": True}}}}, "flow.sinks_sources.etp"),
     "flow_barriers": (
         {"flow": {"sinks_sources": {"flow_barriers": {"wall": WALL}}}},
         "flow.sinks_sources.flow_barriers",

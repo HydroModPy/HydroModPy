@@ -155,9 +155,11 @@ value = "5e-5 m/s"
 [flow.bc.drainage]
 application_domain = "top"
 value = "0.0 m2/s"
+enabled = true
 
 [flow.sinks_sources.recharge]
 first_clim = "mean"
+enabled = true
 
 [data]
 types = ["recharge"]

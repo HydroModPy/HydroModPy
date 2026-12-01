@@ -77,22 +77,27 @@ kind = "custom"
 value = "50.0 m"
 
 [flow.sinks_sources.recharge]
+enabled = true
 spatial_mode = "heterogeneous"
 interpolation_method = "nearest"
 
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "50.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "50.0 m"
 
 [flow.bc.north_side]
+enabled = true
 kind = "dirichlet"
 value = "50.0 m"
 
 [flow.bc.south_side]
+enabled = true
 kind = "dirichlet"
 value = "50.0 m"
 

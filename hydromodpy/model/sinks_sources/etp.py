@@ -34,10 +34,10 @@ class FlowEtpConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether the model takes this evapotranspiration. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether the model takes this evapotranspiration: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
     values: Annotated[Any, Profile.USER] = Field(

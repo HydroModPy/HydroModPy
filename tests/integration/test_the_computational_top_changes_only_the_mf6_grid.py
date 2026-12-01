@@ -115,15 +115,18 @@ kind = "top"
 [flow.bc.drainage]
 application_domain = "top"
 value = "0.0 m2/s"
+enabled = true
 
 # A negative rate goes to the EVT package, the streams and the lake feed the
 # aquifer.
 [flow.sinks_sources.recharge]
 values = -0.3
+enabled = true
 
 [flow.sinks_sources.wells.hill]
 flux = -0.0005
 units = "m3/s"
+enabled = true
 
 [flow.sinks_sources.wells.hill.location]
 kind = "absolute_xy"
@@ -133,6 +136,7 @@ y = 6701800.0
 [flow.sinks_sources.wells.valley]
 flux = -0.0002
 units = "m3/s"
+enabled = true
 
 [flow.sinks_sources.wells.valley.location]
 kind = "absolute_xy"
@@ -143,11 +147,13 @@ y = 6701300.0
 line = [[301000.0, 6700600.0], [301000.0, 6702000.0]]
 depths = [5.0]
 hydchr = 1e-9
+enabled = true
 
 [flow.sinks_sources.lakes.res0]
 bedleak = 1e-10
 bedleak_unit = "1/s"
 initial_stage = "93.0 m"
+enabled = true
 
 [[flow.sinks_sources.lakes.res0.outlets]]
 kind = "WEIR"
@@ -162,6 +168,7 @@ streambed_thickness = "1 m"
 manning = 0.035
 outflow_to_lake = 1
 outlet_keepout = "100 m"
+enabled = true
 
 [flow.sinks_sources.sfr.net0.runoff]
 kind = "constant"
@@ -246,11 +253,14 @@ value = "5e-6 m/s"
 [flow.bc.ocean]
 kind = "dirichlet"
 value = "0.0 m"
+enabled = true
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
 first_clim = "mean"
+enabled = true
 
 [domain.layers]
 nlay = 1

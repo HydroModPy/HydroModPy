@@ -68,6 +68,6 @@ def test_jenson_snap_needs_a_threshold() -> None:
     catchment = {**OUTLET_CATCHMENT, "snap_method": "jenson"}
     with pytest.raises(ValidationError, match="snap_method = 'jenson'"):
         GeographicConfig.model_validate({"catchment": catchment})
-    network = {"threshold_mode": "cells", "threshold_cells": 50}
+    network = {"enabled": False, "threshold_mode": "cells", "threshold_cells": 50}
     accepted = GeographicConfig.model_validate({"catchment": catchment, "river_network": network})
     assert accepted.snap_method == "jenson"

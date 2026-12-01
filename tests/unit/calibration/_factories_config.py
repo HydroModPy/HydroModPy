@@ -134,4 +134,6 @@ def sinks_project(**sinks_sources: object) -> _Project:
 
 
 def soil_project(**soil: object) -> _Project:
-    return sinks_project(recharge=FlowRechargeConfig(soil=SoilReservoirConfig(ru=150.0, **soil)))
+    return sinks_project(
+        recharge=FlowRechargeConfig(enabled=True, soil=SoilReservoirConfig(ru=150.0, **soil))
+    )

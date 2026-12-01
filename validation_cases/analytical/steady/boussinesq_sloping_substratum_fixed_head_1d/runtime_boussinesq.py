@@ -69,8 +69,8 @@ def run_boussinesq_sloping_substratum_fixed_head_case(
                 * (float(reference_cfg["west_head"]) + float(reference_cfg["east_head"])),
             },
             "bc": {
-                "west_side": {"value": float(reference_cfg["west_head"])},
-                "east_side": {"value": float(reference_cfg["east_head"])},
+                "west_side": {"enabled": True, "value": float(reference_cfg["west_head"])},
+                "east_side": {"enabled": True, "value": float(reference_cfg["east_head"])},
             },
         },
         plan_name="Boussinesq sloping-substratum fixed-head validation",

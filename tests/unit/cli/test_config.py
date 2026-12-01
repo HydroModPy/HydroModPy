@@ -61,6 +61,7 @@ LAKE_TOML = textwrap.dedent(
     [flow.sinks_sources.lakes.mylake]
     bedleak = 1e-6
     initial_stage = "10 m"
+    enabled = true
 
     [calibration]
     method = "optuna"

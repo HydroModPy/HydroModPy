@@ -16,6 +16,7 @@ mf6_inner_rclose = 1e-10
 vka = 1.0
 
 [flow.sinks_sources.wells.P1]
+enabled = true
 units = "m3/day"
 description = "Pumping well 100 m from the stream, on the refined triangle mesh"
 

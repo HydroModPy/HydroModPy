@@ -190,7 +190,7 @@ def test_heterogeneous_recharge(tmp_path: Path) -> None:
     flow = uniform_flow(
         ic={"kind": "custom", "value": 7.0},
         first_period_steady=False,
-        sinks_sources={"recharge": {"values": 0.0}},
+        sinks_sources={"recharge": {"enabled": True, "values": 0.0}},
     )
     # One value per pixel of the 2 x 2 raster, in m/s.
     dataset = xr.Dataset(
@@ -225,7 +225,7 @@ def test_river_faces(tmp_path: Path) -> None:
     flow = uniform_flow(
         ic={"kind": "custom", "value": 8.0},
         first_period_steady=False,
-        bc={"stream": {"kind": "dirichlet", "value": 7.0}},
+        bc={"stream": {"enabled": True, "kind": "dirichlet", "value": 7.0}},
     )
     # The river is the diagonal the two triangles share: the face family the mesh engine writes.
     river_faces = FaceFamilyTable(
@@ -408,8 +408,8 @@ def test_recharge_and_dirichlet(tmp_path: Path) -> None:
         {
             "ic": {"kind": "custom", "value": 7.0},
             "first_period_steady": False,
-            "sinks_sources": {"recharge": {"values": 1.0e-7, "units": "m/s"}},
-            "bc": {"west_side": {"kind": "dirichlet", "value": 10.0}},
+            "sinks_sources": {"recharge": {"enabled": True, "values": 1.0e-7, "units": "m/s"}},
+            "bc": {"west_side": {"enabled": True, "kind": "dirichlet", "value": 10.0}},
         },
     )
 
@@ -424,7 +424,11 @@ def test_recharge_and_dirichlet(tmp_path: Path) -> None:
 
 
 def test_absolute_xy_well(tmp_path: Path) -> None:
-    well = {"location": {"kind": "absolute_xy", "x": 0.75, "y": 0.25}, "flux": -1.0e-5}
+    well = {
+        "enabled": True,
+        "location": {"kind": "absolute_xy", "x": 0.75, "y": 0.25},
+        "flux": -1.0e-5,
+    }
     call = hourly_call(
         tmp_path,
         {
@@ -445,7 +449,7 @@ def test_stream_on_river_edges(tmp_path: Path) -> None:
         {
             "ic": {"kind": "custom", "value": 8.0},
             "first_period_steady": False,
-            "bc": {"stream": {"kind": "dirichlet", "value": 7.0}},
+            "bc": {"stream": {"enabled": True, "kind": "dirichlet", "value": 7.0}},
         },
         river_internal_edge=True,
     )
@@ -461,7 +465,7 @@ def test_ocean_on_coastal_edges(tmp_path: Path) -> None:
         {
             "ic": {"kind": "custom", "value": 8.0},
             "first_period_steady": False,
-            "bc": {"ocean": {"kind": "dirichlet", "value": 10.5}},
+            "bc": {"ocean": {"enabled": True, "kind": "dirichlet", "value": 10.5}},
         },
     )
 

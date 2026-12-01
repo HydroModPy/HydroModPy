@@ -72,10 +72,12 @@ value = "30.0 m"
 
 # The stream: a straight line along the west side, held at the initial head.
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "30.0 m"
 
 [flow.sinks_sources.wells.P1]
+enabled = true
 units = "m3/day"
 description = "Pumping well 100 m from the stream"
 

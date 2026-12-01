@@ -156,7 +156,10 @@ def _build_ctx(cfg: HydroModPyConfig, *, etp=None, sizes=None, hydrometry=None) 
 def test_injected_etp_recorded_with_surface(tmp_path: Path) -> None:
     # Without a table ``[flow.sinks_sources.etp]``, nothing in the file says so.
     decided = resolved_at_build(
-        _build_ctx(_config(tmp_path), etp=FlowEtpConfig(surface_offset=2.0, extinction_depth=1.5))
+        _build_ctx(
+            _config(tmp_path),
+            etp=FlowEtpConfig(enabled=True, surface_offset=2.0, extinction_depth=1.5),
+        )
     )
     etp = decided["flow"]["sinks_sources"]["etp"]
     assert etp["injected"] is True
@@ -167,7 +170,7 @@ def test_injected_etp_recorded_with_surface(tmp_path: Path) -> None:
 
 def test_etp_read_from_built_model(tmp_path: Path) -> None:
     ctx = _build_ctx(_config(tmp_path))
-    ctx.setup.model = SimpleNamespace(etp=FlowEtpConfig(surface_offset=3.0))
+    ctx.setup.model = SimpleNamespace(etp=FlowEtpConfig(enabled=True, surface_offset=3.0))
 
     held = resolved_at_build(ctx)["flow"]["sinks_sources"]["etp"]
 
@@ -175,7 +178,7 @@ def test_etp_read_from_built_model(tmp_path: Path) -> None:
 
 
 def test_soil_etp_read_against_drain(tmp_path: Path) -> None:
-    etp = FlowEtpConfig(surface_offset=0.0)
+    etp = FlowEtpConfig(enabled=True, surface_offset=0.0)
     etp._from_soil_reservoir = True
     decided = resolved_at_build(_build_ctx(_config(tmp_path), etp=etp))
     held = decided["flow"]["sinks_sources"]["etp"]

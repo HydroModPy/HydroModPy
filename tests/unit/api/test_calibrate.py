@@ -93,6 +93,7 @@ kind = "homogeneous"
 value = "1e-5 m/s"
 
 [flow.bc.drainage]
+enabled = true
 
 [simulation]
 name = "minimal"

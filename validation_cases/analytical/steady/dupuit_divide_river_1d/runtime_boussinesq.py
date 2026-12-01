@@ -49,13 +49,14 @@ def run_boussinesq_dupuit_divide_river_case(
             "ic": {"kind": "custom", "value": river_head_m + 4.0},
             "sinks_sources": {
                 "recharge": {
+                    "enabled": True,
                     "values": mm_day_to_m_s(float(reference_cfg["recharge_mm_day"])),
                     "first_clim": "mean",
                     "units": "m/s",
                 }
             },
             "bc": {
-                "east_side": {"value": river_head_m},
+                "east_side": {"enabled": True, "value": river_head_m},
             },
         },
         plan_name="Boussinesq Dupuit divide-river validation",
