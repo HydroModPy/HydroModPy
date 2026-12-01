@@ -118,6 +118,7 @@ from hydromodpy.solver.base.simulation_config import SimulationTimeConfig
 from hydromodpy.workflow.dispatch import KNOWN_WORKFLOWS, WorkflowUnknownError, resolve_workflow
 from tests._helpers.persisting_simulation import SimulationStub
 from tests._helpers.session_documents import calibration_window
+from tests._helpers.tolerances import tol
 from tests.unit.calibration._factories_config import PROCESS, PROJECT_BASE, preflight_of, toml_doc
 from tests.unit.calibration._factories_runners import (
     FakePipeline,
@@ -1010,7 +1011,8 @@ def test_abort_is_fast(tmp_path):
     pointed = abort_session(persistence, phase="transient_n", error="SIGTERM")
     elapsed = time.perf_counter() - started
 
-    assert elapsed < 1.0, f"the abort took {elapsed:.2f} s"
+    budget = tol("wall_clock_time_of_abort_session")
+    assert elapsed < budget, f"the abort took {elapsed:.2f} s, the budget is {budget} s"
     assert pointed == "transient_sy", "the last completed phase, not the cut one"
     descriptor = read_session(persistence.directory)
     assert descriptor.status == "aborted"

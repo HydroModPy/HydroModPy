@@ -1156,6 +1156,8 @@ INLINE_ROWS: frozenset[str] = frozenset(
         # One cell mesh acceptance, tests/integration/test_one_cell_mesh.py.
         "one_cell_mesh_acceptance__recharge_against_the_hand_reference_relative",
         "one_cell_mesh_acceptance__zone_means_against_the_exact_areas_relative",
+        # Abort budget, tests/unit/calibration/test_runners_cli_runner.py.
+        "abort_of_a_calibration_session_of_900_journaled_trials_in_three_phases__wall_clock_time_of_abort_session",
     }
 )
 
@@ -1260,7 +1262,7 @@ def test_classification_partitions_all_loadable_rows() -> None:
     """INLINE, CASE_TOML and UNUSED partition exactly the loadable rows."""
     classified = INLINE_ROWS | CASE_TOML_ROWS | UNUSED_ROWS
     loadable = set(TOLERANCES)
-    assert len(loadable) == 87, sorted(loadable)
+    assert len(loadable) == 88, sorted(loadable)
     missing = loadable - classified
     extra = classified - loadable
     assert not missing, f"loadable rows with no classification: {sorted(missing)}"
