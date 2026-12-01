@@ -209,6 +209,14 @@ def test_closed_reporter_stays_closed(handles) -> None:
     assert drawn[-1] == "Calibrating (grid) - best 0.5"
 
 
+def test_reporter_names_the_phase(handles) -> None:
+    reporter = ConsoleProgressReporter("lhs_zoom", 14, phase="k")
+    reporter.update(1, EvaluationResult(trial_id=1, sim_id=None, cost=2.0, status="completed"))
+    reporter.close()
+
+    assert handles[0].descriptions[-1] == "Calibrating k (lhs_zoom) - best 2"
+
+
 def _ridge_cloud(n: int = 100) -> tuple[np.ndarray, np.ndarray]:
     """A unit square whose cost grows with the distance to the line y = x."""
     rng = np.random.default_rng(0)

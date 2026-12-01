@@ -24,6 +24,10 @@ class ConsoleProgressReporter:
     ``label`` replaces the lowest cost in the description when the method
     answers with something else. A root search answers with a root, and the
     lowest cost it saw is often a trial far from it.
+
+    ``phase`` names the phase of a staged calibration, so the bar of one phase
+    reads apart from the next one. The bar ticks when a trial ends, so it stays
+    at 0 while the first trials of the phase solve.
     """
 
     def __init__(
@@ -32,8 +36,10 @@ class ConsoleProgressReporter:
         max_trials: int,
         *,
         label: Callable[[], str | None] | None = None,
+        phase: str | None = None,
     ) -> None:
         self._method = method
+        self._phase = phase
         self._label = label
         self._lock = threading.Lock()
         self._best = math.inf
@@ -81,6 +87,8 @@ class ConsoleProgressReporter:
 
     def _description(self) -> str:
         head = f"Calibrating ({self._method})"
+        if self._phase:
+            head = f"Calibrating {self._phase} ({self._method})"
         details: list[str] = []
         label = self._label() if self._label is not None else None
         if label:
