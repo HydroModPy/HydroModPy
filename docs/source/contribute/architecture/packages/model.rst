@@ -51,8 +51,8 @@ The lake bed rebuilt from a bathymetry raster lives here because it changes the 
 layers of the cells under a lake. ``carve_lake_bed`` in ``solver/modflow6/builders/lake_cells.py``
 calls it and imports the two lake bed modules inside its body.
 
-The ``domain-build`` capability runs ``build_domain`` as a job for outside tools. No ``hmp``
-command starts it and only ``tests/integration/domain/`` calls it here, but keep it.
+The ``domain-build`` capability runs ``build_domain`` as a job for outside tools, and
+``hmp process run domain-build <job>`` runs it.
 
 Properties and forcing
 ~~~~~~~~~~~~~~~~~~~~~~

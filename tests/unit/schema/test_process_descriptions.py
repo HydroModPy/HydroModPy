@@ -3,7 +3,7 @@
 A generated artifact without a gate drifts. So the first assertion here is the
 byte comparison, and everything after it is about what the document may not
 claim. The capabilities are the three declarations the descriptions are
-generated from; no CLI verb runs a capability by its id.
+generated from, read from the table of ``hydromodpy/project/processes.py``.
 """
 
 from __future__ import annotations
@@ -23,11 +23,9 @@ DESCRIPTIONS_DIR = Path(processes_package.__file__).resolve().parent
 
 def capability_decls() -> tuple[Any, ...]:
     """Return the declarations the descriptions are generated from."""
-    from hydromodpy.catchment.preprocess.catchment_capability import CATCHMENT_DELINEATE
-    from hydromodpy.data.request.job import DATA_REQUEST
-    from hydromodpy.model.domain.capability import DOMAIN_BUILD
+    from hydromodpy.project.processes import PROCESSES
 
-    return (CATCHMENT_DELINEATE, DATA_REQUEST, DOMAIN_BUILD)
+    return tuple(process.decl for process in PROCESSES.values())
 
 
 def _render_all() -> dict[str, str]:

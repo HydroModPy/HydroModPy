@@ -443,6 +443,30 @@ hmp privacy verify --format	choices=['csv', 'json', 'table'] default='table'
 hmp privacy verify --strict	nargs=0
 hmp privacy verify --workspace,-w	
 hmp privacy verify <certificate>	required
+hmp process	command
+hmp process describe	command
+hmp process describe --debug	nargs=0
+hmp process describe --quiet,-q	nargs=0
+hmp process describe --verbose,-v	nargs=0
+hmp process describe --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process describe --workspace,-w	
+hmp process describe <process_id>	required
+hmp process ls	command
+hmp process ls --debug	nargs=0
+hmp process ls --format	choices=['csv', 'json', 'table'] default='table'
+hmp process ls --quiet,-q	nargs=0
+hmp process ls --verbose,-v	nargs=0
+hmp process ls --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process ls --workspace,-w	
+hmp process run	command
+hmp process run --debug	nargs=0
+hmp process run --format	choices=['csv', 'json', 'table'] default='table'
+hmp process run --quiet,-q	nargs=0
+hmp process run --verbose,-v	nargs=0
+hmp process run --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process run --workspace,-w	
+hmp process run <job>	required
+hmp process run <process_id>	required
 hmp project	command
 hmp project delete	command
 hmp project delete --debug	nargs=0

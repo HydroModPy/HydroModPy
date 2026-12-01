@@ -1,9 +1,9 @@
 """``catchment-delineate``, executed: a terrain and an outlet in, a catchment out.
 
-The job is a capability for outside tools. No ``hmp`` command and no step of a run starts it. A
-tool stages a job directory, whose contract is in ``hydromodpy/schema/job/``, and calls
-``catchment_worker.run(job, exit_code_for=...)``. Only the tests in
-``tests/integration/catchment/`` call it inside this repository.
+The job is a capability for outside tools, and no step of a run starts it. A tool stages a job
+directory, whose contract is in ``hydromodpy/schema/job/``, and runs
+``hmp process run catchment-delineate <job>``, which calls ``run`` through
+``hydromodpy.project.processes``.
 
 The body calls the two functions a run calls, :func:`build_regional_flow_products` then
 :func:`extract_catchment_from_point`, with the defaults of ``[geographic]`` and

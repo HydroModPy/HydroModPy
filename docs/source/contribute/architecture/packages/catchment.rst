@@ -60,8 +60,7 @@ The ``catchment-delineate`` capability runs the checks of step 1, then steps 4 a
 for outside tools, with the ``fill`` and ``window`` defaults of ``[geographic]``, so it cuts the
 catchment a run with those defaults cuts on the same DEM. It takes a DEM and an outlet and seals ``watershed.gpkg``, ``watershed.tif``,
 ``outlet.gpkg`` and ``catchment.json``. The declaration is ``preprocess/catchment_capability.py`` and the job is
-``preprocess/catchment_worker.py``. No ``hmp`` command starts it and only
-``tests/integration/catchment/`` calls it here, but keep it.
+``preprocess/catchment_worker.py``, and ``hmp process run catchment-delineate <job>`` runs it.
 
 From a catchment to a mesh
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

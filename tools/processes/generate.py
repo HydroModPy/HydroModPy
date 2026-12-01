@@ -24,9 +24,9 @@ package version in it would turn the gate red on every release for a
 description that did not change. What governs an input schema is the
 capability that declares it.
 
-The description carries no invocation block. No CLI verb runs a capability by
-its id: ``hmp data get`` and the domain step of ``hmp run`` drive two of them, and
-only tests drive ``catchment-delineate``, so an argv in the document would name a command that does not exist.
+The description carries no invocation block. ``hmp process run <id> <job>`` runs
+every capability the same way, so the documentation says it once, and the bytes
+of a released description do not move when a command is added.
 """
 
 from __future__ import annotations
@@ -35,10 +35,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hydromodpy.catchment.preprocess.catchment_capability import CATCHMENT_DELINEATE
 from hydromodpy.cli.exit_codes import exit_code_for
-from hydromodpy.data.request.job import DATA_REQUEST
-from hydromodpy.model.domain.capability import DOMAIN_BUILD
+from hydromodpy.project.processes import PROCESSES
 from hydromodpy.schema.capability import CapabilityDecl, OutputDecl
 from hydromodpy.schema.config_schema import export_schema, extract_property_schema
 from hydromodpy.schema.processes import (
@@ -60,7 +58,7 @@ OUTPUT_TRANSMISSION = ("reference",)
 
 def capability_decls() -> tuple[CapabilityDecl, ...]:
     """Return the declaration of every capability this build describes."""
-    return (CATCHMENT_DELINEATE, DATA_REQUEST, DOMAIN_BUILD)
+    return tuple(process.decl for process in PROCESSES.values())
 
 
 def _write_if_changed(path: Path, content: str) -> bool:
