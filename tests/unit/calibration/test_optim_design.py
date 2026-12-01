@@ -9,9 +9,13 @@ from hydromodpy.calibration.optim.adapters.lhs_adapter import LhsAdapter
 from hydromodpy.calibration.optim.design import (
     SAMPLERS,
     DesignParameter,
+    design_lots,
     design_points,
     draw_unit,
+    grid_size,
     lot_seed,
+    sampler_options,
+    to_physical,
 )
 from hydromodpy.calibration.optim.optimizer import optimizers
 from hydromodpy.calibration.optim.parameters import CalibParameter, ParameterSpace
@@ -170,3 +174,55 @@ def test_the_names_shared_with_calibration_are_the_same_names():
 def test_an_option_of_another_method_is_refused():
     with pytest.raises(ValueError, match="optimization"):
         draw_unit("grid", None, 2, None, {"optimization": "random-cd"})
+
+
+@pytest.mark.parametrize(
+    ("dim", "options", "expected"),
+    [
+        (3, {}, 125),
+        (2, {"points_per_dim": 4}, 16),
+        (2, {"points_per_dim": [3, 2]}, 6),
+    ],
+)
+def test_grid_size_is_the_product_of_the_axes(dim, options, expected):
+    assert grid_size(dim, sampler_options("grid", options)) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "n", "match"),
+    [
+        ("sobol", None, "n must be positive for sobol, got None"),
+        ("lhs", 0, "n must be positive for lhs, got 0"),
+        ("sobol", -3, "n must be positive for sobol, got -3"),
+        ("grid", 7, "grid holds 6 points, not n = 7"),
+    ],
+)
+def test_a_size_that_does_not_fit_the_method_is_refused(method, n, match):
+    options = {"points_per_dim": [3, 2]} if method == "grid" else {}
+    with pytest.raises(ValueError, match=match):
+        draw_unit(method, n, 2, 1, options)
+
+
+def test_a_grid_accepts_the_size_it_holds():
+    assert draw_unit("grid", 6, 2, None, {"points_per_dim": [3, 2]}).shape == (6, 2)
+
+
+def test_a_sampling_without_a_design_is_refused():
+    with pytest.raises(ValueError, match="'normal' has no design"):
+        to_physical(np.array([0.5]), 0.0, 1.0, "normal")
+
+
+@pytest.mark.parametrize(
+    ("method", "n", "expected"),
+    [
+        ("lhs", 5, (5,)),
+        ("lhs", [4, 8], (4, 8)),
+        ("lhs", None, ()),
+        ("sobol", 16, (16,)),
+        ("sobol", None, ()),
+        ("grid", None, ()),
+        ("grid", [4, 4], ()),
+    ],
+)
+def test_design_lots_are_one_size_or_a_list_for_lhs(method, n, expected):
+    assert design_lots(method, n) == expected

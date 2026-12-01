@@ -140,3 +140,204 @@ def test_an_unsealed_plan_can_change_its_size(tmp_path: Path) -> None:
     _rewrite(project, "n = [4]", "n = [6]")
 
     assert _expand(project).ok
+
+
+# -- refusals -------------------------------------------------------------------
+
+
+def _parameter(name: str = "K", path: str = _K_PATH) -> str:
+    return (
+        f'[sites.design.parameters.{name}]\npath = "{path}"\n'
+        'bounds = [1e-7, 1e-3]\nsampling = "log_uniform"\n'
+    )
+
+
+def _with_design(recipe: str | None, parameters: str) -> str:
+    recipe_line = f'recipe = "{recipe}"\n' if recipe else ""
+    return f'\n[sites.design]\nmethod = "sobol"\nn = 4\nseed = 3\n{recipe_line}{parameters}'
+
+
+_REFUSED_PARAMETERS = [
+    ("case_column", _parameter("site"), "is a column the plan writes for each case"),
+    ("recipe_column", _parameter("recipe"), "is a column the plan writes for each case"),
+    ("site_table_column", _parameter("gauge"), "is also a column of"),
+    ("unknown_key", _parameter("K", "flow.param.K.nothing"), "'hmp config targets' lists the keys"),
+    ("key_path_with_index", _parameter("K", "flow.param[0].K"), "a key path takes no index"),
+    ("table_not_number", _parameter("T", "flow.bc.drainage"), "a drawn value is one number"),
+    (
+        "site_scoped_key",
+        _parameter("X", "geographic.catchment.x_outlet"),
+        "belongs to one catchment",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("parameters", "message"),
+    [pytest.param(p, m, id=i) for i, p, m in _REFUSED_PARAMETERS],
+)
+def test_a_refused_parameter_names_the_reason(
+    tmp_path: Path, parameters: str, message: str
+) -> None:
+    project = _project(tmp_path, _with_design("base", parameters))
+
+    with pytest.raises(SitesProjectError, match=message):
+        _expand(project)
+
+
+def test_a_parameter_on_a_key_bound_in_the_project_is_refused(tmp_path: Path) -> None:
+    project = write_sites_project(
+        tmp_path, k_column=True, sites_extra=_with_design("base", _parameter())
+    )
+
+    with pytest.raises(SitesProjectError, match="is also bound in .sites.bind.. A key has one"):
+        _expand(project)
+
+
+def _add_file(project: Path, name: str, text: str) -> None:
+    (project / name).write_text(f'base_config = "project.toml"\n{text}', encoding="utf-8")
+    _rewrite(project, "[sites.recipes]\n", f'[sites.recipes]\n{name[:-5]} = "{name}"\n')
+
+
+def test_a_recipe_file_that_binds_a_drawn_key_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("mine", _parameter()))
+    _add_file(project, "mine.toml", f'[sites.bind]\n"{_K_PATH}" = "k"\n')
+
+    with pytest.raises(SitesProjectError, match="binds flow.param.K.field.value in .sites.bind"):
+        _expand(project)
+
+
+def test_a_recipe_file_with_calibration_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("mine", _parameter()))
+    _add_file(project, "mine.toml", "[calibration.parameters.K]\nbounds = [1e-6, 1e-4]\n")
+
+    with pytest.raises(SitesProjectError, match="holds .calibration.. A plan of experiments"):
+        _expand(project)
+
+
+def test_a_project_without_recipes_varies_its_own_file(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design(None, _parameter()))
+    text = (project / "project.toml").read_text(encoding="utf-8")
+    start, end = text.index("[sites.recipes]"), text.index("[sites.bind]")
+    (project / "project.toml").write_text(text[:start] + text[end:], encoding="utf-8")
+
+    draft = _expand(project)
+
+    assert draft.ok, group_issues(draft.errors)
+    assert sorted({case.recipe for case in draft.cases}) == ["p0001", "p0002", "p0003", "p0004"]
+
+
+def test_a_design_without_recipe_in_a_project_of_several_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design(None, _parameter()))
+
+    with pytest.raises(SitesProjectError, match="declares 2 recipes .base, k2e_5.. Name the one"):
+        _expand(project)
+
+
+def test_a_design_on_an_undeclared_recipe_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("nope", _parameter()))
+
+    with pytest.raises(SitesProjectError, match="recipe 'nope' is not declared, found base, k2e_5"):
+        _expand(project)
+
+
+def test_a_design_on_a_recipe_that_sets_a_drawn_key_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("k2e_5", _parameter()))
+
+    with pytest.raises(SitesProjectError, match="recipe 'k2e_5' sets flow.param.K.field.value"):
+        _expand(project)
+
+
+def test_a_point_named_like_a_declared_recipe_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("base", _parameter()))
+    _rewrite(project, "[sites.recipes]\n", '[sites.recipes]\np0002 = "project.toml"\n')
+
+    with pytest.raises(SitesProjectError, match="point name.s. p0002 are also declared recipes"):
+        _expand(project)
+
+
+def test_a_design_on_a_recipe_of_the_recipes_table_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, _with_design("low", _parameter()))
+    _rewrite(
+        project, 'table = "sites.csv"\n', 'table = "sites.csv"\nrecipes_table = "recipes.csv"\n'
+    )
+    (project / "recipes.csv").write_text("recipe\nlow\n", encoding="utf-8")
+
+    with pytest.raises(SitesProjectError, match="recipe 'low' comes from the recipes_table"):
+        _expand(project)
+
+
+def test_set_and_env_on_a_drawn_key_are_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    nested = {"flow": {"param": {"K": {"field": {"value": 1e-5}}}}}
+
+    with pytest.raises(SitesProjectError, match="overwrite every point at once"):
+        expand_plan(project, project / "project.toml", set_overrides=nested)
+    env = {"HMP_SET_flow__param__K__field__value": "1e-5"}
+    with pytest.raises(SitesProjectError, match="HMP_SET_.* writes flow.param.K.field.value"):
+        expand_plan(project, project / "project.toml", env=env)
+
+
+def test_a_site_override_on_a_drawn_key_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    (project / "site_overrides" / "nancon.toml").write_text(
+        "[flow.param.K.field]\nvalue = 1e-5\n", encoding="utf-8"
+    )
+
+    with pytest.raises(SitesProjectError, match="nancon.toml writes flow.param.K.field.value"):
+        _expand(project)
+
+
+def _seal_points(project: Path, draft, count: int) -> None:
+    points = [case for case in draft.cases if case.recipe.startswith("p")][:count]
+    for case in points:
+        _seal(project, case.case_id, case.config_hash)
+
+
+def _move_stored_points(plan_dir: Path, count: int) -> None:
+    file = plan_dir / "cases.csv"
+    frame = pd.read_csv(file, dtype=str, keep_default_na=False)
+    rows = frame.index[frame["recipe"].str.startswith("p")][:count]
+    frame.loc[rows, "K"] = "1e-9"
+    frame.to_csv(file, index=False)
+
+
+@pytest.mark.parametrize(("sealed", "tail"), [(1, ""), (5, " and 2 more")])
+def test_sealed_cases_whose_points_moved_are_refused(
+    tmp_path: Path, sealed: int, tail: str
+) -> None:
+    project = _project(tmp_path)
+    draft = _expand(project)
+    plan_dir = write_plan_draft(project, draft)
+    _seal_points(project, draft, sealed)
+    _move_stored_points(plan_dir, sealed)
+
+    with pytest.raises(SitesProjectError, match=f"points of {sealed} sealed case") as caught:
+        _expand(project)
+    assert tail in str(caught.value)
+
+
+def test_moved_points_of_cases_that_never_ran_are_not_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    plan_dir = write_plan_draft(project, _expand(project))
+    _move_stored_points(plan_dir, 3)
+
+    assert _expand(project).ok
+
+
+def test_a_stored_plan_without_design_does_not_block_a_new_design(tmp_path: Path) -> None:
+    project = write_sites_project(tmp_path, k_column=False)
+    write_plan_draft(project, _expand(project))
+    _rewrite(project, "[sites.recipes]", _with_design("base", _parameter()) + "\n[sites.recipes]")
+
+    assert _expand(project).ok
+
+
+def test_a_new_seed_is_a_new_plan_and_does_not_compare_points(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    draft = _expand(project)
+    write_plan_draft(project, draft)
+    _seal_points(project, draft, 2)
+    _rewrite(project, "seed = 3", "seed = 4")
+
+    assert _expand(project).ok

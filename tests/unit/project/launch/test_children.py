@@ -86,3 +86,22 @@ def test_the_command_line_of_a_case_carries_the_environment_flags() -> None:
         "--allow-host",
         "h.org",
     ]
+
+
+def test_drop_progress_keeps_a_file_the_system_refuses_to_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from hydromodpy.project.launch.children import drop_progress
+
+    progress = tmp_path / "progress.json"
+    progress.write_text("{}", encoding="utf-8")
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    drop_progress(SimpleNamespace(progress_path=progress))
+
+    assert progress.exists()

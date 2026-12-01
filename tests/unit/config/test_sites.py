@@ -128,3 +128,79 @@ def test_a_consecutive_metric_is_refused_on_a_window_with_months() -> None:
     SitesSummaryConfig.model_validate(
         {"metrics": ["bfi_gap"], "window": [{**window, "months": None}]}
     )
+
+
+def _param(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "path": "flow.param.K.field.value",
+        "bounds": [1e-6, 1e-3],
+        "sampling": "log_uniform",
+    }
+    base.update(over)
+    return {key: value for key, value in base.items() if value is not None}
+
+
+def _design(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {"method": "sobol", "n": 8, "seed": 1, "parameters": {"K": _param()}}
+    base.update(over)
+    return {"design": base}
+
+
+DESIGN_REFUSALS = [
+    pytest.param({"parameters": {"K": _param(path=None)}}, "write path", id="no path"),
+    pytest.param({"parameters": {"K": _param(sampling=None)}}, "write sampling", id="no sampling"),
+    pytest.param(
+        {"parameters": {"K": _param(sampling="normal")}}, "no stratified design", id="normal"
+    ),
+    pytest.param(
+        {"parameters": {"K": _param(mode="scale", bounds=[0.5, 2.0], sampling="uniform")}},
+        "mode = 'scale' is not read",
+        id="scale mode",
+    ),
+    pytest.param(
+        {"parameters": {"K": _param(search_space="log")}}, "search_space is not read", id="space"
+    ),
+    pytest.param({"parameters": {"K": _param(units="m/s")}}, "units is not read", id="units"),
+    pytest.param({"parameters": {"K": _param(bounds=None)}}, "write bounds", id="no bounds"),
+    pytest.param(
+        {"parameters": {"K": _param(bounds=[2.0, 1.0], sampling="uniform")}},
+        "not ordered",
+        id="bounds reversed",
+    ),
+    pytest.param(
+        {"parameters": {"K": _param(bounds=[0.0, 1.0])}},
+        "strictly positive",
+        id="log from zero",
+    ),
+    pytest.param({"method": "halton"}, "is not a design, known", id="unknown method"),
+    pytest.param({"options": {"n_samples": 8}}, "written n", id="n_samples option"),
+    pytest.param(
+        {"options": {"points_per_dim": 3}}, "belongs to grid, not to sobol", id="option of grid"
+    ),
+    pytest.param({"options": {"nonsense": 1}}, "options:", id="unknown option"),
+    pytest.param({"n": None}, "n is required and positive", id="sobol without n"),
+    pytest.param({"n": 0}, "n is required and positive", id="zero n"),
+    pytest.param({"n": [8, 8]}, "list of lots for lhs only", id="lots for sobol"),
+    pytest.param(
+        {"method": "grid", "n": 8, "seed": None}, "grid takes no n", id="n written for a grid"
+    ),
+    pytest.param({"seed": None}, "seed is required for sobol", id="sobol without seed"),
+    pytest.param({"parameters": {}}, "declares no parameter", id="no parameter"),
+    pytest.param(
+        {"parameters": {"K": _param(), "K2": _param()}}, "both draw", id="same path twice"
+    ),
+]
+
+
+@pytest.mark.parametrize(("over", "message"), DESIGN_REFUSALS)
+def test_design_refusals(over: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        SitesConfig.model_validate(_design(**over))
+
+
+def test_a_valid_design_loads() -> None:
+    design = SitesConfig.model_validate(_design()).design
+    assert design is not None
+    assert list(design.parameters) == ["K"]
+    SitesConfig.model_validate(_design(method="lhs", n=[4, 4]))
+    SitesConfig.model_validate(_design(method="grid", n=None, seed=None, options={}))

@@ -79,3 +79,124 @@ def test_the_board_shows_the_periods_a_running_case_solved(tmp_path: Path) -> No
     assert "0/3" in text
     assert "a-p1" in text and "Solving stress periods" in text and "6209/12418" in text
     assert "a-p2" in text and "run" in text
+
+
+def _text(board: LaunchBoard, height: int = 40) -> str:
+    console = Console(width=120, height=height, record=True, force_terminal=True)
+    console.print(board)
+    return console.export_text()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "", "[1, 2]\n3\n{torn"],
+    ids=["missing file", "empty file", "no json object"],
+)
+def test_a_progress_file_without_an_event_gives_the_step_of_its_phase(
+    tmp_path: Path, content: str | None
+) -> None:
+    events = tmp_path / "a-p1.run.ndjson"
+    if content is not None:
+        events.write_text(content, encoding="utf-8")
+    board = LaunchBoard(live=False)
+    board(_start())
+    board({"event": "case_start", "case_id": "a-p1", "progress": str(events)})
+
+    text = _text(board)
+
+    assert "a-p1" in text and "run" in text
+    assert "/" not in text.split("a-p1", 1)[1].split("\n", 1)[0]
+
+
+def test_a_skipped_case_counts_as_finished(capsys: pytest.CaptureFixture[str]) -> None:
+    board = LaunchBoard(live=False)
+    board(_start(n_cases=2))
+    board({"event": "case_skipped", "case_id": "a-p1"})
+    board({"event": "case_start", "case_id": "a-p2"})
+    board({"event": "case_end", "case_id": "a-p2", "status": "completed"})
+
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-1].startswith("[2/2] completed a-p2")
+    assert "1 completed, 1 not, 0 running" in lines[-1]
+
+
+def test_the_prepare_summary_names_the_failed_prepares(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    board = LaunchBoard(live=False)
+    board(_start(n_cases=2))
+    board({"event": "prepare_end", "case_id": "a-p1", "status": "completed"})
+    board({"event": "prepare_end", "case_id": "a-p2", "status": "failed"})
+    board({"event": "lockfile"})
+
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.startswith("[prepare] 2 cases ready from 2 prepares, 1 failed in ")
+
+
+def test_the_board_shows_the_prepare_phase_while_it_runs_and_when_it_is_done() -> None:
+    board = LaunchBoard(live=False)
+    board(_start(n_cases=3))
+    board({"event": "prepare_start", "case_id": "a-p1"})
+    board({"event": "prepare_start", "case_id": "a-p2"})
+    board({"event": "prepare_end", "case_id": "a-p1", "status": "completed"})
+
+    assert "1 cases ready, 1 preparing" in _text(board)
+
+    board({"event": "prepare_end", "case_id": "a-p2", "status": "completed"})
+    board({"event": "lockfile"})
+
+    text = _text(board)
+    assert "2 cases ready from 2 prepares in " in text
+    assert "preparing" not in text
+
+
+def test_the_board_lists_the_last_three_failures_and_counts_the_rest() -> None:
+    board = LaunchBoard(live=False)
+    board(_start(n_cases=5))
+    for i in range(1, 6):
+        board({"event": "case_start", "case_id": f"a-p{i}"})
+        board({"event": "case_end", "case_id": f"a-p{i}", "status": "failed"})
+
+    text = _text(board)
+
+    assert "not completed: a-p3, a-p4, a-p5 and 2 more" in text
+
+
+def test_the_board_folds_the_rows_past_the_terminal_height(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hydromodpy.core.console import progress
+
+    monkeypatch.setattr(progress, "console", Console(width=120, height=5, force_terminal=True))
+    board = LaunchBoard(live=False)
+    board(_start(n_cases=6, parallel=6))
+    for i in range(1, 7):
+        board({"event": "case_start", "case_id": f"a-p{i}"})
+
+    text = _text(board)
+
+    assert "… and 3 more" in text
+    assert "a-p3" in text and "a-p4" not in text
+
+
+def test_on_a_terminal_the_board_draws_live_and_prints_no_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from hydromodpy.core.console import progress
+
+    stream = io.StringIO()
+    console = Console(file=stream, width=100, height=30, force_terminal=True)
+    monkeypatch.setattr(progress, "live_enabled", lambda: True)
+    monkeypatch.setattr(progress, "console", console)
+
+    board = LaunchBoard(live=True)
+    with board as entered:
+        assert entered is board
+        assert board._live is not None
+        board(_start())
+        board({"event": "case_start", "case_id": "a-p1"})
+
+    assert "7c1d23fa" in stream.getvalue()
+    assert "a-p1" in stream.getvalue()
