@@ -598,48 +598,54 @@ sha256 = "e20127a48fa42f9955a64417114c90a0a679b3cece8c94f352f0e78618d69f0f"
 id = "12"
 directory = "12_four_catchments_in_one_project"
 title = "Four catchments in one project"
-summary = "Four catchments of Ille-et-Vilaine, the Nançon, the Flume, the Canut and the Néal, run in one `[sites]` project from a table of their outlets. Every input comes from a public API: the BD ALTI of the IGN for the DEM, BD Topage for the streams, Hub'Eau for the discharge, and the SIM2 rain and ETP of Météo-France, which a soil reservoir turns into recharge day by day. Each catchment is run with three versions of the model, so the project holds twelve cases, solved monthly from 2015 to 2020 by MODFLOW 6. A run takes about nine minutes, downloads included."
-runtime = "about nine minutes, downloads included"
+summary = "Four catchments of Brittany, the Nançon, the Flume, the Canut and the Horn, run in one `[sites]` project from a table of their outlets. Every input comes from a public API: the BD ALTI of the IGN for the DEM, BD Topage for the streams, Hub'Eau for the discharge, and the SIM2 recharge and runoff of Météo-France, closed on the gauge of each catchment. Each catchment is simulated once and calibrated once, K then Sy, so the project holds eight cases, solved monthly from 2015 to 2020 by MODFLOW 6. A run takes about twenty minutes, downloads included."
+runtime = "about twenty minutes, downloads included"
 entry_config = "project.toml"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/README.md"
 dest = "projects/12_four_catchments_in_one_project/README.md"
-size = 4810
-sha256 = "3e33c8f72f6b8b7f66c71d3cd1c93df5727836b8363de98858865d8fd6fb6c5c"
+size = 6045
+sha256 = "c291cfa9fb450c229f5d557e74a59384e9646d98357d72151aba12c32e1aa6c4"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/calibration.toml"
+dest = "projects/12_four_catchments_in_one_project/calibration.toml"
+size = 2349
+sha256 = "12cdff48b0b06c3e9e85b5142e0cbd89d49b20a2be0f715ab963cf63fee7dc2a"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/catchments.csv"
 dest = "projects/12_four_catchments_in_one_project/catchments.csv"
-size = 257
-sha256 = "9d82cf656e331bf66a8dec916c884e9fff776160512b3b37e2b9eec797e52ce4"
-
-[[example.file]]
-repo_path = "examples/projects/12_four_catchments_in_one_project/low_sy.toml"
-dest = "projects/12_four_catchments_in_one_project/low_sy.toml"
-size = 559
-sha256 = "639e2085fd8e3ca1a9081f9a47bcb8b0dcc567049621685bcab54ba7431b2a2e"
+size = 269
+sha256 = "020c19c326df84e1736c2ed2300ae6f63c45e26fa1c761624250caf6c32004e9"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/model.toml"
 dest = "projects/12_four_catchments_in_one_project/model.toml"
-size = 3740
-sha256 = "0f9ab260f613a310d948d0898219bf1c03b96400bae6b32b4944465f2242a875"
+size = 3816
+sha256 = "59eb14e284d820a013f6181e121bd6924efda050365935a2025f0ca1eddf1c7c"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/project.toml"
 dest = "projects/12_four_catchments_in_one_project/project.toml"
-size = 2534
-sha256 = "7713a7db85c17c4b9c06fa9a9c7344f1365cb1a2fbdffeb0206700b8aae3de56"
+size = 2747
+sha256 = "88fb40db1609e998699cc24e020012a2d3c50f177a5273e95506bd185742dbc4"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/py1_plan_and_launch.py"
 dest = "projects/12_four_catchments_in_one_project/py1_plan_and_launch.py"
-size = 2994
-sha256 = "25012ab8669227b53e8ef9603be83430478a21d5a44c7f46713af0dd1d65b266"
+size = 3247
+sha256 = "e45d71b9ca6fdac5124c187243f31df0a6e9a564fce7c334f1255caebeabef4a"
 
 [[example.file]]
 repo_path = "examples/projects/12_four_catchments_in_one_project/py2_explore_the_results.py"
 dest = "projects/12_four_catchments_in_one_project/py2_explore_the_results.py"
-size = 5025
-sha256 = "9c0fc83ccb46bc04b9ad29ed3cbe26266f1f87110179a9db16bc2e2ce0539655"
+size = 5594
+sha256 = "94e551860d4d4745860617457f505929db61fffd867c485d84377436d66d4d15"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/simulation.toml"
+dest = "projects/12_four_catchments_in_one_project/simulation.toml"
+size = 717
+sha256 = "443868d8d3c5833fe70d478986a8e0f7522ddd5380007a51320a7325dc3dfc15"

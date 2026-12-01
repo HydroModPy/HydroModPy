@@ -34,7 +34,7 @@ by step in `hmp.Lab` and draws or prints what each step built, and a `README.md`
 | 09 | [`09_transport_model_for_an_agricultural_catchment`](projects/09_transport_model_for_an_agricultural_catchment/) | nitrate through an agricultural headwater, Kervidy, MODFLOW 6 GWT | transient + GWT | ~20 min |
 | 10 | [`10_coupling_with_land_surface_model_pyhelp`](projects/10_coupling_with_land_surface_model_pyhelp/) | Urse: the flow under a recharge grid computed by PyHELP, then K from the network | steady + calibration | ~40 s |
 | 11 | [`11_run_from_scratch_without_plots`](projects/11_run_from_scratch_without_plots/) | a run that writes files and draws nothing | steady + PRT | ~25 s |
-| 12 | [`12_four_catchments_in_one_project`](projects/12_four_catchments_in_one_project/) | four catchments from a table, three recipes, every input from an API, `summary/` | monthly transient, 12 cases | ~9 min |
+| 12 | [`12_four_catchments_in_one_project`](projects/12_four_catchments_in_one_project/) | four catchments from a table, a simulation and a calibration of each, every input from an API, `summary/` | monthly transient + calibration, 8 cases | ~20 min |
 
 Run any of them from its folder:
 

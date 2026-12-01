@@ -1,9 +1,10 @@
 # Example 12: the model the four catchments share.
 #
 # A 30 m aquifer in one layer under the 25 m BD ALTI averaged to 75 m cells,
-# seepage at the ground surface, monthly from 2015 to 2020. The recharge is
-# computed day by day by a soil reservoir from the SIM2 rain and ETP. Every
-# input comes from a public API at the first run and from the cache after it.
+# drained at the ground surface of every cell, K, Sy and Ss uniform, monthly
+# from 2015 to 2020. The recharge and the runoff are those of SIM2, multiplied
+# by one factor so that their mean matches the gauged discharge. Every input
+# comes from a public API at the first run and from the cache after it.
 #
 # This file names no catchment. project.toml lays it on each row of
 # catchments.csv, which gives the name, the gauge and the outlet. Alone it is
@@ -12,13 +13,11 @@
 [workflow]
 mode = "simulation"
 
-# 2015 settles the soil and the aquifer. The scores at the gauge are read on
-# 2016 to 2020.
+# 2015 settles the aquifer. The scores at the gauge are read on 2016 to 2020.
 [metrics]
 window = { start = "2016-01-01", end = "2020-12-31" }
 
-# Seventy-two monthly stress periods. The soil reservoir still runs day by day
-# and gives each month the mean of its days.
+# Seventy-two monthly stress periods.
 [simulation.time]
 start_datetime = "2015-01-01"
 end_datetime = "2020-12-31"
@@ -48,14 +47,13 @@ thickness = "30 m"
 # Every source below is an API. No station is named: the Hub'Eau source reads
 # [site] gauge, which each row of catchments.csv fills.
 [data]
-types = ["dem", "hydrography", "hydrometry", "precipitation", "etp"]
+types = ["dem", "hydrography", "hydrometry", "recharge", "runoff"]
 
 # BD ALTI 25 m from the IGN Géoplateforme, cut to the box of the catchment.
 [[data.dem.sources]]
 source = "bdalti"
 
-# BD Topage (Sandre): the mapped streams, drawn on the figures, never read by
-# the model.
+# BD Topage (Sandre): the mapped streams the calibration of K is scored on.
 [[data.hydrography.sources]]
 source = "bdtopage"
 
@@ -64,35 +62,40 @@ source = "bdtopage"
 source = "hubeau"
 product = "QmnJ"
 
-# Météo-France SIM2, 8 km grid, averaged over the catchment.
-[[data.precipitation.sources]]
+# Météo-France SIM2, 8 km grid, averaged over the catchment: the drainage as
+# the recharge of the aquifer, and the surface runoff added to the simulated
+# discharge before it meets the gauge.
+[[data.recharge.sources]]
 source = "sim2"
 extent = "watershed"
 
-[[data.etp.sources]]
+[[data.runoff.sources]]
 source = "sim2"
 extent = "watershed"
 
-# A steady first month would hold the soil recharge of that month alone. Every
-# month is transient instead, and the run starts from the steady state under
-# the mean recharge of 2015-2020.
+# The recharge and the runoff are multiplied by one factor F, the gauged
+# discharge over their sum on 2015-2020, so the model starts from the volume
+# the gauge measured. The run prints F, and its manifest keeps it under
+# checks.volume_closure. PBIAS scored on that window then says little.
+[data.volume_closure]
+factor = "gauge"
+
+# The first month is solved in steady state under the mean recharge of
+# 2015-2020, then every month is transient.
 [flow]
 flow_regime = "transient"
-first_period_steady = false
+first_period_steady = true
 param_list = ["K", "Sy", "Ss"]
-
-[flow.ic]
-kind = "steady_state"
 
 [flow.param.K.field]
 kind = "homogeneous"
 unit = "m/s"
-value = 5e-5
+value = 1e-5
 
 [flow.param.Sy.field]
 kind = "homogeneous"
 unit = "-"
-value = 0.05
+value = 0.01
 
 [flow.param.Ss.field]
 kind = "homogeneous"
@@ -105,12 +108,7 @@ enabled = true
 
 [flow.sinks_sources.recharge]
 enabled = true
-
-# ru is the water the roots can draw, 150 mm on the schist and granite of
-# Brittany. The soil repeats 2015 until its storage settles, then runs the six
-# years. Water the soil cannot hold drains to the aquifer.
-[flow.sinks_sources.recharge.soil]
-ru = "150 mm"
+first_clim = "mean"
 
 # A figure that fails is logged and the run goes on.
 [display]
@@ -128,7 +126,7 @@ scale = "log"
 name = "discharge_scores"
 
 [[display.figure]]
-preset = "water_budget"
+variable = "network_agreement"
 
 # Simulated and gauged discharge, month by month: CSV.
 [[export]]

@@ -1,8 +1,9 @@
-"""Read the twelve runs back: the scores of each catchment and recipe, the series, the figures.
+"""Read the eight cases back: the scores of each catchment and recipe, the calibrations,
+the series and the figures.
 
 Nothing is solved again. The runs are read through the project: the table of the cases, the
-set of the runs, one run at a time, and the figures of HydroModPy drawn on demand. The last
-cell draws a figure of its own from what the runs hold.
+set of the runs, the sessions of the calibrations, one run at a time, and the figures of
+HydroModPy drawn on demand. The last cell draws a figure of its own from what the runs hold.
 
     hmp run project.toml
     python py2_explore_the_results.py
@@ -32,22 +33,32 @@ print(project.cases[["case_id", "site", "recipe", "status", "nse"]].to_string(in
 
 # %% The scores of every case, catchment by recipe
 
-# `score` reads the stored series of each run again, here on the [metrics] window of the
-# runs, 2016 to 2020. Its `run` column is the case, which the table of the cases splits
-# into a catchment and a recipe.
-scores = runs.score(metrics=["kge", "nse_log", "pbias"])
-scores = scores.merge(
-    project.cases[["case_id", "site", "recipe"]], left_on="run", right_on="case_id"
+# One row per run, named by its case, with the parameters and the scores at the gauge on
+# the [metrics] window, 2016 to 2020. The run of a calibration is the one of its best trial.
+table = runs.to_dataframe(params=["K", "Sy"], metrics=["kge", "nse_log", "pbias"])
+table = table.merge(
+    project.cases[["case_id", "site", "recipe"]], left_on="name", right_on="case_id"
 )
-kge = scores[scores["metric"] == "kge"].pivot(index="site", columns="recipe", values="value")
-print(kge.round(2).to_string())
+print(table.pivot(index="site", columns="recipe", values="kge").round(2).to_string())
 
 # %% The best case of each catchment
 
-# These cases are simulations, not calibrations, so label=None ranks them all.
+# label=None ranks every completed run, the simulations with the runs the calibrations kept.
 best = project.best_runs("kge", label=None)
-best = best.merge(project.cases[["case_id", "recipe"]], on="case_id")
 print(best[["site", "recipe", "kge", "K", "Sy"]].to_string(index=False))
+
+# %% The calibrations
+
+# A calibration case keeps a session, its trials and its phases, and promotes the run of
+# its best trial into runs/<case>/.
+session = project.sessions["flume-calibration"]
+print(session)
+print(session.best_parameters, session.best_cost)
+trials = session.trials
+print(trials.groupby("phase")["cost"].describe()[["count", "min", "max"]].to_string())
+
+# The cost of every trial against its parameter, phase by phase.
+print(session.figure("calibration_progress", save=FIGURES / "flume_calibration.png"))
 
 # %% The same runs scored on the summers alone
 
@@ -63,9 +74,12 @@ print(summers.pivot(index="site", columns="recipe", values="value").round(0).to_
 
 # %% One run: its parameters, its series, its forcing
 
-run = project["flume-low_sy"]
+run = project["flume-calibration"]
 print(run)
 print(run.parameters)
+
+# The factor F that multiplied the SIM2 recharge and runoff, computed against the gauge.
+print(run.checks.volume_closure)
 
 # The simulated discharge has one value per month, dated by the end of its month. The gauge
 # has one value per day.
@@ -73,17 +87,17 @@ simulated = run.timeseries("discharge")
 observed = run.timeseries("discharge", source="observed")
 print(f"{len(simulated)} months simulated, {len(observed)} days gauged")
 
-# The recharge the soil reservoir sent to MODFLOW, in m/s, one value per month.
+# The recharge MODFLOW received, in m/s, one value per month, here in mm/year.
 recharge = run.recharge_forcing() * 86400 * 1000 * 365.25
-print(f"recharge {recharge.mean():.0f} mm/year, {(recharge == 0).sum()} dry months of 72")
+print(f"recharge {recharge.mean():.0f} mm/year")
 
 # %% Figures of HydroModPy, drawn on demand
 
-# The discharge of the three recipes of one catchment as a band against the gauge.
+# The discharge of the two recipes of one catchment as a band against the gauge.
 print(project.runs(site="flume").figure("ensemble_band", save=FIGURES / "flume_recipes.png"))
 
 # Any figure a [[display.figure]] table can ask for, on any run.
-print(run.figure("hydrograph", scale="log", save=FIGURES / "flume_low_sy_hydrograph.png"))
+print(run.figure("hydrograph", scale="log", save=FIGURES / "flume_calibration_hydrograph.png"))
 
 # %% A figure of our own: the four catchments and their best case
 
