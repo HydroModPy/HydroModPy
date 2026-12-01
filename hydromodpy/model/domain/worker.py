@@ -22,6 +22,12 @@ from typing import Any, cast
 import numpy as np
 import rasterio
 
+from hydromodpy.catchment.algorithms.job_inputs import (
+    output_records,
+    read_raster_input,
+    refuse_a_file_that_is_not_the_one_asked_for,
+    resolve_input_file,
+)
 from hydromodpy.catchment.algorithms.surface_from_dem import build_surface_topo_from_dem
 from hydromodpy.catchment.surface import Surface
 from hydromodpy.core.exceptions import DataContractViolation
@@ -45,12 +51,6 @@ from hydromodpy.model.domain.capability import (
 from hydromodpy.model.domain.depth_model_config import RASTER_DEPTH_MODEL_KINDS
 from hydromodpy.model.domain.domain_config import DomainConfig
 from hydromodpy.model.domain.domain_document import ResolvedDomainRequest, build_domain_document
-from hydromodpy.model.domain.job_inputs import (
-    output_records,
-    read_raster_input,
-    refuse_a_file_that_is_not_the_one_asked_for,
-    resolve_input_file,
-)
 from hydromodpy.schema.job.directory import JobDirectory
 from hydromodpy.schema.job.documents import write_document
 from hydromodpy.schema.job.inputset import (

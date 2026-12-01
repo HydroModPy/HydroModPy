@@ -56,6 +56,13 @@ How a preprocess run goes
 ``preprocessing_cleanup.py`` removes the tree once the run holds what it needs, and
 ``geographic_tree.py`` lists the sidecar suffixes of a shapefile.
 
+The ``catchment-delineate`` capability runs the checks of step 1, then steps 4 and 5, as a job
+for outside tools, with the ``fill`` and ``window`` defaults of ``[geographic]``, so it cuts the
+catchment a run with those defaults cuts on the same DEM. It takes a DEM and an outlet and seals ``watershed.gpkg``, ``watershed.tif``,
+``outlet.gpkg`` and ``catchment.json``. The declaration is ``preprocess/catchment_capability.py`` and the job is
+``preprocess/catchment_worker.py``. No ``hmp`` command starts it and only
+``tests/integration/catchment/`` calls it here, but keep it.
+
 From a catchment to a mesh
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

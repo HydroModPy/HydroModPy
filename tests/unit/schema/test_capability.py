@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Which test module runs each served capability and reads back the hosts it reached.
 EGRESS_GATES = {
+    "catchment-delineate": "tests/integration/catchment/test_catchment_worker.py",
     "data-request": "tests/integration/data/test_data_request_seals_a_job.py",
     "domain-build": "tests/integration/domain/test_worker.py",
 }

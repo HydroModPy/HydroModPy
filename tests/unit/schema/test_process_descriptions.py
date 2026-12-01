@@ -23,10 +23,11 @@ DESCRIPTIONS_DIR = Path(processes_package.__file__).resolve().parent
 
 def capability_decls() -> tuple[Any, ...]:
     """Return the declarations the descriptions are generated from."""
+    from hydromodpy.catchment.preprocess.catchment_capability import CATCHMENT_DELINEATE
     from hydromodpy.data.request.job import DATA_REQUEST
     from hydromodpy.model.domain.capability import DOMAIN_BUILD
 
-    return (DATA_REQUEST, DOMAIN_BUILD)
+    return (CATCHMENT_DELINEATE, DATA_REQUEST, DOMAIN_BUILD)
 
 
 def _render_all() -> dict[str, str]:

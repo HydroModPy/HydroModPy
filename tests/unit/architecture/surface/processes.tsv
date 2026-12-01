@@ -1,3 +1,24 @@
+catchment-delineate@1.json $schema	'urn:hmp:profile:process:v1'
+catchment-delineate@1.json description	'Conditions the terrain, routes the flow over it, moves the outlet onto the flow network inside its window and delineates the catchment that drains to it, as one polygon, a mask on the grid of the terrain and a document that gives its area and the outlet it was cut from.'
+catchment-delineate@1.json hmp:artifacts	e48ea0b0ee0d4fc2
+catchment-delineate@1.json hmp:exceptions	8ccec94189bbe1f4
+catchment-delineate@1.json id	'catchment-delineate'
+catchment-delineate@1.json inputs.dem	4a088b4123c27a0c
+catchment-delineate@1.json inputs.snap_dist	ac562148f125fedb
+catchment-delineate@1.json inputs.x_outlet	307b40405af87504
+catchment-delineate@1.json inputs.y_outlet	254c1d8366d8c23b
+catchment-delineate@1.json jobControlOptions	f5ec89d1356d3502
+catchment-delineate@1.json keywords	35990cc44cd7aff9
+catchment-delineate@1.json links	fb5a46290aa3a5cf
+catchment-delineate@1.json outputTransmission	8eb2c20fce24f0f5
+catchment-delineate@1.json outputs.catchment	c2c1f5f8ce6b62ed
+catchment-delineate@1.json outputs.inputset	b721769220f207c0
+catchment-delineate@1.json outputs.mask	c3001962723ec0dd
+catchment-delineate@1.json outputs.outcome	3be8ffe9be764c1f
+catchment-delineate@1.json outputs.outlet	bd43083850244d22
+catchment-delineate@1.json outputs.watershed	28910c045f1d8af4
+catchment-delineate@1.json title	'Catchment polygon from a terrain and an outlet'
+catchment-delineate@1.json version	'1.0.0'
 data-request@1.json $schema	'urn:hmp:profile:process:v1'
 data-request@1.json description	'Loads each [data] section of the request through its manager over a bounding box, a vector mask or a list of stations, cuts what comes back to that extent and period, and seals one file per variable and source beside a report that lists each file with its checksum.'
 data-request@1.json hmp:artifacts	e48ea0b0ee0d4fc2
@@ -39,4 +60,4 @@ domain-build@1.json outputs.thickness	631171032e300a12
 domain-build@1.json title	'Aquifer domain geometry from a terrain and a depth model'
 domain-build@1.json version	'1.0.0'
 index.json $schema	'urn:hmp:profile:process-index:v1'
-index.json processes	c01e6fed9f172341
+index.json processes	3522c26e1a1519c6

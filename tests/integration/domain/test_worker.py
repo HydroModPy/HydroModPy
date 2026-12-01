@@ -43,7 +43,12 @@ from hydromodpy.schema.job.request import content_address
 from hydromodpy.schema.job.seal import verify_job
 from tests._helpers.domain_cases import write_mask
 from tests._helpers.geotiffs import write_geotiff
-from tests._helpers.process_spies import WRITE_SPIES
+from tests._helpers.process_spies import (
+    CHILD_PROCESSES_THE_JOB_SPAWNS,
+    NETWORK_SPIES,
+    WRITE_SPIES,
+    is_local,
+)
 
 gpd = pytest.importorskip("geopandas")
 rasterio = pytest.importorskip("rasterio")
@@ -422,38 +427,6 @@ def test_it_writes_nowhere_but_the_job_directory_it_was_given(tmp_path):
     assert list(home.iterdir()) == [], "it left something in the user's home directory"
 
 
-LOCAL_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
-# ``git`` from the provenance document, ``uname -p`` from ``platform.platform()``.
-CHILD_PROCESSES_THE_JOB_SPAWNS = ("git", "uname")
-
-NETWORK_SPIES = """\
-import contextlib, json, socket, subprocess, sys
-names, addrs, spawned = [], [], []
-real_addrinfo, real_connect, real_popen = socket.getaddrinfo, socket.socket.connect, subprocess.Popen.__init__
-def spy_addrinfo(host, port, *a, **k): names.append([host, port]); return real_addrinfo(host, port, *a, **k)
-def spy_connect(self, address, *a, **k): addrs.append(list(address) if isinstance(address, tuple) else [address]); return real_connect(self, address, *a, **k)
-def spy_popen(self, args, *a, **k): spawned.append(args if isinstance(args, str) else list(args)); return real_popen(self, args, *a, **k)
-socket.getaddrinfo, socket.socket.connect, subprocess.Popen.__init__ = spy_addrinfo, spy_connect, spy_popen
-socket.getaddrinfo('localhost', 9)
-with contextlib.suppress(OSError), socket.socket() as probe:
-    probe.connect(('127.0.0.1', 9))
-subprocess.run([sys.executable, '-c', ''], capture_output=True)
-sentinel = {'names': list(names), 'addrs': list(addrs), 'spawned': list(spawned)}
-names.clear(), addrs.clear(), spawned.clear()
-"""
-
-
-def _is_local(value: object) -> bool:
-    """True when *value* names this machine, in any of its spellings."""
-    text = str(value).casefold().rstrip(".")
-    if text in LOCAL_NAMES:
-        return True
-    for parse in (str, lambda digits: int(digits, 0)):
-        with contextlib.suppress(ValueError, TypeError):
-            return ipaddress.ip_address(parse(text)).is_loopback
-    return False
-
-
 @pytest.mark.allow_subprocess
 def test_the_only_hosts_it_contacts_are_the_ones_it_declares(tmp_path):
     """``reaches_network`` is empty. A resolved host is caught by name, a hardcoded address by
@@ -475,11 +448,11 @@ def test_the_only_hosts_it_contacts_are_the_ones_it_declares(tmp_path):
     recorded = json.loads(seen.read_text(encoding="utf-8"))
     sentinel = recorded["sentinel"]
     assert sentinel["names"] and sentinel["addrs"] and sentinel["spawned"], "a spy caught nothing of the harness's own, so it is not installed"  # fmt: skip
-    assert all(_is_local(entry[0]) for entry in sentinel["names"] + sentinel["addrs"]), "the locality filter does not recognise the local machine"  # fmt: skip
+    assert all(is_local(entry[0]) for entry in sentinel["names"] + sentinel["addrs"]), "the locality filter does not recognise the local machine"  # fmt: skip
     declared = set(DOMAIN_BUILD.reaches_network)
-    undeclared = sorted({str(e[0]) for e in recorded["names"] if not _is_local(e[0])} - declared)
+    undeclared = sorted({str(e[0]) for e in recorded["names"] if not is_local(e[0])} - declared)
     assert not undeclared, f"it resolves {undeclared}, which it does not declare"
-    egress = sorted({str(e[0]) for e in recorded["addrs"] if not _is_local(e[0])} - declared)
+    egress = sorted({str(e[0]) for e in recorded["addrs"] if not is_local(e[0])} - declared)
     assert not egress, f"it connects to {egress}, which it does not declare"
     children = sorted({Path(argv[0] if isinstance(argv, list) else argv).name for argv in recorded["spawned"]})  # fmt: skip
     assert children == sorted(CHILD_PROCESSES_THE_JOB_SPAWNS), f"it spawns {children}, beyond what is accounted for"  # fmt: skip

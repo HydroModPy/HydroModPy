@@ -183,7 +183,7 @@ jobs:
         run: python -m pytest tests/refusals -q -n 2
 
   # The unit tier and every test that feeds the coverage floors of a package:
-  # the mesh port, the mesh regression, the domain-build worker and the
+  # the mesh port, the mesh regression, the catchment and domain-build workers and the
   # calibration tests. The data go to the coverage job as an artifact.
   # --cov-append keeps the data of an earlier step in the same file, which the
   # serial Whitebox step needs and which the local replay needs for every step.
@@ -234,6 +234,7 @@ jobs:
             tests/ports/test_mesh.py \
             tests/regression/mesh/ \
             tests/integration/domain/test_worker.py \
+            tests/integration/catchment/test_catchment_worker.py \
             tests/integration/calibration \
             tests/regression/fast/calibration \
             --ignore=tests/unit/architecture \
@@ -258,6 +259,7 @@ jobs:
             tests/ports/test_mesh.py \
             tests/regression/mesh/ \
             tests/integration/domain/test_worker.py \
+            tests/integration/catchment/test_catchment_worker.py \
             tests/integration/calibration \
             tests/regression/fast/calibration \
             --ignore=tests/unit/architecture \

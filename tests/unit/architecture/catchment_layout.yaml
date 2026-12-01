@@ -56,7 +56,9 @@ public:
   # config/section_loader.py reads preprocess.catchment_config by a from-import of the package.
   - hydromodpy.catchment.preprocess
   - hydromodpy.catchment.preprocess.capped_breach_config
+  - hydromodpy.catchment.preprocess.catchment_capability
   - hydromodpy.catchment.preprocess.catchment_delineation
+  - hydromodpy.catchment.preprocess.catchment_worker
   - hydromodpy.catchment.preprocess.delineated_catchment
   - hydromodpy.catchment.preprocess.geographic_tree
   - hydromodpy.catchment.preprocess.geographic_config

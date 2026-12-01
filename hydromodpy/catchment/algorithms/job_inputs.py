@@ -1,7 +1,7 @@
 """The checks a spatial capability job makes on its input files, and the hashes of its outputs.
 
-``domain-build`` reads files named by an ``href``, optionally pinned by their
-``sha256``. It refuses a file that is not there, a file whose bytes are not the
+``catchment-delineate`` and ``domain-build`` read files named by an ``href``,
+optionally pinned by their ``sha256``. It refuses a file that is not there, a file whose bytes are not the
 pinned ones, and a raster no reader opens. It seals the outputs its declaration
 lists.
 """
