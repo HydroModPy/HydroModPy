@@ -231,6 +231,8 @@ class RunSet:
         )
         if df.empty:
             return df
+        # The index gives a UUID, and every other table of the set a text id.
+        df["sim_id"] = df["sim_id"].astype(str)
         df["key"] = df["param_name"].where(
             df["zone_id"] == CATCHMENT,
             df["param_name"] + "_" + df["zone_id"],
@@ -422,6 +424,9 @@ class RunSet:
     ) -> pd.DataFrame:
         """Return a wide table joining metadata, parameters, and metrics.
 
+        One row per run, keyed by ``sim_id`` and named by ``name``, the case of
+        a ``[sites]`` project.
+
         Parameters
         ----------
         params
@@ -442,6 +447,8 @@ class RunSet:
             f"WHERE s.sim_id IN ({placeholders})",
             self._sim_ids,
         )
+        sims["sim_id"] = sims["sim_id"].astype(str)
+        sims.insert(1, "name", [self._scores(str(sid)).get("name") for sid in sims["sim_id"]])
 
         params_df = self.parameters
         metrics_df = self.metrics

@@ -97,3 +97,26 @@ def test_score_skips_a_run_that_raises_value_error_and_an_empty_frame(monkeypatc
     group = _fake_set(monkeypatch, [ValueError("bad"), pd.DataFrame()])
     with pytest.raises(NothingThereError):
         group.score()
+
+
+def test_to_dataframe_carries_finite_metrics_and_a_name(runs):
+    import uuid
+
+    import numpy as np
+
+    first, second = runs.open("alpha-base"), runs.open("beta-base")
+    for store, value in ((first, 0.6), (second, 0.9)):
+        populate(store)
+        score(store, value)
+
+    group = RunSet([first.sim_id, second.sim_id], runs.catalog())
+    df = group.to_dataframe(metrics=["nse"])
+
+    assert all(
+        isinstance(s, str) and not isinstance(s, uuid.UUID) for s in group.parameters["sim_id"]
+    )
+    assert list(df.columns[:2]) == ["sim_id", "name"]
+    assert sorted(df["name"]) == ["alpha-base", "beta-base"]
+    assert np.isfinite(df["nse"]).all()
+    assert df.set_index("name")["nse"].to_dict() == {"alpha-base": 0.6, "beta-base": 0.9}
+    assert df["K"].notna().all()

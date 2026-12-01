@@ -95,3 +95,23 @@ REFUSALS = [
 def test_refusals(mpl, name, table, variable, message):
     with pytest.raises(ValueError, match=message):
         drawn(cohort.COHORT_FIGURES[name].draw, table, variable)
+
+
+def test_map_fills_the_catchments_under_the_outlets(mpl):
+    from shapely.geometry import box
+
+    shapes = [box(349000, 6799000, 351000, 6801000), box(359000, 6809000, 361000, 6811000), None]
+    _, plain = drawn(draw_map, site_table(), "nse")
+    _, filled = drawn(draw_map, site_table(catchment=shapes), "nse")
+
+    assert len(filled.collections) > len(plain.collections)
+    assert len(filled.patches) + len(filled.collections) > len(plain.patches) + len(
+        plain.collections
+    )
+
+
+def test_map_without_a_polygon_draws_no_catchment(mpl):
+    _, plain = drawn(draw_map, site_table(), "nse")
+    _, empty = drawn(draw_map, site_table(catchment=[None] * 3), "nse")
+
+    assert len(empty.collections) == len(plain.collections)

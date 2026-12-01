@@ -819,3 +819,26 @@ def test_window_scores_are_none_without_a_completed_run_or_when_scoring_raises(m
     monkeypatch.setattr(RunSet, "score", refuse)
     done = pd.DataFrame({"kind": ["run"], "status": ["completed"], "sim_id": ["s0"]})
     assert _window_scores(None, done, summary) is None
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    ("by", "columns"),
+    [
+        ("site", ["site", "recipe"]),
+        ("recipe", ["recipe", "site"]),
+        (None, ["site", "recipe"]),
+    ],
+)
+def test_best_runs_carry_the_other_of_site_and_recipe(
+    tmp_path: Path, by: str | None, columns: list[str]
+) -> None:
+    project, evaluated = _evaluated_campaign(tmp_path)
+
+    with hmp.open(project) as proj:
+        best = proj.best_runs("nse", by=by)
+
+    assert list(best["sim_id"]) == [evaluated]
+    assert list(best.columns[: len(columns)]) == columns
+    row = best.iloc[0]
+    assert row["site"] == "nancon" and row["recipe"] == "k2e_5"

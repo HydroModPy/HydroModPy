@@ -988,6 +988,8 @@ def _launch_sites_project(config_path: Path, *, args: argparse.Namespace, enviro
                 f"{report.n_completed} completed, {report.n_failed} not completed"
             )
         print(f"[launch] journal: {display_path(report.journal)}")
+        if report.summary is not None:
+            print(f"[launch] summary: {display_path(report.summary)}")
 
     for case in report.cases:
         if case.status != "completed":
@@ -1011,6 +1013,7 @@ def _launch_sites_project(config_path: Path, *, args: argparse.Namespace, enviro
                     for case in report.cases
                 ],
                 "journal": report.journal,
+                "summary": report.summary,
             },
         },
         table=table,

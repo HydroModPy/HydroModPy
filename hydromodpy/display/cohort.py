@@ -24,6 +24,7 @@ from hydromodpy.core.logging import get_logger
 from hydromodpy.core.version import __version__ as HYDROMODPY_VERSION
 from hydromodpy.display import static
 from hydromodpy.display.theme import Theme, colormap, get_theme
+from hydromodpy.results.export.summary_tables import CATCHMENT_COLUMN
 
 logger = get_logger(__name__)
 
@@ -96,13 +97,33 @@ def _name_points(ax: Any, names: Any, xs: Any, ys: Any, theme: Theme) -> None:
         )
 
 
+def _draw_catchments(
+    ax: Any, table: pd.DataFrame, values: np.ndarray, valued: np.ndarray, points: Any, theme: Theme
+) -> None:
+    """Fill the catchment of each valued site with the colour of its point."""
+    if CATCHMENT_COLUMN not in table.columns:
+        return
+    import geopandas as gpd
+
+    shapes = table[CATCHMENT_COLUMN].to_numpy()
+    kept = [i for i in np.flatnonzero(valued) if shapes[i] is not None]
+    if not kept:
+        return
+    colours = points.cmap(points.norm(values[kept]))
+    gpd.GeoSeries(shapes[kept]).plot(
+        ax=ax, color=colours, edgecolor=theme.ink, linewidth=theme.line_width, zorder=1
+    )
+
+
 def draw_map(
     table: pd.DataFrame, variable: str, ax: Any, theme: Theme, *, log: bool | None = None
 ) -> None:
     """Draw one point per site at its outlet, coloured by ``variable``.
 
-    A site without a value is drawn hollow, so a reader sees which catchments the
-    table leaves empty. The colour is on a log scale when ``wants_log`` says so.
+    A table with a ``catchment`` column of polygons draws each catchment under
+    its outlet, filled with the same colour. A site without a value is drawn
+    hollow, so a reader sees which catchments the table leaves empty. The
+    colour is on a log scale when ``wants_log`` says so.
     """
     values = _values(table, variable)
     xs, ys, crs = _outlets(table)
@@ -119,6 +140,7 @@ def draw_map(
             edgecolors=theme.ink, linewidths=theme.line_width, zorder=3,
         )  # fmt: skip
         static.colorbar(ax.figure, points, ax, theme, label=variable)
+        _draw_catchments(ax, table, values, valued, points, theme)
     empty = placed & ~np.isfinite(values)
     if empty.any():
         ax.scatter(

@@ -85,6 +85,7 @@ from hydromodpy.results.export.campaign_summary import (
 from hydromodpy.results.export.summary_tables import (
     in_one_crs,
     relative_paths,
+    with_catchments,
     write_csv,
     write_gpkg,
     write_table,
@@ -350,7 +351,9 @@ def _replace_figures_and_exports(
         for directory in (new_figures, new_exports):
             directory.mkdir()
             _write_empty_ledger(directory)
-        drawn, skipped = draw_cohort_figures(map_frame, figure_names, variables, new_figures)
+        drawn, skipped = draw_cohort_figures(
+            with_catchments(root, map_frame), figure_names, variables, new_figures
+        )
         write_exports(root, summary, exports, by_site, site_rows, new_exports)
         _move_into_place(new_figures, summary / RUN_FIGURES_DIRNAME)
         _move_into_place(new_exports, summary / RUN_EXPORTS_DIRNAME)

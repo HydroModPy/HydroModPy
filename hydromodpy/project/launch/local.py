@@ -49,16 +49,17 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from hydromodpy.config.sites import (
     SitesRunConfig,
 )
-from hydromodpy.core.exceptions import ConfigError
+from hydromodpy.core.exceptions import ConfigError, HydroModPyError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
+from hydromodpy.core.summary import summary
 from hydromodpy.project.launch.children import (
     Child,
     PlannedCase,
@@ -123,6 +124,20 @@ class LaunchReport:
     until: str | None = None
     prepared: tuple[str, ...] = ()
     """Cases whose prepare phase ended well."""
+    summary: Path | None = None
+    """The ``summary/`` folder the launch wrote, None when it wrote none."""
+
+    def __repr__(self) -> str:
+        stopped = f", stopped after {self.until}" if self.until else ""
+        title = (
+            f"Launch of plan {self.plan_hash}{stopped}: {len(self.cases)} cases, "
+            f"{self.n_completed} completed, {self.n_failed} not"
+        )
+        rows = [
+            (case.case_id, case.status + (f": {case.error.splitlines()[0]}" if case.error else ""))
+            for case in self.cases
+        ]
+        return summary(title, [*rows, ("journal", self.journal), ("summary", self.summary)])
 
     @property
     def n_completed(self) -> int:
@@ -208,6 +223,10 @@ def run_plan(
     command can show the launch while it runs. The ``prepare_start`` and
     ``case_start`` lines name the ``progress`` file the child writes its
     progress events to while it runs.
+
+    A launch that runs to the end and completes a case writes ``summary/``, as
+    ``hmp campaign collect`` does. A summary it cannot write is logged with the
+    reason, and the launch keeps its outcome.
     """
     if until not in (None, UNTIL_DATA):
         raise ConfigError(
@@ -264,7 +283,20 @@ def run_plan(
             prepared=prepared,
         )
         journal.append("launch_end", n_completed=report.n_completed, n_failed=report.n_failed)
+    if until is None and report.n_completed:
+        report = replace(report, summary=_collect(root))
     return report
+
+
+def _collect(root: Path) -> Path | None:
+    """Write ``summary/`` once the cases are done; log why when it cannot be written."""
+    from hydromodpy.project.launch.summary import collect_project
+
+    try:
+        return collect_project(root).readme.parent
+    except (HydroModPyError, ValueError, OSError) as exc:
+        logger.warning("summary/ not written: %s. Run hmp campaign collect once it is fixed.", exc)
+        return None
 
 
 def _solve_budget(

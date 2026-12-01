@@ -37,6 +37,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- `hmp run project.toml` and `Project.launch` write `summary/` once a launch that runs to the end has completed a case, as `hmp campaign collect` does, and say where. A summary that cannot be written is logged with the reason, and the launch keeps its outcome.
+- The map of `summary/` fills the catchment of the best case of each site with the colour of its score, under its outlet.
+- `LaunchReport` and `StatusReport` print as a title and one line per case at the Python prompt.
 - Among the chronicles of one station with the same dates in a folder, the one with the finest step is read, its step read in its first dates. A daily and a monthly chronicle of the same dates were refused.
 - A folder that holds several chronicles of one station reads the one whose dates, in its name, cover the run, and among several that cover it the one whose dates are exactly those of the run. It refused every folder with two chronicles of a station. A tie, or no chronicle that covers the run, is still refused with the names of the files.
 - A table that switches a process says so with `enabled = true` or `enabled = false`, and writing the table no longer switches it on. The key is required in `[flow.bc.<id>]`, `[flow.sinks_sources.recharge]`, `[flow.sinks_sources.etp]`, each well, lake, stream network and flow barrier, and the `cutoff_wall` of a lake. The steps of `[geographic]` that are off by default, `river_network`, `enforce_lakes`, `crossings` and `bed_regularization`, write it as soon as their table writes another key. A file written before reads with the meaning it had, on for a boundary and off for a geographic step, with one warning per table that names the line to write. `hmp doctor --fix-config` writes it in the first file of the `base_config` chain that holds the table, and a sealed run replays without a warning. The register of changes gains a fourth shape of row, `key` with `old_value`, for a key that became required.
@@ -50,6 +53,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- `RunSet.to_dataframe` gives the metrics of its runs, where every metric column was empty: the parameters carried their run id as a UUID and the metrics as text, so the join found nothing. It also names each run in a `name` column, the case of a `[sites]` project.
+- `Project.best_runs` names the recipe of the best case of each site, and the site of the best case of each recipe.
+- A steady calibration phase runs on a model that starts its transient from a steady solve, `[flow.ic] kind = "steady_state"`, which the soil reservoir needs. The phase was refused before any solve, since that start is refused under a steady regime. The phase now drops it, as a steady solve needs no start.
 - The site table and the recipe table that `[sites]` names travel with their project: `hmp publish --package` and the example catalog now ship them beside the TOML files. A table outside the root of the project is refused, since it would not travel.
 - A forcing record of one value per calendar month or year holds each value over its own month or year, wherever it is stamped in it. Stamped on the last day of each month, each value was held over the next month under daily stress periods, and the first month was refused as not covered. The last value of a monthly record now covers its whole month, where its last day was refused.
 - The `cost_profile` interval of a calibrated value says it reaches a bound of its range when no solved trial lies beyond that end. This holds for a search drawn over the whole box (`lhs`, `lhs_zoom`, `random_search`, `scipy_de`). It said so only for a trial exactly on the bound, which such a design never has, so a band running to a bound was reported as closed. A local search keeps the old rule.

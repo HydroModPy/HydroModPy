@@ -129,6 +129,32 @@ def test_steady_window_reaches_stage():
     assert "steady_window" in steady["description"]
 
 
+@pytest.mark.parametrize(
+    ("ic", "dropped"),
+    [
+        ({"kind": "steady_state"}, True),
+        ({"h": {"kind": "steady_state"}}, True),
+        ({"kind": "top"}, False),
+        (None, False),
+    ],
+)
+def test_a_steady_phase_drops_the_steady_start_of_a_transient_model(ic, dropped):
+    # A steady solve needs no start, and kind = "steady_state" is refused under a steady regime.
+    document: dict[str, Any] = {
+        "simulation": {"time": {"start_datetime": "2015-01-01", "end_datetime": "2020-12-31"}}
+    }
+    if ic is not None:
+        document["flow"] = {"ic": ic}
+
+    overrides = regime_overrides(phase(regime="steady"), document)
+
+    assert ("flow.ic" in overrides) is dropped
+    assert overrides.get("flow.ic", {}) == {}
+    # Each path is checked as it is written, so the start goes before the regime.
+    assert list(overrides)[0] == ("flow.ic" if dropped else "flow.flow_regime")
+    assert "flow.ic" not in regime_overrides(phase(regime="transient"), document)
+
+
 UNKNOWN_STATIONS = [
     # Several stations named: not known here, so the old route stays.
     pytest.param({"sources": [{"station_ids": ["NANCON", "OTHER"]}]}, id="ambiguous station"),

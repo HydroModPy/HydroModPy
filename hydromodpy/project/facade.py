@@ -532,7 +532,7 @@ class Project:
         Returns
         -------
         pandas.DataFrame
-            ``site`` (or ``recipe``), ``case_id``, ``rel_dir``, ``sim_id``,
+            ``site`` and ``recipe``, the group first, then ``case_id``, ``rel_dir``, ``sim_id``,
             ``label``, the global parameters (``K`` ...), the metric under
             its own name, ``station``, ``window_start``, ``window_end``.
 
@@ -584,7 +584,9 @@ class Project:
         ``environment`` rides on every launched case: it reaches the children
         of ``run_plan`` as options of their own command line, typed with the
         words of :func:`~hydromodpy.cli.environment.environment_from_args`.
-        ``None`` reuses the environment the project was opened with.
+        ``None`` reuses the environment the project was opened with. A launch
+        that runs to the end and completes a case writes ``summary/``, whose
+        folder the report gives as ``summary``.
         """
         from hydromodpy.project.launch.local import run_plan
 

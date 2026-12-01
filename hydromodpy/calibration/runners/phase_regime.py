@@ -7,7 +7,9 @@ written by hand and a phase a protocol writes go through it alike.
 
 Steady is one period over a window: the phase's ``steady_window`` when it gives
 one, otherwise the extent of ``[simulation.time]``. The recharge over that
-period averages to its mean, and a steady solve carries no storage. Transient
+period averages to its mean, and a steady solve carries no storage. A model
+that starts its transient from a steady solve, ``[flow.ic] kind =
+"steady_state"``, loses that start in a steady phase, which needs none. Transient
 is the project's own time grid: only the regime is restated.
 
 The window is read from the raw configuration document, not from the loaded
@@ -61,13 +63,32 @@ def regime_overrides(phase: CalibPhaseDecl, document: Mapping[str, Any]) -> dict
         raise ValueError(
             f"the steady stage spans {steady_start} to {steady_end}, which is not a forward window."
         )
-    return {
-        "flow.flow_regime": "steady",
-        "simulation.time.start_datetime": steady_start,
-        "simulation.time.end_datetime": steady_end,
-        "simulation.time.step_unit": "day",
-        "simulation.time.step_value": span_days,
-    }
+    overrides: dict[str, Any] = {}
+    if _starts_from_its_steady_state(document):
+        # A steady solve needs no start, and the steady start of a transient
+        # model is refused under a steady regime: the phase drops it. It comes
+        # first, since each path is checked as it is written.
+        overrides["flow.ic"] = {}
+    overrides.update(
+        {
+            "flow.flow_regime": "steady",
+            "simulation.time.start_datetime": steady_start,
+            "simulation.time.end_datetime": steady_end,
+            "simulation.time.step_unit": "day",
+            "simulation.time.step_value": span_days,
+        }
+    )
+    return overrides
+
+
+def _starts_from_its_steady_state(document: Mapping[str, Any]) -> bool:
+    """Whether the raw document starts its transient from a steady solve, ``[flow.ic]``."""
+    flow = document.get("flow")
+    ic = flow.get("ic") if isinstance(flow, Mapping) else None
+    if not isinstance(ic, Mapping):
+        return False
+    head = ic.get("h") if isinstance(ic.get("h"), Mapping) else ic
+    return str(head.get("kind", "")).strip().lower() == "steady_state"
 
 
 def _declared_lake_names(document: Mapping[str, Any]) -> list[str]:

@@ -270,7 +270,7 @@ def best_frame(
     refused with :class:`~hydromodpy.results.run.sealed.MixedWindowsError`
     unless ``mixed_windows`` is true.
 
-    The frame carries the group column, ``case_id``, ``rel_dir``,
+    The frame carries the group column, the other of ``site`` and ``recipe``, ``case_id``, ``rel_dir``,
     ``sim_id``, ``label``, the global parameters of the run, the metric
     under its own name, and the window it was scored on
     (``window_start``, ``window_end``, ``station``).
@@ -302,6 +302,8 @@ def best_frame(
         top = ranked.iloc[0]
         case = group[group["sim_id"].astype(str) == str(top["sim_id"])].iloc[0]
         row: dict[str, Any] = {} if by is None else {by: key}
+        # The best case of a site names its recipe, and the best of a recipe its site.
+        row.update({column: case.get(column) for column in ("site", "recipe") if column != by})
         row.update(
             case_id=case["case_id"],
             rel_dir=case["rel_dir"],
