@@ -699,7 +699,10 @@ def test_threads_keep_own_warnings(client: Client) -> None:
 
     threads = [
         threading.Thread(target=play, args=("old", OLD_FORM)),
-        threading.Thread(target=play, args=("clean", {"geographic": SYNTHETIC})),
+        threading.Thread(
+            target=play,
+            args=("clean", {"workflow": {"mode": "simulation"}, "geographic": SYNTHETIC}),
+        ),
     ]
     for thread in threads:
         thread.start()

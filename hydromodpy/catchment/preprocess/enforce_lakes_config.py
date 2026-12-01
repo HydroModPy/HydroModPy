@@ -24,6 +24,8 @@ class LakeEnforcementConfig(HydroModelBase):
     steps that read them, the crossing notch and the bed regularization.
     """
 
+    model_switch_written: ClassVar[bool] = True
+
     model_refused_keys: ClassVar[Mapping[str, str]] = {
         "slope": "the lake ramp of the routing DEM is removed, D already crosses the lake",
         "buffer_m": "the lake ramp of the routing DEM is removed, D already crosses the lake",
@@ -40,7 +42,9 @@ class LakeEnforcementConfig(HydroModelBase):
         default=False,
         description=(
             "Read the lake footprint polygons of lake_geometry_path as lakes of the "
-            "ground, so the crossing notch and the bed regularisation leave them alone."
+            "ground, so the crossing notch and the bed regularisation leave them alone. "
+            "Written whenever the table writes another key, so the table never "
+            "switches the step by itself."
         ),
     )
     lake_geometry_path: Annotated[

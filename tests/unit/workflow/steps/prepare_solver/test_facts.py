@@ -182,3 +182,18 @@ def test_run_facts_of_a_polygon_mesh() -> None:
     assert facts["mesh_hash"] == expected
     assert facts["n_cells"] == 2
     assert facts["mesh_topology"] == "polygon"
+
+
+def test_run_facts_carry_the_volume_closure_of_the_setup() -> None:
+    from hydromodpy.model.forcing.volume_closure import VolumeClosure
+    from hydromodpy.results.record.checks import VolumeClosureCheck
+
+    closure = VolumeClosure(factor=1.12, source="written")
+    ctx = polygon_ctx(cell_mesh_of(square_and_pentagon()))
+
+    without = facts_module.collect_run_facts(ctx)
+    ctx.setup.volume_closure = closure
+    carried = facts_module.collect_run_facts(ctx)
+
+    assert "volume_closure" not in without
+    assert carried["volume_closure"] == VolumeClosureCheck(factor=1.12, source="written")

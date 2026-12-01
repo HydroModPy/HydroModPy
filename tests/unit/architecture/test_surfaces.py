@@ -35,6 +35,7 @@ import hydromodpy as hmp
 from hydromodpy import _lazy
 from hydromodpy._lazy import OLD_NAMES, OldName
 from hydromodpy.cli import conventions
+from hydromodpy.config.config_migration import FILLED_BY
 from hydromodpy.config.config_migration import RULES as CONFIG_RULES
 from hydromodpy.core.runtime.env import ENV_SCOPES, ENV_VARS, env_var
 from hydromodpy.core.version import __version__
@@ -782,7 +783,7 @@ SNAPSHOT_2_0_0 = REPO_ROOT / "tools" / "docs" / "snapshots" / "fields-2.0.0.json
 # Each document a row may name, with the module that reads its rows and the
 # functions a row of that document may name by ``rule``.
 READERS: dict[str, tuple[str, dict[str, Callable[..., Any]]]] = {
-    "config": ("hydromodpy.config.config_migration", CONFIG_RULES),
+    "config": ("hydromodpy.config.config_migration", {**CONFIG_RULES, **FILLED_BY}),
     "sidecar": ("hydromodpy.data.provenance.sidecars", {}),
     "fields": ("hydromodpy.results.zarr_store.zarr_reader", {}),
     "manifest": ("hydromodpy.results.record.forms", RUN_SEAL_RULES),
@@ -865,15 +866,34 @@ def _registry_path(path: str) -> str:
     return path.replace("[*]", "").replace("{*}", "*")
 
 
+# Each default moved for every file inside edition 2.0, at the owner's request, with the
+# id of the recipe row that says so. Such a move breaks the promise of an edition, so the
+# entry holds only while its row stays in the register.
+MOVED_INSIDE_2_0: dict[str, tuple[Any, Any, str]] = {
+    "calibration.outputs.*.map.drawn_by": (
+        "heads",
+        "crossing",
+        "protocol_1_4_draws_the_map_as_given",
+    ),
+}
+
+
 def _explained(path: str, old: Any, new: Any) -> bool:
     """Whether a row of the register says this default moved."""
+    recipes = {row.id for row in REGISTER.recipes}
+    for pattern, (before, after, recipe) in MOVED_INSIDE_2_0.items():
+        if fnmatchcase(path, pattern) and (before, after) == (old, new) and recipe in recipes:
+            return True
     for row in REGISTER.defaults:
         if fnmatchcase(path, _registry_path(row.key)) and (row.old, row.new) == (old, new):
             return True
+    # A key that became required has no default left, and its fill row keeps the old one.
     return any(
-        row.shape == "value"
-        and fnmatchcase(path, _registry_path(str(row.key)))
-        and (row.old_value, row.new_value) == (old, new)
+        fnmatchcase(path, _registry_path(str(row.key)))
+        and (
+            (row.shape == "value" and (row.old_value, row.new_value) == (old, new))
+            or (row.shape == "fill" and (row.old_value, new) == (old, None))
+        )
         for row in migrations_of("config")
     )
 
@@ -916,7 +936,51 @@ _UNSET = "not set"
 # new field that would move a number needs a [[default]] row instead of a line here.
 # The baseline is the tree prepared for the 2.0.0 tag, so the table is empty until a field
 # is added after the tag.
-NEW_FIELDS: dict[str, tuple[Any, str]] = {}
+NEW_FIELDS: dict[str, tuple[Any, str]] = {
+    "calibration.outputs.*.model.extent.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
+    "flow.sinks_sources.lakes.*.bed_reconstruction.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
+    "mesh.lake_refinement.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
+    "data.curve_number": (_UNSET, "unset, the soil reads its curve_number as in 2.0"),
+    "data.etp.formula": (_UNSET, "unset, the ETP is loaded from its sources as in 2.0"),
+    "data.impervious": (_UNSET, "unset, the soil reads its impervious_fraction as in 2.0"),
+    "data.recharge.formula": (_UNSET, "unset, the recharge is loaded from its sources as in 2.0"),
+    "data.recharge.station": (_UNSET, "unset, a station source reads [site] gauge as in 2.0"),
+    "data.runoff.station": (_UNSET, "unset, a station source reads [site] gauge as in 2.0"),
+    "data.infiltration_ratio": (_UNSET, "unset, the soil reads its infiltration_ratio"),
+    "flow.sinks_sources.recharge.scenario": (
+        _UNSET,
+        "unset, the loaded recharge is read as it is, as in 2.0",
+    ),
+    "flow.sinks_sources.recharge.soil.kc.*": (
+        None,
+        "inside the seasonal kc table only; a number keeps the kc of 2.0",
+    ),
+    "flow.sinks_sources.recharge.soil.method": (
+        "fao56",
+        "fao56 is the storage law of 2.0, bit for bit",
+    ),
+    "flow.sinks_sources.recharge.soil.infiltration_ratio": (
+        1.0,
+        "1 sends the whole soil excess to the aquifer, as in 2.0, bit for bit",
+    ),
+    "flow.sinks_sources.recharge.soil.snow": (_UNSET, "unset, no snow, as in 2.0"),
+    "recharge_estimates": (_UNSET, "unset, nothing is estimated; it never enters the model"),
+    "data.volume_closure": (
+        _UNSET,
+        "unset, the loaded recharge and runoff are read as they are, as in 2.0",
+    ),
+    "sites.design": (_UNSET, "unset, the plan holds the recipes it is written with"),
+    "sites.summary.window": ([], "no window, the collect writes no scores table"),
+}
 
 
 def _reviewed(path: str) -> tuple[Any, str] | None:
@@ -1092,6 +1156,8 @@ INLINE_ROWS: frozenset[str] = frozenset(
         # One cell mesh acceptance, tests/integration/test_one_cell_mesh.py.
         "one_cell_mesh_acceptance__recharge_against_the_hand_reference_relative",
         "one_cell_mesh_acceptance__zone_means_against_the_exact_areas_relative",
+        # Abort budget, tests/unit/calibration/test_runners_cli_runner.py.
+        "abort_of_a_calibration_session_of_900_journaled_trials_in_three_phases__wall_clock_time_of_abort_session",
     }
 )
 
@@ -1196,7 +1262,7 @@ def test_classification_partitions_all_loadable_rows() -> None:
     """INLINE, CASE_TOML and UNUSED partition exactly the loadable rows."""
     classified = INLINE_ROWS | CASE_TOML_ROWS | UNUSED_ROWS
     loadable = set(TOLERANCES)
-    assert len(loadable) == 87, sorted(loadable)
+    assert len(loadable) == 88, sorted(loadable)
     missing = loadable - classified
     extra = classified - loadable
     assert not missing, f"loadable rows with no classification: {sorted(missing)}"

@@ -1,0 +1,17 @@
+# Example 12: the recipe simulation, one run of the model on each catchment.
+#
+#   hmp run simulation.toml
+#
+# The recipe inherits project.toml, so it runs the model of model.toml on each
+# row of catchments.csv. K and Sy come from the columns K and Sy of that row:
+# the values the calibration found on that catchment, copied from the K and Sy
+# columns of summary/by_site.csv once calibration.toml has run. An empty cell
+# leaves the value of model.toml.
+
+base_config = "project.toml"
+
+# A recipe file may bind columns of its own. These two fill the cases of this
+# recipe only, so the calibration starts from the bounds it searches.
+[sites.bind]
+"flow.param.K.field.value" = "K"
+"flow.param.Sy.field.value" = "Sy"

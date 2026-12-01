@@ -40,7 +40,7 @@ from hydromodpy.results import field_registry
 from hydromodpy.results.derive.reading import PARTICLES
 from hydromodpy.results.metric_rule import DateWindow
 from hydromodpy.results.outcome import Outcome
-from hydromodpy.results.record.checks import Checks, stop_line, stop_text
+from hydromodpy.results.record.checks import Checks, VolumeClosureCheck, stop_line, stop_text
 from hydromodpy.results.record.manifest import ManifestSite
 from hydromodpy.results.record.record import RunRecord
 from hydromodpy.results.record.values import FIELD_KEY_PREFIX
@@ -464,8 +464,23 @@ def _checks_section(checks: Checks) -> list[str]:
         lines.append(f"- {validity.name}: {verdict}. {validity.message}")
     if checks.bounds_hit:
         lines.append(f"- parameters on a bound: {', '.join(checks.bounds_hit)}")
+    closure = checks.volume_closure
+    if closure is not None:
+        lines.append(_volume_closure_line(closure))
     lines.append("")
     return lines
+
+
+def _volume_closure_line(closure: VolumeClosureCheck) -> str:
+    """The line that says the forcing was corrected, with the factor and how it was set."""
+    head = f"- forcing corrected: recharge and runoff multiplied by F = {closure.factor:g}, "
+    if closure.source == "written":
+        return head + "written by hand in [data.volume_closure]"
+    return (
+        f"{head}computed against {closure.station} over {closure.window_start} to "
+        f"{closure.window_end} ({closure.n_days} days), so the scores on that window are not "
+        "independent of the gauge"
+    )
 
 
 def _label_section(label: LabelResult) -> list[str]:

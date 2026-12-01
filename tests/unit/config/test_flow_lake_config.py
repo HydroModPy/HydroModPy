@@ -34,6 +34,7 @@ from hydromodpy.solver.modflow6.builders.lake import convert_bedleak_to_per_s
 def test_lake_config_validates_outlets_and_picks_the_right_class() -> None:
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 0.1,
             "initial_stage": "85 m",
             "outlets": [
@@ -68,16 +69,18 @@ def test_bedleak_unit_defaults_and_validates() -> None:
     # bedleak_unit defaults to 1/s, accepts a leakance unit (and its aliases), and
     # rejects a non-leakance unit at config time.
     assert (
-        FlowLakeConfig.model_validate({"bedleak": 1.0, "initial_stage": "85 m"}).bedleak_unit
+        FlowLakeConfig.model_validate(
+            {"enabled": True, "bedleak": 1.0, "initial_stage": "85 m"}
+        ).bedleak_unit
         == "1/s"
     )
     day = FlowLakeConfig.model_validate(
-        {"bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "1/day"}
+        {"enabled": True, "bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "1/day"}
     )
     assert day.bedleak_unit == "1/day"
     with pytest.raises(ValueError, match="leakance"):
         FlowLakeConfig.model_validate(
-            {"bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "m"}
+            {"enabled": True, "bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "m"}
         )
 
 
@@ -86,7 +89,7 @@ def test_bedleak_unit_reaches_the_builder_through_the_binder() -> None:
     # LAK builder reads, so a 1/day leakance is converted to 1/s rather than being
     # silently taken as 1/s (an 86400x conductance error).
     lake = FlowLakeConfig.model_validate(
-        {"bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "1/day"}
+        {"enabled": True, "bedleak": 1.0, "initial_stage": "85 m", "bedleak_unit": "1/day"}
     )
     flow = SimpleNamespace(sinks_sources={"lakes": {"lac0": lake}})
     payloads = payloads_as_mappings(flow, "lakes")
@@ -101,6 +104,7 @@ def test_specified_outlet_needs_rate_or_forcing() -> None:
     with pytest.raises(ValueError, match="requires either rate or forcing"):
         FlowLakeConfig.model_validate(
             {
+                "enabled": True,
                 "bedleak": 0.1,
                 "initial_stage": "85 m",
                 "outlets": [{"kind": "SPECIFIED"}],
@@ -113,6 +117,7 @@ def test_weir_outlet_with_mover_parses_into_typed_mover() -> None:
     # carries a typed mover spec routed onward through MVR.
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 0.1,
             "initial_stage": "85 m",
             "outlets": [
@@ -141,6 +146,7 @@ def test_outlet_with_lakeout_and_mover_is_rejected() -> None:
     with pytest.raises(ValueError, match="sets both lakeout and mover"):
         FlowLakeConfig.model_validate(
             {
+                "enabled": True,
                 "bedleak": 0.1,
                 "initial_stage": "85 m",
                 "outlets": [
@@ -168,6 +174,7 @@ def test_specified_outlet_carries_mover_too() -> None:
     # The mover field lives on every outlet type, not just WEIR.
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 0.1,
             "initial_stage": "85 m",
             "outlets": [

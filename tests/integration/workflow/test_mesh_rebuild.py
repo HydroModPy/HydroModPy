@@ -106,8 +106,10 @@ kind = "custom"
 value = "5.0 m"
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 
 [domain.layers]
 nlay = 1

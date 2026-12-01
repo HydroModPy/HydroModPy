@@ -352,7 +352,10 @@ def _transient_model(**members: object):
         "time": ModelTime(grid=_grid(), regime="transient", first_period_steady=False),
         "initial": SteadyStart(),
         "recharge": FlowRechargeConfig(
-            values=[RECHARGE_M_S, 2 * RECHARGE_M_S, 0.0], units="m/s", first_clim=1.0e-9
+            enabled=True,
+            values=[RECHARGE_M_S, 2 * RECHARGE_M_S, 0.0],
+            units="m/s",
+            first_clim=1.0e-9,
         ),
     }
     return make_model(**{**parts, **members})

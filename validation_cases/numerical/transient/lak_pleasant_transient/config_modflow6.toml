@@ -11,6 +11,9 @@
 # validation can run without a full geographic project; this file documents the
 # user-facing contract and the SI values the LAK builder consumes.
 
+[workflow]
+mode = "simulation"
+
 [[simulation.process]]
 solvers = ["modflow6"]
 
@@ -22,6 +25,7 @@ mf6_ims_complexity = "MODERATE"
 flow_regime = "transient"
 
 [flow.sinks_sources.lakes.plainfield]
+enabled = true
 # Lakebed leakance (1/day) and initial stage (336 m). The lake is incised across
 # the top two layers (occupied_layers = 2 in metadata.toml).
 # Plainfield Lakes transient multi-layer reservoir.
@@ -48,7 +52,10 @@ value = 500.0
 units = "m3/day"
 
 [flow.sinks_sources.recharge]
+enabled = true
 
 [flow.bc.west_side]
+enabled = true
 
 [flow.bc.east_side]
+enabled = true

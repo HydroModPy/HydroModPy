@@ -61,12 +61,14 @@ CASES: tuple[tuple[str, str, BaseModel], ...] = (
     _case(
         "location",
         FlowWellConfig(
-            location=FlowWellLocationAbsoluteXY(x=351000.0, y=6789000.0, layer=1), flux=-0.004
+            enabled=True,
+            location=FlowWellLocationAbsoluteXY(x=351000.0, y=6789000.0, layer=1),
+            flux=-0.004,
         ),
     ),
     _case(
         "width",
-        FlowReachNetworkConfig(width=FlowReachWidthByOrder(widths={1: 1.5, 3: 4.0})),
+        FlowReachNetworkConfig(enabled=True, width=FlowReachWidthByOrder(widths={1: 1.5, 3: 4.0})),
     ),
 )
 

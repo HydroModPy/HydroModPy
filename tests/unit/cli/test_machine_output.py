@@ -63,6 +63,7 @@ WRITES_A_DOCUMENT = {
     "config schema",
     "config wizard",
     "completion",
+    "process describe",
 }
 """What these print is the document itself, so an envelope would break it."""
 

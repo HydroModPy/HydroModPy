@@ -98,6 +98,7 @@ unit = "m/s"
 value = 5e-5
 
 [flow.bc.drainage]
+enabled = true
 {extra}
 [sites]
 table = "sites.csv"
@@ -314,6 +315,18 @@ def test_refusals(tmp_path: Path, name: str) -> None:
         expand_plan(project, project / "project.toml")
 
 
+def test_sites_outside_project_toml_refused(tmp_path: Path) -> None:
+    # hmp run reads [sites] from project.toml only, so the plan refuses it elsewhere.
+    project = write_sites_project(tmp_path)
+    (project / "launch.toml").write_text(
+        (project / "project.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (project / "project.toml").write_text("", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"launch.toml declares \[sites\].*Move \[sites\]"):
+        expand_plan(project, project / "launch.toml")
+
+
 def _two_columns_one_blank(project: Path) -> None:
     text = (project / "project.toml").read_text(encoding="utf-8")
     text = text.replace("[sites.bind]\n", '[sites.bind]\n"site.label" = ["gauge", "k"]\n')
@@ -455,6 +468,50 @@ def test_literal_site_key_refused(tmp_path: Path) -> None:
     accepted = expand_plan(project, project_toml)
     assert not accepted.errors, group_issues(accepted.errors)
     assert lookup(_case(accepted, "nancon-base").document, "data.crossings.mask_path") == (
+        "inputs/mask.shp"
+    )
+
+
+SHARED_FOLDER = '[[data.recharge.sources]]\nsource = "file"\npath = "inputs/recharge"\n'
+NETWORK_MAP = (
+    '[calibration.outputs.network]\nsupport = "network"\nmap = { complete = "data.hydrography" }\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "refused"),
+    [
+        (SHARED_FOLDER, None),
+        (SHARED_FOLDER + 'station_ids = ["J0014010"]\n', "data.recharge.sources[0].path"),
+        (NETWORK_MAP, None),
+        (NETWORK_MAP.replace('"data.hydrography"', '"inputs/network.shp"'), "map.complete"),
+    ],
+)
+def test_values_every_site_may_share(tmp_path: Path, extra: str, refused: str | None) -> None:
+    # A folder each site reads its own station in, and a choice of the field
+    # itself, are shared on purpose; a written list or a file is not.
+    project = write_sites_project(tmp_path, extra=extra)
+
+    draft = expand_plan(project, project / "project.toml")
+
+    literal = [line for line in group_issues(draft.errors) if "site scoped" in line]
+    if refused is None:
+        assert not literal
+    else:
+        [line] = literal
+        assert refused in line
+
+
+def test_literal_site_key_accepted_on_one_site(tmp_path: Path) -> None:
+    project = write_sites_project(
+        tmp_path, extra=MASKED_CROSSINGS, sites_extra='include = ["nancon"]\n'
+    )
+
+    draft = expand_plan(project, project / "project.toml")
+
+    assert not draft.errors, group_issues(draft.errors)
+    assert {case.site for case in draft.cases} == {"nancon"}
+    assert lookup(_case(draft, "nancon-base").document, "data.crossings.mask_path") == (
         "inputs/mask.shp"
     )
 

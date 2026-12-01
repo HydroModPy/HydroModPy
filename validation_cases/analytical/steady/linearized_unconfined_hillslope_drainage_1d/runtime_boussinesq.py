@@ -67,9 +67,10 @@ def run_boussinesq_linearized_unconfined_hillslope_drainage_case(
         "flow_regime": "steady",
         "ic": {"kind": "custom", "value": 0.5 * (west_head_m + east_head_m)},
         "bc": {
-            "west_side": {"value": west_head_m},
-            "east_side": {"value": east_head_m},
+            "west_side": {"enabled": True, "value": west_head_m},
+            "east_side": {"enabled": True, "value": east_head_m},
             "drainage": {
+                "enabled": True,
                 "application_domain": "top",
                 "value": drain_conductance_m2_s,
             },

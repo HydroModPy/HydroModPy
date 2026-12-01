@@ -71,15 +71,18 @@ value = 0.1
 
 # The stream is a fixed head of 5 m on the west edge. The other edges are closed.
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "5.0 m"
 
 # The water that reaches the ground drains there. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # 1 mm/day over the whole aquifer.
 [flow.sinks_sources.recharge]
+enabled = true
 units = "mm/day"
 values = [1.0]
 

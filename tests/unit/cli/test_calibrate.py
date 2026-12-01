@@ -105,6 +105,7 @@ unit = "m/s"
 value = 5e-5
 
 [flow.bc.drainage]
+enabled = true
 
 [calibration]
 seed = 3
@@ -300,7 +301,7 @@ def test_expand_prints_the_header_and_the_written_sections(tmp_path, capsys) -> 
     run_command(write_file(tmp_path, PROTOCOL), expand=True)
 
     printed = capsys.readouterr().out
-    assert "# Expanded from protocol matching_hydrographic_network, version 1.3" in printed
+    assert "# Expanded from protocol matching_hydrographic_network, version 1.4" in printed
     assert "Abherve et al. 2023, 10.5194/hess-27-3221-2023" in printed
     assert "[calibration.parameters.K]" in printed
     assert "[calibration.outputs.streams]" in printed

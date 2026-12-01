@@ -105,6 +105,7 @@ def test_etp_keeps_its_surface_and_depth(monkeypatch):
     flow = SimpleNamespace(
         sinks_sources={
             "etp": FlowEtpConfig(
+                enabled=True,
                 first_clim="first",
                 spatial_mode="homogeneous",
                 interpolation_method="idw",

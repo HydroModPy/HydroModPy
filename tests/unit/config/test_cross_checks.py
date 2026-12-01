@@ -38,14 +38,16 @@ from hydromodpy.config.solver_supports import (
 )
 from hydromodpy.core.exceptions import HydroModPyError, IncompatibleCapabilitiesError
 from hydromodpy.display.request import FigureRequest
+from hydromodpy.model.forcing.recharge_estimates_config import RechargeEstimatesConfig
+from hydromodpy.model.forcing.soil_config import SoilReservoirConfig
 from hydromodpy.model.supports import SUPPORTS
 from hydromodpy.results.exporters.export_spec import ExportRequest
 from hydromodpy.solver.base.registry import solvers
 from tests._helpers.fake_solvers import fake_adapter
 
 SHIPPED_FLOWS = ("boussinesq", "modflow6", "modflow_nwt")
-LAKE = {"bedleak": 0.1, "initial_stage": "85 m"}
-WALL = {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
+LAKE = {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}
+WALL = {"enabled": True, "line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
 K_FIELD = {"kind": "homogeneous", "value": "1e-5 m/s"}
 PROFILE = {"kind": "exponential", "characteristic_depth": "15 m"}
 SOIL = {
@@ -63,7 +65,7 @@ SOIL = {
     },
     "flow": {
         "first_period_steady": False,
-        "sinks_sources": {"recharge": {"soil": {"ru": "150 mm"}}},
+        "sinks_sources": {"recharge": {"enabled": True, "soil": {"ru": "150 mm"}}},
     },
 }
 SURFACES = {
@@ -79,16 +81,33 @@ SURFACES = {
 # One row per trait: a document that uses it under MODFLOW 6, and what the refusal
 # names as written by the file.
 TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
-    "west_side": ({"flow": {"bc": {"west_side": {"value": "10 m"}}}}, "flow.bc.west_side"),
-    "east_side": ({"flow": {"bc": {"east_side": {"value": "10 m"}}}}, "flow.bc.east_side"),
-    "north_side": ({"flow": {"bc": {"north_side": {"value": "10 m"}}}}, "flow.bc.north_side"),
-    "south_side": ({"flow": {"bc": {"south_side": {"value": "10 m"}}}}, "flow.bc.south_side"),
-    "stream": ({"flow": {"bc": {"stream": {"value": "10 m"}}}}, "flow.bc.stream"),
-    "ocean": ({"flow": {"bc": {"ocean": {"value": "0 m"}}}}, "flow.bc.ocean"),
-    "drainage": ({"flow": {"bc": {"drainage": {}}}}, "flow.bc.drainage"),
+    "west_side": (
+        {"flow": {"bc": {"west_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.west_side",
+    ),
+    "east_side": (
+        {"flow": {"bc": {"east_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.east_side",
+    ),
+    "north_side": (
+        {"flow": {"bc": {"north_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.north_side",
+    ),
+    "south_side": (
+        {"flow": {"bc": {"south_side": {"enabled": True, "value": "10 m"}}}},
+        "flow.bc.south_side",
+    ),
+    "stream": ({"flow": {"bc": {"stream": {"enabled": True, "value": "10 m"}}}}, "flow.bc.stream"),
+    "ocean": ({"flow": {"bc": {"ocean": {"enabled": True, "value": "0 m"}}}}, "flow.bc.ocean"),
+    "drainage": ({"flow": {"bc": {"drainage": {"enabled": True}}}}, "flow.bc.drainage"),
     "lake": ({"flow": {"sinks_sources": {"lakes": {"lac": LAKE}}}}, "flow.sinks_sources.lakes"),
     "sfr": (
-        {"flow": {"bc": {"drainage": {}}, "sinks_sources": {"sfr": {"main": {}}}}},
+        {
+            "flow": {
+                "bc": {"drainage": {"enabled": True}},
+                "sinks_sources": {"sfr": {"main": {"enabled": True}}},
+            }
+        },
         "flow.sinks_sources.sfr",
     ),
     "sink_fill": ({"solver": {"sink_fill": True}}, "solver.sink_fill"),
@@ -105,13 +124,17 @@ TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
     "steady_start": ({"flow": {"ic": {"kind": "steady_state"}}}, "flow.ic.kind = 'steady_state'"),
     "cyclic_start": ({"flow": {"ic": {"kind": "spinup_cyclic"}}}, "flow.ic.kind = 'spinup_cyclic'"),
     "prior_state": ({"flow": {"restart_from": "runs/spinup/fields.zarr"}}, "flow.restart_from"),
-    "recharge": ({"flow": {"sinks_sources": {"recharge": {}}}}, "flow.sinks_sources.recharge"),
+    "recharge": (
+        {"flow": {"sinks_sources": {"recharge": {"enabled": True}}}},
+        "flow.sinks_sources.recharge",
+    ),
     "wells": (
         {
             "flow": {
                 "sinks_sources": {
                     "wells": {
                         "w1": {
+                            "enabled": True,
                             "location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0},
                             "flux": -1.0,
                         }
@@ -121,7 +144,7 @@ TRAIT_ROWS: dict[str, tuple[dict[str, Any], str]] = {
         },
         "flow.sinks_sources.wells",
     ),
-    "etp": ({"flow": {"sinks_sources": {"etp": {}}}}, "flow.sinks_sources.etp"),
+    "etp": ({"flow": {"sinks_sources": {"etp": {"enabled": True}}}}, "flow.sinks_sources.etp"),
     "flow_barriers": (
         {"flow": {"sinks_sources": {"flow_barriers": {"wall": WALL}}}},
         "flow.sinks_sources.flow_barriers",
@@ -569,6 +592,7 @@ ORDER = (
     "refuse_a_raster_depth_without_its_substratum",
     "refuse_a_river_mesh_without_a_threshold",
     "refuse_a_calibration_without_parameters",
+    "refuse_a_baseflow_index_off_a_daily_run",
     "refuse_the_traits_the_solver_ignores",
     "refuse_the_reads_the_flow_does_not_write",
     "refuse_face_flows_the_flow_does_not_write",
@@ -584,7 +608,11 @@ ORDER = (
     "refuse_soil_precipitation_in_parts",
     "refuse_a_soil_run_the_time_cannot_carry",
     "refuse_a_recharge_the_model_would_not_read",
-    "refuse_a_soil_capacity_without_the_soil",
+    "refuse_a_recharge_formula_the_run_cannot_take",
+    "refuse_a_volume_closure_the_run_cannot_take",
+    "refuse_a_comparison_the_run_cannot_make",
+    "refuse_a_soil_raster_without_the_soil",
+    "refuse_a_soil_value_its_map_replaces",
     "refuse_layer_bases_that_do_not_match",
     "refuse_property_maps_that_do_not_match",
     "refuse_an_angle_with_a_depth_profile",
@@ -840,10 +868,62 @@ ROWS: list[tuple[str, str, Any, str]] = [
         "would be replaced by the series [data.recharge] loads",
     ),
     (
-        "refuse_a_soil_capacity_without_the_soil",
+        "refuse_a_soil_raster_without_the_soil",
         "capacity",
         lambda d: _document(d.plain, data=_ns(soil_capacity=object(), types=[])),
         "[data.soil_capacity] is read only by the soil reservoir",
+    ),
+    (
+        "refuse_a_soil_raster_without_the_soil",
+        "sealed share",
+        lambda d: _document(d.plain, data=_ns(impervious=object(), types=[])),
+        "[data.impervious] is read only by the soil reservoir",
+    ),
+    (
+        "refuse_a_soil_value_its_map_replaces",
+        "sealed share written beside its map",
+        lambda d: _document(
+            d.soil,
+            flow=_ns(
+                sinks_sources=_ns(
+                    recharge=_ns(soil=SoilReservoirConfig(ru=150.0, impervious_fraction=0.05))
+                )
+            ),
+            data=_ns(impervious=object(), types=[]),
+        ),
+        "writes impervious_fraction, and [data.impervious] gives it cell by cell",
+    ),
+    (
+        "refuse_a_soil_value_its_map_replaces",
+        "curve number written beside its map",
+        lambda d: _document(
+            d.soil,
+            flow=_ns(
+                sinks_sources=_ns(recharge=_ns(soil=SoilReservoirConfig(ru=150.0, curve_number=75)))
+            ),
+            data=_ns(curve_number=object(), types=[]),
+        ),
+        "writes curve_number, and [data.curve_number] gives it cell by cell",
+    ),
+    (
+        "refuse_a_soil_value_its_map_replaces",
+        "infiltration ratio written beside its map",
+        lambda d: _document(
+            d.soil,
+            flow=_ns(
+                sinks_sources=_ns(
+                    recharge=_ns(soil=SoilReservoirConfig(ru=150.0, infiltration_ratio=0.7))
+                )
+            ),
+            data=_ns(infiltration_ratio=object(), types=[]),
+        ),
+        "writes infiltration_ratio, and [data.infiltration_ratio] gives it cell by cell",
+    ),
+    (
+        "refuse_a_soil_raster_without_the_soil",
+        "infiltration ratio",
+        lambda d: _document(d.plain, data=_ns(infiltration_ratio=object(), types=[])),
+        "[data.infiltration_ratio] is read only by the soil reservoir",
     ),
     (
         "refuse_layer_bases_that_do_not_match",
@@ -1023,6 +1103,180 @@ def test_first_period_without_mean_passes(documents: SimpleNamespace, first_clim
     refuse_a_window_chain_the_run_cannot_carry(document, sealed=False)
 
 
+def _formula(formula: str = "turc") -> SimpleNamespace:
+    return _ns(recharge=_ns(formula=formula), types=[])
+
+
+def _steady(documents: SimpleNamespace, **attributes: Any) -> SimpleNamespace:
+    plain = documents.plain.flow
+    return plain.model_copy(update={"flow_regime": "steady", **attributes})
+
+
+ROWS += [
+    (
+        "refuse_a_recharge_formula_the_run_cannot_take",
+        "transient",
+        lambda d: _document(d.plain, data=_formula()),
+        '[data.recharge] formula = "turc" gives one value a year, and this run is transient',
+    ),
+    (
+        "refuse_a_recharge_formula_the_run_cannot_take",
+        "beside the soil",
+        lambda d: _document(d.soil, flow=_soil_flow(d, flow_regime="steady"), data=_formula()),
+        "and [flow.sinks_sources.recharge.soil] both give the recharge",
+    ),
+    (
+        "refuse_a_recharge_formula_the_run_cannot_take",
+        "beside a scenario",
+        lambda d: _document(
+            d.plain,
+            flow=_ns(
+                flow_regime="steady",
+                sinks_sources=_ns(recharge=_ns(soil=None, scenario=object())),
+            ),
+            data=_formula("kessler"),
+        ),
+        "[flow.sinks_sources.recharge.scenario] rebuilds a series month by month",
+    ),
+    (
+        "refuse_a_comparison_the_run_cannot_make",
+        "soil laws without a soil",
+        lambda d: _document(
+            d.plain, recharge_estimates=RechargeEstimatesConfig(enabled=True, soil_methods="all")
+        ),
+        "add [recharge_estimates.soil] with its ru",
+    ),
+    (
+        "refuse_a_comparison_the_run_cannot_make",
+        "two soils",
+        lambda d: _document(
+            d.soil,
+            recharge_estimates=RechargeEstimatesConfig(
+                enabled=True, soil_methods="all", soil={"ru": 150}
+            ),
+        ),
+        "remove [recharge_estimates.soil], the laws read the run's soil",
+    ),
+    (
+        "refuse_a_comparison_the_run_cannot_make",
+        "a loaded product without a soil",
+        lambda d: _document(
+            d.plain, recharge_estimates=RechargeEstimatesConfig(enabled=True, compare_loaded=True)
+        ),
+        "its loaded recharge is the run's own, written as run",
+    ),
+    (
+        "refuse_a_comparison_the_run_cannot_make",
+        "a loaded product not listed",
+        lambda d: _document(
+            d.soil, recharge_estimates=RechargeEstimatesConfig(enabled=True, compare_loaded=True)
+        ),
+        'and "recharge" is not in data.types',
+    ),
+]
+
+
+ROWS += [
+    (
+        "refuse_a_baseflow_index_off_a_daily_run",
+        "monthly",
+        lambda d: _document(
+            d.plain,
+            calibration=_ns(objective_blocks=[_ns(metric="bfi_error")]),
+            simulation=_ns(time=_ns(step_value="1 month", step_unit=None)),
+        ),
+        'write [simulation.time] step_value = "1 day" in a transient run',
+    ),
+]
+
+
+def _closure(**data: Any) -> SimpleNamespace:
+    from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
+
+    return _ns(
+        volume_closure=VolumeClosureConfig(factor=1.1),
+        recharge=_ns(formula=None),
+        types=["recharge"],
+        **data,
+    )
+
+
+def _recharge_flow(documents: SimpleNamespace, factor: float = 1.0) -> SimpleNamespace:
+    rates = _ns(recharge=_ns(factor=factor, soil=None))
+    return _ns(sinks_sources=rates, flow_regime="transient")
+
+
+ROWS += [
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside the soil",
+        lambda d: _document(d.soil, data=_closure()),
+        "already closes the budget through ru",
+    ),
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside a recharge factor",
+        lambda d: _document(d.plain, data=_closure(), flow=_recharge_flow(d, factor=1.3)),
+        "flow.sinks_sources.recharge.factor = 1.3 both multiply the recharge",
+    ),
+    (
+        "refuse_a_volume_closure_the_run_cannot_take",
+        "beside a recharge formula",
+        lambda d: _document(
+            d.plain,
+            data=_ns(**{**vars(_closure()), "recharge": _ns(formula="turc")}),
+            flow=_recharge_flow(d),
+        ),
+        "formula replaces it after the load",
+    ),
+]
+
+
+def test_a_volume_closure_passes_beside_a_loaded_recharge(documents: SimpleNamespace) -> None:
+    document = _document(documents.plain, data=_closure(), flow=_recharge_flow(documents))
+
+    CROSS_RULES["refuse_a_volume_closure_the_run_cannot_take"].rule(document, sealed=False)
+
+
+def test_no_volume_closure_passes_the_rule(documents: SimpleNamespace) -> None:
+    CROSS_RULES["refuse_a_volume_closure_the_run_cannot_take"].rule(documents.soil, sealed=False)
+
+
+def test_a_baseflow_index_passes_a_daily_transient_run(documents: SimpleNamespace) -> None:
+    document = _document(
+        documents.plain,
+        calibration=_ns(objective_blocks=[_ns(metric="bfi_error"), _ns(metric="nse")]),
+        simulation=_ns(time=_ns(step_value="1 day", step_unit=None)),
+    )
+
+    CROSS_RULES["refuse_a_baseflow_index_off_a_daily_run"].rule(document, sealed=False)
+
+
+def test_a_recharge_formula_passes_a_steady_run(documents: SimpleNamespace) -> None:
+    document = _document(documents.plain, flow=_steady(documents), data=_formula())
+
+    CROSS_RULES["refuse_a_recharge_formula_the_run_cannot_take"].rule(document, sealed=False)
+
+
+def test_a_compared_product_passes_beside_the_soil(documents: SimpleNamespace) -> None:
+    data = documents.soil.data.model_copy(
+        update={"types": [*documents.soil.data.types, "recharge", "runoff"]}
+    )
+    document = _document(
+        documents.soil,
+        data=data,
+        recharge_estimates=RechargeEstimatesConfig(
+            enabled=True, compare_loaded=True, soil_methods="all"
+        ),
+    )
+
+    for rule in (
+        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
+        "refuse_a_comparison_the_run_cannot_make",
+    ):
+        CROSS_RULES[rule].rule(document, sealed=False)
+
+
 def test_rows_cover_cross_rules() -> None:
     assert {rule for rule, *_ in ROWS} | SOLVER_ROWS == set(CROSS_RULES)
 
@@ -1092,6 +1346,9 @@ def test_what_the_run_cannot_draw_or_export_is_named_before_the_solve(
         FigureRequest(variable="head", layer=3),
         FigureRequest(preset="root_search"),
         FigureRequest(preset="root_search", when="session"),
+        FigureRequest(preset="particle_tracks"),
+        FigureRequest(preset="residence_time_distribution"),
+        FigureRequest(variable="watertable_depth", overlays=["seepage", "pathlines"]),
     ]
     document = _document(
         plain,
@@ -1109,6 +1366,12 @@ def test_what_the_run_cannot_draw_or_export_is_named_before_the_solve(
         f"layer(s) of the model, 0 to {layers - 1}.",
         "display.figure[3] 'root_search' draws a calibration session and this file "
         "calibrates nothing, so the run does not draw it.",
+        "display.figure[5] 'particle_tracks' is not drawn by the run: pathlines: no solver "
+        f"of this run writes it ({backend}).",
+        "display.figure[6] 'residence_time_distribution' is not drawn by the run: pathlines: "
+        f"no solver of this run writes it ({backend}).",
+        "display.figure[7] 'watertable_depth' is drawn without its 'pathlines' overlay: "
+        f"pathlines: no solver of this run writes it ({backend}).",
         "export[0] is not written by the run: concentration: no solver of this run writes "
         f"it ({backend}).",
     ]

@@ -41,13 +41,14 @@ Three rules hold for the whole file.
   `Unknown top-level TOML section(s): flows`.
 - A key that the table does not know is refused, and the message names the table:
   `Unknown TOML key(s) in [flow]: flow_regme`.
-- Two things are required in every file: a `[site]` with {toml}`site.name` when the file
-  models a real catchment, and `[geographic]`. In its standard mode, `[geographic]` needs
+- Three things are required in every file: {toml}`workflow.mode`, which says what
+  `hmp run` does, a `[site]` with {toml}`site.name` when the file models a real catchment,
+  and `[geographic]`. In its standard mode, `[geographic]` needs
   `[geographic.catchment]` with {toml}`geographic.catchment.kind`, and
   `kind = "dem"` needs a DEM declared in {toml}`data.dem.sources`. With these keys,
-  `hmp check` accepts the file. `[workflow]` can be left out: the sections of the file
-  say what it does. A file never writes the project root: it is the folder that holds
-  `project.toml`.
+  `hmp check` accepts the file. A file written before 2.0.1 that leaves out the mode runs
+  the one its sections imply, with a warning. A file never writes the project root: it is
+  the folder that holds `project.toml`.
 
 (base-config)=
 
@@ -425,22 +426,30 @@ the file as a tree.
 
 ## One rule switches a boundary on
 
-A boundary, a sink or a source is active when its table is declared, and `enabled = false`
-keeps the table and switches it off. There is no list of what is active. An empty table is
-enough when nothing is left to say:
+A boundary, a sink or a source is active when its table says `enabled = true`, and
+`enabled = false` keeps the table and switches it off. The key is required, so a table never
+switches itself on by being written, and there is no list of what is active. A table with
+nothing else to say holds this one key:
 
 ```toml
 [flow.bc.drainage]               # drains at the top, conductance from K
+enabled = true
 
 [flow.sinks_sources.recharge]    # the rate comes from [data.recharge]
+enabled = true
 
-[flow.bc.ocean]
+[flow.bc.ocean]                  # kept for later, builds nothing
+enabled = false
 value = 0.0
-enabled = false                  # kept for later, builds nothing
 ```
 
 The tables are {toml}`flow.bc.<name>`, `[flow.sinks_sources.recharge]`, `[flow.sinks_sources.etp]`,
-and one table per entry of `wells`, `lakes`, `sfr` and `flow_barriers`.
+one table per entry of `wells`, `lakes`, `sfr` and `flow_barriers`, and the `cutoff_wall` of a
+lake. The steps of `[geographic]` that are off by default, `river_network`, `enforce_lakes`,
+`crossings` and `bed_regularization`, write `enabled` as soon as their table writes another
+key. A file written before 2.0.1 that leaves the key out is read as it was meant then, on for a
+boundary and off for a geographic step, with a warning that names the line to write, and
+`hmp doctor --fix-config` writes it.
 
 ## Profiles
 

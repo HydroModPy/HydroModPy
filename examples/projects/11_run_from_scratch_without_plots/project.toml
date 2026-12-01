@@ -78,9 +78,11 @@ value = 0.01
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # 350 mm/year.
 [flow.sinks_sources.recharge]
+enabled = true
 units = "mm/day"
 values = [0.9589041096]
 

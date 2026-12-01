@@ -63,6 +63,8 @@ from hydromodpy.core.exceptions import (
 from hydromodpy.data.common.clients.explore2_files import (
     Explore2Etp,
     Explore2Precipitation,
+    Explore2Recharge,
+    Explore2Runoff,
 )
 from hydromodpy.data.common.clients.sim2_products import (
     Sim2Etp,
@@ -94,6 +96,11 @@ from hydromodpy.data.source.port import (
 )
 from hydromodpy.data.variables.crossings.apis.bdtopo import BdTopoCrossings
 from hydromodpy.data.variables.crossings.apis.roe import RoeCrossings
+from hydromodpy.data.variables.curve_number.from_land_cover import (
+    LandCoverCurveNumber,
+    OcsgeCurveNumber,
+    WorldcoverCurveNumber,
+)
 from hydromodpy.data.variables.dem.apis.ign_dem_fr import BdAltiDem, RgeAltiDem
 from hydromodpy.data.variables.geology.apis.brgm_1m import Brgm1m
 from hydromodpy.data.variables.geology.apis.brgm_50k import Brgm50k
@@ -101,6 +108,9 @@ from hydromodpy.data.variables.hydrography.apis.bdtopage import BdTopageSource
 from hydromodpy.data.variables.hydrography.apis.euhydro import EuHydroSource
 from hydromodpy.data.variables.hydrography.apis.osm import OsmSource
 from hydromodpy.data.variables.hydrometry.apis.hubeau import HubeauHydrometry
+from hydromodpy.data.variables.impervious.ocsge import OcsgeImpervious
+from hydromodpy.data.variables.impervious.worldcover import WorldcoverImpervious
+from hydromodpy.data.variables.infiltration_ratio.ocsge import OcsgeInfiltrationRatio
 from hydromodpy.data.variables.intermittency.apis.hubeau import HubeauIntermittency
 from hydromodpy.data.variables.oceanic.apis.shom import ShomSeaLevel
 from hydromodpy.data.variables.oceanic.constant import ConstantSeaLevel
@@ -467,6 +477,52 @@ BUILTIN_CASES: tuple[SourceCase, ...] = (
         canned=_empty_frame,
     ),
     SourceCase(
+        section="impervious",
+        name="ocsge",
+        build=lambda: OcsgeImpervious(year=2023),
+        provider_module="hydromodpy.data.variables.impervious.ocsge",
+        provider_attr="fetch_ocsge_impervious",
+        read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+        canned=_dem_canned,
+    ),
+    *(
+        SourceCase(
+            section="curve_number",
+            name=name,
+            build=build,
+            provider_module="hydromodpy.data.variables.curve_number.from_land_cover",
+            provider_attr=f"fetch_{name}_curve_number",
+            read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+            canned=_dem_canned,
+        )
+        for name, build in (
+            (
+                "land_cover",
+                lambda: LandCoverCurveNumber(path="lc.tif", nomenclature="clc", hsg="C"),
+            ),
+            ("ocsge", lambda: OcsgeCurveNumber(year=2023, hsg="C")),
+            ("worldcover", lambda: WorldcoverCurveNumber(hsg="C")),
+        )
+    ),
+    SourceCase(
+        section="infiltration_ratio",
+        name="ocsge",
+        build=lambda: OcsgeInfiltrationRatio(year=2023, ratios={"CS": 0.7}),
+        provider_module="hydromodpy.data.variables.infiltration_ratio.ocsge",
+        provider_attr="fetch_ocsge_infiltration_ratio",
+        read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+        canned=_dem_canned,
+    ),
+    SourceCase(
+        section="impervious",
+        name="worldcover",
+        build=WorldcoverImpervious,
+        provider_module="hydromodpy.data.variables.impervious.worldcover",
+        provider_attr="fetch_worldcover_impervious",
+        read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+        canned=_dem_canned,
+    ),
+    SourceCase(
         section="dem",
         name="bdalti",
         build=BdAltiDem,
@@ -654,6 +710,24 @@ BUILTIN_CASES: tuple[SourceCase, ...] = (
         provider_attr="read_explore2",
         read_bbox=lambda args, kwargs: kwargs.get("bbox"),
         canned=lambda: _field_record_canned("etp", "mm/day", "explore2"),
+    ),
+    SourceCase(
+        section="recharge",
+        name="explore2",
+        build=lambda: Explore2Recharge(path=Path("explore2_recharge_stub.nc")),
+        provider_module="hydromodpy.data.common.clients.explore2_files",
+        provider_attr="read_explore2",
+        read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+        canned=lambda: _field_record_canned("recharge", "mm/day", "explore2"),
+    ),
+    SourceCase(
+        section="runoff",
+        name="explore2",
+        build=lambda: Explore2Runoff(path=Path("explore2_runoff_stub.nc")),
+        provider_module="hydromodpy.data.common.clients.explore2_files",
+        provider_attr="read_explore2",
+        read_bbox=lambda args, kwargs: kwargs.get("bbox"),
+        canned=lambda: _field_record_canned("runoff", "mm/day", "explore2"),
     ),
     SourceCase(
         section="recharge",

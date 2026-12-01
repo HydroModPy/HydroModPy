@@ -1,11 +1,10 @@
 """Which workflow a configuration file runs.
 
-A file names its workflow with ``[workflow] mode``. Left unwritten, the mode
-follows from the sections the file carries: ``[calibration]`` calibrates,
-``[overview]`` without ``[simulation]`` draws the data overview, anything else
-simulates. :func:`infer_workflow` is the one place that rule is written, and
-:func:`resolve_workflow` applies it to a file, so ``hmp run`` and ``hmp.run``
-read a file the same way.
+A file names its workflow with ``[workflow] mode``. A file written before 2.0.1
+that leaves it out is read with the mode its sections imply, the rule of
+:func:`hydromodpy.config.workflow_mode.workflow_of_sections`, and the migration
+asks for the line. :func:`resolve_workflow` reads a file, so ``hmp run`` and
+``hmp.run`` read it the same way.
 
 The modes of the retired orchestrators (``comparison``, ``testbed``) are refused with their replacement, the same sentence the
 configuration model gives (:data:`hydromodpy.config.hydromodpy_config.RETIRED_WORKFLOW_MODES`).
@@ -17,7 +16,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_args
 
-from hydromodpy.config.hydromodpy_config import RETIRED_WORKFLOW_MODES, WorkflowMode
+from hydromodpy.config.hydromodpy_config import RETIRED_WORKFLOW_MODES
+from hydromodpy.config.workflow_mode import WorkflowMode, workflow_of_sections
 from hydromodpy.core.exceptions import ConfigError
 
 WorkflowName = WorkflowMode
@@ -60,28 +60,6 @@ def extract_workflow_field(raw_toml: Mapping[str, Any]) -> str | None:
             f"TOML 'workflow.mode' must be a string, got {type(value).__name__}"
         )
     return value
-
-
-def infer_workflow(*, calibration: bool, overview: bool, simulation: bool) -> WorkflowName:
-    """Return the workflow the sections of a file imply.
-
-    ``[calibration]`` wins, then ``[overview]`` when no ``[simulation]`` table
-    says otherwise, then a simulation.
-    """
-    if calibration:
-        return "calibration"
-    if overview and not simulation:
-        return "overview"
-    return "simulation"
-
-
-def workflow_of_sections(raw_toml: Mapping[str, Any]) -> WorkflowName:
-    """Return the workflow a raw TOML document implies by its sections."""
-    return infer_workflow(
-        calibration="calibration" in raw_toml,
-        overview="overview" in raw_toml,
-        simulation="simulation" in raw_toml,
-    )
 
 
 def check_workflow_name(value: str) -> WorkflowName:
@@ -128,8 +106,6 @@ __all__ = (
     "WorkflowUnknownError",
     "check_workflow_name",
     "extract_workflow_field",
-    "infer_workflow",
     "load_raw_toml",
     "resolve_workflow",
-    "workflow_of_sections",
 )

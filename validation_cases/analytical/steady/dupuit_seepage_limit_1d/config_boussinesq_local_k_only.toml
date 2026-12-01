@@ -1,3 +1,6 @@
+[workflow]
+mode = "simulation"
+
 # Default local engine on the k_only scenario.
 [flow]
 

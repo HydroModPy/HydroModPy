@@ -28,7 +28,7 @@ from hydromodpy.solver.base.observables import (
 )
 from hydromodpy.solver.base.solver_config import SolverConfig
 
-LAKES = {"lakes": {"cheze": {"bedleak": 1e-6, "initial_stage": "10 m"}}}
+LAKES = {"lakes": {"cheze": {"enabled": True, "bedleak": 1e-6, "initial_stage": "10 m"}}}
 
 ADAPTERS = {
     "modflow6": ("hydromodpy.solver.modflow6.adapter", "Modflow6FlowAdapter"),

@@ -28,7 +28,7 @@ from hydromodpy.calibration.config_terms import (
     validated_method_for,
 )
 from hydromodpy.catchment.stream_network.extent import parse_extent_duration
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.core.config_kit.types import (
@@ -38,9 +38,12 @@ from hydromodpy.core.config_kit.types import (
 )
 from hydromodpy.core.scoring.metric_table import NETWORK_METRIC_NAMES
 from hydromodpy.core.scoring.stream_defaults import (
+    DEFAULT_BOUND_WEIGHT,
     DEFAULT_VISIBLE_FLOW,
+    DEFAULT_WEIGHTING,
     STREAM_CRITERION_DEFAULTS,
     ObservedRasterization,
+    Weighting,
     parse_visible_flow,
 )
 from hydromodpy.core.units.types import Length
@@ -311,14 +314,14 @@ class CalibNetworkBoundWeights(HydroModelBase):
     """
 
     permanent: Annotated[float, Profile.USER] = Field(
-        default=0.5,
+        default=DEFAULT_BOUND_WEIGHT,
         ge=0.0,
         le=1.0,
         description="Weight of the permanent map, scored against the minimal mask.",
         json_schema_extra={"unit": "-"},
     )
     complete: Annotated[float, Profile.USER] = Field(
-        default=0.5,
+        default=DEFAULT_BOUND_WEIGHT,
         ge=0.0,
         le=1.0,
         description="Weight of the complete map, scored against the maximal mask.",
@@ -401,11 +404,12 @@ class CalibNetworkMap(HydroModelBase):
     )
     drawn_by: Annotated[ObservedRasterization, Profile.USER] = Field(
         default=STREAM_CRITERION_DEFAULTS.observed_rasterization,
-        description="How the map is drawn on the mesh cells. 'crossing' "
-        "keeps the cell holding each point where a line crosses the segment joining two "
-        "edge-sharing cell centres. On a structured grid it reproduces WhiteboxTools "
-        "VectorLinesToRaster, the paper's tool, and draws the map one cell wide like "
-        "the simulated network, so a model that matches the map scores J = 0. 'touch' "
+        description="How the map is drawn on the mesh cells. 'crossing', the default, "
+        "draws the map as the data gives it: it keeps the cell holding each point where a "
+        "line crosses the segment joining two edge-sharing cell centres. On a structured "
+        "grid it reproduces WhiteboxTools VectorLinesToRaster, the paper's tool, and draws "
+        "the map one cell wide like the simulated network, so a model that matches the map "
+        "scores J = 0. 'touch' "
         "keeps every cell the line touches, corners included, and replays a session "
         "made before 2026-09; it thickens every diagonal step of the map and departs "
         "from the paper. 'heads' keeps only the free ends of the map whose largest "
@@ -413,7 +417,7 @@ class CalibNetworkMap(HydroModelBase):
         "their reach, lands each on a nearby cell and draws the "
         "rest down the criterion's own descent: the field ditches and rectified reaches "
         "below a head stop counting as model error, and the drawn map reaches the "
-        "outlet. Keep 'crossing' for a map that is not a tree: canals, braids, polders, "
+        "outlet. 'heads' does not suit a map that is not a tree: canals, braids, polders, "
         "karst.",
         json_schema_extra=moved_from("observed_rasterization"),
     )
@@ -507,7 +511,7 @@ class CalibNetworkMap(HydroModelBase):
 class CalibNetworkExtent(HydroModelBase):
     """The transient two-bound mode of a network output.
 
-    Declared, the output stops reading one state. For every complete calendar
+    Switched on, the output stops reading one state. For every complete calendar
     year of the run, the maximal simulated mask holds the cells flowing for at
     least ``flowing_at_least``, and the minimal one the cells flowing at every
     timestep but for at most ``dry_at_most``. A cell enters the mask scored when
@@ -544,6 +548,13 @@ class CalibNetworkExtent(HydroModelBase):
         ),
     }
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the output scores the two bounds of a transient run. false keeps the table in the file and reads it as absent: "
+            "the output reads one state. Required, so the table never switches itself on."
+        ),
+    )
     flowing_at_least: Annotated[str | None, Profile.USER] = Field(
         default=None,
         description="How long a cell has to flow in a year to enter the maximal mask, "
@@ -626,8 +637,8 @@ class CalibNetworkModel(HydroModelBase):
         "edges either way; on a Voronoi mesh the two graphs are the same one.",
         json_schema_extra=moved_from("diagonal_neighbors"),
     )
-    weighting: Annotated[Literal["cell", "area"], Profile.USER] = Field(
-        default="cell",
+    weighting: Annotated[Weighting, Profile.USER] = Field(
+        default=DEFAULT_WEIGHTING,
         description="Average one cell one vote (the paper) or weighted by cell area. "
         "Both values are always reported; use 'area' on a mesh refined along the "
         "streams, where cell density is highest exactly where distances are smallest.",
@@ -639,14 +650,16 @@ class CalibNetworkModel(HydroModelBase):
             },
         },
     )
-    extent: Annotated[CalibNetworkExtent | None, Profile.USER] = Field(
-        default=None,
-        description="The transient two-bound mode. Unset, the output reads one state, the "
-        "method of the papers. Set, it reads every timestep of a transient run and scores "
-        "the maximal simulated mask against the complete map and, when 'map.permanent' is "
-        "declared, the minimal mask against the permanent map. Refused on a run with a "
-        "single period or no complete calendar year.",
-        json_schema_extra=moved_from("extent"),
+    extent: Annotated[CalibNetworkExtent | None, Profile.USER, AfterValidator(off_as_absent)] = (
+        Field(
+            default=None,
+            description="The transient two-bound mode. Unset or enabled = false, the output reads one "
+            "state, the method of the papers. With enabled = true, it reads every timestep of a transient run and scores "
+            "the maximal simulated mask against the complete map and, when 'map.permanent' is "
+            "declared, the minimal mask against the permanent map. Refused on a run with a "
+            "single period or no complete calendar year.",
+            json_schema_extra=moved_from("extent"),
+        )
     )
 
 

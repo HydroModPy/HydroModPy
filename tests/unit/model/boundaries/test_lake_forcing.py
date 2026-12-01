@@ -83,11 +83,13 @@ def test_piecewise_segments_give_unit() -> None:
 def test_well_unit_applied_once() -> None:
     with pytest.raises(ValidationError, match="Write the unit once"):
         FlowWellConfig(
+            enabled=True,
             location={"kind": "cell", "cell": [0, 1, 1]},
             units="m3/day",
             forcing={"kind": "constant", "value": "100 m**3/day"},
         )
     well = FlowWellConfig(
+        enabled=True,
         location={"kind": "cell", "cell": [0, 1, 1]},
         forcing={"kind": "constant", "value": "86.4 m**3/day"},
     )
@@ -134,7 +136,7 @@ def _inflow_result(values: list[float]) -> SimpleNamespace:
 
 
 def test_flux_binder_attaches_a_values_forcing() -> None:
-    flow = SimpleNamespace(sinks_sources={"lakes": {"lac0": {"bedleak": 0.1}}})
+    flow = SimpleNamespace(sinks_sources={"lakes": {"lac0": {"enabled": True, "bedleak": 0.1}}})
     attached = apply_lake_flux_forcings_to_flow(
         flow=flow,
         lake_inflow=_inflow_result([5.0, 9.0, 13.0]),
@@ -150,7 +152,9 @@ def test_flux_binder_attaches_a_values_forcing() -> None:
 def test_flux_binder_keeps_config() -> None:
     # A forcing declared in config wins; the data file is the alternative source.
     declared = {"kind": "constant", "value": 1.0, "units": "m3/s"}
-    flow = SimpleNamespace(sinks_sources={"lakes": {"lac0": {"bedleak": 0.1, "inflow": declared}}})
+    flow = SimpleNamespace(
+        sinks_sources={"lakes": {"lac0": {"enabled": True, "bedleak": 0.1, "inflow": declared}}}
+    )
     attached = apply_lake_flux_forcings_to_flow(
         flow=flow,
         lake_inflow=_inflow_result([5.0, 9.0, 13.0]),
@@ -214,7 +218,9 @@ def _meteo_result(values_mm_day: list[float]) -> object:
 
 
 def test_meteo_binder_rates_and_volumes() -> None:
-    flow = SimpleNamespace(sinks_sources={"lakes": {"reservoir_cheze": {"bedleak": 0.1}}})
+    flow = SimpleNamespace(
+        sinks_sources={"lakes": {"reservoir_cheze": {"enabled": True, "bedleak": 0.1}}}
+    )
     attached = apply_lake_meteo_forcings_to_flow(
         flow=flow,
         precipitation=_meteo_result([4.0, 4.0, 4.0]),  # mm/day
@@ -237,7 +243,9 @@ def test_meteo_binder_rates_and_volumes() -> None:
 def test_meteo_binder_keeps_config() -> None:
     declared = {"kind": "constant", "value": 0.001, "units": "m/day"}
     flow = SimpleNamespace(
-        sinks_sources={"lakes": {"reservoir_cheze": {"bedleak": 0.1, "rainfall": declared}}}
+        sinks_sources={
+            "lakes": {"reservoir_cheze": {"enabled": True, "bedleak": 0.1, "rainfall": declared}}
+        }
     )
     apply_lake_meteo_forcings_to_flow(
         flow=flow,
@@ -276,7 +284,7 @@ def _flow(*, with_sfr: bool, sfr_runoff: object = None) -> SimpleNamespace:
     return SimpleNamespace(
         active_bc=active_bc,
         sinks_sources={
-            "lakes": {"lac0": {"bedleak": 0.1}},
+            "lakes": {"lac0": {"enabled": True, "bedleak": 0.1}},
             "sfr": {"net0": sfr_payload} if with_sfr else {},
         },
     )
@@ -396,7 +404,9 @@ def test_compact_skips_other_lengths() -> None:
 
 
 def test_two_lakes_share_runoff() -> None:
-    flow = SimpleNamespace(sinks_sources={"lakes": {"a": {}, "b": {}}})
+    flow = SimpleNamespace(
+        sinks_sources={"lakes": {"a": {"enabled": True}, "b": {"enabled": True}}}
+    )
     apply_lake_meteo_forcings_to_flow(
         flow=flow,
         runoff=_meteo_result([1.0, 1.0, 1.0]),
@@ -409,7 +419,9 @@ def test_two_lakes_share_runoff() -> None:
 
 
 def test_lake_runoff_follows_its_contributing_area() -> None:
-    flow = SimpleNamespace(sinks_sources={"lakes": {"a": {}, "b": {}}})
+    flow = SimpleNamespace(
+        sinks_sources={"lakes": {"a": {"enabled": True}, "b": {"enabled": True}}}
+    )
     apply_lake_meteo_forcings_to_flow(
         flow=flow,
         runoff=_meteo_result([1.0, 1.0, 1.0]),

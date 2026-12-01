@@ -347,7 +347,7 @@ def _terrain_key(config, method: str = "fill") -> str:
 
 def test_config_defaults() -> None:
     window = _outlet_config()
-    jenson = _outlet_config("jenson", river_network={"threshold_area_km2": 0.5})
+    jenson = _outlet_config("jenson", river_network={"enabled": False, "threshold_area_km2": 0.5})
     assert (window.snap_method, jenson.snap_method) == ("window", "jenson")
     assert jenson.river_network.enabled is False
     with pytest.raises(ValidationError, match="threshold_area_km2"):
@@ -371,7 +371,9 @@ def test_pipeline_snap_on_network(tmp_path) -> None:
         engine_id="numpy_d8",
     )
     area_km2 = THRESHOLD_CELLS * RES * RES / 1.0e6
-    jenson = _outlet_config("jenson", river_network={"threshold_area_km2": area_km2})
+    jenson = _outlet_config(
+        "jenson", river_network={"enabled": False, "threshold_area_km2": area_km2}
+    )
     options = dict(paths=paths, accumulation=flow.accumulation, crs_project=CRS, backend=object())
     on_window = build_standard_catchment(config=_outlet_config(), **options)
     on_jenson = build_standard_catchment(config=jenson, **options)

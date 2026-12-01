@@ -1,7 +1,7 @@
-"""Soil capacity, substratum, layer base and property maps, the rasters the user brings.
+"""Soil capacity, substratum, layer base and property maps, the user's rasters.
 
-Each one is a file or a url source read in place. Soil capacity and substratum take
-exactly one raster, layer base takes one per named layer base, and a property map one
+Each one is a file or a url source read in place. Soil capacity and
+substratum take exactly one raster, layer base takes one per named layer base, and a property map one
 per named map that a ``kind = "raster"`` flow parameter reads.
 """
 

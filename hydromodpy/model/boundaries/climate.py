@@ -140,6 +140,7 @@ def apply_recharge_load_result_to_flow(
 
     flow.set_recharge(
         FlowRechargeConfig(
+            enabled=True,
             values=resolved.series if resolved.series is not None else 0.0,
             first_clim=first_clim,
             units="m/s",
@@ -232,6 +233,7 @@ def apply_etp_load_result_to_flow(
         return False
 
     etp_config = FlowEtpConfig(
+        enabled=True,
         values=resolved.series if resolved.series is not None else 0.0,
         first_clim=first_clim,
         units="m/s",

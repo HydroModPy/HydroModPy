@@ -16,7 +16,7 @@ import pytest
 from hydromodpy.core.state.layout import runs_dir_for
 from hydromodpy.project.launch.journal import read_journal
 from hydromodpy.project.launch.local import plan_project, run_plan
-from hydromodpy.project.launch.status import project_status
+from hydromodpy.project.launch.status import StatusReport, StatusRow, project_status
 from hydromodpy.results.plan_store import read_plan
 from tests.unit.project.launch._launch_fakes import (
     write_behaviour,
@@ -97,3 +97,28 @@ def test_a_running_task_the_scheduler_says_ended_is_failed(
     status = {row.case_id: row.status for row in project_status(project).rows}
 
     assert status[case_id] == "failed"
+
+
+@pytest.mark.fast
+def test_status_report_repr_counts_cases_and_names_the_first_error_line() -> None:
+    rows = (
+        StatusRow("a-base", "a", "base", "completed"),
+        StatusRow("b-base", "b", "base", "failed", error="SolverError: boom\ntraceback"),
+        StatusRow("c-base", "c", "base", "planned"),
+    )
+
+    text = repr(StatusReport(Path("p"), "abc123", False, rows))
+
+    lines = text.splitlines()
+    assert lines[0] == "Status of plan abc123: 1 completed, 1 failed, 1 planned"
+    assert lines[1].split() == ["a-base", "completed"]
+    assert lines[2].split(maxsplit=1)[1].startswith("failed: ") and "SolverError: boom" in lines[2]
+    assert "traceback" not in text
+    assert lines[3].split() == ["c-base", "planned"]
+
+
+@pytest.mark.fast
+def test_status_report_repr_of_an_empty_stale_plan() -> None:
+    text = repr(StatusReport(Path("p"), "abc123", True))
+
+    assert text == "Status of plan abc123, stale against project.toml: no case"

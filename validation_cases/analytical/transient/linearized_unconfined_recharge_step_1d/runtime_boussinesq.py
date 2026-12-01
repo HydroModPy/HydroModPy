@@ -46,14 +46,15 @@ def run_boussinesq_linearized_unconfined_recharge_step_case(
         "ic": {"kind": "custom", "value": base_head_m},
         "sinks_sources": {
             "recharge": {
+                "enabled": True,
                 "values": recharge_rate_m_s,
                 "first_clim": "mean",
                 "units": "m/s",
             }
         },
         "bc": {
-            "west_side": {"value": base_head_m},
-            "east_side": {"value": base_head_m},
+            "west_side": {"enabled": True, "value": base_head_m},
+            "east_side": {"enabled": True, "value": base_head_m},
         },
     }
     boussinesq_settings: dict[str, object] = {"backend": str(runtime_backend)}

@@ -68,8 +68,8 @@ def run_boussinesq_linearized_unconfined_boundary_periodic_case(
             "flow_regime": "transient",
             "ic": {"kind": "custom", "value": base_head_m},
             "bc": {
-                "west_side": {"value": [float(level) for level in west_levels]},
-                "east_side": {"value": base_head_m},
+                "west_side": {"enabled": True, "value": [float(level) for level in west_levels]},
+                "east_side": {"enabled": True, "value": base_head_m},
             },
         },
         plan_name="Boussinesq boundary-periodic validation",

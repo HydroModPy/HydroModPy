@@ -3,12 +3,14 @@
 Lifted out of the data gate when a second capability needed the same
 script: ``domain-build`` declares it writes nowhere but its job directory, and a
 claim of that shape is only worth what the spy behind it catches. The socket
-spies stayed where they are -- the two that exist differ, one asserting that
-nothing non-local was resolved and the other that everything resolved was
-declared -- and only this constant was shared.
+spies of ``domain-build`` joined them when ``catchment-delineate`` needed the
+same egress gate. The data gate keeps its own, which asserts something else.
 """
 
 from __future__ import annotations
+
+import contextlib
+import ipaddress
 
 WRITE_SPIES = (
     "import builtins, io, os, tempfile\n"
@@ -74,4 +76,42 @@ the one location it matters at, and the job directory listing covers the rest.
 """
 
 
-__all__ = ["WRITE_SPIES"]
+LOCAL_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
+# ``git`` from the provenance document, ``uname -p`` from ``platform.platform()``.
+CHILD_PROCESSES_THE_JOB_SPAWNS = ("git", "uname")
+
+NETWORK_SPIES = """\
+import contextlib, json, socket, subprocess, sys
+names, addrs, spawned = [], [], []
+real_addrinfo, real_connect, real_popen = socket.getaddrinfo, socket.socket.connect, subprocess.Popen.__init__
+def spy_addrinfo(host, port, *a, **k): names.append([host, port]); return real_addrinfo(host, port, *a, **k)
+def spy_connect(self, address, *a, **k): addrs.append(list(address) if isinstance(address, tuple) else [address]); return real_connect(self, address, *a, **k)
+def spy_popen(self, args, *a, **k): spawned.append(args if isinstance(args, str) else list(args)); return real_popen(self, args, *a, **k)
+socket.getaddrinfo, socket.socket.connect, subprocess.Popen.__init__ = spy_addrinfo, spy_connect, spy_popen
+socket.getaddrinfo('localhost', 9)
+with contextlib.suppress(OSError), socket.socket() as probe:
+    probe.connect(('127.0.0.1', 9))
+subprocess.run([sys.executable, '-c', ''], capture_output=True)
+sentinel = {'names': list(names), 'addrs': list(addrs), 'spawned': list(spawned)}
+names.clear(), addrs.clear(), spawned.clear()
+"""
+
+
+def is_local(value: object) -> bool:
+    """True when *value* names this machine, in any of its spellings."""
+    text = str(value).casefold().rstrip(".")
+    if text in LOCAL_NAMES:
+        return True
+    for parse in (str, lambda digits: int(digits, 0)):
+        with contextlib.suppress(ValueError, TypeError):
+            return ipaddress.ip_address(parse(text)).is_loopback
+    return False
+
+
+__all__ = [
+    "CHILD_PROCESSES_THE_JOB_SPAWNS",
+    "LOCAL_NAMES",
+    "NETWORK_SPIES",
+    "WRITE_SPIES",
+    "is_local",
+]

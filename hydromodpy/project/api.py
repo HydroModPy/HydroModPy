@@ -27,12 +27,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from hydromodpy.config.hydromodpy_config import HydroModPyConfig
-from hydromodpy.config.loading import MEMORY_NEEDS_BASE
 from hydromodpy.core.diagnostic import Diagnostic
 from hydromodpy.core.exceptions import CommandUsageError, ConfigError, NothingThereError
 from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME, SESSIONS_DIRNAME
 from hydromodpy.core.state.result_dirs import resolve_project_root
-from hydromodpy.project.check_source import check_document, check_file
+from hydromodpy.project.check_source import check_file, check_mapping
 from hydromodpy.project.environment import Environment
 from hydromodpy.project.facade import Project
 from hydromodpy.project.lab import Lab  # noqa: F401 - no verb takes it, the facade reads it here
@@ -367,6 +366,8 @@ def check(
     base: PathLike | None = None,
     partial: bool = True,
     inputs: bool = False,
+    overlays: Sequence[PathLike] = (),
+    set: Mapping[str, Any] | None = None,
     environment: Environment | None = None,
 ) -> list[Diagnostic]:
     """Check a configuration, a draft or a file, and return every diagnostic it holds.
@@ -391,6 +392,9 @@ def check(
     inputs
         True also reads the header of each input file the document names, and
         downloads nothing.
+    overlays, set
+        TOML files merged over a file, then dotted paths and their values, as
+        ``hmp run --overlay`` and ``--set``. A mapping refuses both.
     environment
         The bounds an input header may be read within. The default is the
         bounds of a bare ``Environment``.
@@ -414,21 +418,16 @@ def check(
     folder = None if base is None else Path(base).expanduser().resolve()
     try:
         if isinstance(source, Mapping):
-            if folder is None:
-                return [
-                    Diagnostic(
-                        path="", code="refused_value", severity="error", detail=MEMORY_NEEDS_BASE
-                    )
-                ]
-            return check_document(
-                source, partial=partial, inputs=inputs, base=folder, bounds=bounds
-            )
+            layered = bool(overlays or set)
+            return check_mapping(source, partial, inputs, folder, bounds, layered=layered)
         return check_file(
             Path(source).expanduser().resolve(),
             partial=partial,
             inputs=inputs,
             bounds=bounds,
             base=folder,
+            overlays=[Path(item) for item in overlays],
+            changes=set,
         )
     except Exception as exc:  # noqa: BLE001 - a check reports, an unexpected error is a finding too
         return [
@@ -1308,21 +1307,21 @@ def publish(
 
 
 def example(
-    name: str | None = None,
+    name: str | Sequence[str] | None = None,
     *,
     add: bool = False,
     workspace: PathLike | None = None,
     ref: str | None = None,
     force: bool = False,
-) -> tuple[ExampleEntry, ...] | ExampleEntry | InstallReport:
-    """List the examples this build ships, show one, or install one.
+) -> tuple[ExampleEntry, ...] | ExampleEntry | InstallReport | tuple[InstallReport, ...]:
+    """List the examples this build ships, show some, or install one, several or all.
 
     Parameters
     ----------
     name
-        The example id. Without it, every example.
+        The example id, or a list of ids. Without it, every example.
     add
-        Install the example: fetch what is missing from the content-addressed
+        Install the examples: fetch what is missing from the content-addressed
         cache, check every file against its sha256, and write the configs under
         ``projects/<directory>/`` and the data under ``data/<variable>/``.
     workspace
@@ -1334,30 +1333,30 @@ def example(
 
     Returns
     -------
-    tuple of ExampleEntry or ExampleEntry or InstallReport
-        Every example, the one named, or what the install wrote.
+    tuple of ExampleEntry or ExampleEntry or InstallReport or tuple of InstallReport
+        One value for one id given as text, a tuple for a list of ids or for none.
 
     Examples
     --------
     >>> import hydromodpy as hmp
     >>> [entry.id for entry in hmp.example()]  # doctest: +SKIP
     >>> hmp.example("04", add=True).project_dir  # doctest: +SKIP
+    >>> hmp.example(["00", "07"], add=True)  # doctest: +SKIP
     """
     from hydromodpy.project.examples.manifest import find_entry, load_catalog
 
-    if name is None:
-        if add:
-            raise CommandUsageError("example(add=True) installs one example: name it.")
-        return load_catalog()
-    entry = find_entry(name, load_catalog())
     if not add:
-        return entry
+        catalog = load_catalog()
+        if name is None or isinstance(name, str):
+            return catalog if name is None else find_entry(name, catalog)
+        return tuple(find_entry(item, catalog) for item in name)
     from hydromodpy.data.workspace.scaffold import DEFAULT_ROOT
-    from hydromodpy.project.examples.blobs import resolve_source
-    from hydromodpy.project.examples.install import install_example
+    from hydromodpy.project.examples.install import install_examples
 
     root = Path(workspace).expanduser().resolve() if workspace is not None else DEFAULT_ROOT
-    return install_example(entry, workspace=root, source=resolve_source(ref), force=force)
+    names = [name] if isinstance(name, str) else name
+    reports = install_examples(names, workspace=root, ref=ref, force=force)
+    return reports[0] if isinstance(name, str) else reports
 
 
 def doctor() -> DoctorReport:

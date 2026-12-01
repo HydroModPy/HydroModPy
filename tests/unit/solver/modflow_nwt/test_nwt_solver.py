@@ -233,7 +233,7 @@ def _main_solver(tmp_path, model: Model) -> _Auxiliary:
 
 
 def test_auxiliary_solve_keeps_the_model(monkeypatch, tmp_path) -> None:
-    recharge = FlowRechargeConfig(values={0: 0.1, 1: 0.3}, units="m/s")
+    recharge = FlowRechargeConfig(enabled=True, values={0: 0.1, 1: 0.3}, units="m/s")
     model = _model(
         recharge=recharge,
         active_sinks_sources=("recharge",),
@@ -310,7 +310,7 @@ def _island_model(**members) -> Model:
 
 def test_pre_processing_builds_packages(tmp_path) -> None:
     model = _island_model(
-        recharge=FlowRechargeConfig(values=1e-8, units="m/s"),
+        recharge=FlowRechargeConfig(enabled=True, values=1e-8, units="m/s"),
         time=ModelTime(grid=time_grid(1.0), regime="steady", first_period_steady=True),
     )
     solver = ModflowNwt(model_folder=str(tmp_path), model_name="island")
@@ -328,7 +328,7 @@ def test_pre_processing_builds_packages(tmp_path) -> None:
 
 def test_auxiliary_model_is_steady_with_mean_recharge(monkeypatch, tmp_path) -> None:
     model = _island_model(
-        recharge=FlowRechargeConfig(values=[1e-8, 3e-8], units="m/s"),
+        recharge=FlowRechargeConfig(enabled=True, values=[1e-8, 3e-8], units="m/s"),
         initial=SteadyStart(),
         time=ModelTime(grid=time_grid(1.0, 3.0), regime="transient", first_period_steady=False),
     )

@@ -47,14 +47,15 @@ def _bound_flow(**ic: object) -> Flow:
     """A flow as the setup and data steps leave it, with one payload of each family."""
     config: dict[str, object] = {
         "bc": {
-            "west_side": {"kind": "dirichlet", "value": "10 m"},
-            "drainage": {"kind": "drain", "value": 1.0},
+            "west_side": {"enabled": True, "kind": "dirichlet", "value": "10 m"},
+            "drainage": {"enabled": True, "kind": "drain", "value": 1.0},
         },
         "sinks_sources": {
-            "recharge": {"values": [1.0, 2.0], "units": "mm/day"},
-            "etp": {"values": 1.0, "units": "mm/day"},
+            "recharge": {"enabled": True, "values": [1.0, 2.0], "units": "mm/day"},
+            "etp": {"enabled": True, "values": 1.0, "units": "mm/day"},
             "wells": {
                 "w1": {
+                    "enabled": True,
                     "location": {"kind": "cell", "cell": [0, 0, 0]},
                     "flux": -1.0,
                     "units": "m3/day",
@@ -289,7 +290,7 @@ def test_steady_keeps_single_forcings(grid) -> None:
 
 
 def _recharge(values: object, units: str = "m/s", **extra: object) -> FlowRechargeConfig:
-    return FlowRechargeConfig(values=values, units=units, **extra)
+    return FlowRechargeConfig(enabled=True, values=values, units=units, **extra)
 
 
 def _transient(**members: object) -> Model:
@@ -339,14 +340,16 @@ def _whole_and_window() -> tuple[Model, Model]:
     """The model of a whole simulation of three periods and of its first window of one."""
     whole = make_model(
         recharge=_recharge([1e-8, 2e-8, 6e-8], first_clim=1e-8),
-        lakes={"lake": {"runoff": {"kind": "values", "values": [0.0, 10.0, 20.0]}}},
+        lakes={
+            "lake": {"enabled": True, "runoff": {"kind": "values", "values": [0.0, 10.0, 20.0]}}
+        },
         time=ModelTime(
             grid=time_grid(10.0, 30.0, 20.0), regime="transient", first_period_steady=False
         ),
     )
     window = make_model(
         recharge=_recharge([1e-8], first_clim=1e-8),
-        lakes={"lake": {"runoff": {"kind": "values", "values": [0.0]}}},
+        lakes={"lake": {"enabled": True, "runoff": {"kind": "values", "values": [0.0]}}},
         time=ModelTime(grid=time_grid(10.0), regime="transient", first_period_steady=False),
     )
     return whole, window

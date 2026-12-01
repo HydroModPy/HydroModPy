@@ -1,0 +1,79 @@
+# Example 12: the recipe calibration, K then Sy on each catchment.
+#
+# The recipe inherits project.toml, so it calibrates the model of the
+# simulation recipe, on each catchment of catchments.csv. Each phase is a Latin
+# hypercube in two levels (lhs_zoom): the first level draws 8 points over the
+# bounds, the second draws 6 in the range of the trials whose cost stays within
+# the margin of the best one. The run of the best trial is kept as the run of
+# the case, with the figures and exports of the files below.
+
+base_config = "project.toml"
+
+[workflow]
+mode = "calibration"
+
+# Four trials side by side for each catchment, so two catchments at a time in
+# the eight solves of [sites.run].
+[calibration]
+parallel = 4
+seed = 1
+
+[calibration.parameters.K]
+bounds = [1e-6, 1e-3]
+search_space = "log"
+
+# A Sy under 1e-3 makes MODFLOW slow, for a storage few fractured rocks have.
+[calibration.parameters.Sy]
+bounds = [1e-3, 0.5]
+search_space = "log"
+
+# The simulated network against every mapped reach of BD Topage in the
+# catchment of the case.
+[calibration.outputs.network]
+support = "network"
+map = { complete = "data.hydrography" }
+
+# The discharge at the gauge of the catchment, [site] gauge.
+[calibration.outputs.discharge]
+support = "point"
+variable = "discharge"
+
+# The mean distance between the simulated and the mapped streams, both ways, in m.
+[[calibration.objective_blocks]]
+name = "network"
+metric = "distance_mean"
+uses_outputs = ["network"]
+
+# 1 - NSE of the log of the monthly discharge, which weighs the low flows.
+[[calibration.objective_blocks]]
+name = "discharge"
+metric = "nse_log"
+uses_outputs = ["discharge"]
+
+# K first, in steady state under the mean recharge of 2015-2020, on the
+# network.
+[[calibration.phases]]
+name = "k"
+parameters = ["K"]
+regime = "steady"
+objective_blocks = ["network"]
+method = "lhs_zoom"
+max_trials = "auto"
+method_options = { levels = [8, 6] }
+
+# Then Sy, month by month with the K of the first phase, on the discharge of
+# 2016-2020.
+[[calibration.phases]]
+name = "sy"
+parameters = ["Sy"]
+regime = "transient"
+objective_blocks = ["discharge"]
+method = "lhs_zoom"
+max_trials = "auto"
+method_options = { levels = [8, 6] }
+depends_on = "k"
+
+# The cost of every trial and the path of the search, drawn once for the session.
+[[display.figure__append]]
+preset = "calibration_progress"
+when = "session"

@@ -291,9 +291,11 @@ kind = "top"
 application_domain = "top"
 kind = "drain"
 value = "0.0 m2/s"
+enabled = true
 
 [flow.sinks_sources.recharge]
 first_clim = "mean"
+enabled = true
 
 [data]
 types = ["recharge"]

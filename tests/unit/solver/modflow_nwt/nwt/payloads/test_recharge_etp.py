@@ -226,6 +226,7 @@ def field_source(rates_m_s) -> LoadResult:
 def test_field_source_on_cells():
     rates = [[1.0e-7, 2.0e-7], [3.0e-7, 4.0e-7]]
     config = FlowRechargeConfig(
+        enabled=True,
         values=0.0,
         first_clim="first",
         heterogeneous_source=field_source(rates),
@@ -246,6 +247,7 @@ def test_field_source_on_cells():
 
 def test_negative_station_recharge_goes_to_evt():
     config = FlowRechargeConfig(
+        enabled=True,
         values=0.0,
         first_clim="first",
         heterogeneous_source=point_source("recharge", -8.0, 4.0),
@@ -266,6 +268,7 @@ def test_negative_station_recharge_goes_to_evt():
 
 def test_station_etp_on_cells():
     config = FlowEtpConfig(
+        enabled=True,
         values=0.0,
         units="m/s",
         first_clim="first",
@@ -282,7 +285,7 @@ def test_station_etp_on_cells():
 
 
 def test_empty_source_gives_zero_etp():
-    config = FlowEtpConfig(values=0.0, units="m/s", heterogeneous_source=LoadResult())
+    config = FlowEtpConfig(enabled=True, values=0.0, units="m/s", heterogeneous_source=LoadResult())
     adapter = sinks_adapter(2, etp=config, active_sinks_sources=("etp",))
 
     evt = build_heterogeneous_etp_payload(adapter, config)

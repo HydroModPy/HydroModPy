@@ -70,8 +70,10 @@ first_period_steady = {first_period_steady}
 kind = "steady_state"
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.etp]
+enabled = true
 
 {recharge_table}
 [flow.sinks_sources.recharge.soil]
@@ -87,7 +89,7 @@ HOLES = {
     "etp": f"\n[[data.etp.sources]]\n{SIM2}",
     "loaded": "",
     "first_period_steady": "false",
-    "recharge_table": "",
+    "recharge_table": "[flow.sinks_sources.recharge]\nenabled = true\n",
     "soil_keys": "",
     "after_soil": "",
 }
@@ -96,6 +98,7 @@ LAKE = """
 [flow.sinks_sources.lakes.pond]
 bedleak = 1e-6
 initial_stage = "10 m"
+enabled = true
 """
 
 # A type listed in data.types needs its section, or the file is refused before
@@ -205,7 +208,10 @@ REFUSALS = [
         id="lake without a network",
     ),
     pytest.param(
-        {"after_soil": LAKE + "[flow.sinks_sources.sfr.main]\nroute_drainage = false\n"},
+        {
+            "after_soil": LAKE
+            + "[flow.sinks_sources.sfr.main]\nroute_drainage = false\nenabled = true\n"
+        },
         "route_drainage = false with a lake",
         id="lake with drainage not routed",
     ),
@@ -219,7 +225,7 @@ def test_refusals(tmp_path: Path, holes: dict[str, str], message: str) -> None:
 
 
 def test_a_lake_with_a_network_loads(tmp_path: Path) -> None:
-    cfg = load_soil(tmp_path, after_soil=LAKE + "[flow.sinks_sources.sfr.main]\n")
+    cfg = load_soil(tmp_path, after_soil=LAKE + "[flow.sinks_sources.sfr.main]\nenabled = true\n")
 
     assert {"lake", "sfr"} <= set(cfg.flow.active_bc)
     assert cfg.flow.sinks_sources.sfr["main"].route_drainage is True
@@ -261,8 +267,10 @@ types = {data_types}
 [flow]
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 {recharge}
 """
 

@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.core.config_kit.types import NonEmptyPath, PositiveInt, StripLower
 from hydromodpy.core.config_kit.visible_when import VisibleWhen
@@ -269,12 +269,14 @@ class MeshConfig(HydroModelBase):
             "does not grade its cells and ignores them, which the mesh QA notes."
         ),
     )
-    lake_refinement: Annotated[LakeRefinementConfig | None, Profile.USER] = Field(
+    lake_refinement: Annotated[
+        LakeRefinementConfig | None, Profile.USER, AfterValidator(off_as_absent)
+    ] = Field(
         default=None,
         description=(
             "Local refinement on the lake shoreline band and the hydraulic structures "
             "(cutoff wall, sill, dam outlet), with sizes that have the meaning of "
-            "cell_size. The table switches it on."
+            "cell_size. enabled = true in the table switches it on."
         ),
     )
     families: Annotated[MeshFamiliesConfig, Profile.USER] = Field(

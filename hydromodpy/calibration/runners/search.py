@@ -19,6 +19,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import numpy as np
+
 from hydromodpy.calibration.config import CalibrationConfig
 from hydromodpy.calibration.config_terms import window_bounds
 from hydromodpy.calibration.evaluation import registry as evaluation_registry
@@ -33,8 +35,10 @@ from hydromodpy.calibration.optim.cache import (
     context_fingerprints,
 )
 from hydromodpy.calibration.optim.cost_margin import IntervalWidth
+from hydromodpy.calibration.optim.design import SAMPLERS
 from hydromodpy.calibration.optim.diagnostics import (
     DEFAULT_CORRELATION_THRESHOLD,
+    best_fifth_ridge,
     correlated_parameter_pairs,
 )
 from hydromodpy.calibration.optim.engine import CalibrationEngine
@@ -347,11 +351,18 @@ def attach_a_linearized_width(
     return replace(report, parameter_uncertainty=widths)
 
 
-def _engine_kwargs(cfg: CalibrationConfig, space: ParameterSpace, *, start_at: Any) -> dict:
+def _engine_kwargs(
+    cfg: CalibrationConfig,
+    space: ParameterSpace,
+    *,
+    start_at: Any,
+    interval_width: IntervalWidth,
+) -> dict:
     """Return everything the engine is constructed with beyond the space and the seed.
 
     A root search is also told how many roots its network outputs score, so
-    its budget counts both when an output is scored on two bounds.
+    its budget counts both when an output is scored on two bounds. An engine
+    that narrows its search on the margin of the phase is handed that margin.
     """
     kwargs = stopping_kwargs(
         cfg.method, space, precision=cfg.precision, declared=cfg.method_options
@@ -362,6 +373,8 @@ def _engine_kwargs(cfg: CalibrationConfig, space: ParameterSpace, *, start_at: A
         kwargs["start_at"] = start_at
     if traits.takes_width:
         kwargs["width"] = cfg.parallel
+    if traits.takes_interval_width:
+        kwargs["interval_width"] = interval_width
     if cfg.method == BisectionAdapter.name:
         declared = cfg.outputs or {}
         kwargs["roots"] = roots_scored(
@@ -373,8 +386,9 @@ def _engine_kwargs(cfg: CalibrationConfig, space: ParameterSpace, *, start_at: A
     return kwargs
 
 
-_OPTIMIZER_ARGUMENTS_APART = frozenset({"self", "space", "seed", "start_at"})
-"""Constructor arguments of a method that are no option: the space, the seed and the start."""
+_OPTIMIZER_ARGUMENTS_APART = frozenset({"self", "space", "seed", "start_at", "interval_width"})
+"""Constructor arguments of a method that are no option: the space, the seed, the start and the
+margin, which the session records as ``interval_width``."""
 
 
 def resolved_optimizer_options(method: str, given: Mapping[str, Any]) -> dict[str, Any]:
@@ -492,6 +506,33 @@ def _score_a_trial(
     )
 
 
+def _fixed_plan_ridge(
+    cfg: CalibrationConfig,
+    space: ParameterSpace,
+    session: CalibrationSession,
+    values_by_trial: Mapping[int, Mapping[str, float]],
+) -> dict[str, Any] | None:
+    """Return the ridge reading of a ``lhs`` or ``grid`` phase, else None. It changes no cost."""
+    if cfg.method not in SAMPLERS:
+        return None
+    params = list(space)
+    rows = [item for item in session.history if item.trial_id in values_by_trial]
+    if len(params) < 2 or not rows:
+        return None
+    points = np.array(
+        [
+            [
+                (p.to_transformed(values_by_trial[item.trial_id][p.name]) - p.lower_transformed)
+                / (p.upper_transformed - p.lower_transformed)
+                for p in params
+            ]
+            for item in rows
+        ]
+    )
+    costs = np.array([np.nan if item.cost is None else float(item.cost) for item in rows])
+    return best_fifth_ridge(points, costs, [p.name for p in params])
+
+
 def _search_extra(
     cfg: CalibrationConfig,
     session: CalibrationSession,
@@ -545,6 +586,9 @@ def _search_extra(
         extra["correlated_parameters"] = correlated
     if pairs:
         extra["parameter_correlations"] = pairs
+    ridge = _fixed_plan_ridge(cfg, space, session, values_by_trial)
+    if ridge is not None:
+        extra["ridge"] = ridge
     if intervals:
         extra["parameter_intervals"] = [interval.to_dict() for interval in intervals]
     pairing = _first_trial_pairing(session.history)
@@ -686,7 +730,12 @@ def run_calibration_core(
     if cfg.parallel > 1 and trial_ctx is not None:
         evaluator = pool_for(type(evaluator), evaluator_options, width=cfg.parallel)
 
-    engine_kwargs = _engine_kwargs(cfg, space, start_at=start_at)
+    engine_kwargs = _engine_kwargs(
+        cfg,
+        space,
+        start_at=start_at,
+        interval_width=interval_width if interval_width is not None else cfg.interval_width_for(),
+    )
     optimizer = build_optimizer(cfg.method, space, seed=cfg.seed, **engine_kwargs)
     persistence.record_optimizer(
         context.name,

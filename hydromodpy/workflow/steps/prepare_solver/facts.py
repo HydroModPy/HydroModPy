@@ -9,6 +9,7 @@ the configuration and the store layout but never write.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ from hydromodpy.core.io.file_digest import sha256_of
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.site.config import site_fingerprint
 from hydromodpy.data.sites.gauge import gauge_of_run
+from hydromodpy.results.record.checks import VolumeClosureCheck
 from hydromodpy.results.record.manifest import ManifestSite
 from hydromodpy.results.storage.geo_metadata import epsg_from_crs
 
@@ -123,6 +125,9 @@ def collect_run_facts(ctx: WorkflowContext) -> dict[str, Any]:
     site = site_block(ctx)
     if site is not None:
         facts["site"] = site
+    closure = getattr(ctx.setup, "volume_closure", None)
+    if closure is not None:
+        facts["volume_closure"] = VolumeClosureCheck(**asdict(closure))
     return facts
 
 

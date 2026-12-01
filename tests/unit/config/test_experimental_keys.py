@@ -74,8 +74,13 @@ source = "sim2"
 extent = "watershed"
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.etp]
+enabled = true
+
+[flow.sinks_sources.recharge]
+enabled = true
 
 [flow.sinks_sources.recharge.soil]
 ru = "150 mm"
@@ -185,7 +190,8 @@ def _keys(tmp_path: Path, **sections: str) -> tuple[str, ...]:
             {
                 "tables": (
                     "[flow.sinks_sources.flow_barriers.wall]\n"
-                    "line = [[0.0, 0.0], [10.0, 0.0]]\ndepths = [5.0]\nhydchr = 1e-9"
+                    "line = [[0.0, 0.0], [10.0, 0.0]]\ndepths = [5.0]\nhydchr = 1e-9\n"
+                    "enabled = true"
                 )
             },
             ("flow.sinks_sources.flow_barriers",),
@@ -258,7 +264,7 @@ def test_quiet_check_is_silent(tmp_path: Path) -> None:
 def test_sites_check_lists_keys_once(tmp_path: Path) -> None:
     wall = (
         "[flow.sinks_sources.flow_barriers.wall]\n"
-        "line = [[0.0, 0.0], [10.0, 0.0]]\ndepths = [5.0]\nhydchr = 1e-9\n"
+        "line = [[0.0, 0.0], [10.0, 0.0]]\ndepths = [5.0]\nhydchr = 1e-9\nenabled = true\n"
     )
     project = write_sites_project(tmp_path, extra=wall)
 

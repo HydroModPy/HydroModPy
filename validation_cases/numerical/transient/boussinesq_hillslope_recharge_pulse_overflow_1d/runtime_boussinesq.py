@@ -380,13 +380,14 @@ def run_boussinesq_hillslope_overflow_case(
         "ic": {"kind": "custom", "value": float(geometry_cfg["initial_head_m"])},
         "sinks_sources": {
             "recharge": {
+                "enabled": True,
                 "values": [mm_day_to_m_s(float(value)) for value in recharge_mm_day],
                 "first_clim": str(forcing_cfg.get("first_clim", "first")),
                 "units": "m/s",
             }
         },
         "bc": {
-            "east_side": {"value": float(geometry_cfg["east_head_m"])},
+            "east_side": {"enabled": True, "value": float(geometry_cfg["east_head_m"])},
         },
     }
     runtime_settings: dict[str, object] = {

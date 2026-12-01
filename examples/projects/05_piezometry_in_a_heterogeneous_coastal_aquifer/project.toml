@@ -110,6 +110,7 @@ value = 1e-5
 # sea level of the year, 0.519 m, and the record of the tide takes over on
 # 2 January.
 [flow.bc.ocean]
+enabled = true
 kind = "dirichlet"
 
 [flow.bc.ocean.forcing]
@@ -128,10 +129,12 @@ forcing = { kind = "csv", path_file = "../../data/oceanic/oceanic_custom_GOUVILL
 # Every other cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 kind = "drain"
 
 # The steady 1 January takes the mean recharge of the year, the default.
 [flow.sinks_sources.recharge]
+enabled = true
 
 # The head in the cell of the piezometer, kept at every time step so the run
 # holds a series to put next to the measured one.

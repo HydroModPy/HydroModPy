@@ -92,6 +92,7 @@ def run_boussinesq_stream_depletion_case(
             "sinks_sources": {
                 "wells": {
                     "P1": {
+                        "enabled": True,
                         "location": {
                             "kind": "absolute_xy",
                             "x": float(reference_cfg["well_x_m"]),
@@ -102,7 +103,7 @@ def run_boussinesq_stream_depletion_case(
                     }
                 }
             },
-            "bc": {"west_side": {"value": base_head_m}},
+            "bc": {"west_side": {"enabled": True, "value": base_head_m}},
         },
         flow_regime="transient",
     )

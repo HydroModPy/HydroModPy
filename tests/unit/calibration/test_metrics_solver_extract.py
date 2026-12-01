@@ -1010,9 +1010,9 @@ def write_lake_outputs(
     stages: tuple[float, ...] = (86.97, 87.01, 87.05),
 ) -> None:
     """Write a minimal LAK obs CSV + JSON sidecar for one lake."""
-    obs_csv = f"{model_name}.lak.obs.csv"
+    obs_file = f"{model_name}.lak.obs.csv"
     meta = {
-        "obs_csv": obs_csv,
+        "obs_file": obs_file,
         "budgetcsv": None,
         "entries": [
             {"obsname": f"{lake_id}_stage", "lake_id": lake_id, "quantity": "stage"},
@@ -1023,7 +1023,7 @@ def write_lake_outputs(
     lines = [f"time,{lake_id}_stage,{lake_id}_volume"]
     for step, stage in enumerate(stages, start=1):
         lines.append(f"{float(step)},{stage},{stage * 1000.0}")
-    (output_dir / obs_csv).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (output_dir / obs_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
     write_head_file(output_dir / f"{model_name}.hds", n_periods=len(stages))
 
 
@@ -1716,14 +1716,24 @@ def run_network(monkeypatch, bench, output, stack, bounds):
 
 SCHEMA_REFUSALS = [
     pytest.param(
-        {"model": {"extent": {}}, "time": "first"}, "drop 'time'", id="state beside two bounds"
+        {"model": {"extent": {"enabled": True}}, "time": "first"},
+        "drop 'time'",
+        id="state beside two bounds",
     ),
     pytest.param(
-        {"model": {"extent": {"visible_flow": "2"}}}, "no unit", id="visible flow without unit"
+        {"model": {"extent": {"enabled": True, "visible_flow": "2"}}},
+        "no unit",
+        id="visible flow without unit",
     ),
-    pytest.param({"model": {"extent": {"flowing_at_least": "0 d"}}}, None, id="zero flowing"),
-    pytest.param({"model": {"extent": {"dry_at_most": "-1 d"}}}, None, id="negative dry"),
-    pytest.param({"model": {"extent": {"year_quorum": 0.0}}}, None, id="zero quorum"),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "flowing_at_least": "0 d"}}}, None, id="zero flowing"
+    ),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "dry_at_most": "-1 d"}}}, None, id="negative dry"
+    ),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "year_quorum": 0.0}}}, None, id="zero quorum"
+    ),
 ]
 
 

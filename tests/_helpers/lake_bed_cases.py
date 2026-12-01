@@ -95,7 +95,7 @@ def carve(tmp_path, bed, *, mesh=None, with_abacus=False, **config):
     payload = {
         "bedleak": 1.0e-6,
         "bathymetry": write_bed(tmp_path / "lake_bathymetry_lac0.tif", bed),
-        "bed_reconstruction": BathymetryReconstructionConfig(**config),
+        "bed_reconstruction": BathymetryReconstructionConfig(enabled=True, **config),
         "occupied_layers": 1,
     }
     if with_abacus:

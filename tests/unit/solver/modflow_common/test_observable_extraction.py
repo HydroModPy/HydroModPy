@@ -367,7 +367,7 @@ def test_unrouted_drainage_adds_budget(monkeypatch) -> None:
         make_model(boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",))),
         make_model(
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
-            sfr={"net": {}},
+            sfr={"net": {"enabled": True}},
         ),
     ],
     ids=["no_network", "a_network_not_active"],

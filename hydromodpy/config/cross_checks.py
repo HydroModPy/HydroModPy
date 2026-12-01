@@ -55,10 +55,13 @@ from hydromodpy.core.site.config import resolve_gauge
 from hydromodpy.core.time.selection import grid_edges
 from hydromodpy.core.time.window import (
     build_simulation_time_boundaries,
+    nominal_step_days,
+    parse_step_spec,
     require_flow_simulation_time_grid,
     resolve_simulation_time_window,
 )
 from hydromodpy.model.domain.depth_model_config import RASTER_DEPTH_MODEL_KINDS
+from hydromodpy.model.forcing.soil_columns import SOIL_MAPS
 from hydromodpy.model.forcing.soil_config import (
     soil_reservoir_of,
     spinup_refusal,
@@ -287,6 +290,26 @@ def refuse_a_calibration_without_parameters(cfg: Any, *, sealed: bool) -> None:
         )
 
 
+def refuse_a_baseflow_index_off_a_daily_run(cfg: Any, *, sealed: bool) -> None:
+    """Refuse the ``bfi_error`` criterion unless the run is transient with a daily step."""
+    calibration = cfg.calibration
+    if calibration is None:
+        return
+    if not any(str(block.metric) == "bfi_error" for block in calibration.objective_blocks):
+        return
+    time = cfg.simulation.time
+    step_value, step_unit = parse_step_spec(time.step_value, time.step_unit)
+    daily = nominal_step_days(step_value, step_unit) == 1.0
+    if cfg.flow.flow_regime != "transient" or not daily:
+        raise ValueError(
+            "[calibration] scores bfi_error, the baseflow index of the Wallingford filter, "
+            "which reads blocks of five days of a daily discharge, and this run "
+            f"is {cfg.flow.flow_regime} with a step of {step_value} {step_unit}: "
+            'write [simulation.time] step_value = "1 day" in a transient run, or drop the '
+            "criterion."
+        )
+
+
 def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(cfg: Any, *, sealed: bool) -> None:
     """Refuse a soil reservoir whose rain, ETP or discharge a data type loads twice or never."""
     if soil_reservoir_of(cfg.flow) is None:
@@ -296,6 +319,10 @@ def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(cfg: Any, *, sealed: bo
     # inferred (data/loading/planner.py), so a fully-silent double count
     # would otherwise pass validation.
     declared_data_types = set(getattr(data_cfg, "types", []) or [])
+    if getattr(getattr(cfg, "recharge_estimates", None), "compare_loaded", False):
+        # [recharge_estimates] compare_loaded sets the loaded recharge and runoff aside
+        # before the model is bound, so the model never receives them.
+        declared_data_types -= {"recharge", "runoff"}
     if "recharge" in declared_data_types:
         raise ValueError(
             "[flow.sinks_sources.recharge.soil] computes the recharge from "
@@ -461,9 +488,10 @@ def refuse_a_recharge_the_model_would_not_read(cfg: Any, *, sealed: bool) -> Non
         declared_recharge.peak_rate_mm_day(),
         label="flow.sinks_sources.recharge.values",
     )
+    formula = getattr(getattr(cfg.data, "recharge", None), "formula", None)
     if (
         soil_reservoir_of(cfg.flow) is None
-        and "recharge" in set(getattr(cfg.data, "types", []) or [])
+        and ("recharge" in set(getattr(cfg.data, "types", []) or []) or formula is not None)
         and declared_recharge.peak_rate_mm_day() != 0.0
     ):
         raise ValueError(
@@ -474,14 +502,122 @@ def refuse_a_recharge_the_model_would_not_read(cfg: Any, *, sealed: bool) -> Non
         )
 
 
-def refuse_a_soil_capacity_without_the_soil(cfg: Any, *, sealed: bool) -> None:
-    """Refuse ``[data.soil_capacity]`` when no soil reservoir reads it."""
-    if soil_reservoir_of(cfg.flow) is None and getattr(cfg.data, "soil_capacity", None) is not None:
+def refuse_a_volume_closure_the_run_cannot_take(cfg: Any, *, sealed: bool) -> None:
+    """Refuse ``[data.volume_closure]`` beside what already sets or replaces the volume."""
+    if cfg.data.volume_closure is None:
+        return
+    written = "[data.volume_closure]"
+    recharge = getattr(cfg.flow.sinks_sources, "recharge", None)
+    if soil_reservoir_of(cfg.flow) is not None:
         raise ValueError(
-            "[data.soil_capacity] is read only by the soil reservoir, and this "
-            "file declares no [flow.sinks_sources.recharge.soil]: declare the "
-            "soil section, or remove [data.soil_capacity]."
+            f"{written} multiplies a loaded recharge, and [flow.sinks_sources.recharge.soil] "
+            "computes the recharge and already closes the budget through ru. Remove "
+            f"{written}, or remove the soil section."
         )
+    if recharge is not None and recharge.factor != 1.0:
+        raise ValueError(
+            f"{written} and flow.sinks_sources.recharge.factor = {recharge.factor!r} both "
+            "multiply the recharge, and one number must hold it. Remove "
+            f"flow.sinks_sources.recharge.factor, or remove {written}."
+        )
+    if getattr(cfg.data.recharge, "formula", None) is not None:
+        raise ValueError(
+            f"{written} multiplies the loaded recharge, and [data.recharge] formula replaces "
+            f"it after the load, so the factor would not reach the model. Remove {written}, "
+            "or load the recharge from a source instead of a formula."
+        )
+
+
+def refuse_a_recharge_formula_the_run_cannot_take(cfg: Any, *, sealed: bool) -> None:
+    """Refuse a yearly recharge formula outside a steady run, or beside what replaces it."""
+    formula = getattr(getattr(cfg.data, "recharge", None), "formula", None)
+    if formula is None:
+        return
+    written = f'[data.recharge] formula = "{formula}"'
+    if cfg.flow.flow_regime != "steady":
+        raise ValueError(
+            f"{written} gives one value a year, and this run is transient: no share of the "
+            'year is invented for it. Set [flow] flow_regime = "steady", or load a daily '
+            "recharge, or compute it with [flow.sinks_sources.recharge.soil]. The formula "
+            "stays a comparison under [recharge_estimates] methods."
+        )
+    recharge = getattr(cfg.flow.sinks_sources, "recharge", None)
+    if soil_reservoir_of(cfg.flow) is not None:
+        raise ValueError(
+            f"{written} and [flow.sinks_sources.recharge.soil] both give the recharge: "
+            "remove one of them."
+        )
+    if getattr(recharge, "scenario", None) is not None:
+        raise ValueError(
+            f"{written} gives one steady rate, and [flow.sinks_sources.recharge.scenario] "
+            "rebuilds a series month by month: remove the scenario."
+        )
+
+
+def refuse_a_comparison_the_run_cannot_make(cfg: Any, *, sealed: bool) -> None:
+    """Refuse soil laws with no soil to run on, or a loaded product with nothing to compare."""
+    estimates = getattr(cfg, "recharge_estimates", None)
+    if estimates is None:
+        return
+    run_soil = soil_reservoir_of(cfg.flow)
+    if estimates.laws() and run_soil is None and estimates.soil is None:
+        raise ValueError(
+            "[recharge_estimates] soil_methods runs the soil laws with the soil of the run, "
+            "and this run has no [flow.sinks_sources.recharge.soil]: add "
+            "[recharge_estimates.soil] with its ru, such as ru = 150, for the comparison only."
+        )
+    if estimates.soil is not None and run_soil is not None:
+        raise ValueError(
+            "[recharge_estimates.soil] and [flow.sinks_sources.recharge.soil] both give the "
+            "soil of the laws: remove [recharge_estimates.soil], the laws read the run's soil."
+        )
+    if estimates.compare_loaded and run_soil is None:
+        raise ValueError(
+            "[recharge_estimates] compare_loaded sets the loaded recharge aside from a soil "
+            "run, and this run has no soil section: its loaded recharge is the run's own, "
+            "written as run. Remove compare_loaded."
+        )
+    if estimates.compare_loaded and "recharge" not in set(getattr(cfg.data, "types", []) or []):
+        raise ValueError(
+            '[recharge_estimates] compare_loaded compares the loaded recharge, and "recharge" '
+            "is not in data.types: add it, with a [data.recharge] source such as "
+            'source = "sim2", and "runoff" with its [data.runoff] if the product has one.'
+        )
+
+
+SOIL_RASTERS: dict[str, str | None] = {
+    "soil_capacity": None,
+    **{name: soil_map.soil_field for name, soil_map in SOIL_MAPS.items()},
+}
+"""The rasters only the soil reservoir reads, and the soil value each one replaces."""
+
+
+def refuse_a_soil_raster_without_the_soil(cfg: Any, *, sealed: bool) -> None:
+    """Refuse ``[data.soil_capacity]`` or a soil map of ``SOIL_MAPS`` when no soil reads it."""
+    if soil_reservoir_of(cfg.flow) is not None:
+        return
+    for family in SOIL_RASTERS:
+        if getattr(cfg.data, family, None) is not None:
+            raise ValueError(
+                f"[data.{family}] is read only by the soil reservoir, and this "
+                "file declares no [flow.sinks_sources.recharge.soil]: declare the "
+                f"soil section, or remove [data.{family}]."
+            )
+
+
+def refuse_a_soil_value_its_map_replaces(cfg: Any, *, sealed: bool) -> None:
+    """Refuse a value of the soil section written beside the map that replaces it."""
+    soil = soil_reservoir_of(cfg.flow)
+    if soil is None:
+        return
+    for family, field in SOIL_RASTERS.items():
+        written = field in getattr(soil, "model_fields_set", ())
+        if field is not None and written and getattr(cfg.data, family, None) is not None:
+            raise ValueError(
+                f"[flow.sinks_sources.recharge.soil] writes {field}, and [data.{family}] "
+                f"gives it cell by cell, so the run would not read the value: remove "
+                f"{field}, or remove [data.{family}]."
+            )
 
 
 def refuse_layer_bases_that_do_not_match(cfg: Any, *, sealed: bool) -> None:
@@ -826,7 +962,8 @@ def warn_of_what_the_run_cannot_draw_or_export(cfg: Any, *, sealed: bool) -> lis
     A field no solver of the run writes (a concentration with no transport, the
     particles with no tracking, a budget term the flow solver keeps none of), a layer
     past the last one of the model, and a figure of a calibration session in a file
-    that calibrates nothing. The run skips each of them and says so again. A name
+    that calibrates nothing. The run skips each of them and says so again. A map
+    whose pathlines overlay has no particles is drawn without it, and named. A name
     whose data depends on what the run loads, a series or a layer of the map, is
     left to the run, which skips it when it holds none. A sealed document says
     nothing: its run is made.
@@ -834,7 +971,14 @@ def warn_of_what_the_run_cannot_draw_or_export(cfg: Any, *, sealed: bool) -> lis
     from fnmatch import fnmatch
 
     from hydromodpy.display.presets import PRESETS
-    from hydromodpy.display.request import SESSION, SPECIALS, expand, file_stem, required_variables
+    from hydromodpy.display.request import (
+        PATHLINES_OVERLAY,
+        SESSION,
+        SPECIALS,
+        expand,
+        file_stem,
+        required_variables,
+    )
     from hydromodpy.results import field_registry
     from hydromodpy.results.exporters.export_spec import PATHLINES
 
@@ -880,6 +1024,9 @@ def warn_of_what_the_run_cannot_draw_or_export(cfg: Any, *, sealed: bool) -> lis
                 for name in required_variables(request, presets, terms=False)
                 if unwritten(name)
             ]
+            no_particles = unwritten(PATHLINES)
+            if no_particles and figure.special is not None and SPECIALS[figure.special].particles:
+                reasons.append(f"{PATHLINES}: {by_whom}")
             reasons += [
                 reason
                 for panel in figure.panels
@@ -887,6 +1034,14 @@ def warn_of_what_the_run_cannot_draw_or_export(cfg: Any, *, sealed: bool) -> lis
             ]
             if reasons:
                 said.append(f"{where} is not drawn by the run: {'; '.join(reasons)}.")
+            elif no_particles and any(
+                PATHLINES_OVERLAY in (panel.overlays or ()) for panel in figure.panels
+            ):
+                # The overlay never refuses its figure, so the map is drawn without the lines.
+                said.append(
+                    f"{where} is drawn without its {PATHLINES_OVERLAY!r} overlay: "
+                    f"{PATHLINES}: {by_whom}."
+                )
     for index, request in enumerate(getattr(cfg, "export", None) or ()):
         reasons = [f"{name}: {by_whom}" for name in request.names if unwritten(name)]
         if (reason := past_the_layers(request.layer)) is not None:
@@ -946,6 +1101,9 @@ CROSS_RULES: dict[str, CrossRule] = {
         CrossRule(refuse_a_raster_depth_without_its_substratum, _reads("domain", "data")),
         CrossRule(refuse_a_river_mesh_without_a_threshold, _reads("geographic", "mesh", "flow")),
         CrossRule(refuse_a_calibration_without_parameters, _reads("calibration", "flow", "solver")),
+        CrossRule(
+            refuse_a_baseflow_index_off_a_daily_run, _reads("calibration", "flow", "simulation")
+        ),
         # What the flow solver ignores is named before the checks of one section,
         # and the traits it ignores come first, so a lake under a solver without
         # lakes is named for that before any pair it belongs to.
@@ -975,7 +1133,10 @@ CROSS_RULES: dict[str, CrossRule] = {
             "incompatible",
         ),
         CrossRule(coarse_conductivity_profile, _reads("solver", "domain", "flow")),
-        CrossRule(refuse_the_soil_forcing_a_file_doubles_or_leaves_out, _reads("flow", "data")),
+        CrossRule(
+            refuse_the_soil_forcing_a_file_doubles_or_leaves_out,
+            _reads("flow", "data", "recharge_estimates"),
+        ),
         CrossRule(refuse_a_soil_recharge_that_cannot_reach_the_streams, _reads("flow")),
         CrossRule(refuse_soil_precipitation_in_parts, _reads("flow", "data")),
         CrossRule(
@@ -984,7 +1145,13 @@ CROSS_RULES: dict[str, CrossRule] = {
             reads_the_time=True,
         ),
         CrossRule(refuse_a_recharge_the_model_would_not_read, _reads("flow", "data")),
-        CrossRule(refuse_a_soil_capacity_without_the_soil, _reads("flow", "data")),
+        CrossRule(refuse_a_recharge_formula_the_run_cannot_take, _reads("flow", "data")),
+        CrossRule(refuse_a_volume_closure_the_run_cannot_take, _reads("flow", "data")),
+        CrossRule(
+            refuse_a_comparison_the_run_cannot_make, _reads("flow", "data", "recharge_estimates")
+        ),
+        CrossRule(refuse_a_soil_raster_without_the_soil, _reads("flow", "data")),
+        CrossRule(refuse_a_soil_value_its_map_replaces, _reads("flow", "data")),
         CrossRule(refuse_layer_bases_that_do_not_match, _reads("domain", "data")),
         CrossRule(refuse_property_maps_that_do_not_match, _reads("flow", "data")),
         CrossRule(refuse_an_angle_with_a_depth_profile, _reads("flow")),
@@ -1071,19 +1238,24 @@ __all__ = [
     "REAL_CATCHMENT_DEFINITIONS",
     "RuleOutcome",
     "check_against_the_solver",
+    "refuse_a_baseflow_index_off_a_daily_run",
     "refuse_a_calibration_without_parameters",
     "refuse_a_cell_address_on_an_irregular_mesh",
     "refuse_a_metrics_window_outside_the_run",
     "refuse_a_raster_depth_without_its_substratum",
     "refuse_a_real_catchment_without_a_site",
+    "refuse_a_comparison_the_run_cannot_make",
+    "refuse_a_recharge_formula_the_run_cannot_take",
     "refuse_a_recharge_the_model_would_not_read",
     "refuse_a_river_mesh_without_a_threshold",
-    "refuse_a_soil_capacity_without_the_soil",
+    "refuse_a_soil_raster_without_the_soil",
+    "refuse_a_soil_value_its_map_replaces",
     "refuse_a_soil_recharge_that_cannot_reach_the_streams",
     "refuse_a_soil_run_the_time_cannot_carry",
     "refuse_a_solver_that_cannot_read_the_mesh",
     "refuse_a_station_other_than_the_gauge",
     "refuse_a_time_the_run_does_not_hold",
+    "refuse_a_volume_closure_the_run_cannot_take",
     "refuse_an_angle_with_a_depth_profile",
     "refuse_an_export_that_cannot_be_written",
     "refuse_an_overview_without_its_section",

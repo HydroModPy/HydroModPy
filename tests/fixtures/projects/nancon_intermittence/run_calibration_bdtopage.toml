@@ -54,6 +54,7 @@ complete = 0.5
 # flows at least one month of a year, the minimal one is dry at most one month.
 # Two scored years, so a cell has to meet the rule in both.
 [calibration.outputs.seepage_network.model.extent]
+enabled = true
 flowing_at_least = "1 month"
 dry_at_most = "1 month"
 year_quorum = 1.0

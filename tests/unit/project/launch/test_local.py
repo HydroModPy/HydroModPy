@@ -64,6 +64,7 @@ def test_index_refreshed_after_each_end(
         "hydromodpy.results.catalog.indexer.index_new_runs",
         lambda root, **_: calls.append(Path(root)),
     )
+    monkeypatch.setattr(launch_local, "_collect", lambda root: None)
 
     run_plan(project)
 
@@ -244,3 +245,80 @@ def test_failed_calibration_reopens_or_starts_fresh(
     run_plan(project, only=(calibration_case,), fresh=True)
     assert "--resume" not in seen(project, calibration_case)["flags"]
     assert _sessions(project) == [calibration_case, f"{calibration_case}_v2"]
+
+
+def _report(**extra) -> launch_local.LaunchReport:
+    cases = (
+        launch_local.CaseOutcome("a-base", "a", "base", "completed", 0),
+        launch_local.CaseOutcome("b-base", "b", "base", "failed", 1, error="Boom: bad\nmore"),
+    )
+    return launch_local.LaunchReport(Path("p"), "abc123", Path("j/journal.jsonl"), cases, **extra)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    ("extra", "title", "summary_cell"),
+    [
+        ({}, "Launch of plan abc123: 2 cases, 1 completed, 1 not", "None"),
+        (
+            {"until": "data", "summary": Path("p/summary")},
+            "Launch of plan abc123, stopped after data: 2 cases, 1 completed, 1 not",
+            "p/summary",
+        ),
+    ],
+)
+def test_launch_report_repr(extra: dict, title: str, summary_cell: str) -> None:
+    lines = repr(_report(**extra)).splitlines()
+
+    assert lines[0] == title
+    assert lines[1].split() == ["a-base", "completed"]
+    assert lines[2].split(maxsplit=1)[1].startswith("failed: ") and "Boom: bad" in lines[2]
+    assert lines[3].split() == ["journal", "j/journal.jsonl"]
+    assert lines[4].split() == ["summary", summary_cell]
+
+
+@pytest.mark.fast
+def test_collect_returns_the_summary_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    seen_roots: list[Path] = []
+
+    def fake(root: Path) -> SimpleNamespace:
+        seen_roots.append(root)
+        return SimpleNamespace(readme=root / "summary" / "README.md")
+
+    monkeypatch.setattr("hydromodpy.project.launch.summary.collect_project", fake)
+
+    assert launch_local._collect(tmp_path) == tmp_path / "summary"
+    assert seen_roots == [tmp_path]
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("error", [ValueError("no site"), ConfigError("bad config")])
+def test_collect_logs_and_returns_none_when_the_summary_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error
+) -> None:
+    def fail(root: Path) -> None:
+        raise error
+
+    monkeypatch.setattr("hydromodpy.project.launch.summary.collect_project", fail)
+
+    assert launch_local._collect(tmp_path) is None
+    assert "summary/ not written" in caplog.text
+
+
+def test_run_plan_writes_the_summary_only_for_a_full_launch(
+    tmp_path: Path, fake_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = write_project(tmp_path)
+    plan_project(project)
+    collected: list[Path] = []
+    monkeypatch.setattr(launch_local, "_collect", lambda root: collected.append(root) or root)
+
+    stopped = run_plan(project, until="data")
+    full = run_plan(project)
+
+    assert stopped.summary is None
+    assert full.summary == project.resolve() and collected == [project.resolve()]

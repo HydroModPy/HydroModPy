@@ -32,6 +32,6 @@ def test_one_block_per_parameter_then_drain_and_recharge() -> None:
     ]
     assert all(call[2] == 3 for call in calls)
     assert calls[0][3] == {"id": "K", "kind": "homogeneous", "unit": "m/s"}
-    assert calls[3][3] == {"unit": "m2/s"}
+    assert calls[3][3] == {"enabled": True, "unit": "m2/s"}
     assert "[flow.bc.drainage]" in lines
     assert any(line.startswith("# Flow boundary conditions") for line in lines)

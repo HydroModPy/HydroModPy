@@ -1,6 +1,6 @@
-"""The table of the sixteen metrics a score or a trial may be named after.
+"""The table of the eighteen metrics a score or a trial may be named after.
 
-Calibration scores a trial on ten of them, a sealed run is scored on eleven, five
+Calibration scores a trial on eleven of them, a sealed run is scored on twelve, five
 belong to both. Each name has one row here. The names a TOML may write, the
 direction of a metric, its clipping and its documentation all come from these
 rows, so a name is written once.
@@ -41,6 +41,7 @@ class MetricSpec:
     clips_negatives: bool = False
     dimensionless: bool = False
     network: bool = False
+    consecutive: bool = False
 
     @property
     def scores_a_trial(self) -> bool:
@@ -174,6 +175,25 @@ _SPECS: tuple[MetricSpec, ...] = (
         "Bias term of the KGE, the ratio of sums: tells volume.",
         run_position=10,
     ),
+    MetricSpec(
+        "bfi_error",
+        "min",
+        "Distance between the simulated and observed baseflow indices (Wallingford, "
+        "daily discharge only); asks whether the stream is fed by its aquifer in the "
+        "right share. Blind to volume and timing, so it goes beside a fit, never alone.",
+        trial_position=10,
+        dimensionless=True,
+        consecutive=True,
+    ),
+    MetricSpec(
+        "bfi_gap",
+        "zero",
+        "Simulated minus observed baseflow index (Wallingford, daily discharge only); "
+        "positive when the simulated stream leans more on its aquifer. Empty on a "
+        "monthly run.",
+        run_position=11,
+        consecutive=True,
+    ),
 )
 
 METRIC_SPECS: Final[dict[str, MetricSpec]] = {spec.name: spec for spec in _SPECS}
@@ -202,14 +222,26 @@ ratio of the sums, ``alpha`` the ratio of the standard deviations).
 NETWORK_METRIC_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in _SPECS if s.network)
 """The metrics that score a stream network, not a series."""
 
+SERIES_METRIC_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in _SPECS if not s.network)
+"""The metrics that score one simulated series against its observed twin, in table order.
+
+A stored run can be scored on any of them after the fact. This is wider than
+``RUN_METRIC_NAMES``, which is what the seal of a run writes and stays as it is.
+"""
+
+CONSECUTIVE_METRIC_NAMES: Final[frozenset[str]] = frozenset(s.name for s in _SPECS if s.consecutive)
+"""The metrics that need consecutive days, which a series cut by months cannot give."""
+
 METRIC_SENSE: Final[dict[str, MetricSense]] = {s.name: s.sense for s in _SPECS}
 """Direction of every metric the catalog knows how to rank."""
 
 __all__ = [
+    "CONSECUTIVE_METRIC_NAMES",
     "METRIC_SENSE",
     "METRIC_SPECS",
     "NETWORK_METRIC_NAMES",
     "RUN_METRIC_NAMES",
+    "SERIES_METRIC_NAMES",
     "TRIAL_METRIC_NAMES",
     "MetricSense",
     "MetricSpec",

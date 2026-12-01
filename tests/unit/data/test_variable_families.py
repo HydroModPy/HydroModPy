@@ -26,15 +26,22 @@ from hydromodpy.data.source.registry import data_sources
 from hydromodpy.data.workspace import scaffold
 from hydromodpy.schema.sources import source_entry
 
-# The two fields of [data] that configure the planner, not a variable.
-_PLANNER_FIELDS = {"types", "inference_mode"}
+# The fields of [data] that configure the planner or the forcing, not a variable.
+_PLANNER_FIELDS = {"types", "inference_mode", "volume_closure"}
 # The one field of LoadedDataContext that records the load, not a variable.
 _LOAD_STATE_FIELDS = {"loaded_plan_types"}
 
 # Sections that still choose a model of options by the value of ``source``.
 # Their tags are held equal to the registry by the test below, and the lot that
 # makes ``custom`` a source of the port lifts the exception.
-_UNION_SECTIONS = {"dem", "geology", "crossings"}
+_UNION_SECTIONS = {
+    "dem",
+    "geology",
+    "crossings",
+    "impervious",
+    "infiltration_ratio",
+    "curve_number",
+}
 # Sections whose only sources are the user's own: ``file``, and ``url`` where the
 # section registers it. Their ``Literal`` tags are the registry's, like any other.
 _CUSTOM_ONLY_SECTIONS = {
@@ -51,7 +58,7 @@ _CUSTOM_ONLY_SECTIONS = {
 }
 # Sources computed from the section alone or read from a local file.
 # They contact no host.
-_LOCAL_SOURCES = {"explore2", "synthetic", "constant", "file", "url"}
+_LOCAL_SOURCES = {"explore2", "synthetic", "constant", "file", "url", "land_cover"}
 
 
 def _families() -> dict[str, set[str]]:
@@ -81,8 +88,8 @@ def test_every_variable_list_names_the_same_variables() -> None:
     )
 
 
-def test_there_are_twenty_nine_variables() -> None:
-    assert len(VARIABLE_SPECS) == 29
+def test_there_are_thirty_two_variables() -> None:
+    assert len(VARIABLE_SPECS) == 32
 
 
 def test_the_scaffold_keeps_no_table_of_its_own() -> None:
@@ -159,7 +166,7 @@ def _shipped_pairs() -> set[tuple[str, str]]:
 def test_the_shipped_keys_cut_into_one_section_each() -> None:
     pairs = _shipped_pairs()
     assert len(pairs) == len(data_sources.names(shipped_only=True))
-    assert len({section for section, _id in pairs}) == 29
+    assert len({section for section, _id in pairs}) == 32
 
 
 @pytest.mark.parametrize("variable", sorted(VARIABLE_SPECS))
@@ -193,8 +200,17 @@ def test_the_union_sections() -> None:
     The arbiter kept the unions on A3: three of the eight tags are ``custom``,
     which the registry does not hold yet, so an open string would need a case
     apart for them, rewritten by the same lot that lifts the exception.
+    impervious keeps one because its ``year`` takes another type under each
+    provider, and so do the infiltration ratio and the curve number.
     """
-    assert sorted(_UNION_SECTIONS) == ["crossings", "dem", "geology"]
+    assert sorted(_UNION_SECTIONS) == [
+        "crossings",
+        "curve_number",
+        "dem",
+        "geology",
+        "impervious",
+        "infiltration_ratio",
+    ]
     for variable in _UNION_SECTIONS:
         assert _source_values_of(variable) is not None, variable
 

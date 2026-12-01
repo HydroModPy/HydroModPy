@@ -29,6 +29,15 @@
       "additionalProperties": false,
       "description": "Opt-in carving of the real lake bed from bathymetry into the grid.\n\nWhen set, the loaded ``lake_bathymetry`` raster is resampled onto the lake\ncells and (by default) reconciled to the abacus by area-weighted quantile\nmapping, then carved into the mesh ``top``/``botm`` so the LAK vertical\nexchange happens at the real bed and the groundwater flow lines follow the\nreal basin instead of a flat reservoir. The raster must be declared in the\ndata layer (``[data.lake_bathymetry]``); a lake without that data and with\nreconstruction enabled raises at build time.",
       "properties": {
+        "enabled": {
+          "description": "Whether the real lake bed is carved into the grid. false keeps the table in the file and reads it as absent: the lake keeps a flat reservoir. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "reconcile_to_abacus": {
           "default": true,
           "description": "Re-map the regridded bed so the cell area-vs-elevation distribution matches the abacus (the abacus is the storage source of truth). When False, the raw regridded bathymetry is carved as-is.",
@@ -300,7 +309,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Regularise the channel bed of the model top: the least-change fit of the ground that never rises downstream along the channel tree, with the crossing notches as gaps and the declared weirs and dams as drops. Needs [geographic.river_network] enabled.",
+          "description": "Regularise the channel bed of the model top: the least-change fit of the ground that never rises downstream along the channel tree, with the crossing notches as gaps and the declared weirs and dams as drops. Needs [geographic.river_network] enabled. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -840,8 +849,17 @@
     },
     "CalibNetworkExtent": {
       "additionalProperties": false,
-      "description": "The transient two-bound mode of a network output.\n\nDeclared, the output stops reading one state. For every complete calendar\nyear of the run, the maximal simulated mask holds the cells flowing for at\nleast ``flowing_at_least``, and the minimal one the cells flowing at every\ntimestep but for at most ``dry_at_most``. A cell enters the mask scored when\nit meets the rule in at least ``year_quorum`` of the scored years. Each bound\nis scored once by the distance criterion: the maximal mask against the\ncomplete map, the minimal mask against the permanent map when one is declared.\nBoth durations are converted to whole timesteps with the run's step, so the\nsame file means the same on a daily and a monthly run.",
+      "description": "The transient two-bound mode of a network output.\n\nSwitched on, the output stops reading one state. For every complete calendar\nyear of the run, the maximal simulated mask holds the cells flowing for at\nleast ``flowing_at_least``, and the minimal one the cells flowing at every\ntimestep but for at most ``dry_at_most``. A cell enters the mask scored when\nit meets the rule in at least ``year_quorum`` of the scored years. Each bound\nis scored once by the distance criterion: the maximal mask against the\ncomplete map, the minimal mask against the permanent map when one is declared.\nBoth durations are converted to whole timesteps with the run's step, so the\nsame file means the same on a daily and a monthly run.",
       "properties": {
+        "enabled": {
+          "description": "Whether the output scores the two bounds of a transient run. false keeps the table in the file and reads it as absent: the output reads one state. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "flowing_at_least": {
           "anyOf": [
             {
@@ -1073,8 +1091,8 @@
           "x-hmp-profile": "user"
         },
         "drawn_by": {
-          "default": "heads",
-          "description": "How the map is drawn on the mesh cells. 'crossing' keeps the cell holding each point where a line crosses the segment joining two edge-sharing cell centres. On a structured grid it reproduces WhiteboxTools VectorLinesToRaster, the paper's tool, and draws the map one cell wide like the simulated network, so a model that matches the map scores J = 0. 'touch' keeps every cell the line touches, corners included, and replays a session made before 2026-09; it thickens every diagonal step of the map and departs from the paper. 'heads' keeps only the free ends of the map whose largest drained area within 'heads.radius' does not exceed that of the other end of their reach, lands each on a nearby cell and draws the rest down the criterion's own descent: the field ditches and rectified reaches below a head stop counting as model error, and the drawn map reaches the outlet. Keep 'crossing' for a map that is not a tree: canals, braids, polders, karst.",
+          "default": "crossing",
+          "description": "How the map is drawn on the mesh cells. 'crossing', the default, draws the map as the data gives it: it keeps the cell holding each point where a line crosses the segment joining two edge-sharing cell centres. On a structured grid it reproduces WhiteboxTools VectorLinesToRaster, the paper's tool, and draws the map one cell wide like the simulated network, so a model that matches the map scores J = 0. 'touch' keeps every cell the line touches, corners included, and replays a session made before 2026-09; it thickens every diagonal step of the map and departs from the paper. 'heads' keeps only the free ends of the map whose largest drained area within 'heads.radius' does not exceed that of the other end of their reach, lands each on a nearby cell and draws the rest down the criterion's own descent: the field ditches and rectified reaches below a head stop counting as model error, and the drawn map reaches the outlet. 'heads' does not suit a map that is not a tree: canals, braids, polders, karst.",
           "enum": [
             "heads",
             "crossing",
@@ -1250,7 +1268,7 @@
             }
           ],
           "default": null,
-          "description": "The transient two-bound mode. Unset, the output reads one state, the method of the papers. Set, it reads every timestep of a transient run and scores the maximal simulated mask against the complete map and, when 'map.permanent' is declared, the minimal mask against the permanent map. Refused on a run with a single period or no complete calendar year.",
+          "description": "The transient two-bound mode. Unset or enabled = false, the output reads one state, the method of the papers. With enabled = true, it reads every timestep of a transient run and scores the maximal simulated mask against the complete map and, when 'map.permanent' is declared, the minimal mask against the permanent map. Refused on a run with a single period or no complete calendar year.",
           "renamed_from": [
             "calibration.outputs.extent"
           ],
@@ -1449,7 +1467,8 @@
             "nse_seasonal",
             "reservoir",
             "distance_gap",
-            "distance_mean"
+            "distance_mean",
+            "bfi_error"
           ],
           "examples": [
             "rmse"
@@ -1457,6 +1476,7 @@
           "title": "Metric",
           "type": "string",
           "value_docs": {
+            "bfi_error": "Distance between the simulated and observed baseflow indices (Wallingford, daily discharge only); asks whether the stream is fed by its aquifer in the right share. Blind to volume and timing, so it goes beside a fit, never alone.",
             "distance_gap": "Balances the simulated stream network against the mapped one; zero marks the crossing.",
             "distance_mean": "Mean spatial offset between simulated and mapped streams; a diagnostic, not a substitute for distance_gap.",
             "kge": "Kling-Gupta efficiency, 2009 form (bias as the ratio of sums, variability as the ratio of standard deviations); separates correlation, variability and bias when NSE alone is ambiguous.",
@@ -2554,7 +2574,7 @@
             }
           ],
           "default": null,
-          "description": "Optimization method for this phase only. Unset, the phase runs the method [calibration] writes; failing that it follows from what the phase scores: 'bisection' when the phase moves one parameter in log space and every one of its blocks is signed (distance_gap), since the answer is then a zero to find; 'scipy_nelder_mead' otherwise, a cost to minimise. hmp calibrate --list-phases prints the method and where it comes from. Write it to depart from that choice, and whenever method_options are given and [calibration] writes no method. Built-ins: 'grid' (regular sweep, sized by method_options.points_per_dim), 'lhs' (stratified Latin hypercube, sized by method_options.n_samples), 'random_search', 'bisection' (root of a signed criterion on one parameter, the stream-network stage), 'optuna' (TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. An unknown name is refused when the file is read, with the list installed here.",
+          "description": "Optimization method for this phase only. Unset, the phase runs the method [calibration] writes; failing that it follows from what the phase scores: 'bisection' when the phase moves one parameter in log space and every one of its blocks is signed (distance_gap), since the answer is then a zero to find; 'scipy_nelder_mead' otherwise, a cost to minimise. hmp calibrate --list-phases prints the method and where it comes from. Write it to depart from that choice, and whenever method_options are given and [calibration] writes no method. Built-ins: 'grid' (regular sweep, sized by method_options.points_per_dim), 'lhs' (stratified Latin hypercube, sized by method_options.n_samples), 'lhs_zoom' (Latin hypercubes in turn, each in the zone the trials so far leave open, sized by method_options.levels, one parameter), 'random_search', 'bisection' (root of a signed criterion on one parameter, the stream-network stage), 'optuna' (TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. An unknown name is refused when the file is read, with the list installed here.",
           "title": "Method",
           "x-hmp-profile": "user"
         },
@@ -2574,7 +2594,7 @@
             }
           ],
           "default": null,
-          "description": "Maximum number of evaluations for this phase. Unset, the phase takes the max_trials of [calibration]. 'auto' lets an engine that counts its evaluations size it: the bisection budgets its worst case, the grid and the Latin hypercube their design, and each refuses before the first solve a number below its nominal count (see [calibration].max_trials). Any other engine gets 100 from 'auto', and no extension when it spends them before its stopping rule.",
+          "description": "Maximum number of evaluations for this phase. Unset, the phase takes the max_trials of [calibration]. 'auto' lets an engine that counts its evaluations size it: the bisection budgets its worst case, the grid, the Latin hypercube and its zoomed form their design, and each refuses before the first solve a number below its nominal count (see [calibration].max_trials). Any other engine gets 100 from 'auto', and no extension when it spends them before its stopping rule.",
           "renamed_from": [
             "calibration.phases.max_iter"
           ],
@@ -2745,7 +2765,8 @@
                 "nse_seasonal",
                 "reservoir",
                 "distance_gap",
-                "distance_mean"
+                "distance_mean",
+                "bfi_error"
               ],
               "type": "string"
             },
@@ -2757,6 +2778,7 @@
           "description": "Metric scoring this phase's single simulated series, when the phase does not use objective blocks. Same vocabulary as a block's 'metric'.",
           "title": "Objective",
           "value_docs": {
+            "bfi_error": "Distance between the simulated and observed baseflow indices (Wallingford, daily discharge only); asks whether the stream is fed by its aquifer in the right share. Blind to volume and timing, so it goes beside a fit, never alone.",
             "distance_gap": "Balances the simulated stream network against the mapped one; zero marks the crossing.",
             "distance_mean": "Mean spatial offset between simulated and mapped streams; a diagnostic, not a substitute for distance_gap.",
             "kge": "Kling-Gupta efficiency, 2009 form (bias as the ratio of sums, variability as the ratio of standard deviations); separates correlation, variability and bias when NSE alone is ambiguous.",
@@ -2793,7 +2815,8 @@
             {
               "enum": [
                 "steady",
-                "transient"
+                "transient",
+                "soil"
               ],
               "type": "string"
             },
@@ -2802,9 +2825,10 @@
             }
           ],
           "default": null,
-          "description": "Flow regime this phase runs, a property of the model and not of the search. 'steady' is one period over steady_window, by default the extent of [simulation.time]. 'transient' is the project's own time grid. Unset, the phase runs the model as the project and its overrides declare it.",
+          "description": "Flow regime this phase runs, a property of the model and not of the search. 'steady' is one period over steady_window, by default the extent of [simulation.time]. 'transient' is the project's own time grid. 'soil' runs no solver: it sets ru to the capacity that closes recharge plus runoff against the gauge, on the soil reservoir alone, and holds it for the phases after it. Unset, the phase runs the model as the project and its overrides declare it.",
           "title": "Regime",
           "value_docs": {
+            "soil": "No solver: ru closes the water budget of the soil against the gauge, then the next phases calibrate K and Sy with it fixed.",
             "steady": "One period over steady_window, so the recharge over it averages to its mean. A steady solve carries no storage.",
             "transient": "The project's time grid, with only the regime restated."
           },
@@ -3190,7 +3214,7 @@
             }
           ],
           "default": null,
-          "description": "Optimization method. Unset, it follows from what the calibration scores: 'bisection' when it moves one parameter in log space and every one of its blocks is signed (distance_gap), since the answer is then a zero to find; 'scipy_nelder_mead' otherwise, a cost to minimise. Write it to depart from that choice, and whenever method_options are given. A phase of [[calibration.phases]] names its own. Built-ins: 'grid' (regular sweep, sized by method_options.points_per_dim), 'lhs' (stratified Latin hypercube, sized by method_options.n_samples), 'random_search', 'bisection' (root of a signed criterion on one parameter, the stream-network stage), 'optuna' (TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. An unknown name is refused when the file is read, with the list installed here. Optuna is installed by default; install the calibration extra for cma_es and Optuna's cmaes sampler.",
+          "description": "Optimization method. Unset, it follows from what the calibration scores: 'bisection' when it moves one parameter in log space and every one of its blocks is signed (distance_gap), since the answer is then a zero to find; 'scipy_nelder_mead' otherwise, a cost to minimise. Write it to depart from that choice, and whenever method_options are given. A phase of [[calibration.phases]] names its own. Built-ins: 'grid' (regular sweep, sized by method_options.points_per_dim), 'lhs' (stratified Latin hypercube, sized by method_options.n_samples), 'lhs_zoom' (Latin hypercubes in turn, each in the zone the trials so far leave open, sized by method_options.levels, one parameter), 'random_search', 'bisection' (root of a signed criterion on one parameter, the stream-network stage), 'optuna' (TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. An unknown name is refused when the file is read, with the list installed here. Optuna is installed by default; install the calibration extra for cma_es and Optuna's cmaes sampler.",
           "title": "Method",
           "x-hmp-profile": "user"
         },
@@ -3221,7 +3245,7 @@
             }
           ],
           "default": "auto",
-          "description": "Maximum number of evaluations of the search. It is the only bound on how long a search runs: no method option counts evaluations of its own. 'auto' lets an engine that counts its evaluations before the first solve size its own budget. Three do. The grid and the Latin hypercube count their design, one evaluation per point, and refuse a smaller number before the first solve, since a sweep cut short is not its design. The bisection counts with d the declared interval in decades, t = log10(1 + rel_tol), S the sweep points (counted as 2 for sweep_points 0), s = d / (S - 1) and E = bracket_expand, a root inside the bounds costs S + ceil(log2(s / t)) and one found after e expansions S + 2e + ceil(log2(1 / t)); 'auto' budgets the largest, 23 on [1e-7, 1e-3] m/s with seven points and one per cent (15 inside the bounds). A number below the nominal count is refused before the first solve, one below the worst case is announced, and a budget that still runs out gets exactly the halvings left, once. Any other engine gets 100 from 'auto' and no extension: a search that spends its budget before its own stopping rule is reported as not converged, and a re-run with a larger max_trials replays the trials already solved from the cache.",
+          "description": "Maximum number of evaluations of the search. It is the only bound on how long a search runs: no method option counts evaluations of its own. 'auto' lets an engine that counts its evaluations before the first solve size its own budget. Four do. The grid, the Latin hypercube and the zoomed Latin hypercube count their design, one evaluation per point (per point of every level for the zoom), and refuse a smaller number before the first solve, since a sweep cut short is not its design. The bisection counts with d the declared interval in decades, t = log10(1 + rel_tol), S the sweep points (counted as 2 for sweep_points 0), s = d / (S - 1) and E = bracket_expand, a root inside the bounds costs S + ceil(log2(s / t)) and one found after e expansions S + 2e + ceil(log2(1 / t)); 'auto' budgets the largest, 23 on [1e-7, 1e-3] m/s with seven points and one per cent (15 inside the bounds). A number below the nominal count is refused before the first solve, one below the worst case is announced, and a budget that still runs out gets exactly the halvings left, once. Any other engine gets 100 from 'auto' and no extension: a search that spends its budget before its own stopping rule is reported as not converged, and a re-run with a larger max_trials replays the trials already solved from the cache.",
           "examples": [
             "auto"
           ],
@@ -3416,7 +3440,8 @@
             "nse_seasonal",
             "reservoir",
             "distance_gap",
-            "distance_mean"
+            "distance_mean",
+            "bfi_error"
           ],
           "examples": [
             "rmse"
@@ -3424,6 +3449,7 @@
           "title": "Objective",
           "type": "string",
           "value_docs": {
+            "bfi_error": "Distance between the simulated and observed baseflow indices (Wallingford, daily discharge only); asks whether the stream is fed by its aquifer in the right share. Blind to volume and timing, so it goes beside a fit, never alone.",
             "distance_gap": "Balances the simulated stream network against the mapped one; zero marks the crossing.",
             "distance_mean": "Mean spatial offset between simulated and mapped streams; a diagnostic, not a substitute for distance_gap.",
             "kge": "Kling-Gupta efficiency, 2009 form (bias as the ratio of sums, variability as the ratio of standard deviations); separates correlation, variability and bias when NSE alone is ambiguous.",
@@ -3713,6 +3739,71 @@
         }
       }
     },
+    "ChapmanMaxwellConfig": {
+      "additionalProperties": false,
+      "description": "Parameter of the Chapman and Maxwell filter; unset, it comes from the gauge.",
+      "properties": {
+        "k": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1.0,
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Daily recession constant, between 0 and 1. Unset, it is read on the recessions of the gauge.",
+          "title": "K",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "ChapmanMaxwellConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "ClosureWindow": {
+      "additionalProperties": false,
+      "description": "A closed range of days, ``start`` and ``end`` included.",
+      "properties": {
+        "start": {
+          "description": "First day F is computed on, as an ISO 8601 date.",
+          "examples": [
+            "2010-01-01"
+          ],
+          "format": "date",
+          "title": "Start",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "end": {
+          "description": "Last day F is computed on, included, as an ISO 8601 date.",
+          "examples": [
+            "2020-12-31"
+          ],
+          "format": "date",
+          "title": "End",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "ClosureWindow",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "ConcentrationTransportParametersConfig": {
       "additionalProperties": false,
       "description": "Configuration payload shared by concentration transport solvers.\n\nMODFLOW 6 GWT and MODFLOW-NWT MT3DMS keep their own time base, the SI second. Every\nrate here is per second, whatever the unit of the timestep of ``[simulation.time]``,\nand the ``unit`` of each field says it. Only ``[transport.modflow6_prt]`` counts in\ndays, with the unit explicit in the key or in the text.",
@@ -3986,7 +4077,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Notch the ground at the crossings of the channel tree with the declared structures, then delineate again on the notched ground. Needs [geographic.river_network] enabled.",
+          "description": "Notch the ground at the crossings of the channel tree with the declared structures, then delineate again on the notched ground. Needs [geographic.river_network] enabled. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -4364,15 +4455,132 @@
         }
       }
     },
+    "CurveNumberConfig": {
+      "additionalProperties": false,
+      "description": "SCS curve number raster, read by the soil reservoir.\n\nExample TOML::\n\n    [[data.curve_number.sources]]\n    source = \"ocsge\"\n    year = 2023\n    hsg = \"C\"",
+      "properties": {
+        "sources": {
+          "description": "Exactly one curve number source. Each soil column takes the mean curve number of its SAFRAN cell inside the catchment, in place of curve_number. A source built from land cover leaves the sealed and built-up classes out, since [data.impervious] runs them off whole, and leaves water and snow out, which GCN250 gives no curve number.",
+          "items": {
+            "description": "One source of the curve number.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileCurveNumberSource",
+                "land_cover": "#/$defs/LandCoverCurveNumberSource",
+                "ocsge": "#/$defs/OcsgeCurveNumberSource",
+                "url": "#/$defs/UrlCurveNumberSource",
+                "worldcover": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/UrlCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/LandCoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeCurveNumberSource"
+              }
+            ]
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "CurveNumberConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^sources__append$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the curve number.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileCurveNumberSource",
+                "land_cover": "#/$defs/LandCoverCurveNumberSource",
+                "ocsge": "#/$defs/OcsgeCurveNumberSource",
+                "url": "#/$defs/UrlCurveNumberSource",
+                "worldcover": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/UrlCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/LandCoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeCurveNumberSource"
+              }
+            ]
+          }
+        },
+        "^sources__merge$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the curve number.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileCurveNumberSource",
+                "land_cover": "#/$defs/LandCoverCurveNumberSource",
+                "ocsge": "#/$defs/OcsgeCurveNumberSource",
+                "url": "#/$defs/UrlCurveNumberSource",
+                "worldcover": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/UrlCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/LandCoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverCurveNumberSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeCurveNumberSource"
+              }
+            ]
+          }
+        }
+      }
+    },
     "CutoffWallConfig": {
       "additionalProperties": false,
       "description": "The flow barrier of a lake dam, laid on the lake shore.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this barrier is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this barrier is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -4646,7 +4854,7 @@
       "description": "Top-level ``[data]`` configuration for the data variables.\n\nThe `types` list declares user-requested data variables. The effective\nactive set can also include planner-inferred variables deduced from other\nsections (domain, flow) depending on `inference_mode`.\n\nFor each active type, the matching nested section can be validated dynamically:\n- `geology` already uses its dedicated Pydantic model (`GeologyConfig`),\n- `oceanic` uses `OceanicConfig`,\n- the other data families are kept as validated mappings for now.\n\nUse this model for validation only. Runtime activation order is represented\nby ``DataLoadPlan`` and loaded by ``DataLoader``.",
       "properties": {
         "types": {
-          "description": "Ordered list of data variables explicitly requested in [data]. The launcher may append inferred types deduced from other sections (for example domain.zone_ids, a [flow.bc.stream] table). Allowed values: 'crossings', 'dem', 'etp', 'geology', 'humidity', 'hydrography', 'hydrometry', 'intermittency', 'lake_abacus', 'lake_bathymetry', 'lake_geometry', 'lake_inflow', 'lake_levels', 'lake_outflow', 'lake_withdrawal', 'layer_base', 'oceanic', 'piezometry', 'precipitation', 'property_map', 'radiation', 'recharge', 'runoff', 'soil_capacity', 'soil_moisture', 'substratum', 'temperature', 'water_quality', 'wind'.",
+          "description": "Ordered list of data variables explicitly requested in [data]. The launcher may append inferred types deduced from other sections (for example domain.zone_ids, a [flow.bc.stream] table). Allowed values: 'crossings', 'curve_number', 'dem', 'etp', 'geology', 'humidity', 'hydrography', 'hydrometry', 'impervious', 'infiltration_ratio', 'intermittency', 'lake_abacus', 'lake_bathymetry', 'lake_geometry', 'lake_inflow', 'lake_levels', 'lake_outflow', 'lake_withdrawal', 'layer_base', 'oceanic', 'piezometry', 'precipitation', 'property_map', 'radiation', 'recharge', 'runoff', 'soil_capacity', 'soil_moisture', 'substratum', 'temperature', 'water_quality', 'wind'.",
           "items": {
             "type": "string"
           },
@@ -5044,6 +5252,58 @@
           "default": null,
           "description": "Soil capacity configuration (RU raster read by the soil reservoir, [flow.sinks_sources.recharge.soil]).",
           "x-hmp-profile": "user"
+        },
+        "impervious": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImperviousConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sealed share of the ground, 0 to 1 per pixel, read by the soil reservoir in place of its impervious_fraction ([flow.sinks_sources.recharge.soil]).",
+          "x-hmp-profile": "user"
+        },
+        "infiltration_ratio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InfiltrationRatioConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Share of the soil excess that reaches the aquifer, 0 to 1 per pixel, read by the soil reservoir in place of its infiltration_ratio ([flow.sinks_sources.recharge.soil]); the rest runs off.",
+          "x-hmp-profile": "user"
+        },
+        "curve_number": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CurveNumberConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SCS curve number (AMC II), read by the soil reservoir in place of its curve_number ([flow.sinks_sources.recharge.soil]): a raster, or a land cover (OCS GE, WorldCover, a raster of a named legend) read in the GCN250 table.",
+          "x-hmp-profile": "user"
+        },
+        "volume_closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VolumeClosureConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Volume closure: the loaded recharge and runoff are multiplied by one factor F so their multi-year mean matches the gauged discharge (Abherve 2022, eq. 12). The section turns it on. Alone or with a window, F is computed against the gauge in [data.hydrometry]; with factor, F is written by hand and no gauge is read.",
+          "x-hmp-profile": "user"
         }
       },
       "title": "DataConfig",
@@ -5225,10 +5485,9 @@
       "description": "An imposed head: the boundary cells keep the head the boundary gives.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the run builds this boundary. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the run builds this boundary: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -5259,7 +5518,7 @@
             }
           ],
           "default": null,
-          "description": "Boundary-condition value, scalar or one value per stress period. On a head boundary it is the head in metres; left out with no forcing, the table only activates the boundary and no constant head is built. On a drainage boundary it is a conductance in m2/s, and it may be left out: the run then derives it from the conductivity, C = K * cell_area / solver.drain_bed_thickness_m, which keeps the drain proportional to K and makes K/R the quantity a network calibration searches. A zero or negative number selects that same derivation, so it does NOT mean a closed boundary; write a positive conductance to impose one.",
+          "description": "Boundary-condition value, scalar or one value per stress period. On a head boundary it is the head in metres; left out with no forcing, the boundary is kept and no constant head is built. On a drainage boundary it is a conductance in m2/s, and it may be left out: the run then derives it from the conductivity, C = K * cell_area / solver.drain_bed_thickness_m, which keeps the drain proportional to K and makes K/R the quantity a network calibration searches. A zero or negative number selects that same derivation, so it does NOT mean a closed boundary; write a positive conductance to impose one.",
           "title": "Value",
           "x-hmp-profile": "user"
         },
@@ -5646,10 +5905,9 @@
       "description": "A drain with the linear exchange q = C (h - h_ref); MODFLOW builds a DRN.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the run builds this boundary. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the run builds this boundary: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -5795,6 +6053,54 @@
         }
       }
     },
+    "EckhardtConfig": {
+      "additionalProperties": false,
+      "description": "Parameters of the Eckhardt filter; unset, they come from the gauge.",
+      "properties": {
+        "k": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1.0,
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Daily recession constant, between 0 and 1. Unset, it is read on the recessions of the gauge.",
+          "title": "K",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "bfi_max": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1.0,
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Largest share of baseflow in the discharge, Eckhardt filter only. Unset, the largest yearly baseflow index of the Wallingford method, as ESPERE does. Eckhardt (2005) gives 0.80 for perennial streams on porous aquifers and 0.25 on hard rock.",
+          "title": "Bfi Max",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "EckhardtConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "EtpConfig": {
       "additionalProperties": false,
       "description": "Top-level potential evapotranspiration configuration.\n\nThe section groups ETP sources and an optional date window. Loaded data can\nbe used by land-surface coupling, recharge estimation, or atmospheric\nforcing workflows.",
@@ -5834,13 +6140,34 @@
           "x-hmp-profile": "user"
         },
         "sources": {
-          "description": "At least one data source.",
+          "description": "Data sources of the ETP. Write at least one, or a formula, not both.",
           "items": {
             "$ref": "#/$defs/EtpSourceConfig"
           },
-          "minItems": 1,
           "title": "Sources",
           "type": "array",
+          "x-hmp-profile": "user"
+        },
+        "formula": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Compute the ETP from the daily mean temperature of [data.temperature], which the run then loads, instead of loading an ETP product. \"oudin\" uses the extraterrestrial radiation (Oudin et al. 2005), \"hamon\" the day length (Hamon 1963). The result is mm/day on the grid of the temperature, and every reader of [data.etp] receives it.",
+          "examples": [
+            "oudin"
+          ],
+          "stability": "experimental",
+          "title": "Formula",
+          "value_docs": {
+            "hamon": "temperature and day length",
+            "oudin": "temperature and extraterrestrial radiation"
+          },
           "x-hmp-profile": "user"
         }
       },
@@ -5882,7 +6209,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -6077,7 +6404,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -7832,6 +8159,51 @@
         }
       }
     },
+    "FileCurveNumberSource": {
+      "additionalProperties": false,
+      "description": "User-provided raster of the SCS curve number (GeoTIFF/ASC), AMC II, such as GCN250.",
+      "properties": {
+        "source": {
+          "const": "file",
+          "default": "file",
+          "description": "Discriminator tag selecting the 'file' curve number provider.",
+          "examples": [
+            "file"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "path": {
+          "description": "Path to a raster of the SCS curve number under average moisture (AMC II), for instance the GCN250 map of Jaafar et al. (2019) (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+          "examples": [
+            "data/input.csv"
+          ],
+          "format": "path",
+          "title": "Path",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "default_crs": {
+          "default": "EPSG:2154",
+          "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+          "examples": [
+            "EPSG:2154"
+          ],
+          "title": "Default Crs",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "FileCurveNumberSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "FileDemSource": {
       "additionalProperties": false,
       "description": "User-provided raster file (GeoTIFF, Esri ASCII Grid, NetCDF).",
@@ -8065,6 +8437,96 @@
         }
       },
       "title": "FileGeologySource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "FileImperviousSource": {
+      "additionalProperties": false,
+      "description": "User-provided raster of the sealed share (GeoTIFF/ASC), 0 to 1 per pixel.",
+      "properties": {
+        "source": {
+          "const": "file",
+          "default": "file",
+          "description": "Discriminator tag selecting the 'file' impervious provider.",
+          "examples": [
+            "file"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "path": {
+          "description": "Path to a raster of the sealed share of each pixel, 0 to 1 (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+          "examples": [
+            "data/input.csv"
+          ],
+          "format": "path",
+          "title": "Path",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "default_crs": {
+          "default": "EPSG:2154",
+          "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+          "examples": [
+            "EPSG:2154"
+          ],
+          "title": "Default Crs",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "FileImperviousSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "FileInfiltrationRatioSource": {
+      "additionalProperties": false,
+      "description": "User-provided raster of the infiltration ratio (GeoTIFF/ASC), 0 to 1 per pixel.",
+      "properties": {
+        "source": {
+          "const": "file",
+          "default": "file",
+          "description": "Discriminator tag selecting the 'file' infiltration ratio provider.",
+          "examples": [
+            "file"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "path": {
+          "description": "Path to a raster of the share of the soil excess that reaches the aquifer, 0 to 1 per pixel (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+          "examples": [
+            "data/input.csv"
+          ],
+          "format": "path",
+          "title": "Path",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "default_crs": {
+          "default": "EPSG:2154",
+          "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+          "examples": [
+            "EPSG:2154"
+          ],
+          "title": "Default Crs",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "FileInfiltrationRatioSource",
       "type": "object",
       "patternProperties": {
         "^.+__delete$": {
@@ -8510,10 +8972,9 @@
       "description": "Typed payload for one MODFLOW 6 horizontal flow barrier (HFB).\n\nThe barrier is a quasi-impermeable vertical wall on a polyline. It sits on\nthe mesh faces laid on the trace (the ``barriers`` family of a triangle or\nvoronoi mesh), or on the faces the trace crosses (a regular grid), and spans\nevery top layer down to ``depths`` below the model top, so the flow is\nblocked there and forced underneath. The dam cutoff wall is the lake-derived\nuse of this payload.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this barrier is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this barrier is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -8772,7 +9233,7 @@
     },
     "FlowConfig": {
       "additionalProperties": false,
-      "description": "Flow-process configuration.\n\nParameters are declared in `param_list` (ordered list of ids), and\nparameter payloads are stored in `param`. A boundary or a sink is active when\nit is declared and does not say ``enabled = false``: :attr:`active_bc` and\n:attr:`active_sinks_sources` read that from the tables, and no list says it.",
+      "description": "Flow-process configuration.\n\nParameters are declared in `param_list` (ordered list of ids), and\nparameter payloads are stored in `param`. A boundary or a sink is active when\nits table says ``enabled = true``: :attr:`active_bc` and\n:attr:`active_sinks_sources` read that from the tables, and no list says it.",
       "properties": {
         "flow_regime": {
           "default": "transient",
@@ -8881,7 +9342,7 @@
               }
             ]
           },
-          "description": "Mapping of flow boundary-condition payloads parsed from ``[flow.bc]``.\n\n**Supported TOML sections**\n\n- ``[flow.bc.<id>]``, one block per boundary, keyed by what it is. Canonical ids: ``drainage``, ``ocean``, ``stream``, ``north_side``, ``south_side``, ``east_side``, ``west_side``\n- declaring a block is what activates the boundary, and ``enabled = false`` switches it off. An empty block is enough for a boundary the registry describes entirely, such as a drainage\n\n**Common keys**\n\n- ``kind``: optional, the registry supplies it: ``dirichlet`` for an imposed head, ``drain`` for the linear drain ``q = C (h - h_ref)``\n- ``value``: optional on a drainage, where leaving it out derives the conductance from K; a head boundary with no value and no forcing builds no constant head\n- ``application_domain``: optional, the registry supplies it, and a value contradicting it is refused\n\n**Allowed application_domain values:** ``top``, ``north side``, ``south side``, ``east side``, ``west side``.\n\n**Default units:** ``m`` for dirichlet, ``m2/s`` for drain.\n\n**The drain under each solver:** the MODFLOW solvers build a ``DRN`` package. The Boussinesq solver takes its surface closure from the surface-interaction settings under [solver].",
+          "description": "Mapping of flow boundary-condition payloads parsed from ``[flow.bc]``.\n\n**Supported TOML sections**\n\n- ``[flow.bc.<id>]``, one block per boundary, keyed by what it is. Canonical ids: ``drainage``, ``ocean``, ``stream``, ``north_side``, ``south_side``, ``east_side``, ``west_side``\n- each block writes ``enabled = true`` to build the boundary, or ``enabled = false`` to keep it and build nothing. A boundary the registry describes entirely, such as a drainage, needs no other key\n\n**Common keys**\n\n- ``kind``: optional, the registry supplies it: ``dirichlet`` for an imposed head, ``drain`` for the linear drain ``q = C (h - h_ref)``\n- ``value``: optional on a drainage, where leaving it out derives the conductance from K; a head boundary with no value and no forcing builds no constant head\n- ``application_domain``: optional, the registry supplies it, and a value contradicting it is refused\n\n**Allowed application_domain values:** ``top``, ``north side``, ``south side``, ``east side``, ``west side``.\n\n**Default units:** ``m`` for dirichlet, ``m2/s`` for drain.\n\n**The drain under each solver:** the MODFLOW solvers build a ``DRN`` package. The Boussinesq solver takes its surface closure from the surface-interaction settings under [solver].",
           "propertyNames": {
             "enum": [
               "west_side",
@@ -8968,10 +9429,9 @@
       "description": "Typed payload for diffuse evapotranspiration over the model domain.\n\nDrives the MODFLOW EVT package. Conceptually parallel to\n:class:`FlowRechargeConfig`: scalar / list / mapping / runtime-series\npayloads are accepted and converted to SI ``m/s`` at runtime via\n``apply_etp_load_result_to_flow``. The actual conversion to a\nstress-period dictionary is handled by\n:class:`FlowToModflowAdapter._build_etp_payload`. This is the unique\nentry point for the EVT package.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the model takes this evapotranspiration. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the model takes this evapotranspiration: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -9843,10 +10303,9 @@
       "description": "Typed boundary-condition payload for one MODFLOW 6 LAK lake.\n\nThe lake exchanges with the aquifer through its CONNECTIONDATA, parameterized\nby ``bedleak`` (the lake-bed leakance, 1/T). ``initial_stage`` is the initial lake\nstage. ``outlets`` declare the surverse / spillway / controlled releases; the\ntransient forcings (``rainfall`` and ``evaporation`` as rates L/T, ``runoff``,\n``inflow`` and ``withdrawal`` as volumetric L^3/T) are optional runtime\ndeclarations resolved against ``[simulation.time]``.\n\nFile references (geometry polygon, bathymetry raster, stage-volume-area\nabacus, observed levels) are declared separately in the data layer.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this lake is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this lake is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -9996,7 +10455,7 @@
             }
           ],
           "default": null,
-          "description": "Optional bathymetry-driven bed carving. When set, the real lake bed is reconstructed from the lake_bathymetry raster (reconciled to the abacus) and carved into the grid instead of a flat reservoir.",
+          "description": "Optional bathymetry-driven bed carving. With enabled = true, the real lake bed is reconstructed from the lake_bathymetry raster (reconciled to the abacus) and carved into the grid instead of a flat reservoir.",
           "x-hmp-profile": "user"
         },
         "outlets": {
@@ -11371,10 +11830,9 @@
       "description": "Typed boundary-condition payload for one MODFLOW 6 SFR stream network.\n\nThe network is either traced automatically on A, the river network of\n``[geographic.river_network]`` (whose threshold is the only one), or supplied\nexplicitly through ``reaches``.\nReaches exchange with the aquifer through their streambed conductance\n(``streambed_k`` / ``streambed_thickness``) unless ``connected_to_aquifer`` is\nFalse. The transient forcings (``headwater_inflow``, ``runoff`` as volumetric\nL^3/T; ``rainfall``, ``evaporation`` as rates L/T) are optional runtime\ndeclarations resolved against ``[simulation.time]``.\n\n``outflow_to_lake`` is the only lake-aware field: when set, the terminal reach\nfeeds that lake (1-based) through an MVR record (SFR -> LAK). When None, the\nnetwork outflow leaves the model and SFR runs with no lake at all.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this stream network is built. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this stream network is built: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -12338,10 +12796,9 @@
       "description": "Typed payload for diffuse recharge over the model domain.\n\nRecharge drives RCHA under MODFLOW 6, RCH under MODFLOW-NWT and the recharge\nterm of the residual under Boussinesq. Each solver builds its own\nstress-period data from this payload. Negative values can be routed to EVT\nwhen ``negative_to_evt`` is enabled, under the two MODFLOW solvers only.\n\nAttributes\n----------\nvalues :\n    Recharge payload. Accepted forms:\n\n    - **scalar** ``float``: uniform rate applied to every stress period,\n    - **list / numpy array**: one value per stress period\n      (length must match ``nper``),\n    - **mapping** ``{period_index: value}``: one value for every stress\n      period, the keys counted from 0,\n    - **runtime series** (pandas-like object with ``.iloc``): used when\n      recharge is computed dynamically (e.g. from PyHELP output).\n\nfirst_clim : str | float\n    Rate of every steady stress period, taken from the rates of all the\n    periods (``hydromodpy.model.forcing.steady_periods``). A transient\n    period keeps its own rate. Options:\n\n    - ``\"mean\"``: time mean of the per-period rates, each weighted by its length\n      (default),\n    - ``\"first\"``: rate of period 0,\n    - *numeric*: that rate.\n\nunits : str\n    Physical units of ``values``. The flow runtime converts the payload\n    to SI ``m/s`` when the process is built.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether the model receives this recharge. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether the model receives this recharge: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -12402,6 +12859,20 @@
           ],
           "default": null,
           "description": "Soil reservoir that computes the recharge from the daily precipitation and ETP loaded under [data.precipitation] and [data.etp], MODFLOW 6 only. It replaces [data.recharge]. Check it alone with `hmp run <file> --until load_data`, which prints its water budget in mm/year and writes no run.",
+          "x-hmp-profile": "user"
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RechargeScenarioConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Replace the recharge [data.recharge] loads by its mean year, month by month, with dry years put in a row (Abherve 2022, section 5.3.5). Absent, the loaded recharge is read as it is.",
+          "stability": "experimental",
           "x-hmp-profile": "user"
         },
         "heterogeneous_source": {
@@ -12500,7 +12971,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowWellConfig"
           },
-          "description": "Mapping of well ids to typed well payloads. A well declared here is active, unless it says enabled = false.",
+          "description": "Mapping of well ids to typed well payloads. Each well says enabled = true to pump or inject, or false to stay in the file and do nothing.",
           "title": "Wells",
           "type": "object",
           "x-hmp-profile": "user",
@@ -12521,7 +12992,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowLakeConfig"
           },
-          "description": "Mapping of lake ids to typed lake / reservoir payloads. A lake declared here is active, unless it says enabled = false. It needs MODFLOW 6.",
+          "description": "Mapping of lake ids to typed lake / reservoir payloads. Each lake says enabled = true to be built, or false to stay in the file and build nothing. It needs MODFLOW 6.",
           "title": "Lakes",
           "type": "object",
           "x-hmp-profile": "user",
@@ -12542,7 +13013,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowReachNetworkConfig"
           },
-          "description": "Mapping of stream-network ids to typed SFR payloads. A network declared here is active, unless it says enabled = false. It needs MODFLOW 6.",
+          "description": "Mapping of stream-network ids to typed SFR payloads. Each network says enabled = true to be built, or false to stay in the file and build nothing. It needs MODFLOW 6.",
           "title": "Sfr",
           "type": "object",
           "x-hmp-profile": "user",
@@ -12591,7 +13062,7 @@
             }
           ],
           "default": null,
-          "description": "Diffuse recharge. The table is what activates it, so an empty table takes its rate from [data.recharge] or the soil section. Absent, the recharge is zero in every period.",
+          "description": "Diffuse recharge, built when its table says enabled = true. With no values, it takes its rate from [data.recharge] or the soil section. Absent or enabled = false, the recharge is zero in every period.",
           "x-hmp-profile": "user"
         },
         "etp": {
@@ -12604,7 +13075,7 @@
             }
           ],
           "default": null,
-          "description": "Diffuse evapotranspiration. The table is what activates it, so an empty table takes its rate from [data.etp]. Absent, no EVT package draws it.",
+          "description": "Diffuse evapotranspiration, built when its table says enabled = true. With no values, it takes its rate from [data.etp]. Absent or enabled = false, no EVT package draws it.",
           "x-hmp-profile": "user"
         }
       },
@@ -12622,10 +13093,9 @@
       "description": "Typed payload for one pumping or injection well.\n\nA well is defined by its location (``location``) and its flux schedule\nover time (``flux``). ``location`` is a discriminated union with three\nvariants: ``cell`` for direct ``[lay, row, col]`` indexing, ``absolute_xy``\nfor projected coordinates, or ``relative_xy`` for normalized horizontal\ncoordinates. ``flux`` follows the MODFLOW sign convention: negative =\npumping, positive = injection. ``flux`` may be a scalar (constant rate)\nor a list with one value per stress period.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether this well pumps or injects. Declaring it is what activates it. false keeps the table and builds nothing from it.",
+          "description": "Whether this well pumps or injects: true builds it, false keeps the table and builds nothing from it. Required, so a table never switches itself on.",
           "examples": [
-            true
+            false
           ],
           "title": "Enabled",
           "type": "boolean",
@@ -13690,7 +14160,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -13885,7 +14355,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -14225,7 +14695,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -14379,7 +14849,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -14445,6 +14915,206 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        }
+      }
+    },
+    "ImperviousConfig": {
+      "additionalProperties": false,
+      "description": "Sealed share of the ground, read by the soil reservoir as its impervious fraction.\n\nExample TOML::\n\n    [[data.impervious.sources]]\n    source = \"ocsge\"\n    year = 2023",
+      "properties": {
+        "sources": {
+          "description": "Exactly one source of the sealed share. Each soil column takes the mean share of its SAFRAN cell inside the catchment, in place of impervious_fraction.",
+          "items": {
+            "description": "One source of the sealed share.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileImperviousSource",
+                "ocsge": "#/$defs/OcsgeImperviousSource",
+                "url": "#/$defs/UrlImperviousSource",
+                "worldcover": "#/$defs/WorldcoverImperviousSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/UrlImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverImperviousSource"
+              }
+            ]
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "ImperviousConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^sources__append$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the sealed share.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileImperviousSource",
+                "ocsge": "#/$defs/OcsgeImperviousSource",
+                "url": "#/$defs/UrlImperviousSource",
+                "worldcover": "#/$defs/WorldcoverImperviousSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/UrlImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverImperviousSource"
+              }
+            ]
+          }
+        },
+        "^sources__merge$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the sealed share.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileImperviousSource",
+                "ocsge": "#/$defs/OcsgeImperviousSource",
+                "url": "#/$defs/UrlImperviousSource",
+                "worldcover": "#/$defs/WorldcoverImperviousSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/UrlImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeImperviousSource"
+              },
+              {
+                "$ref": "#/$defs/WorldcoverImperviousSource"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "InfiltrationRatioConfig": {
+      "additionalProperties": false,
+      "description": "Infiltration ratio of the soil excess, read by the soil reservoir cell by cell.\n\nExample TOML::\n\n    [[data.infiltration_ratio.sources]]\n    source = \"ocsge\"\n    year = 2023\n    ratios = { \"CS2.1\" = 0.8, \"CS2.2\" = 0.6, \"CS\" = 0.5 }",
+      "properties": {
+        "sources": {
+          "description": "Exactly one source of the infiltration ratio. Each soil column takes the mean ratio of its SAFRAN cell inside the catchment, in place of infiltration_ratio.",
+          "items": {
+            "description": "One source of the infiltration ratio.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileInfiltrationRatioSource",
+                "ocsge": "#/$defs/OcsgeInfiltrationRatioSource",
+                "url": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeInfiltrationRatioSource"
+              }
+            ]
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "InfiltrationRatioConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^sources__append$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the infiltration ratio.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileInfiltrationRatioSource",
+                "ocsge": "#/$defs/OcsgeInfiltrationRatioSource",
+                "url": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeInfiltrationRatioSource"
+              }
+            ]
+          }
+        },
+        "^sources__merge$": {
+          "type": "array",
+          "items": {
+            "description": "One source of the infiltration ratio.",
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileInfiltrationRatioSource",
+                "ocsge": "#/$defs/OcsgeInfiltrationRatioSource",
+                "url": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              "propertyName": "source"
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FileInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/UrlInfiltrationRatioSource"
+              },
+              {
+                "$ref": "#/$defs/OcsgeInfiltrationRatioSource"
+              }
+            ]
           }
         }
       }
@@ -14551,7 +15221,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -14704,7 +15374,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -14890,7 +15560,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Read the lake footprint polygons of lake_geometry_path as lakes of the ground, so the crossing notch and the bed regularisation leave them alone.",
+          "description": "Read the lake footprint polygons of lake_geometry_path as lakes of the ground, so the crossing notch and the bed regularisation leave them alone. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -15067,7 +15737,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -15221,7 +15891,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -15335,7 +16005,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -15489,7 +16159,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -15603,7 +16273,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -15757,7 +16427,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -15788,6 +16458,15 @@
       "additionalProperties": false,
       "description": "Local mesh-refinement targets for the lake shoreline and the hydraulic structures.",
       "properties": {
+        "enabled": {
+          "description": "Whether the mesh is refined on the lake shore and the structures. false keeps the table in the file and reads it as absent: the mesh keeps its own cell size there. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "cell_size": {
           "default": 40.0,
           "description": "Target cell size, in metres, in the lake shoreline band: the side of the square of the same mean area as the cells, as mesh.cell_size.",
@@ -15995,7 +16674,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -16149,7 +16828,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -16173,6 +16852,159 @@
           "items": {
             "type": "string"
           }
+        }
+      }
+    },
+    "LandCoverCurveNumberSource": {
+      "additionalProperties": false,
+      "description": "A land cover raster of a named legend, turned into the curve number.",
+      "properties": {
+        "hsg": {
+          "anyOf": [
+            {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+          "title": "Hsg",
+          "value_docs": {
+            "A": "Low runoff potential, sand or gravel that drains freely.",
+            "B": "Moderately low runoff potential, loam of moderate infiltration.",
+            "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+            "D": "High runoff potential, clay or a shallow soil on rock."
+          },
+          "x-hmp-profile": "user"
+        },
+        "hsg_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+          "title": "Hsg Path",
+          "x-hmp-profile": "user"
+        },
+        "classes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+          "examples": [
+            {
+              "30": 11
+            }
+          ],
+          "title": "Classes",
+          "type": "object",
+          "x-hmp-profile": "user",
+          "patternProperties": {
+            "^.+__delete$": {
+              "const": true,
+              "description": "Remove the inherited key. Only the literal true is accepted."
+            },
+            "^.+__append$": {
+              "type": "array"
+            },
+            "^.+__merge$": {
+              "type": "array"
+            }
+          }
+        },
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "land_cover",
+          "default": "land_cover",
+          "description": "Discriminator tag selecting a land cover raster.",
+          "examples": [
+            "land_cover"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "path": {
+          "description": "Path to a land cover raster, one class code per pixel (GeoTIFF, ASC).",
+          "examples": [
+            "data/input.csv"
+          ],
+          "format": "path",
+          "title": "Path",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "nomenclature": {
+          "description": "Legend of the raster: \"cci\" (ESA CCI LC), \"worldcover\" (ESA WorldCover), \"clc\" (Corine Land Cover level 3, such as 211), or \"custom\" for any other legend, whose every class classes then sends to an ESA CCI class.",
+          "enum": [
+            "cci",
+            "worldcover",
+            "clc",
+            "custom"
+          ],
+          "examples": [
+            "cci"
+          ],
+          "title": "Nomenclature",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "default_crs": {
+          "default": "EPSG:2154",
+          "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+          "examples": [
+            "EPSG:2154"
+          ],
+          "title": "Default Crs",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "LandCoverCurveNumberSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
         }
       }
     },
@@ -16562,7 +17394,8 @@
             "nse_seasonal",
             "reservoir",
             "distance_gap",
-            "distance_mean"
+            "distance_mean",
+            "bfi_error"
           ],
           "examples": [
             "rmse"
@@ -16570,6 +17403,7 @@
           "title": "Transient Metric",
           "type": "string",
           "value_docs": {
+            "bfi_error": "Distance between the simulated and observed baseflow indices (Wallingford, daily discharge only); asks whether the stream is fed by its aquifer in the right share. Blind to volume and timing, so it goes beside a fit, never alone.",
             "distance_gap": "Balances the simulated stream network against the mapped one; zero marks the crossing.",
             "distance_mean": "Mean spatial offset between simulated and mapped streams; a diagnostic, not a substitute for distance_gap.",
             "kge": "Kling-Gupta efficiency, 2009 form (bias as the ratio of sums, variability as the ratio of standard deviations); separates correlation, variability and bias when NSE alone is ambiguous.",
@@ -16757,7 +17591,7 @@
             }
           ],
           "default": null,
-          "description": "Local refinement on the lake shoreline band and the hydraulic structures (cutoff wall, sill, dam outlet), with sizes that have the meaning of cell_size. The table switches it on.",
+          "description": "Local refinement on the lake shoreline band and the hydraulic structures (cutoff wall, sill, dam outlet), with sizes that have the meaning of cell_size. enabled = true in the table switches it on.",
           "x-hmp-profile": "user"
         },
         "families": {
@@ -18933,7 +19767,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -19086,7 +19920,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -19135,6 +19969,291 @@
           "items": {
             "type": "string"
           }
+        }
+      }
+    },
+    "OcsgeCurveNumberSource": {
+      "additionalProperties": false,
+      "description": "OCS GE of the IGN, its covers sent to the ESA CCI pivot, 10 m, France.",
+      "properties": {
+        "hsg": {
+          "anyOf": [
+            {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+          "title": "Hsg",
+          "value_docs": {
+            "A": "Low runoff potential, sand or gravel that drains freely.",
+            "B": "Moderately low runoff potential, loam of moderate infiltration.",
+            "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+            "D": "High runoff potential, clay or a shallow soil on rock."
+          },
+          "x-hmp-profile": "user"
+        },
+        "hsg_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+          "title": "Hsg Path",
+          "x-hmp-profile": "user"
+        },
+        "classes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+          "examples": [
+            {
+              "30": 11
+            }
+          ],
+          "title": "Classes",
+          "type": "object",
+          "x-hmp-profile": "user",
+          "patternProperties": {
+            "^.+__delete$": {
+              "const": true,
+              "description": "Remove the inherited key. Only the literal true is accepted."
+            },
+            "^.+__append$": {
+              "type": "array"
+            },
+            "^.+__merge$": {
+              "type": "array"
+            }
+          }
+        },
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "ocsge",
+          "default": "ocsge",
+          "description": "Discriminator tag selecting the IGN OCS GE provider.",
+          "examples": [
+            "ocsge"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "year": {
+          "description": "Latest edition read in each department, up to this year. Written down so that a new edition of the IGN does not move a run.",
+          "examples": [
+            2023
+          ],
+          "maximum": 2100,
+          "minimum": 2000,
+          "title": "Year",
+          "type": "integer",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "OcsgeCurveNumberSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "OcsgeImperviousSource": {
+      "additionalProperties": false,
+      "description": "OCS GE of the IGN, its built and unbuilt sealed covers rasterized at 10 m.",
+      "properties": {
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "ocsge",
+          "default": "ocsge",
+          "description": "Discriminator tag selecting the IGN OCS GE provider.",
+          "examples": [
+            "ocsge"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "year": {
+          "description": "Latest edition read in each department, up to this year: 2023 reads the 2023 edition of Ille-et-Vilaine and the 2021 one of a department without 2023. Written down so that a new edition of the IGN does not move a run.",
+          "examples": [
+            2023
+          ],
+          "maximum": 2100,
+          "minimum": 2000,
+          "title": "Year",
+          "type": "integer",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "OcsgeImperviousSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "OcsgeInfiltrationRatioSource": {
+      "additionalProperties": false,
+      "description": "OCS GE of the IGN, each cover given the ratio the section writes for it, 10 m.",
+      "properties": {
+        "source": {
+          "const": "ocsge",
+          "default": "ocsge",
+          "description": "Discriminator tag selecting the IGN OCS GE provider.",
+          "examples": [
+            "ocsge"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "year": {
+          "description": "Latest edition read in each department, up to this year. Written down so that a new edition of the IGN does not move a run.",
+          "examples": [
+            2023
+          ],
+          "maximum": 2100,
+          "minimum": 2000,
+          "title": "Year",
+          "type": "integer",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        },
+        "ratios": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Infiltration ratio, 0 to 1, of each OCS GE cover, keyed by its code or the start of one: \"CS2.1\" holds for every woody cover, and the longest key that starts a code wins. \"CS\" alone gives every cover left. HydroModPy ships no value: the ratios belong to the site and to the study that sets them. The sealed covers CS1.1.1.1 and CS1.1.1.2 are left out of the map, since [data.impervious] runs them off whole. A cover of the area that no key starts is refused, with its share of the area.",
+          "examples": [
+            {
+              "CS": 0.5,
+              "CS2.1": 0.8,
+              "CS2.2": 0.6
+            }
+          ],
+          "minProperties": 1,
+          "title": "Ratios",
+          "type": "object",
+          "x-hmp-profile": "user",
+          "patternProperties": {
+            "^.+__delete$": {
+              "const": true,
+              "description": "Remove the inherited key. Only the literal true is accepted."
+            },
+            "^.+__append$": {
+              "type": "array"
+            },
+            "^.+__merge$": {
+              "type": "array"
+            }
+          }
+        },
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "OcsgeInfiltrationRatioSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
         }
       }
     },
@@ -20297,7 +21416,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -20454,7 +21573,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -20681,7 +21800,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -20899,7 +22018,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -21248,7 +22367,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -21467,7 +22586,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -21692,14 +22811,54 @@
           "title": "Date End",
           "x-hmp-profile": "user"
         },
+        "station": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+          "examples": [
+            "J301433001"
+          ],
+          "site_scoped": true,
+          "title": "Station",
+          "x-hmp-profile": "user"
+        },
         "sources": {
-          "description": "At least one data source.",
+          "description": "Data sources of the recharge. Write at least one, or a formula, not both.",
           "items": {
             "$ref": "#/$defs/RechargeSourceConfig"
           },
-          "minItems": 1,
           "title": "Sources",
           "type": "array",
+          "x-hmp-profile": "user"
+        },
+        "formula": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Compute a steady recharge from the yearly weather instead of loading a series: the formula runs on each complete calendar year of the run on the basin mean of [data.precipitation] (and of [data.temperature] for turc), and the run takes the mean over the years as its one rate. Only a run with [flow] flow_regime = \"steady\" reads it. \"turc\" gives an effective rainfall, which the run takes whole as recharge, so the drains do the share a RIPE would do. Guttman and Zuckerman and Kessler were fitted on karsts.",
+          "examples": [
+            "turc"
+          ],
+          "stability": "experimental",
+          "title": "Formula",
+          "value_docs": {
+            "guttman_zuckerman": "Guttman and Zuckerman (1995)",
+            "kessler": "Kessler (1967)",
+            "turc": "Turc (1954)"
+          },
           "x-hmp-profile": "user"
         }
       },
@@ -21724,6 +22883,239 @@
         }
       }
     },
+    "RechargeEstimatesConfig": {
+      "additionalProperties": false,
+      "description": "Recharge estimated from the loaded data, to compare with the run's own.\n\nEach method reads its data families, which the run then loads: precipitation\nand temperature for the yearly formulas, [data.hydrometry] at the outlet for\nthe baseflow filters and the closing factor, [data.piezometry] for WTF. The\nrun prints one block of yearly values and writes the table\n``recharge_estimates``; the run's recharge sits beside them.",
+      "properties": {
+        "enabled": {
+          "description": "Whether the run computes the recharge estimates. false keeps the table in the file and reads it as absent: no estimate is computed. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "methods": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ],
+          "default": "all",
+          "description": "Methods to run, or \"all\". \"all\" skips wtf when no specific yield is given. Weather: turc (an effective rainfall), guttman_zuckerman, kessler. Gauge: wallingford, chapman_maxwell, eckhardt, closing_factor. Piezometer: wtf.",
+          "examples": [
+            "all",
+            [
+              "turc",
+              "eckhardt"
+            ]
+          ],
+          "title": "Methods",
+          "value_docs": {
+            "chapman_maxwell": "Chapman and Maxwell (1996)",
+            "closing_factor": "Abherve (2022), eq. 12",
+            "eckhardt": "Eckhardt (2005)",
+            "guttman_zuckerman": "Guttman and Zuckerman (1995)",
+            "kessler": "Kessler (1967)",
+            "turc": "Turc (1954)",
+            "wallingford": "Gustard et al. (1992)",
+            "wtf": "Healy and Cook (2002)"
+          },
+          "x-hmp-profile": "user"
+        },
+        "chapman_maxwell": {
+          "$ref": "#/$defs/ChapmanMaxwellConfig",
+          "description": "Parameter of the Chapman and Maxwell filter.",
+          "x-hmp-profile": "user"
+        },
+        "eckhardt": {
+          "$ref": "#/$defs/EckhardtConfig",
+          "description": "Parameters of the Eckhardt filter.",
+          "x-hmp-profile": "user"
+        },
+        "wtf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WtfConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Water table fluctuation; required when methods names wtf.",
+          "x-hmp-profile": "user"
+        },
+        "soil_methods": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ],
+          "description": "Soil laws to run on the same weather and the same ru, or \"all\". Each gives a daily recharge and runoff, written as monthly rows and as yearly recharge, to set beside the run's own and beside a loaded product. The laws read the soil section of the run, else [recharge_estimates.soil]. One ru is not one soil: the ru that closes the budget differs from law to law.",
+          "examples": [
+            "all",
+            [
+              "fao56",
+              "dingman"
+            ]
+          ],
+          "stability": "experimental",
+          "title": "Soil Methods",
+          "value_docs": {
+            "dingman": "Dingman (2008)",
+            "edijatno_michel": "Edijatno and Michel (1989)",
+            "fao56": "Allen et al. (1998), FAO-56",
+            "thornthwaite": "Thornthwaite (1948)"
+          },
+          "x-hmp-profile": "user"
+        },
+        "soil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SoilReservoirConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The soil the laws of soil_methods run with, when the run has no [flow.sinks_sources.recharge.soil] of its own, such as a run forced by SIM2. Its method is replaced by each law in turn. The run then loads [data.precipitation] and [data.etp], and never reads this soil.",
+          "stability": "experimental",
+          "x-hmp-profile": "user"
+        },
+        "compare_loaded": {
+          "default": false,
+          "description": "In a run whose soil section computes the recharge, load [data.recharge] and [data.runoff] for the comparison only, such as SIM2 DRAINC and RUNC: they are written beside the soil laws and never reach the model. List recharge, and runoff if it has one, in data.types.",
+          "examples": [
+            false
+          ],
+          "stability": "experimental",
+          "title": "Compare Loaded",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "RechargeEstimatesConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^methods__append$": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "^methods__merge$": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "^soil_methods__append$": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "^soil_methods__merge$": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "RechargeScenarioConfig": {
+      "additionalProperties": false,
+      "description": "Replace the loaded recharge by its mean year, with dry years put in a row.",
+      "properties": {
+        "dry_years": {
+          "description": "Historical years whose mean, month by month, makes the dry year, such as [1975, 1976]. Empty, the scenario is the mean year alone, repeated.",
+          "examples": [
+            [
+              1975,
+              1976
+            ]
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Dry Years",
+          "type": "array",
+          "x-hmp-profile": "user"
+        },
+        "repeat": {
+          "default": 0,
+          "description": "Number of dry years put in a row, 2 or 5 in the thesis; 0 with no dry_years.",
+          "examples": [
+            0
+          ],
+          "maximum": 50,
+          "minimum": 0,
+          "title": "Repeat",
+          "type": "integer",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Calendar year of the first dry year of the scenario.",
+          "examples": [
+            1990
+          ],
+          "title": "Start",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "RechargeScenarioConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^dry_years__append$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "^dry_years__merge$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
     "RechargeSourceConfig": {
       "additionalProperties": false,
       "description": "Configuration for one recharge data source.\n\nRecharge sources provide water input to the subsurface as custom files,\nSIM2 gridded products, or synthetic series. Synthetic fields can be\nconstant, time-varying, or sinusoidal depending on the declared values and\noptional amplitude settings.",
@@ -21741,7 +23133,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -21936,7 +23328,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -22474,7 +23866,7 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Enable DEM-based river-network extraction from flow accumulation during geographic preprocessing.",
+          "description": "Enable DEM-based river-network extraction from flow accumulation during geographic preprocessing. Written whenever the table writes another key, so the table never switches the step by itself.",
           "examples": [
             false
           ],
@@ -22679,6 +24071,24 @@
           "title": "Date End",
           "x-hmp-profile": "user"
         },
+        "station": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+          "examples": [
+            "J301433001"
+          ],
+          "site_scoped": true,
+          "title": "Station",
+          "x-hmp-profile": "user"
+        },
         "sources": {
           "description": "At least one data source.",
           "items": {
@@ -22728,7 +24138,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -22923,7 +24333,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -23044,6 +24454,80 @@
         "^.+__delete$": {
           "const": true,
           "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "SeasonalKc": {
+      "additionalProperties": false,
+      "description": "A crop coefficient that follows the growing season, as a trapezoid over the year.\n\nIt is ``low`` before the planting month, rises linearly to ``high`` at the month\nof full cover, stays at ``high`` until senescence starts, then falls back to\n``low`` at the harvest month. Each change happens on the first day of its month.\nThis is the curve of ESPERE (BRGM RP-69538-FR), which accepts a winter crop too.",
+      "properties": {
+        "low": {
+          "description": "Crop coefficient outside the growing season, between 0 and 2.",
+          "examples": [
+            0.6
+          ],
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Low",
+          "type": "number",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "high": {
+          "description": "Crop coefficient at full cover, between 0 and 2.",
+          "examples": [
+            1.15
+          ],
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "High",
+          "type": "number",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "months": {
+          "description": "Four months, 1 to 12, in the order of the season: planting, full cover, start of senescence, harvest. A winter crop wraps over the new year, for instance [10, 3, 6, 7].",
+          "examples": [
+            [
+              4,
+              6,
+              8,
+              10
+            ]
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Months",
+          "type": "array",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "SeasonalKc",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^months__append$": {
+          "type": "array"
+        },
+        "^months__merge$": {
+          "type": "array"
         }
       }
     },
@@ -23676,6 +25160,19 @@
             }
           }
         },
+        "design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SitesDesignConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Experiment plan: points drawn in a box of parameters, each one a recipe of the base recipe. Unset, the recipes are the ones written.",
+          "x-hmp-profile": "user"
+        },
         "run": {
           "$ref": "#/$defs/SitesRunConfig",
           "description": "How the cases run side by side.",
@@ -23737,6 +25234,139 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        }
+      }
+    },
+    "SitesDesignConfig": {
+      "additionalProperties": false,
+      "description": "Points of an experiment plan, drawn when the plan is expanded.",
+      "properties": {
+        "method": {
+          "default": "sobol",
+          "description": "Design that places the points in the box of the parameters. sobol: scrambled Sobol sequence, nested: doubling n keeps the first points; lhs: Latin hypercube, one point per stratum, grown by independent lots; grid: regular grid, its size is the product of points_per_dim. Each point becomes a recipe: p0001, p0002 for sobol and grid, b1p0001 for the first point of the first lot of lhs.",
+          "examples": [
+            "sobol"
+          ],
+          "title": "Method",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "n": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Number of points. Required for sobol and lhs, refused for grid whose size is the product of options.points_per_dim. For lhs a list gives the size of each lot: [60, 60] adds a second lot of 60 points to a first one already run, and the first lot does not move. A sobol size that is not a power of two warns, its balance holds for powers of two.",
+          "examples": [
+            64,
+            [
+              60,
+              60
+            ]
+          ],
+          "title": "N",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Seed of the draw, required for sobol and lhs. Without it every expansion would draw other points, give other solution keys to the same case names and run everything again.",
+          "examples": [
+            1
+          ],
+          "title": "Seed",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Recipe of [sites.recipes] that the points replace, and whose file and set they start from. Required if the project declares several recipes. The other recipes run once per site as before.",
+          "examples": [
+            "base"
+          ],
+          "title": "Recipe",
+          "x-hmp-profile": "user"
+        },
+        "options": {
+          "additionalProperties": true,
+          "description": "Options of the method: optimization (random-cd or lloyd) for lhs, points_per_dim for grid. The number of points is n, never an option.",
+          "examples": [
+            {
+              "optimization": "random-cd"
+            }
+          ],
+          "title": "Options",
+          "type": "object",
+          "x-hmp-profile": "user"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CalibParameterDecl"
+          },
+          "description": "Parameters that move, by name. The name is the column of cases.csv. Each is a calibration parameter: path, bounds and sampling are written, and the case gets the drawn value as if the recipe table had written it.",
+          "title": "Parameters",
+          "type": "object",
+          "x-hmp-profile": "user",
+          "patternProperties": {
+            "^.+__delete$": {
+              "const": true,
+              "description": "Remove the inherited key. Only the literal true is accepted."
+            },
+            "^.+__append$": {
+              "type": "array"
+            },
+            "^.+__merge$": {
+              "type": "array"
+            }
+          }
+        }
+      },
+      "title": "SitesDesignConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^n__append$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "^n__merge$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
           }
         }
       }
@@ -24030,6 +25660,15 @@
           },
           "x-hmp-profile": "user"
         },
+        "window": {
+          "description": "Windows the runs are scored on again, with the metrics above, into summary/scores.parquet. One [[sites.summary.window]] block each.",
+          "items": {
+            "$ref": "#/$defs/SummaryWindow"
+          },
+          "title": "Window",
+          "type": "array",
+          "x-hmp-profile": "user"
+        },
         "columns": {
           "description": "Extra columns read from the manifest.json of each run, as dotted paths without index (checks.budget_pct, metrics.nse).",
           "examples": [
@@ -24112,6 +25751,67 @@
           "items": {
             "type": "string"
           }
+        },
+        "^window__append$": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SummaryWindow"
+          }
+        },
+        "^window__merge$": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SummaryWindow"
+          }
+        }
+      }
+    },
+    "SnowConfig": {
+      "additionalProperties": false,
+      "description": "Snow on the ground, melted linearly with the daily temperature.\n\n``enabled = true`` turns snow on and loads ``[data.temperature]``. A share of the\nprecipitation falls as snow below ``melt_full`` and the pack melts as the\ntemperature rises from ``melt_start`` to ``melt_full``. The defaults, 0 and\n6 degC, are those of ESPERE (BRGM RP-69538-FR).",
+      "properties": {
+        "enabled": {
+          "description": "Whether the snow pack melts the precipitation over the days. false keeps the table in the file and reads it as absent: all precipitation reaches the ground as rain the same day. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "melt_start": {
+          "default": 0.0,
+          "description": "Temperature at or below which nothing melts and all precipitation is snow, in degC.",
+          "examples": [
+            0.0
+          ],
+          "maximum": 10.0,
+          "minimum": -10.0,
+          "title": "Melt Start",
+          "type": "number",
+          "unit": "degC",
+          "x-hmp-profile": "user"
+        },
+        "melt_full": {
+          "default": 6.0,
+          "description": "Temperature at or above which the whole pack melts and no snow falls, in degC.",
+          "examples": [
+            6.0
+          ],
+          "maximum": 15.0,
+          "minimum": -5.0,
+          "title": "Melt Full",
+          "type": "number",
+          "unit": "degC",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "SnowConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
         }
       }
     },
@@ -24260,7 +25960,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -24455,7 +26155,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -24486,6 +26186,24 @@
       "additionalProperties": false,
       "description": "Daily soil reservoir that turns precipitation and ETP into recharge.\n\nRead by the recharge binder of every run and of every calibration trial;\nMODFLOW 6 only. See ``model/soil/kernel.py`` for the\nequations.",
       "properties": {
+        "method": {
+          "default": "fao56",
+          "description": "Storage law of the soil, the one thing that differs between methods. \"fao56\" lowers ETR linearly below alpha x ru (Allen et al. 1998). \"thornthwaite\" meets the full demand while water is left (Thornthwaite 1948). \"dingman\" empties the soil as an exponential of the deficit on dry days (Dingman 2008). \"edijatno_michel\" is the production store of GR4J without its percolation (Edijatno and Michel 1989). The sealed share, the curve number, the bypass, the transit and the snow work the same around every law.",
+          "examples": [
+            "fao56",
+            "thornthwaite"
+          ],
+          "stability": "experimental",
+          "title": "Method",
+          "type": "string",
+          "value_docs": {
+            "dingman": "exponential emptying on dry days",
+            "edijatno_michel": "quadratic production store of GR4J, no percolation",
+            "fao56": "linear water stress below alpha x RU",
+            "thornthwaite": "full demand while water is left"
+          },
+          "x-hmp-profile": "user"
+        },
         "ru": {
           "anyOf": [
             {
@@ -24543,6 +26261,16 @@
           "x-hmp-profile": "user"
         },
         "kc": {
+          "anyOf": [
+            {
+              "maximum": 2.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/SeasonalKc"
+            }
+          ],
           "calibrable": {
             "bounds": [
               0.7,
@@ -24557,15 +26285,12 @@
             "units": "-"
           },
           "default": 1.0,
-          "description": "Crop coefficient applied to the loaded ETP: the soil evaporates at most kc x ETP a day. 1.0 takes the ETP as loaded, which assumes the surface of that ETP looks like the site: check what the product refers to. Between 0 and 2. Kept fixed by default: kc and ru move the same annual volume.",
+          "description": "Crop coefficient applied to the loaded ETP: the soil evaporates at most kc x ETP a day. 1.0 takes the ETP as loaded, which assumes the surface of that ETP looks like the site: check what the product refers to. Between 0 and 2. A table {low, high, months} makes it follow the growing season. Kept fixed by default: kc and ru move the same annual volume, and only a number can be calibrated.",
           "examples": [
             1.0
           ],
-          "maximum": 2.0,
-          "minimum": 0.0,
           "stability": "experimental",
           "title": "Kc",
-          "type": "number",
           "x-hmp-profile": "user"
         },
         "impervious_fraction": {
@@ -24580,7 +26305,7 @@
             "units": "-"
           },
           "default": 0.0,
-          "description": "Share of the area that is sealed (roofs, roads). The rain that falls on it runs off at once, with no infiltration and no evaporation, and reaches the streams, the lakes and the gauged discharge. The soil reservoir covers the rest of the area. From 0 up to, not including, 1. Calibrate it with [calibration.parameters.impervious_fraction]; the range belongs to the site, so a file has to state it.",
+          "description": "Share of the area that is sealed (roofs, roads). The rain that falls on it runs off at once, with no infiltration and no evaporation, and reaches the streams, the lakes and the gauged discharge. The soil reservoir covers the rest of the area. From 0 up to, not including, 1. Calibrate it with [calibration.parameters.impervious_fraction]; the range belongs to the site, so a file has to state it. [data.impervious] gives it cell by cell instead, and then it is not written here.",
           "examples": [
             0.0
           ],
@@ -24674,9 +26399,23 @@
             "units": "-"
           },
           "default": null,
-          "description": "SCS curve number (AMC II), dimensionless, of a HELP-style surface runoff (Schroeder et al. 1994): the unsealed share of the rain above a daily retention loses some to a fast runoff, more as the soil is wetter. None turns the term off, bit for bit as before. Between 30 and 98. It reads the soil and never the water table, so it renders saturation runoff badly: leave it off where the drains already give that runoff. To calibrate it, state a range under [calibration.parameters.curve_number]: it belongs to the soil group and the land use of the site.",
+          "description": "SCS curve number (AMC II), dimensionless, of a HELP-style surface runoff (Schroeder et al. 1994): the unsealed share of the rain above a daily retention loses some to a fast runoff, more as the soil is wetter. None turns the term off, bit for bit as before. Between 30 and 98. It reads the soil and never the water table, so it renders saturation runoff badly: leave it off where the drains already give that runoff. To calibrate it, state a range under [calibration.parameters.curve_number]: it belongs to the soil group and the land use of the site. [data.curve_number] gives it cell by cell instead, and then it is not written here.",
           "stability": "experimental",
           "title": "Curve Number",
+          "x-hmp-profile": "user"
+        },
+        "infiltration_ratio": {
+          "default": 1.0,
+          "description": "Share of the water leaving the soil that goes on to the aquifer, the RIPE of ESPERE (BRGM): the rest runs off on the same day, beside the sealed share and the curve number, and reaches the streams through the runoff of the run. 1, the default, sends it all to the aquifer, bit for bit as before, and the drains give back what saturates. Between 0 and 1. ESPERE proposes the lowest yearly baseflow index of the gauge, which the soil budget of `hmp run --until load_data` prints when a gauge is loaded: copy it here, the gauge never sets it on its own. [data.infiltration_ratio] gives it cell by cell instead, and then it is not written here.",
+          "examples": [
+            1.0
+          ],
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "stability": "experimental",
+          "title": "Infiltration Ratio",
+          "type": "number",
+          "unit": "-",
           "x-hmp-profile": "user"
         },
         "runoff_time": {
@@ -24706,7 +26445,7 @@
             "units": "day"
           },
           "default": 1.0,
-          "description": "Time constant of the linear reservoir that routes the curve-number runoff to the outlet, in days. No effect while curve_number is None. 0 sends it the same day; \"2 days\" also reads. Between 0 and 10 days: a longer delay would smooth away the fast surface peak the term exists for.",
+          "description": "Time constant of the linear reservoir that routes the curve-number runoff to the outlet, in days. No effect without a curve number, here or in [data.curve_number]. 0 sends it the same day; \"2 days\" also reads. Between 0 and 10 days: a longer delay would smooth away the fast surface peak the term exists for.",
           "examples": [
             1.0
           ],
@@ -24741,12 +26480,26 @@
             "units": "day"
           },
           "default": 0.0,
-          "description": "Pure delay applied to the routed curve-number runoff, after runoff_time, before it reaches the gauged discharge: the travel time to the outlet plus any lag between the forcing's daily step and the gauge's. No effect while curve_number is None. 0 adds no delay, bit for bit as before; \"0.75 days\" also reads, interpolated linearly between the neighbouring whole-day shifts. Between 0 and 5 days: a longer shift belongs to runoff_time's reservoir, not to a fixed travel time. Calibrate it with [calibration.parameters.runoff_lag].",
+          "description": "Pure delay applied to the routed curve-number runoff, after runoff_time, before it reaches the gauged discharge: the travel time to the outlet plus any lag between the forcing's daily step and the gauge's. No effect without a curve number, here or in [data.curve_number]. 0 adds no delay, bit for bit as before; \"0.75 days\" also reads, interpolated linearly between the neighbouring whole-day shifts. Between 0 and 5 days: a longer shift belongs to runoff_time's reservoir, not to a fixed travel time. Calibrate it with [calibration.parameters.runoff_lag].",
           "examples": [
             0.0
           ],
           "stability": "experimental",
           "title": "Runoff Lag",
+          "x-hmp-profile": "user"
+        },
+        "snow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnowConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Snow pack melted with the daily temperature of [data.temperature]. Absent or enabled = false, all precipitation reaches the ground as rain the same day.",
+          "stability": "experimental",
           "x-hmp-profile": "user"
         },
         "spinup": {
@@ -25020,6 +26773,100 @@
                 "$ref": "#/$defs/UrlSubstratumSource"
               }
             ]
+          }
+        }
+      }
+    },
+    "SummaryWindow": {
+      "additionalProperties": false,
+      "description": "One window the runs are scored on again after the fact, one ``[[sites.summary.window]]``.",
+      "properties": {
+        "name": {
+          "description": "Name of the window, the window_name column of summary/scores.parquet.",
+          "examples": [
+            "dry-summers"
+          ],
+          "title": "Name",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "First day of the window, an ISO date. Unset, the start of each run.",
+          "examples": [
+            "2016-01-01"
+          ],
+          "title": "Start",
+          "x-hmp-profile": "user"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Last day of the window, an ISO date. Unset, the end of each run.",
+          "examples": [
+            "2018-12-31"
+          ],
+          "title": "End",
+          "x-hmp-profile": "user"
+        },
+        "months": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Calendar months kept, 1 to 12. Unset, every month.",
+          "examples": [
+            [
+              6,
+              7,
+              8,
+              9
+            ]
+          ],
+          "title": "Months",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "SummaryWindow",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        },
+        "^months__append$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "^months__merge$": {
+          "type": "array",
+          "items": {
+            "type": "integer"
           }
         }
       }
@@ -25421,7 +27268,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -25616,7 +27463,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -26060,6 +27907,69 @@
         }
       }
     },
+    "UrlCurveNumberSource": {
+      "additionalProperties": false,
+      "description": "Remote curve number raster, downloaded into the data cache by the ``url`` source.",
+      "properties": {
+        "url": {
+          "description": "Remote URL of the one file this source reads.",
+          "examples": [
+            "example"
+          ],
+          "title": "Url",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+          "title": "Sha256",
+          "x-hmp-profile": "user"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+          "title": "License",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "url",
+          "default": "url",
+          "description": "Discriminator tag selecting the 'url' curve number provider.",
+          "examples": [
+            "url"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "UrlCurveNumberSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "UrlDemSource": {
       "additionalProperties": false,
       "description": "Remote DEM file, pinned by its sha256 when ``https`` is not used.",
@@ -26309,6 +28219,132 @@
         }
       },
       "title": "UrlGeologySource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "UrlImperviousSource": {
+      "additionalProperties": false,
+      "description": "Remote raster of the sealed share, downloaded into the data cache by the ``url`` source.",
+      "properties": {
+        "url": {
+          "description": "Remote URL of the one file this source reads.",
+          "examples": [
+            "example"
+          ],
+          "title": "Url",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+          "title": "Sha256",
+          "x-hmp-profile": "user"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+          "title": "License",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "url",
+          "default": "url",
+          "description": "Discriminator tag selecting the 'url' impervious provider.",
+          "examples": [
+            "url"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "UrlImperviousSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "UrlInfiltrationRatioSource": {
+      "additionalProperties": false,
+      "description": "Remote raster of the infiltration ratio, downloaded into the data cache by ``url``.",
+      "properties": {
+        "url": {
+          "description": "Remote URL of the one file this source reads.",
+          "examples": [
+            "example"
+          ],
+          "title": "Url",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+          "title": "Sha256",
+          "x-hmp-profile": "user"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+          "title": "License",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "url",
+          "default": "url",
+          "description": "Discriminator tag selecting the 'url' infiltration ratio provider.",
+          "examples": [
+            "url"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "UrlInfiltrationRatioSource",
       "type": "object",
       "patternProperties": {
         "^.+__delete$": {
@@ -26895,6 +28931,59 @@
         }
       }
     },
+    "VolumeClosureConfig": {
+      "additionalProperties": false,
+      "description": "Multiply the loaded recharge and runoff by one factor F that closes the volume.",
+      "properties": {
+        "factor": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "const": "gauge",
+              "type": "string"
+            }
+          ],
+          "description": "Where F comes from, required. \"gauge\" computes it as the mean gauged discharge depth over the mean of recharge plus runoff on the window. A number is F written by hand: no gauge is read and no window is allowed.",
+          "examples": [
+            "gauge",
+            1.12
+          ],
+          "title": "Factor",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosureWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Days F is computed on when factor = \"gauge\", as {start, end}, both included. Unset, it is the simulation window. At least one year of days with a gauge, a recharge and a runoff is needed. The scores computed on this window are no longer independent of the gauge.",
+          "examples": [
+            {
+              "end": "2020-12-31",
+              "start": "2010-01-01"
+            }
+          ],
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "VolumeClosureConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "WaterQualityConfig": {
       "additionalProperties": false,
       "description": "Top-level water quality configuration.\n\nThe section groups water-quality sources and an optional date window. It is\ndesigned for post-processing, model evaluation, and calibration workflows\nthat compare simulated variables against observed chemistry.",
@@ -26997,7 +29086,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -27181,7 +29270,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs.",
+          "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -27342,7 +29431,7 @@
             }
           ],
           "default": null,
-          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+          "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
           "site_scoped": true,
           "title": "Station Ids",
           "x-hmp-profile": "user"
@@ -27537,7 +29626,7 @@
             }
           ],
           "default": null,
-          "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+          "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
           "site_scoped": true,
           "title": "Path",
           "x-hmp-profile": "user"
@@ -27583,7 +29672,7 @@
             }
           ],
           "default": null,
-          "description": "What `hmp run` does with the file. Unset, it follows from the sections: [calibration] calibrates, [overview] without [simulation] draws the overview, anything else simulates.",
+          "description": "What `hmp run` does with the file. Every file that is run writes it, so no section chooses the workflow. A file written before 2.0.1 that leaves it out reads the mode its sections imply, with a warning: [calibration] calibrates, [overview] without [simulation] draws the overview, anything else simulates.",
           "title": "Mode",
           "value_docs": {
             "calibration": "Repeatedly proposes parameters, runs candidate simulations, and records the calibration history.",
@@ -27784,6 +29873,249 @@
           "description": "Remove the inherited key. Only the literal true is accepted."
         }
       }
+    },
+    "WorldcoverCurveNumberSource": {
+      "additionalProperties": false,
+      "description": "ESA WorldCover, its classes sent to the ESA CCI pivot, 10 m over the world.",
+      "properties": {
+        "hsg": {
+          "anyOf": [
+            {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+          "title": "Hsg",
+          "value_docs": {
+            "A": "Low runoff potential, sand or gravel that drains freely.",
+            "B": "Moderately low runoff potential, loam of moderate infiltration.",
+            "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+            "D": "High runoff potential, clay or a shallow soil on rock."
+          },
+          "x-hmp-profile": "user"
+        },
+        "hsg_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+          "title": "Hsg Path",
+          "x-hmp-profile": "user"
+        },
+        "classes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+          "examples": [
+            {
+              "30": 11
+            }
+          ],
+          "title": "Classes",
+          "type": "object",
+          "x-hmp-profile": "user",
+          "patternProperties": {
+            "^.+__delete$": {
+              "const": true,
+              "description": "Remove the inherited key. Only the literal true is accepted."
+            },
+            "^.+__append$": {
+              "type": "array"
+            },
+            "^.+__merge$": {
+              "type": "array"
+            }
+          }
+        },
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "worldcover",
+          "default": "worldcover",
+          "description": "Discriminator tag selecting the ESA WorldCover provider.",
+          "examples": [
+            "worldcover"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "year": {
+          "default": 2021,
+          "description": "Map read: 2020 (algorithm v100) or 2021 (v200). The two differ by their algorithm as much as by the ground, so a change between them is no trend.",
+          "enum": [
+            2020,
+            2021
+          ],
+          "examples": [
+            2021
+          ],
+          "title": "Year",
+          "type": "integer",
+          "unit": "year",
+          "value_docs": {
+            "2020": "Map of 2020, algorithm v100.",
+            "2021": "Map of 2021, algorithm v200."
+          },
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "WorldcoverCurveNumberSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "WorldcoverImperviousSource": {
+      "additionalProperties": false,
+      "description": "ESA WorldCover, its built-up class read as sealed, 10 m over the world.",
+      "properties": {
+        "mask_path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+          "site_scoped": true,
+          "title": "Mask Path",
+          "x-hmp-profile": "user"
+        },
+        "force_refresh": {
+          "default": false,
+          "description": "Build the map again instead of reading the cache.",
+          "examples": [
+            false
+          ],
+          "title": "Force Refresh",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "const": "worldcover",
+          "default": "worldcover",
+          "description": "Discriminator tag selecting the ESA WorldCover provider.",
+          "examples": [
+            "worldcover"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "year": {
+          "default": 2021,
+          "description": "Map read: 2020 (algorithm v100) or 2021 (v200). The two differ by their algorithm as much as by the ground, so a change between them is no trend.",
+          "enum": [
+            2020,
+            2021
+          ],
+          "examples": [
+            2021
+          ],
+          "title": "Year",
+          "type": "integer",
+          "unit": "year",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "WorldcoverImperviousSource",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
+    "WtfConfig": {
+      "additionalProperties": false,
+      "description": "Water table fluctuation on each loaded piezometer.",
+      "properties": {
+        "specific_yield": {
+          "description": "Specific yield Sy at the piezometers. The estimate is proportional to it, so give the value the run uses or the calibrated one.",
+          "examples": [
+            1.0
+          ],
+          "exclusiveMinimum": 0.0,
+          "maximum": 0.5,
+          "title": "Specific Yield",
+          "type": "number",
+          "unit": "-",
+          "x-hmp-profile": "user"
+        },
+        "correction": {
+          "default": "recession",
+          "description": "\"recession\" adds the decline the water table would have made without the rain; \"none\" sums the rises alone (RISE).",
+          "enum": [
+            "recession",
+            "none"
+          ],
+          "examples": [
+            "recession"
+          ],
+          "title": "Correction",
+          "type": "string",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "WtfConfig",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
     }
   },
   "additionalProperties": false,
@@ -27801,7 +30133,7 @@
     },
     "workflow": {
       "$ref": "#/$defs/WorkflowConfig",
-      "description": "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or 'overview'), the console verbosity and the profiler. The mode is optional; unset, the sections of the file say what `hmp run` does.",
+      "description": "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or 'overview'), the console verbosity and the profiler. Every file that is run writes its mode.",
       "examples": [
         {
           "mode": "simulation"
@@ -28026,6 +30358,20 @@
       ],
       "default": null,
       "description": "Optional cyclic spin-up settings loaded from the [spinup] section. Drives 'hmp spinup': repeat a forcing window, restart each cycle from the previous state, until the heads and the lake stage converge.",
+      "x-hmp-profile": "user"
+    },
+    "recharge_estimates": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RechargeEstimatesConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Recharge estimated from the loaded weather, gauge and piezometers with the methods of ESPERE (BRGM), printed beside the run's own recharge and written as the table recharge_estimates. The model never reads these numbers.",
+      "stability": "experimental",
       "x-hmp-profile": "user"
     },
     "base_config": {

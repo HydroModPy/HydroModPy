@@ -138,7 +138,7 @@ def test_preprocess_options_hold_no_recharge_field():
 
 
 def test_numeric_first_clim_is_accepted():
-    config = FlowRechargeConfig(values=0.001, first_clim=0.0005)
+    config = FlowRechargeConfig(enabled=True, values=0.001, first_clim=0.0005)
 
     assert config.first_clim == pytest.approx(0.0005)
 
@@ -172,7 +172,7 @@ RECHARGE_REFUSALS = [
 @pytest.mark.parametrize(("kwargs", "match"), RECHARGE_REFUSALS)
 def test_recharge_config_refusals(kwargs, match):
     with pytest.raises(ValueError, match=match):
-        FlowRechargeConfig(**kwargs)
+        FlowRechargeConfig(enabled=True, **kwargs)
 
 
 ZONAL_TOPS_REFUSED = [

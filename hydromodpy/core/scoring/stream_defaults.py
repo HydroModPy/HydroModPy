@@ -52,16 +52,16 @@ D8_DESCENT_BY_DEFAULT = True
 ObservedRasterization = Literal["heads", "crossing", "touch"]
 """How the mapped stream network is drawn on the mesh cells.
 
-``"heads"`` keeps only the free ends of the map whose largest drained area
+``"crossing"``, the default, draws the map as the data gives it: it keeps the
+cell holding each point where a line crosses the segment joining two
+edge-sharing cell centers, WhiteboxTools ``VectorLinesToRaster`` on a structured
+grid. ``"heads"`` keeps only the free ends of the map whose largest drained area
 within the snap radius does not exceed that of the other end of their reach,
-lands each on a nearby cell draining enough, and follows
-the criterion graph down from there: the map is drawn by the model's own
-descent, connected to the outlet. ``"crossing"`` keeps the cell holding each
-point where a line crosses the segment joining two edge-sharing cell centers:
-WhiteboxTools ``VectorLinesToRaster`` on a structured grid, and the rule for a
-map that is not a tree (canals, braids, polders, karst). ``"touch"`` keeps
-every cell the line intersects, corners included, the rule of the sessions
-before 2026-09.
+lands each on a nearby cell draining enough, and follows the criterion graph
+down from there: the map is drawn by the model's own descent, connected to the
+outlet. It does not suit a map that is not a tree (canals, braids, polders,
+karst). ``"touch"`` keeps every cell the line intersects, corners included, the
+rule of the sessions before 2026-09.
 """
 
 
@@ -92,15 +92,15 @@ class StreamCriterionDefaults(HydroModelBase):
         ),
     )
     observed_rasterization: Annotated[ObservedRasterization, Profile.EXPERT] = Field(
-        default="heads",
+        default="crossing",
         description=(
-            "How the mapped network is drawn on the mesh. 'crossing' keeps the cells "
-            "where a line crosses the segment joining two edge-sharing cell centres: "
-            "WhiteboxTools VectorLinesToRaster, the tool of the paper, one cell wide "
-            "like the simulated network. 'touch' keeps every cell the line touches, "
-            "corners included, and replays a session made before 2026-09. 'heads' "
-            "keeps the free ends of the map and draws the rest down the model's own "
-            "descent, connected to the outlet."
+            "How the mapped network is drawn on the mesh. 'crossing' draws the map as "
+            "the data gives it, on the cells where a line crosses the segment joining "
+            "two edge-sharing cell centres: WhiteboxTools VectorLinesToRaster, the "
+            "tool of the paper, one cell wide like the simulated network. 'touch' "
+            "keeps every cell the line touches, corners included, and replays a "
+            "session made before 2026-09. 'heads' keeps the free ends of the map "
+            "and draws the rest down the model's own descent, connected to the outlet."
         ),
     )
     clip_map_to_catchment: Annotated[bool, Profile.EXPERT] = Field(
@@ -184,6 +184,16 @@ No value is agreed in the literature. The closest precedent thresholds a
 simulated discharge at 10 L/s (Zanetti et al., 2024, doi:10.1029/2023WR035631),
 and field zero-flow thresholds of about 1 to 3 L/s are in use (Zimmer et al.,
 2020, doi:10.1002/wat2.1436). One litre per second is the low end of both."""
+
+
+Weighting = Literal["cell", "area"]
+"""How the cells count in the average distances. The one place the two names are written."""
+
+DEFAULT_WEIGHTING: Weighting = "cell"
+"""How the cells count in the average distances: one cell, one vote, as in the paper."""
+
+DEFAULT_BOUND_WEIGHT = 0.5
+"""The share of each map when two maps share one calibrated value."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,10 +280,13 @@ VALIDITY_PROVENANCE_BY_CODE: dict[float, str] = {
 
 
 __all__ = (
+    "DEFAULT_BOUND_WEIGHT",
     "DEFAULT_VISIBLE_FLOW",
+    "DEFAULT_WEIGHTING",
     "GEOMETRIC",
     "STREAM_CRITERION_DEFAULTS",
     "VALIDITY_PROVENANCE_BY_CODE",
+    "Weighting",
     "VALIDITY_PROVENANCE_CODE",
     "ObservedRasterization",
     "StreamCriterionDefaults",

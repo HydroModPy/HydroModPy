@@ -91,9 +91,11 @@ value = 1e-5
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m, so the extent of the seepage depends on the ratio K / recharge.
 [flow.bc.drainage]
+enabled = true
 
 # The mean over 2021-2023 of the daily grid, taken because the run is steady.
 [flow.sinks_sources.recharge]
+enabled = true
 
 # The figures land in runs/urse_example_10/figures/. Each one that applies and fails stops
 # the run, so a broken figure cannot go unseen.

@@ -57,9 +57,11 @@ def test_runoff_clamps_the_period_and_has_no_default_rate() -> None:
 
 def test_exposed_band_runoff_requires_dynamic_area() -> None:
     with pytest.raises(ValueError, match="dynamic_area"):
-        BathymetryReconstructionConfig(exposed_band_runoff=True)
+        BathymetryReconstructionConfig(enabled=True, exposed_band_runoff=True)
 
-    config = BathymetryReconstructionConfig(dynamic_area=True, exposed_band_runoff=True)
+    config = BathymetryReconstructionConfig(
+        enabled=True, dynamic_area=True, exposed_band_runoff=True
+    )
     assert config.exposed_band_runoff is True
 
 
@@ -79,7 +81,9 @@ class Model:
 
 
 def marnage_lake(*, exposed_band: bool) -> Model:
-    config = BathymetryReconstructionConfig(dynamic_area=True, exposed_band_runoff=exposed_band)
+    config = BathymetryReconstructionConfig(
+        enabled=True, dynamic_area=True, exposed_band_runoff=exposed_band
+    )
     payload = {
         "bed_reconstruction": config,
         "runoff_rate": {"kind": "values", "values": [2.0e-7, 2.0e-7]},

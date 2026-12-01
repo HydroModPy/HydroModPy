@@ -83,6 +83,7 @@ kind = "custom"
 value = "50.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 
 [flow.bc.east_side.forcing]
@@ -91,6 +92,7 @@ value = 50.0
 units = "m"
 
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 negative_to_evt = true
 

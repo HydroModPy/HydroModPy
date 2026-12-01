@@ -13,6 +13,7 @@ mf6_ims_complexity = "COMPLEX"
 vka = 1.0
 
 [flow.sinks_sources.wells.P1]
+enabled = true
 units = "m3/day"
 description = "Central pumping well on irregular triangular mesh"
 

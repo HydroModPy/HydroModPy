@@ -279,6 +279,7 @@ def boundary_adapter(conditions, nper=1, simulation_window=None) -> FlowToModflo
 
 def west_side(units: str, forcing: dict) -> FlowBoundaryConditionConfig:
     return FlowBoundaryConditionConfig(
+        enabled=True,
         id="west_side",
         kind="dirichlet",
         units=units,
@@ -408,14 +409,14 @@ def point_record(january_mm_day: float, february_mm_day: float) -> PointRecord:
 
 RECHARGE_PAYLOADS = [
     pytest.param(
-        FlowRechargeConfig(values={0: 0.2, 1: 0.4}, units="m/s"),
+        FlowRechargeConfig(enabled=True, values={0: 0.2, 1: 0.4}, units="m/s"),
         "steady",
         2,
         {0: pytest.approx(0.3), 1: pytest.approx(0.3)},
         id="steady run takes the mean in every period",
     ),
     pytest.param(
-        FlowRechargeConfig(values={0: 0.1, 1: 0.2}, units="m/s"),
+        FlowRechargeConfig(enabled=True, values={0: 0.1, 1: 0.2}, units="m/s"),
         "transient",
         2,
         {0: pytest.approx(0.15), 1: pytest.approx(0.2)},
@@ -423,7 +424,7 @@ RECHARGE_PAYLOADS = [
     ),
     # 0.001 mm/day = 1e-6 m/day, spread over 86400 s.
     pytest.param(
-        FlowRechargeConfig(values=0.001, units="mm/day"),
+        FlowRechargeConfig(enabled=True, values=0.001, units="mm/day"),
         "transient",
         3,
         {k: pytest.approx(1.0e-6 / 86400.0) for k in range(3)},
@@ -451,7 +452,10 @@ FIRST_PERIOD_RATES = [
 def test_first_period_rate(first_clim, first_period_steady, rate):
     # A transient first period keeps its own rate whatever first_clim says.
     config = FlowRechargeConfig(
-        values=pd.Series([0.5, 0.3, 0.1], dtype=float), first_clim=first_clim, units="m/s"
+        enabled=True,
+        values=pd.Series([0.5, 0.3, 0.1], dtype=float),
+        first_clim=first_clim,
+        units="m/s",
     )
     adapter = recharge_adapter(config, "transient", 3, first_period_steady=first_period_steady)
 
@@ -463,7 +467,7 @@ def test_series_short_of_window():
         [0.1, 0.1], index=pd.DatetimeIndex(["2003-01-01", "2003-01-02"]), dtype=float
     )
     adapter = recharge_adapter(
-        FlowRechargeConfig(values=series, units="m/s"),
+        FlowRechargeConfig(enabled=True, values=series, units="m/s"),
         "transient",
         2,
         simulation_window=february_window(),
@@ -475,7 +479,7 @@ def test_series_short_of_window():
 
 def test_negative_recharge_to_evt():
     config = FlowRechargeConfig(
-        values=[0.1, -0.2, 0.3], first_clim="first", units="m/s", negative_to_evt=True
+        enabled=True, values=[0.1, -0.2, 0.3], first_clim="first", units="m/s", negative_to_evt=True
     )
     adapter = recharge_adapter(config, "transient", 3)
 
@@ -488,6 +492,7 @@ def test_negative_recharge_to_evt():
 
 def test_point_source_periods():
     config = FlowRechargeConfig(
+        enabled=True,
         values=0.0,
         first_clim="first",
         heterogeneous_source=LoadResult(points=[point_record(8.0, 4.0)]),
@@ -507,7 +512,9 @@ def test_point_source_periods():
 
 
 def etp_depth(trial_m: float) -> float:
-    config = FlowEtpConfig(values=0.0, units="m/s", extinction_depth=1.0).model_copy(deep=True)
+    config = FlowEtpConfig(enabled=True, values=0.0, units="m/s", extinction_depth=1.0).model_copy(
+        deep=True
+    )
     set_by_path(config, "extinction_depth", trial_m)
     model = make_model(
         etp=config,
@@ -537,7 +544,11 @@ def well_grid(bounds, size) -> GridReference:
 
 
 def one_well(flux=None, **config) -> dict:
-    return {"W1": FlowWellConfig(**config) if flux is None else FlowWellConfig(flux=flux, **config)}
+    return {
+        "W1": FlowWellConfig(enabled=True, **config)
+        if flux is None
+        else FlowWellConfig(enabled=True, flux=flux, **config)
+    }
 
 
 WELL_ROWS = [

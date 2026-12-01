@@ -245,10 +245,10 @@ class FlowReachNetworkConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether this stream network is built. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether this stream network is built: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
 

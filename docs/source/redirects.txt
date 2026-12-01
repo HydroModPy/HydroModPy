@@ -590,7 +590,6 @@ reference/parameters/site_selection/strategy      reference/cli/site
 reference/parameters/site_selection/territory     reference/cli/site
 reference/parameters/testbed                      reference/parameters/sites
 reference/cli/audit                               reference/cli/publish
-reference/cli/process                             reference/cli/data
 reference/cli/site-selection                      reference/cli/site
 reference/python/GlobalIndex                      reference/python/index
 understand/index.md                               user-guide/index

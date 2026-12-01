@@ -52,6 +52,7 @@ from hydromodpy.config.hydromodpy_config import HydroModPyConfig
 from hydromodpy.core.diagnostic import Diagnostic
 from hydromodpy.core.exceptions import ConfigError, OptimizerError
 from hydromodpy.core.time.window import nominal_step_days
+from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
 from hydromodpy.model.sinks_sources.recharge import FlowRechargeConfig
 from hydromodpy.project.facade import Project
 from hydromodpy.project.trial_pipeline import fill_trial_pipeline
@@ -88,6 +89,7 @@ map.complete = "{maximal}"
 map.permanent = "{minimal}"
 map.calibrate_on = {{ permanent = 0.5, complete = 0.5 }}
 [calibration.outputs.net.model.extent]
+enabled = true
 """
 
 
@@ -279,6 +281,23 @@ def test_preflight_refuses_budget_below_design(method: str, options: dict) -> No
     assert "max_trials = 4 is below the 9 evaluations" in findings[0].detail
 
 
+@pytest.mark.parametrize(
+    ("max_trials", "options", "count"),
+    [(39, {"levels": [24, 16]}, 40), (20, {"levels": [10, 6, 6]}, 22), (39, {}, 40)],
+    ids=["written_levels", "three_levels", "default_levels"],
+)
+def test_preflight_refuses_budget_below_the_levels_of_a_zoom(max_trials, options, count) -> None:
+    findings = _check_the_budgets(_config("lhs_zoom", max_trials, options))
+
+    assert [finding.severity for finding in findings] == ["error"]
+    assert f"max_trials = {max_trials} is below the {count} evaluations" in findings[0].detail
+
+
+@pytest.mark.parametrize("max_trials", [40, "auto"])
+def test_preflight_passes_budget_covering_the_levels_of_a_zoom(max_trials) -> None:
+    assert _check_the_budgets(_config("lhs_zoom", max_trials, {"levels": [24, 16]})) == []
+
+
 @pytest.mark.parametrize("max_trials", [9, "auto"])
 def test_preflight_passes_budget_covering_design(max_trials: int | str) -> None:
     assert _check_the_budgets(_config("lhs", max_trials, {"n_samples": 9})) == []
@@ -400,7 +419,7 @@ MONTH = nominal_step_days(1, "month")
 
 
 def test_duration_read_with_its_unit() -> None:
-    extent = CalibNetworkExtent(flowing_at_least="1 month", dry_at_most="0 d")
+    extent = CalibNetworkExtent(enabled=True, flowing_at_least="1 month", dry_at_most="0 d")
 
     assert (extent.flowing_at_least, extent.dry_at_most) == ("1 month", "0 d")
 
@@ -417,7 +436,7 @@ def test_duration_read_with_its_unit() -> None:
 )
 def test_duration_refusals(field, value, reason) -> None:
     with pytest.raises(ValidationError, match=reason):
-        CalibNetworkExtent(**{field: value})
+        CalibNetworkExtent(enabled=True, **{field: value})
 
 
 def test_timestep_of_the_run_window() -> None:
@@ -509,7 +528,7 @@ depends_on = "{depends}"
             id="bounds_the_wrong_way_round",
         ),
         pytest.param(
-            "@GRID\n[calibration.parameters.Sy]\nbounds = [1e-4, 0.8]\n"
+            "@GRID\n[calibration.parameters.Sy]\nbounds = [1e-4, 1.2]\n"
             'path = "flow.param.Sy.field.value"\nunits = "-"',
             ["Sy"],
             id="a_bound_outside_the_physical_range",
@@ -748,7 +767,7 @@ path = "flow.sinks_sources.recharge.factor"
 
 
 def _factor_beside(regime: str, moved: str, scored: str = "@NETROOT\n@GAP") -> str:
-    head = f'[flow]\nflow_regime = "{regime}"\n[flow.sinks_sources.recharge]\nvalues = 1.0\n'
+    head = f'[flow]\nflow_regime = "{regime}"\n[flow.sinks_sources.recharge]\nvalues = 1.0\nenabled = true\n'
     return f"{head}@GRID\n{moved}{_FACTOR}{scored}\n"
 
 
@@ -756,9 +775,17 @@ def _factor_beside(regime: str, moved: str, scored: str = "@NETROOT\n@GAP") -> s
     ("project", "values", "said"),
     [
         (soil_project(), False, "there is no rate to multiply"),
-        (sinks_project(recharge=FlowRechargeConfig()), False, "there is no rate to multiply"),
-        (sinks_project(recharge=FlowRechargeConfig(values=1.0)), True, "an exact ridge"),
-        (sinks_project(recharge=FlowRechargeConfig(values=1.0)), False, None),
+        (
+            sinks_project(recharge=FlowRechargeConfig(enabled=True)),
+            False,
+            "there is no rate to multiply",
+        ),
+        (
+            sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0)),
+            True,
+            "an exact ridge",
+        ),
+        (sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0)), False, None),
     ],
 )
 def test_recharge_factor_needs_a_free_rate(project, values, said) -> None:
@@ -771,6 +798,19 @@ def test_recharge_factor_needs_a_free_rate(project, values, said) -> None:
 
     assert [item.severity for item in findings] == (["error"] if said else [])
     assert said is None or said in findings[0].detail
+
+
+def test_recharge_factor_is_refused_beside_a_volume_closure() -> None:
+    project = sinks_project(recharge=FlowRechargeConfig(enabled=True, values=1.0))
+    project.data = SimpleNamespace(volume_closure=VolumeClosureConfig(factor=1.1))
+    calibration = CalibrationConfig.model_validate(
+        {"parameters": {"recharge.factor": {"path": "flow.sinks_sources.recharge.factor"}}}
+    )
+
+    findings = preflight._check_parameters(project, calibration)
+
+    assert [item.severity for item in findings] == ["error"]
+    assert "[data.volume_closure] already multiplies the recharge" in findings[0].detail
 
 
 def _two_bounds(tmp_path: Path, method: str, moved: str, weights: str = "0.5") -> str:
@@ -816,6 +856,7 @@ def test_network_search_limits(tmp_path, doc, severity, said) -> None:
 
 _SFR_DOC = """
 [flow.sinks_sources.sfr.net]
+enabled = true
 @GRID
 @K
 @NET
@@ -932,10 +973,10 @@ def test_scale_bounds_as_values_refused() -> None:
 
 def test_scaled_product_meets_the_ceiling() -> None:
     (parameter,) = _scaled_space("scale").parameters
-    cfg = SimpleNamespace(flow=SimpleNamespace(sy=0.3))
+    cfg = SimpleNamespace(flow=SimpleNamespace(sy=0.6))
 
     apply_parameter_to_config(cfg, parameter, 1.5)
-    assert cfg.flow.sy == pytest.approx(0.45)
+    assert cfg.flow.sy == pytest.approx(0.9)
     with pytest.raises(ValueError, match="candidate"):
         apply_parameter_to_config(cfg, parameter, 2.0)
 
@@ -1350,7 +1391,7 @@ def test_protocol_lines(
 
     assert (
         normal[0]
-        == "protocol: matching_hydrographic_network@1.3 - Matching the hydrographic network"
+        == "protocol: matching_hydrographic_network@1.4 - Matching the hydrographic network"
     )
     assert "  option away from the recipe: steady_max_trials = 33 (recipe: 'auto')" in normal
     assert normal[-2].startswith(
@@ -1362,9 +1403,12 @@ def test_protocol_lines(
     )
     [departs] = [line for line in normal if line.startswith("  differs from the paper on: ")]
     # One line for every departure, with the value in force; the sentences are for -v.
-    assert "map.drawn_by = 'heads'" in departs
+    assert "verdict.max_catchment_mismatch = 0.05" in departs
+    assert "map.drawn_by" not in departs
     assert departs.endswith("(-v says how)")
-    assert "  differs from the paper on map.drawn_by" in {line.split(":")[0] for line in verbose}
+    assert "  differs from the paper on verdict.max_catchment_mismatch" in {
+        line.split(":")[0] for line in verbose
+    }
     assert {
         "  stage 1",
         "  cite",
@@ -1435,7 +1479,7 @@ def test_launch_logs_warnings_once(tmp_path: Path, monkeypatch, caplog) -> None:
         preflight.refuse_what_the_preflight_refuses(cfg, source=tmp_path / "calib.toml")
 
     assert caplog.text.count("calibration: twice written") == 1
-    assert "protocol: matching_hydrographic_network@1.3" in caplog.text
+    assert "protocol: matching_hydrographic_network@1.4" in caplog.text
 
 
 @pytest.mark.parametrize(

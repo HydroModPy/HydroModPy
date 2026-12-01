@@ -76,7 +76,7 @@ def test_steady_period_closes_on_tau_r(tmp_path) -> None:
     model = make_model(
         geometry=one_cell_geometry(),
         time=ModelTime(grid=time_grid(1.0), regime="transient", first_period_steady=True),
-        recharge=FlowRechargeConfig(units="m/s", values=[5.0e-8]),
+        recharge=FlowRechargeConfig(enabled=True, units="m/s", values=[5.0e-8]),
     )
     table = LinearReservoirOptions(time_constant=30.0)
     adapter = LinearReservoirFlowAdapter()
@@ -194,7 +194,9 @@ def test_steady_rate_of_a_native_series() -> None:
 STEADY_RATES = [
     pytest.param(None, 0.0, id="no recharge"),
     pytest.param(
-        FlowRechargeConfig(units="m/s", values={0: 2.0e-8, 1: 6.0e-8}), 4.0e-8, id="keyed"
+        FlowRechargeConfig(enabled=True, units="m/s", values={0: 2.0e-8, 1: 6.0e-8}),
+        4.0e-8,
+        id="keyed",
     ),
     pytest.param(SimpleNamespace(values=None, units="m/s"), 0.0, id="no values"),
 ]
@@ -215,7 +217,7 @@ def solved_run(tmp_path, recharge_m_s: float) -> tuple[LinearReservoirFlowAdapte
     model = make_model(
         geometry=one_cell_geometry(),
         time=ModelTime(grid=time_grid(1.0, 1.0), regime="transient", first_period_steady=False),
-        recharge=FlowRechargeConfig(units="m/s", values=[recharge_m_s, recharge_m_s]),
+        recharge=FlowRechargeConfig(enabled=True, units="m/s", values=[recharge_m_s, recharge_m_s]),
     )
     adapter = LinearReservoirFlowAdapter()
     built = adapter.build(model, LinearReservoirOptions(time_constant=30.0), _slot(tmp_path))

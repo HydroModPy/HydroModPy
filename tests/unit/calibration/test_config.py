@@ -245,7 +245,7 @@ def _network(**tables: object) -> CalibOutputNetwork:
 
 ONE_MAP = {"complete": "c.gpkg"}
 TWO_MAPS = {**ONE_MAP, "permanent": "p.gpkg"}
-EXTENT = {"extent": {"flowing_at_least": "1 month"}}
+EXTENT = {"extent": {"enabled": True, "flowing_at_least": "1 month"}}
 
 
 _SHARES = {"permanent": 0.5, "complete": 0.5}
@@ -270,7 +270,10 @@ _REFUSED_NETWORK_OUTPUTS = {
     ),
     "a zero validity": ({"verdict": {"validity_length": "0 m"}}, "validity_length = 0 m"),
     "a time beside the extent": ({"model": EXTENT, "time": "first"}, "time = 'first'"),
-    "a zero flow": ({"model": {"extent": {"flowing_at_least": "0 d"}}}, "longer than zero"),
+    "a zero flow": (
+        {"model": {"extent": {"enabled": True, "flowing_at_least": "0 d"}}},
+        "longer than zero",
+    ),
 }
 
 
@@ -551,6 +554,26 @@ def _network_config(blocks: list[dict]) -> CalibrationConfig:
 def test_block_on_wrong_support_is_refused(block, match) -> None:
     with pytest.raises(ValueError, match=match):
         _network_config([block])
+
+
+def test_a_baseflow_index_on_a_head_is_refused() -> None:
+    with pytest.raises(ValueError, match="reads discharge outputs only"):
+        CalibrationConfig.model_validate(
+            {
+                "method": "optuna",
+                "parameters": {"K": {"bounds": [1e-9, 1e-3], "path": "flow.param.K.field.value"}},
+                "outputs": {
+                    "h": {
+                        "variable": "head",
+                        "support": "point",
+                        "x": 0.0,
+                        "y": 0.0,
+                        "observed_values": [1.0, 2.0],
+                    }
+                },
+                "objective_blocks": [{"name": "b", "metric": "bfi_error", "uses_outputs": ["h"]}],
+            }
+        )
 
 
 PROTOCOL = "matching_hydrographic_network"

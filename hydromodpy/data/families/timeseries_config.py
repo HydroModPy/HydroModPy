@@ -126,8 +126,10 @@ class TimeseriesSelectionMixin(HydroModelBase):
         description=(
             "Station identifiers to select, whether stations are read from a custom "
             "source or fetched from an API source such as Hub'Eau. For a station "
-            "source of hydrometry, recharge or runoff, unset means [site] gauge, and "
-            "a list that leaves the gauge out is refused."
+            "source of hydrometry, recharge or runoff, unset means the station of the "
+            "section (data.<variable>.station, else [site] gauge), and a list that "
+            "leaves that station out is refused. A file source that writes no path "
+            "reads the folder of its variable in the workspace, data/<variable>/."
         ),
         json_schema_extra=field_metadata(site_scoped=True),
     )
@@ -158,6 +160,22 @@ class TimeseriesSelectionMixin(HydroModelBase):
             "Optional source unit for custom gridded .nc/.tif inputs. "
             "When omitted for NetCDF, units are inferred from variable metadata."
         ),
+    )
+
+
+class SectionStationMixin(HydroModelBase):
+    """The station a catchment series section reads, when it is not the gauge."""
+
+    station: Annotated[StationName | None, Profile.USER] = Field(
+        default=None,
+        description=(
+            "Code of the chronicle this section reads in a station source, the <code> of "
+            "<variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. "
+            "Unset, it is [site] gauge. A source whose station_ids leaves it out is "
+            "refused. In a [sites] project a column of the site table can fill it."
+        ),
+        examples=["J301433001"],
+        json_schema_extra=field_metadata(site_scoped=True),
     )
 
 
@@ -233,6 +251,7 @@ class LakeChronicleSourceConfig(TimeseriesColumnsMixin, TimeseriesSelectionMixin
 
 __all__ = [
     "LakeChronicleSourceConfig",
+    "SectionStationMixin",
     "Sim2GridSourceConfig",
     "SparseStationFallbackMixin",
     "TimeseriesColumnsMixin",

@@ -81,6 +81,7 @@ def lak_args(initial) -> dict:
             initial=initial,
             lakes={
                 "lac0": {
+                    "enabled": True,
                     "polygon": Polygon([(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]),
                     "bedleak": 0.2,
                     "abacus": [(50.0, 0.0, 4.0), (90.0, 160.0, 4.0)],
@@ -88,6 +89,7 @@ def lak_args(initial) -> dict:
                     "outlets": [],
                 },
                 "lac1": {
+                    "enabled": True,
                     "polygon": Polygon([(2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0)]),
                     "bedleak": 0.2,
                     "abacus": [(50.0, 0.0, 9.0), (90.0, 360.0, 9.0)],

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
+    AfterValidator,
     Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
@@ -72,7 +73,8 @@ from hydromodpy.config.section_loader import (
 )
 from hydromodpy.config.sites import SitesConfig
 from hydromodpy.config.solver_supports import deduce_the_mesh_engine
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.config.workflow_mode import WorkflowMode
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.introspect import (
     collect_profile_violations,
@@ -100,6 +102,7 @@ from hydromodpy.display.overview.config import OverviewConfig
 from hydromodpy.mesh.mesh_config import MeshConfig
 from hydromodpy.model.domain.domain_config import DomainConfig
 from hydromodpy.model.flow_config import FlowConfig
+from hydromodpy.model.forcing.recharge_estimates_config import RechargeEstimatesConfig
 from hydromodpy.model.initial_config import SpinupConfig
 from hydromodpy.model.transport.transport_config import TransportConfig
 from hydromodpy.results.exporters.export_spec import ExportRequest
@@ -112,7 +115,6 @@ from hydromodpy.solver.base.solver_config import SolverConfig
 
 logger = get_logger(__name__)
 
-WorkflowMode = Literal["simulation", "calibration", "overview"]
 ValidationContext = Literal["toml", "request", "api", "snapshot", "draft"]
 Verbosity = Literal["quiet", "normal", "verbose", "debug"]
 
@@ -135,9 +137,11 @@ class WorkflowConfig(HydroModelBase):
     mode: Annotated[WorkflowMode | None, Profile.USER] = Field(
         default=None,
         description=(
-            "What `hmp run` does with the file. Unset, it follows from the sections: "
-            "[calibration] calibrates, [overview] without [simulation] draws the "
-            "overview, anything else simulates."
+            "What `hmp run` does with the file. Every file that is run writes it, so "
+            "no section chooses the workflow. A file written before 2.0.1 that leaves "
+            "it out reads the mode its sections imply, with a warning: [calibration] "
+            "calibrates, [overview] without [simulation] draws the overview, anything "
+            "else simulates."
         ),
         json_schema_extra={
             "value_docs": {
@@ -277,8 +281,8 @@ class HydroModPyConfig(HydroModelBase):
         default_factory=WorkflowConfig,
         description=(
             "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or "
-            "'overview'), the console verbosity and the profiler. The mode is optional; "
-            "unset, the sections of the file say what `hmp run` does."
+            "'overview'), the console verbosity and the profiler. Every file that is "
+            "run writes its mode."
         ),
         examples=[{"mode": "simulation"}],
     )
@@ -455,6 +459,18 @@ class HydroModPyConfig(HydroModelBase):
             "Drives 'hmp spinup': repeat a forcing window, restart each cycle from "
             "the previous state, until the heads and the lake stage converge."
         ),
+    )
+
+    recharge_estimates: Annotated[
+        RechargeEstimatesConfig | None, Profile.USER, AfterValidator(off_as_absent)
+    ] = Field(
+        default=None,
+        description=(
+            "Recharge estimated from the loaded weather, gauge and piezometers with the "
+            "methods of ESPERE (BRGM), printed beside the run's own recharge and written "
+            "as the table recharge_estimates. The model never reads these numbers."
+        ),
+        json_schema_extra=field_metadata(stability="experimental"),
     )
 
     _read_as_sealed: bool = PrivateAttr(default=False)

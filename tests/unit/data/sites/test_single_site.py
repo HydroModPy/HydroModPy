@@ -52,7 +52,7 @@ def one_site_config(root, name: str, x: float, y: float) -> HydroModPyConfig:
             "flow": {
                 "flow_regime": "steady",
                 "param_list": ["K"],
-                "bc": {"drainage": {}},
+                "bc": {"drainage": {"enabled": True}},
                 "param": {"K": {"field": {"kind": "homogeneous", "unit": "m/s", "value": 5e-5}}},
             },
         },

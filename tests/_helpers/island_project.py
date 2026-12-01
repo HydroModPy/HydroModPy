@@ -86,12 +86,15 @@ value = "5e-6 m/s"
 [flow.bc.ocean]
 kind = "dirichlet"
 value = "0.0 m"
+enabled = true
 
 [flow.bc.drainage]
+enabled = true
 
 {wells}
 [flow.sinks_sources.recharge]
 first_clim = "mean"
+enabled = true
 
 [domain.layers]
 nlay = 1
@@ -101,6 +104,7 @@ _WELL = """\
 [flow.sinks_sources.wells.pump]
 flux = {flux}
 units = "m3/s"
+enabled = true
 
 [flow.sinks_sources.wells.pump.location]
 kind = "absolute_xy"

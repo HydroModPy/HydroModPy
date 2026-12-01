@@ -283,7 +283,7 @@ def test_soil_budget_printed_once(monkeypatch) -> None:
     fake_loader = SimpleNamespace(load_all=lambda run_state: None)
     monkeypatch.setattr(data_step, "_build_data_runtime_loader", lambda **kwargs: fake_loader)
     calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(data_step, "_log_soil_budget", lambda lines: calls.append(lines))
+    monkeypatch.setattr(data_step, "_log_block", lambda lines: calls.append(lines))
 
     data_step.step_data_loading(run_state)
 
@@ -294,7 +294,7 @@ def test_binder_alone_prints_nothing(monkeypatch) -> None:
     run_state = _printed_state(lightweight=False, with_soil=True)
     _patch_binder_internals(monkeypatch)
     calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(data_step, "_log_soil_budget", lambda lines: calls.append(lines))
+    monkeypatch.setattr(data_step, "_log_block", lambda lines: calls.append(lines))
 
     data_step.apply_structural_updates_from_data(run_state)
 
@@ -361,7 +361,7 @@ def _geographic_double(tmp_path: Path, *, threshold_cells: float = 50.0) -> Simp
 
 
 def _network_config(**overrides) -> FlowReachNetworkConfig:
-    payload = {"outflow_to_lake": 1}
+    payload = {"enabled": True, "outflow_to_lake": 1}
     payload.update(overrides)
     return FlowReachNetworkConfig(**payload)
 
@@ -371,7 +371,7 @@ def _flow_double(network: FlowReachNetworkConfig) -> SimpleNamespace:
         active_bc=["sfr", "lake"],
         sinks_sources={
             "sfr": {"net0": network},
-            "lakes": {"lac0": {"polygon": box(20.0, 0.0, 60.0, 12.0)}},
+            "lakes": {"lac0": {"enabled": True, "polygon": box(20.0, 0.0, 60.0, 12.0)}},
         },
     )
 
@@ -717,3 +717,98 @@ def test_ru_change_computes_in_memory(tmp_path):
     assert recomputed is not soil
     assert parent.setup.soil_forcings is soil
     assert list(products_root(tmp_path).rglob("soil.npz")) == []
+
+
+# Volume closure scales the loaded recharge and runoff right after the load, once, and
+# keeps the record on the setup.
+
+
+def _closure_state(volume_closure, *, days: pd.DatetimeIndex, discharge: float | None):
+    from hydromodpy.data.contracts.timeseries import PointRecord
+
+    def series(variable: str, value: float, unit: str = "mm/day") -> LoadResult:
+        frame = pd.DataFrame({"datetime": days, "value": np.full(len(days), value)})
+        record = PointRecord(
+            station_id="J301433001",
+            variable=variable,
+            source="sim2",
+            unit=unit,
+            frequency="D",
+            data=frame,
+            date_start=days[0],
+            date_end=days[-1],
+        )
+        return LoadResult(points=[record])
+
+    state = _printed_state(lightweight=False, with_soil=False)
+    state.cfg.data = SimpleNamespace(volume_closure=volume_closure, etp=None, recharge=None)
+    state.setup.geographic.catch_area = 100.0
+    state.loaded_data.recharge = series("recharge", 1.0)
+    state.loaded_data.runoff = series("runoff", 0.5)
+    state.loaded_data.hydrometry = (
+        None if discharge is None else series("hydrometry", discharge, "m3/s")
+    )
+    return state
+
+
+def _run_the_step(monkeypatch, state) -> None:
+    _patch_binder_internals(monkeypatch)
+    monkeypatch.setattr(data_step, "_build_data_runtime_loader", lambda **kw: _NO_LOAD)
+    monkeypatch.setattr(data_step, "check_run_gauge_area", lambda *args, **kwargs: None)
+    data_step.step_data_loading(state)
+
+
+_NO_LOAD = SimpleNamespace(load_all=lambda run_state: None)
+
+
+def test_a_computed_closure_scales_the_load_and_is_recorded(monkeypatch, caplog) -> None:
+    from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
+
+    days = pd.date_range("2015-01-01", "2015-12-31", freq="D")
+    state = _closure_state(VolumeClosureConfig(factor="gauge"), days=days, discharge=2.0)
+    state.setup.time_grid = SimpleNamespace(window=window("2015-12-31"))
+
+    with caplog.at_level("WARNING"):
+        _run_the_step(monkeypatch, state)
+
+    closure = state.setup.volume_closure
+    assert closure.source == "computed"
+    assert closure.factor == pytest.approx(2.0 * 86400.0 / 100.0e6 * 1000.0 / 1.5)
+    assert closure.n_days == 365
+    assert state.loaded_data.recharge.points[0].data["value"].iloc[0] == pytest.approx(
+        closure.factor
+    )
+    assert state.loaded_data.runoff.points[0].data["value"].iloc[0] == pytest.approx(
+        0.5 * closure.factor
+    )
+    assert [r.getMessage() for r in caplog.records if "Volume closure" in r.getMessage()] == [
+        closure.warning()
+    ]
+
+
+def test_a_written_closure_needs_no_gauge_and_no_window(monkeypatch, caplog) -> None:
+    from hydromodpy.model.forcing.volume_closure import VolumeClosureConfig
+
+    days = pd.date_range("2015-01-01", periods=10, freq="D")
+    state = _closure_state(VolumeClosureConfig(factor=1.12), days=days, discharge=None)
+    state.setup.time_grid = None
+    state.setup.whole_time_grid = None
+    state.cfg.simulation = None
+
+    with caplog.at_level("WARNING"):
+        _run_the_step(monkeypatch, state)
+
+    assert state.setup.volume_closure.source == "written"
+    assert state.loaded_data.recharge.points[0].data["value"].iloc[0] == pytest.approx(1.12)
+    assert "written by hand in [data.volume_closure] factor." in caplog.text
+
+
+def test_no_closure_leaves_the_load_alone(monkeypatch) -> None:
+    days = pd.date_range("2015-01-01", periods=10, freq="D")
+    state = _closure_state(None, days=days, discharge=None)
+    before = state.loaded_data.recharge
+
+    _run_the_step(monkeypatch, state)
+
+    assert state.setup.volume_closure is None
+    assert state.loaded_data.recharge is before

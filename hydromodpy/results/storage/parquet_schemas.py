@@ -59,13 +59,15 @@ IDENTITY_COLUMNS: Final[frozenset[str]] = frozenset(
         "site_fingerprint",
         "mesh_hash",
         "code_reproducible",
+        "volume_closure_factor",
     }
 )
 """Columns that carry an identity, a clock or a name, never a quantity.
 
 The value digests of a seal read every floating column of every table except
 these. The list is the one ``refhash/1`` excludes, one set because a digest
-skips a column by its name whatever table holds it.
+skips a column by its name whatever table holds it. ``volume_closure_factor``
+scales the forcing a run reads, so a factor that moves already moves its fields.
 """
 
 CLOCK_ROWS: Final[tuple[tuple[str, str, str], ...]] = (
@@ -596,6 +598,22 @@ def _checks_fields() -> list[pa.Field]:
             pa.bool_(),
             nullable=True,
             metadata=_field_meta(description="False for a dirty checkout or an editable install"),
+        ),
+        pa.field(
+            "volume_closure_factor",
+            pa.float64(),
+            nullable=True,
+            metadata=_field_meta(
+                description="Factor that multiplied recharge and runoff; null without a closure"
+            ),
+        ),
+        pa.field(
+            "volume_closure_source",
+            pa.string(),
+            nullable=True,
+            metadata=_field_meta(
+                description="How that factor was set, computed or written; null without a closure"
+            ),
         ),
     ]
 
@@ -1185,7 +1203,9 @@ SOIL_BUDGET_SCHEMA: Final[pa.Schema] = pa.schema(
             nullable=False,
             metadata=_field_meta(
                 unit="mm",
-                description="Runoff of the sealed share plus the routed curve-number share",
+                description=(
+                    "Runoff of the sealed share, the routed curve-number share and the quick share"
+                ),
             ),
         ),
         pa.field(
@@ -1195,6 +1215,18 @@ SOIL_BUDGET_SCHEMA: Final[pa.Schema] = pa.schema(
             metadata=_field_meta(
                 unit="mm",
                 description="Curve-number share of runoff alone; 0 when curve_number is off",
+            ),
+        ),
+        pa.field(
+            "runoff_quick",
+            pa.float64(),
+            nullable=False,
+            metadata=_field_meta(
+                unit="mm",
+                description=(
+                    "Soil excess beyond the infiltration ratio, run off on the day; 0 when "
+                    "the ratio is 1"
+                ),
             ),
         ),
         pa.field(
@@ -1227,6 +1259,15 @@ SOIL_BUDGET_SCHEMA: Final[pa.Schema] = pa.schema(
                 unit="mm",
                 description="Change of the runoff_lag delay line over the row; "
                 "0 when runoff_lag is 0",
+            ),
+        ),
+        pa.field(
+            "snow_storage_change",
+            pa.float64(),
+            nullable=False,
+            metadata=_field_meta(
+                unit="mm",
+                description="Change of the snow pack over the row; 0 when the snow is off",
             ),
         ),
         pa.field(
@@ -1388,6 +1429,72 @@ mesh has no such face; a run sealed before that layout has neither table nor the
 # ``(sim_id, feature_name)`` via the ``geographic_features`` catalog table.
 
 
+RECHARGE_ESTIMATES_SCHEMA: Final[pa.Schema] = pa.schema(
+    [
+        pa.field("sim_id", pa.string(), nullable=False),
+        pa.field(
+            "method",
+            pa.string(),
+            nullable=False,
+            metadata=_field_meta(
+                description=(
+                    "Estimator of [recharge_estimates], a soil law, a loaded product, run for "
+                    "the run's own water, input for the weather, or water_balance"
+                )
+            ),
+        ),
+        pa.field(
+            "station",
+            pa.string(),
+            nullable=True,
+            metadata=_field_meta(description="Piezometer of a wtf row; null otherwise"),
+        ),
+        pa.field(
+            "year",
+            pa.int32(),
+            nullable=True,
+            metadata=_field_meta(description="Calendar year; null for a value of the whole record"),
+        ),
+        pa.field(
+            "month",
+            pa.int32(),
+            nullable=True,
+            metadata=_field_meta(
+                description="Month, 1 to 12, of a monthly row; null for a yearly row"
+            ),
+        ),
+        pa.field(
+            "quantity",
+            pa.string(),
+            nullable=False,
+            metadata=_field_meta(
+                description=(
+                    "recharge, effective_rainfall, runoff, baseflow_index, "
+                    "recession_constant, bfi_max, infiltration_ratio, factor, precipitation, "
+                    "etp, rain_minus_etr or gauged_discharge"
+                )
+            ),
+        ),
+        pa.field(
+            "value",
+            pa.float64(),
+            nullable=False,
+            metadata=_field_meta(description="The number, in the unit of the row"),
+        ),
+        pa.field(
+            "unit",
+            pa.string(),
+            nullable=False,
+            metadata=_field_meta(description="mm for a depth over the year, - for a ratio"),
+        ),
+    ],
+    metadata=_schema_metadata(
+        "recharge_estimates",
+        pk=("sim_id", "method", "station", "year", "month", "quantity"),
+    ),
+)
+
+
 VIEW_SCHEMAS: Final[dict[str, pa.Schema]] = {
     "timeseries": TIMESERIES_SCHEMA,
     "budgets": BUDGETS_SCHEMA,
@@ -1398,6 +1505,7 @@ VIEW_SCHEMAS: Final[dict[str, pa.Schema]] = {
     "data_inventory": DATA_INVENTORY_SCHEMA,
     "sfr_reaches": SFR_REACHES_SCHEMA,
     "soil_budget": SOIL_BUDGET_SCHEMA,
+    "recharge_estimates": RECHARGE_ESTIMATES_SCHEMA,
     "mesh_cell_families": MESH_CELL_FAMILIES_SCHEMA,
     "mesh_face_families": MESH_FACE_FAMILIES_SCHEMA,
 }

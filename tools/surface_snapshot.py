@@ -432,7 +432,7 @@ def migration_for(path: str) -> Migration | None:
     for row in migrations_of("config"):
         if row.shape == "retire" and row.rule is None:
             continue
-        old = _config_path(row.key if row.shape == "value" else str(row.old))
+        old = _config_path(row.key if row.shape in ("value", "fill") else str(row.old))
         if _covers(old, path):
             return row
     return None

@@ -17,11 +17,13 @@ from __future__ import annotations
 import csv
 import os
 import re
+import tomllib
 from pathlib import Path
 
 from hydromodpy.core.config_kit.root import RootConfig
 from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.core.payload.index import PayloadStation
+from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
 from hydromodpy.core.toml_io.loader import load_toml_with_base_config
 from hydromodpy.core.toml_io.paths import is_workspace_name, workspace_file
 
@@ -38,16 +40,46 @@ _STATION_FILE_RE = re.compile(
 def authored_files(project_dir: Path) -> list[Path]:
     """Return the files at the project root that its author wrote.
 
-    A leading underscore or dot marks a scratch or machine-local file, which
-    is how a working checkout keeps its own clutter out of what ships.
+    These are the TOML, Markdown and Python files, and the site and recipe tables
+    the ``[sites]`` section of ``project.toml`` names. A leading underscore or dot
+    marks a scratch or machine-local file, which is how a working checkout keeps
+    its own clutter out of what ships.
     """
-    return sorted(
+    written = {
         path
         for path in project_dir.iterdir()
         if path.is_file()
         and path.suffix in AUTHORED_SUFFIXES
         and not path.name.startswith(("_", "."))
-    )
+    }
+    return sorted(written | _site_tables(project_dir))
+
+
+def _site_tables(project_dir: Path) -> set[Path]:
+    """Return the tables ``[sites] table`` and ``recipes_table`` of project.toml name.
+
+    A table outside the project root is refused, since a project travels by the
+    files at its root.
+    """
+    marker = project_dir / PROJECT_MARKER_FILENAME
+    if not marker.is_file():
+        return set()
+    sites = tomllib.loads(marker.read_text(encoding="utf-8")).get("sites")
+    if not isinstance(sites, dict):
+        return set()
+    tables = set()
+    for key in ("table", "recipes_table"):
+        name = sites.get(key)
+        if not isinstance(name, str):
+            continue
+        table = Path(os.path.normpath(project_dir / name))
+        if table.parent != Path(os.path.normpath(project_dir)) or not table.is_file():
+            raise ConfigError(
+                f"{marker}: [sites] {key} = {name!r} is no file at the root of the project, "
+                "and a project travels by the files at its root. Move the table there."
+            )
+        tables.add(project_dir / table.name)
+    return tables
 
 
 def authored_configs(project_dir: Path) -> list[Path]:
@@ -103,7 +135,49 @@ def _references(document: dict, data_root: Path, config: Path) -> set[Path]:
     # Loose paths outside [data]: the mapped networks of a calibration output.
     for path in _loose_paths(document):
         resolved.add(_locate_by_name(path, data_root, config))
-    return resolved
+
+    # Any other key that names a data file: a catchment polygon, a forcing file.
+    others = {key: value for key, value in document.items() if key != "data"}
+    resolved.update(_named_files(others, data_root, config))
+    return resolved | _shapefile_parts(resolved)
+
+
+_SHAPEFILE_PARTS = (".shx", ".dbf", ".prj", ".cpg")
+"""The files a ``.shp`` is read with, shipped beside it when they exist."""
+
+
+def _named_files(node: object, data_root: Path, config: Path) -> set[Path]:
+    """Return the data files a text value names, anywhere under ``node``.
+
+    A workspace name is looked up by its file name under ``data_root``. Any
+    other text is kept when, read from the folder of the configuration, it
+    lands on a file of ``data_root``. Text that is not a path lands on nothing.
+    """
+    if isinstance(node, dict):
+        node = list(node.values())
+    if isinstance(node, list):
+        return {path for item in node for path in _named_files(item, data_root, config)}
+    if not isinstance(node, str) or not node:
+        return set()
+    if is_workspace_name(node):
+        name = node.split(":", 1)[1]
+        return set() if name in ("", ".") else {_locate_by_name(name, data_root, config)}
+    candidate = Path(os.path.normpath(config.parent / node))
+    # os.path.isfile, since Path.is_file may raise on a long caption that is no path.
+    if os.path.isfile(candidate) and candidate.is_relative_to(os.path.normpath(data_root)):
+        return {candidate}
+    return set()
+
+
+def _shapefile_parts(paths: set[Path]) -> set[Path]:
+    """Return the files that travel with each shapefile of ``paths``."""
+    return {
+        part
+        for path in paths
+        if path.suffix.lower() == ".shp"
+        for part in (path.with_suffix(suffix) for suffix in _SHAPEFILE_PARTS)
+        if part.is_file()
+    }
 
 
 _OLD_MAP_KEYS = {"stream_geometry_path", "minimal_stream_geometry_path"}
@@ -184,10 +258,13 @@ def _declared_path(raw: str, variable: str, data_root: Path, config: Path) -> Pa
 
 
 def _station_rows(document: dict, data_root: Path, config: Path) -> list[PayloadStation]:
-    """Return the registry row of every station a folder source names.
+    """Return the registry row of every station a station source names.
 
     A station file carries values only: its coordinates, CRS and unit live in
     ``<variable>_file_LOC.csv`` of its folder, and a load without that row fails.
+    A source that names one chronicle CSV is read with the registry of the
+    chronicle's folder, so its station row ships too. A named CSV in a folder
+    without a registry is no station chronicle and brings no row.
     """
     rows: list[PayloadStation] = []
     data_section = document.get("data")
@@ -201,19 +278,32 @@ def _station_rows(document: dict, data_root: Path, config: Path) -> list[Payload
                 continue
             if not source.get("path"):
                 continue
-            folder = _declared_path(str(source["path"]), variable, data_root, config)
-            if not folder.is_dir():
+            target = _declared_path(str(source["path"]), variable, data_root, config)
+            named = target.is_file() and target.suffix.lower() == ".csv"
+            if not named and not target.is_dir():
                 continue
+            folder = target.parent if named else target
             registry = folder / f"{variable}_file_LOC.csv"
             if not registry.is_file():
                 registry = folder / f"{variable}_custom_LOC.csv"
             if not registry.is_file():
+                if named:
+                    continue
                 raise ConfigError(
                     f"{config.name} reads {variable} stations, and {registry} does not exist."
                 )
             with registry.open(newline="", encoding="utf-8") as handle:
                 known = {row["id"]: row for row in csv.DictReader(handle)}
-            for station in _stations_of(source, document):
+            stations = _stations_of(source, document)
+            if named and not stations and len(known) == 1:
+                stations = list(known)
+            if named and len(stations) != 1:
+                raise ConfigError(
+                    f"{config.name} names the chronicle {target.name}, which belongs to one "
+                    f"station, and the source names {len(stations)}. Set station_ids, or "
+                    "[site] gauge, to the station of the file."
+                )
+            for station in stations:
                 row = known.get(str(station))
                 if row is None:
                     raise ConfigError(

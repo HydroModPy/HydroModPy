@@ -7,10 +7,10 @@ calibration.materialize_candidates	bool	False	experimental
 calibration.max_trials	int | Literal['auto']	'auto'	experimental
 calibration.method	str | None	None	experimental
 calibration.method_options	dict[str, Any]	{}	experimental
-calibration.objective	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean']	'nse'	experimental
+calibration.objective	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean', 'bfi_error']	'nse'	experimental
 calibration.objective_blocks	list[table]	[]	experimental
 calibration.objective_blocks.cost_transform	Literal['identity', 'log', 'inverse']	'identity'	experimental
-calibration.objective_blocks.metric	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean']	<required>	experimental
+calibration.objective_blocks.metric	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean', 'bfi_error']	<required>	experimental
 calibration.objective_blocks.name	str	<required>	experimental
 calibration.objective_blocks.normalize_cost	bool	False	experimental
 calibration.objective_blocks.uses_outputs	list[str]	<required>	experimental
@@ -27,7 +27,7 @@ calibration.outputs.map.calibrate_on.complete	float	0.5	experimental
 calibration.outputs.map.calibrate_on.permanent	float	0.5	experimental
 calibration.outputs.map.clip_to_catchment	bool	True	experimental
 calibration.outputs.map.complete	Literal['data.hydrography'] | Path | None	None	experimental
-calibration.outputs.map.drawn_by	Literal['heads', 'crossing', 'touch']	'heads'	experimental
+calibration.outputs.map.drawn_by	Literal['heads', 'crossing', 'touch']	'crossing'	experimental
 calibration.outputs.map.heads	table | None	None	experimental
 calibration.outputs.map.heads.min_drained_area	float	0.02	experimental
 calibration.outputs.map.heads.radius	Any	100.0	experimental
@@ -36,6 +36,7 @@ calibration.outputs.map.position_accuracy	Any | None	None	experimental
 calibration.outputs.model	table	<table>	experimental
 calibration.outputs.model.extent	table | None	None	experimental
 calibration.outputs.model.extent.dry_at_most	str | None	None	experimental
+calibration.outputs.model.extent.enabled	bool	<required>	experimental
 calibration.outputs.model.extent.flowing_at_least	str | None	None	experimental
 calibration.outputs.model.extent.visible_flow	str	'1 L/s'	experimental
 calibration.outputs.model.extent.year_quorum	float	0.5	experimental
@@ -87,14 +88,14 @@ calibration.phases.max_trials	int | Literal['auto'] | None	None	experimental
 calibration.phases.method	str | None	None	experimental
 calibration.phases.method_options	dict[str, Any] | None	None	experimental
 calibration.phases.name	str	<required>	experimental
-calibration.phases.objective	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean'] | None	None	experimental
+calibration.phases.objective	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean', 'bfi_error'] | None	None	experimental
 calibration.phases.objective_blocks	list[str] | dict[str, float]	[]	experimental
 calibration.phases.outputs	list[str]	[]	experimental
 calibration.phases.overrides	dict[str, Any]	{}	experimental
 calibration.phases.parallel	int | None	None	experimental
 calibration.phases.parameters	list[str]	<required>	experimental
 calibration.phases.precision	float | None	None	experimental
-calibration.phases.regime	Literal['steady', 'transient'] | None	None	experimental
+calibration.phases.regime	Literal['steady', 'transient', 'soil'] | None	None	experimental
 calibration.phases.steady_window	dict[str, str] | None	None	experimental
 calibration.phases.uncertainty	table | None	None	experimental
 calibration.phases.uncertainty.cost_margin	str | None	None	experimental
@@ -122,7 +123,7 @@ calibration.protocol.storage	str | Literal[False]	'Sy'	experimental
 calibration.protocol.transient_max_trials	int	120	experimental
 calibration.protocol.transient_method	str	'scipy_nelder_mead'	experimental
 calibration.protocol.transient_method_options	dict[str, Any]	{}	experimental
-calibration.protocol.transient_metric	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean']	'nse_log'	experimental
+calibration.protocol.transient_metric	Literal['rmse', 'nse', 'kge', 'mae', 'nse_log', 'nse_delta', 'nse_seasonal', 'reservoir', 'distance_gap', 'distance_mean', 'bfi_error']	'nse_log'	experimental
 calibration.protocol.transient_precision	float | None	None	experimental
 calibration.protocol.version	str | None	None	experimental
 calibration.protocol.window	table | None	None	experimental
@@ -160,6 +161,26 @@ data.crossings.sources.source	Literal['file']	'file'	stable
 data.crossings.sources.source	Literal['roe']	'roe'	stable
 data.crossings.sources.source	Literal['url']	'url'	stable
 data.crossings.sources.url	str	<required>	stable
+data.curve_number	table | None	None	stable
+data.curve_number.sources	list[table]	<required>	stable
+data.curve_number.sources.classes	dict[str, int]	{}	stable
+data.curve_number.sources.default_crs	str	'EPSG:2154'	stable
+data.curve_number.sources.force_refresh	bool	False	stable
+data.curve_number.sources.hsg	Literal['A', 'B', 'C', 'D'] | None	None	stable
+data.curve_number.sources.hsg_path	Path | None	None	stable
+data.curve_number.sources.license	str | None	None	stable
+data.curve_number.sources.mask_path	Path | None	None	stable
+data.curve_number.sources.nomenclature	Literal['cci', 'worldcover', 'clc', 'custom']	<required>	stable
+data.curve_number.sources.path	Path	<required>	stable
+data.curve_number.sources.sha256	str | None	None	stable
+data.curve_number.sources.source	Literal['file']	'file'	stable
+data.curve_number.sources.source	Literal['land_cover']	'land_cover'	stable
+data.curve_number.sources.source	Literal['ocsge']	'ocsge'	stable
+data.curve_number.sources.source	Literal['url']	'url'	stable
+data.curve_number.sources.source	Literal['worldcover']	'worldcover'	stable
+data.curve_number.sources.url	str	<required>	stable
+data.curve_number.sources.year	Literal[2020, 2021]	2021	stable
+data.curve_number.sources.year	int	<required>	stable
 data.dem	table | None	None	stable
 data.dem.sources	list[table]	<required>	stable
 data.dem.sources.country	str	'FR'	stable
@@ -183,7 +204,8 @@ data.dem.sources.url	str	<required>	stable
 data.etp	table | None	None	stable
 data.etp.date_end	str | None	None	stable
 data.etp.date_start	str | None	None	stable
-data.etp.sources	list[table]	<required>	stable
+data.etp.formula	str | None	None	experimental
+data.etp.sources	list[table]	[]	stable
 data.etp.sources.col_crs	str	'crs'	stable
 data.etp.sources.col_datetime	str	'datetime'	stable
 data.etp.sources.col_id	str	'id'	stable
@@ -281,7 +303,36 @@ data.hydrometry.sources.require_observations	bool	True	stable
 data.hydrometry.sources.source	str	'hubeau'	stable
 data.hydrometry.sources.source_unit	str | None	None	stable
 data.hydrometry.sources.station_ids	list[str] | None	None	stable
+data.impervious	table | None	None	stable
+data.impervious.sources	list[table]	<required>	stable
+data.impervious.sources.default_crs	str	'EPSG:2154'	stable
+data.impervious.sources.force_refresh	bool	False	stable
+data.impervious.sources.license	str | None	None	stable
+data.impervious.sources.mask_path	Path | None	None	stable
+data.impervious.sources.path	Path	<required>	stable
+data.impervious.sources.sha256	str | None	None	stable
+data.impervious.sources.source	Literal['file']	'file'	stable
+data.impervious.sources.source	Literal['ocsge']	'ocsge'	stable
+data.impervious.sources.source	Literal['url']	'url'	stable
+data.impervious.sources.source	Literal['worldcover']	'worldcover'	stable
+data.impervious.sources.url	str	<required>	stable
+data.impervious.sources.year	Literal[2020, 2021]	2021	stable
+data.impervious.sources.year	int	<required>	stable
 data.inference_mode	Literal['warn', 'strict']	'warn'	stable
+data.infiltration_ratio	table | None	None	stable
+data.infiltration_ratio.sources	list[table]	<required>	stable
+data.infiltration_ratio.sources.default_crs	str	'EPSG:2154'	stable
+data.infiltration_ratio.sources.force_refresh	bool	False	stable
+data.infiltration_ratio.sources.license	str | None	None	stable
+data.infiltration_ratio.sources.mask_path	Path | None	None	stable
+data.infiltration_ratio.sources.path	Path	<required>	stable
+data.infiltration_ratio.sources.ratios	dict[str, float]	<required>	stable
+data.infiltration_ratio.sources.sha256	str | None	None	stable
+data.infiltration_ratio.sources.source	Literal['file']	'file'	stable
+data.infiltration_ratio.sources.source	Literal['ocsge']	'ocsge'	stable
+data.infiltration_ratio.sources.source	Literal['url']	'url'	stable
+data.infiltration_ratio.sources.url	str	<required>	stable
+data.infiltration_ratio.sources.year	int	<required>	stable
 data.intermittency	table | None	None	stable
 data.intermittency.date_end	str | None	None	stable
 data.intermittency.date_start	str | None	None	stable
@@ -508,7 +559,8 @@ data.radiation.sources.url	str | None	None	stable
 data.recharge	table | None	None	stable
 data.recharge.date_end	str | None	None	stable
 data.recharge.date_start	str | None	None	stable
-data.recharge.sources	list[table]	<required>	stable
+data.recharge.formula	str | None	None	experimental
+data.recharge.sources	list[table]	[]	stable
 data.recharge.sources.amplitude	float | None	None	stable
 data.recharge.sources.col_crs	str	'crs'	stable
 data.recharge.sources.col_datetime	str	'datetime'	stable
@@ -533,6 +585,7 @@ data.recharge.sources.start_date	str | None	None	stable
 data.recharge.sources.station_ids	list[str] | None	None	stable
 data.recharge.sources.url	str | None	None	stable
 data.recharge.sources.values	list[float] | None	None	stable
+data.recharge.station	str | None	None	stable
 data.runoff	table | None	None	stable
 data.runoff.date_end	str | None	None	stable
 data.runoff.date_start	str | None	None	stable
@@ -554,6 +607,7 @@ data.runoff.sources.source	str	<required>	stable
 data.runoff.sources.source_unit	str | None	None	stable
 data.runoff.sources.station_ids	list[str] | None	None	stable
 data.runoff.sources.url	str | None	None	stable
+data.runoff.station	str | None	None	stable
 data.soil_capacity	table | None	None	stable
 data.soil_capacity.sources	list[table]	<required>	stable
 data.soil_capacity.sources.default_crs	str	'EPSG:2154'	stable
@@ -615,6 +669,11 @@ data.temperature.sources.source_unit	str | None	None	stable
 data.temperature.sources.station_ids	list[str] | None	None	stable
 data.temperature.sources.url	str | None	None	stable
 data.types	list[str]	[]	stable
+data.volume_closure	table | None	None	stable
+data.volume_closure.factor	float | Literal['gauge']	<required>	stable
+data.volume_closure.window	table | None	None	stable
+data.volume_closure.window.end	date	<required>	stable
+data.volume_closure.window.start	date	<required>	stable
 data.water_quality	table | None	None	stable
 data.water_quality.date_end	str | None	None	stable
 data.water_quality.date_start	str | None	None	stable
@@ -835,7 +894,7 @@ flow.bc	dict[Literal['west_side', 'east_side', 'north_side', 'south_side', 'stre
 flow.bc.application_domain	str | None	None	stable
 flow.bc.data_value	bool	False	stable
 flow.bc.description	str	''	stable
-flow.bc.enabled	bool	True	stable
+flow.bc.enabled	bool	<required>	stable
 flow.bc.forcing	table | None	None	stable
 flow.bc.forcing.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.bc.forcing.by_month	dict[int, float] | None	None	stable
@@ -925,7 +984,7 @@ flow.restart_from.path	str | None	None	stable
 flow.restart_from.sim_id	str | None	None	stable
 flow.sinks_sources	table	<table>	stable
 flow.sinks_sources.etp	table | None	None	stable
-flow.sinks_sources.etp.enabled	bool	True	stable
+flow.sinks_sources.etp.enabled	bool	<required>	stable
 flow.sinks_sources.etp.extinction_depth	float	2.0	stable
 flow.sinks_sources.etp.first_clim	str | float	'mean'	stable
 flow.sinks_sources.etp.heterogeneous_source	Any	None	stable
@@ -939,7 +998,7 @@ flow.sinks_sources.flow_barriers.auto	bool	False	experimental
 flow.sinks_sources.flow_barriers.base_elevation	float | None	None	experimental
 flow.sinks_sources.flow_barriers.crest_elevation	float | None	None	experimental
 flow.sinks_sources.flow_barriers.depths	list[float] | None	None	experimental
-flow.sinks_sources.flow_barriers.enabled	bool	True	experimental
+flow.sinks_sources.flow_barriers.enabled	bool	<required>	experimental
 flow.sinks_sources.flow_barriers.hydchr	float | None	None	experimental
 flow.sinks_sources.flow_barriers.hydchr_unit	str	'1/s'	experimental
 flow.sinks_sources.flow_barriers.k	float | None	None	experimental
@@ -952,6 +1011,7 @@ flow.sinks_sources.lakes	dict[str, table]	{}	stable
 flow.sinks_sources.lakes.bed_reconstruction	table | None	None	stable
 flow.sinks_sources.lakes.bed_reconstruction.bank_seepage	bool	True	stable
 flow.sinks_sources.lakes.bed_reconstruction.dynamic_area	bool	False	stable
+flow.sinks_sources.lakes.bed_reconstruction.enabled	bool	<required>	stable
 flow.sinks_sources.lakes.bed_reconstruction.exposed_band_runoff	bool	False	stable
 flow.sinks_sources.lakes.bed_reconstruction.min_pixels	int	1	stable
 flow.sinks_sources.lakes.bed_reconstruction.min_thickness	float	0.5	stable
@@ -963,7 +1023,7 @@ flow.sinks_sources.lakes.cutoff_wall.auto	bool	False	experimental
 flow.sinks_sources.lakes.cutoff_wall.base_elevation	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.crest_elevation	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.depths	list[float] | None	None	experimental
-flow.sinks_sources.lakes.cutoff_wall.enabled	bool	True	experimental
+flow.sinks_sources.lakes.cutoff_wall.enabled	bool	<required>	experimental
 flow.sinks_sources.lakes.cutoff_wall.hydchr	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.hydchr_unit	str	'1/s'	experimental
 flow.sinks_sources.lakes.cutoff_wall.k	float | None	None	experimental
@@ -973,7 +1033,7 @@ flow.sinks_sources.lakes.cutoff_wall.line_path	Path | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.snap_tolerance	float	50.0	experimental
 flow.sinks_sources.lakes.cutoff_wall.thickness	float | None	None	experimental
 flow.sinks_sources.lakes.cutoff_wall.thickness_unit	str	'm'	experimental
-flow.sinks_sources.lakes.enabled	bool	True	stable
+flow.sinks_sources.lakes.enabled	bool	<required>	stable
 flow.sinks_sources.lakes.evaporation	table | None	None	stable
 flow.sinks_sources.lakes.evaporation.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.sinks_sources.lakes.evaporation.by_month	dict[int, float] | None	None	stable
@@ -1171,21 +1231,34 @@ flow.sinks_sources.lakes.withdrawal.units	str | None	None	stable
 flow.sinks_sources.lakes.withdrawal.value	float | str	<required>	stable
 flow.sinks_sources.lakes.withdrawal.value_column	str	'value'	stable
 flow.sinks_sources.recharge	table | None	None	stable
-flow.sinks_sources.recharge.enabled	bool	True	stable
+flow.sinks_sources.recharge.enabled	bool	<required>	stable
 flow.sinks_sources.recharge.factor	float	1.0	stable
 flow.sinks_sources.recharge.first_clim	str | float	'mean'	stable
 flow.sinks_sources.recharge.heterogeneous_source	Any	None	stable
 flow.sinks_sources.recharge.interpolation_method	Literal['nearest', 'linear', 'idw', 'area']	'nearest'	stable
 flow.sinks_sources.recharge.negative_to_evt	bool	True	stable
+flow.sinks_sources.recharge.scenario	table | None	None	experimental
+flow.sinks_sources.recharge.scenario.dry_years	list[int]	[]	experimental
+flow.sinks_sources.recharge.scenario.repeat	int	0	experimental
+flow.sinks_sources.recharge.scenario.start	int | None	None	experimental
 flow.sinks_sources.recharge.soil	table | None	None	stable
 flow.sinks_sources.recharge.soil.alpha	float	0.45	experimental
 flow.sinks_sources.recharge.soil.bypass_fraction	float	0.0	experimental
 flow.sinks_sources.recharge.soil.curve_number	float | None	None	experimental
 flow.sinks_sources.recharge.soil.impervious_fraction	float	0.0	experimental
-flow.sinks_sources.recharge.soil.kc	float	1.0	experimental
+flow.sinks_sources.recharge.soil.infiltration_ratio	float	1.0	experimental
+flow.sinks_sources.recharge.soil.kc	float | table	1.0	experimental
+flow.sinks_sources.recharge.soil.kc.high	float	<required>	experimental
+flow.sinks_sources.recharge.soil.kc.low	float	<required>	experimental
+flow.sinks_sources.recharge.soil.kc.months	tuple[int, int, int, int]	<required>	experimental
+flow.sinks_sources.recharge.soil.method	str	'fao56'	experimental
 flow.sinks_sources.recharge.soil.ru	float	<required>	stable
 flow.sinks_sources.recharge.soil.runoff_lag	float	0.0	experimental
 flow.sinks_sources.recharge.soil.runoff_time	float	1.0	experimental
+flow.sinks_sources.recharge.soil.snow	table | None	None	experimental
+flow.sinks_sources.recharge.soil.snow.enabled	bool	<required>	experimental
+flow.sinks_sources.recharge.soil.snow.melt_full	float	6.0	experimental
+flow.sinks_sources.recharge.soil.snow.melt_start	float	0.0	experimental
 flow.sinks_sources.recharge.soil.spinup	Literal['first_year', 'none']	'first_year'	experimental
 flow.sinks_sources.recharge.soil.transit_time	float	0.0	experimental
 flow.sinks_sources.recharge.spatial_mode	Literal['auto', 'homogeneous', 'heterogeneous']	'auto'	stable
@@ -1227,7 +1300,7 @@ flow.sinks_sources.sfr.diversions.divflow.value	float | str	<required>	stable
 flow.sinks_sources.sfr.diversions.divflow.value_column	str	'value'	stable
 flow.sinks_sources.sfr.diversions.reach	int	<required>	stable
 flow.sinks_sources.sfr.diversions.to_reach	int	<required>	stable
-flow.sinks_sources.sfr.enabled	bool	True	stable
+flow.sinks_sources.sfr.enabled	bool	<required>	stable
 flow.sinks_sources.sfr.evaporation	table | None	None	stable
 flow.sinks_sources.sfr.evaporation.aggregate	Literal['mean', 'last']	'mean'	stable
 flow.sinks_sources.sfr.evaporation.by_month	dict[int, float] | None	None	stable
@@ -1389,7 +1462,7 @@ flow.sinks_sources.sfr.width.value	Any	<required>	stable
 flow.sinks_sources.sfr.width.widths	dict[int, Any]	<required>	stable
 flow.sinks_sources.wells	dict[str, table]	{}	stable
 flow.sinks_sources.wells.description	str	''	stable
-flow.sinks_sources.wells.enabled	bool	True	stable
+flow.sinks_sources.wells.enabled	bool	<required>	stable
 flow.sinks_sources.wells.flux	float | list[float] | None	None	stable
 flow.sinks_sources.wells.forcing	table | None	None	stable
 flow.sinks_sources.wells.forcing.aggregate	Literal['mean', 'last']	'mean'	stable
@@ -1516,6 +1589,7 @@ mesh.lake_refinement.cell_size	float	40.0	stable
 mesh.lake_refinement.dam_buffer	float	150.0	stable
 mesh.lake_refinement.dam_cell_size	float	30.0	stable
 mesh.lake_refinement.dam_outlet_disk	bool | None	None	stable
+mesh.lake_refinement.enabled	bool	<required>	stable
 mesh.lake_refinement.hfb_buffer	float | None	None	stable
 mesh.lake_refinement.interior_size	float | None	None	stable
 mesh.lake_refinement.shoreline_band	float | None	None	stable
@@ -1575,6 +1649,39 @@ publication	table | None	None	stable
 publication.attribution	str | None	None	stable
 publication.creators	list[str]	[]	stable
 publication.license	str | None	None	stable
+recharge_estimates	table | None	None	experimental
+recharge_estimates.chapman_maxwell	table	<table>	experimental
+recharge_estimates.chapman_maxwell.k	float | None	None	experimental
+recharge_estimates.compare_loaded	bool	False	experimental
+recharge_estimates.eckhardt	table	<table>	experimental
+recharge_estimates.eckhardt.bfi_max	float | None	None	experimental
+recharge_estimates.eckhardt.k	float | None	None	experimental
+recharge_estimates.enabled	bool	<required>	experimental
+recharge_estimates.methods	list[str] | Literal['all']	'all'	experimental
+recharge_estimates.soil	table | None	None	experimental
+recharge_estimates.soil.alpha	float	0.45	experimental
+recharge_estimates.soil.bypass_fraction	float	0.0	experimental
+recharge_estimates.soil.curve_number	float | None	None	experimental
+recharge_estimates.soil.impervious_fraction	float	0.0	experimental
+recharge_estimates.soil.infiltration_ratio	float	1.0	experimental
+recharge_estimates.soil.kc	float | table	1.0	experimental
+recharge_estimates.soil.kc.high	float	<required>	experimental
+recharge_estimates.soil.kc.low	float	<required>	experimental
+recharge_estimates.soil.kc.months	tuple[int, int, int, int]	<required>	experimental
+recharge_estimates.soil.method	str	'fao56'	experimental
+recharge_estimates.soil.ru	float	<required>	experimental
+recharge_estimates.soil.runoff_lag	float	0.0	experimental
+recharge_estimates.soil.runoff_time	float	1.0	experimental
+recharge_estimates.soil.snow	table | None	None	experimental
+recharge_estimates.soil.snow.enabled	bool	<required>	experimental
+recharge_estimates.soil.snow.melt_full	float	6.0	experimental
+recharge_estimates.soil.snow.melt_start	float	0.0	experimental
+recharge_estimates.soil.spinup	Literal['first_year', 'none']	'first_year'	experimental
+recharge_estimates.soil.transit_time	float	0.0	experimental
+recharge_estimates.soil_methods	list[str] | Literal['all']	[]	experimental
+recharge_estimates.wtf	table | None	None	experimental
+recharge_estimates.wtf.correction	Literal['recession', 'none']	'recession'	experimental
+recharge_estimates.wtf.specific_yield	float	<required>	experimental
 simulation	table	<table>	stable
 simulation.contact_email	str | None	None	stable
 simulation.description	str	''	stable
@@ -1619,6 +1726,20 @@ site.name	str	<required>	stable
 site.uri	str | None	None	stable
 sites	table | None	None	stable
 sites.bind	dict[str, str | list[str]]	{}	stable
+sites.design	table | None	None	stable
+sites.design.method	str	'sobol'	stable
+sites.design.n	int | list[int] | None	None	stable
+sites.design.options	dict[str, Any]	{}	stable
+sites.design.parameters	dict[str, table]	{}	stable
+sites.design.parameters.bounds	list[float] | None	None	stable
+sites.design.parameters.mode	Literal['replace', 'scale']	'replace'	stable
+sites.design.parameters.path	str | None	None	stable
+sites.design.parameters.sampling	Literal['uniform', 'log_uniform', 'normal']	'uniform'	stable
+sites.design.parameters.search_space	Literal['identity', 'log', 'logit']	'identity'	stable
+sites.design.parameters.target	str | None	None	stable
+sites.design.parameters.units	str | None	None	stable
+sites.design.recipe	str | None	None	stable
+sites.design.seed	int | None	None	stable
 sites.enabled	str | None	None	stable
 sites.exclude	list[str]	[]	stable
 sites.export	list[table]	[]	stable
@@ -1647,6 +1768,11 @@ sites.summary.metrics	list[str]	['nse']	stable
 sites.summary.parameters	list[str]	[]	stable
 sites.summary.rank_by	str	'nse'	stable
 sites.summary.variable	list[str]	[]	stable
+sites.summary.window	list[table]	[]	stable
+sites.summary.window.end	str | None	None	stable
+sites.summary.window.months	list[int] | None	None	stable
+sites.summary.window.name	str	<required>	stable
+sites.summary.window.start	str | None	None	stable
 sites.table	Path | None	None	stable
 solver	table	<table>	stable
 solver.backend	str	'modflow6'	stable

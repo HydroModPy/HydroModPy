@@ -188,8 +188,8 @@ def resolver_model(sinks_sources: dict, *, xt3d: bool | None = None) -> SimpleNa
 
 
 def test_zero_hydchr_refused_under_xt3d() -> None:
-    cfg = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=0.0)
-    sinks_sources = {"flow_barriers": {"w": {"barrier": cfg, "line": CUT}}}
+    cfg = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=0.0)
+    sinks_sources = {"flow_barriers": {"w": {"enabled": True, "barrier": cfg, "line": CUT}}}
 
     with pytest.raises(ValueError, match="XT3D"):
         resolve_flow_barrier_hfb_rows(resolver_model(sinks_sources, xt3d=True), grid(2))
@@ -198,7 +198,7 @@ def test_zero_hydchr_refused_under_xt3d() -> None:
 
 
 def test_bound_cutoff_wall_gives_rows() -> None:
-    wall = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
+    wall = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
     payload = {"cutoff_wall": wall, "cutoff_wall_line": CUT}
 
     rows = resolve_flow_barrier_hfb_rows(resolver_model({"lakes": {"reservoir": payload}}), grid(2))
@@ -209,19 +209,20 @@ def test_bound_cutoff_wall_gives_rows() -> None:
 
 
 def test_no_barrier_no_rows() -> None:
-    model = resolver_model({"lakes": {"reservoir": {"bedleak": 1e-6}}})
+    model = resolver_model({"lakes": {"reservoir": {"enabled": True, "bedleak": 1e-6}}})
     assert resolve_flow_barrier_hfb_rows(model, grid(2)) == []
 
 
 def test_lake_wall_and_general_barrier() -> None:
     lake = FlowLakeConfig.model_validate(
         {
+            "enabled": True,
             "bedleak": 1e-6,
             "initial_stage": "8 m",
-            "cutoff_wall": {"line": CUT_COORDS, "depths": [4.0], "hydchr": 1e-9},
+            "cutoff_wall": {"enabled": True, "line": CUT_COORDS, "depths": [4.0], "hydchr": 1e-9},
         }
     )
-    barrier = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
+    barrier = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
     flow = SimpleNamespace(
         sinks_sources={"lakes": {"reservoir": lake}, "flow_barriers": {"wall_a": barrier}}
     )
@@ -267,9 +268,11 @@ def _planned_hfb(cell_mesh: PlanarCellMesh) -> list[list]:
         botm=np.stack([np.full(n_cells, 5.0), np.zeros(n_cells)]),
         idomain=np.ones((2, n_cells), dtype=int),
     )
-    barrier = FlowBarrierConfig(line=[list(xy) for xy in FENCE.coords], depths=[8.0], hydchr=1e-9)
+    barrier = FlowBarrierConfig(
+        enabled=True, line=[list(xy) for xy in FENCE.coords], depths=[8.0], hydchr=1e-9
+    )
     model = SimpleNamespace(
-        inputs=make_model(flow_barriers={"f": {"barrier": barrier, "line": FENCE}})
+        inputs=make_model(flow_barriers={"f": {"enabled": True, "barrier": barrier, "line": FENCE}})
     )
     return resolve_flow_barrier_hfb_rows(model, solver_mesh)
 
@@ -348,7 +351,9 @@ def test_crossed_faces_close_family_gap(engine: str) -> None:
 def test_hfb_package_holds_the_barrier_rows(tmp_path, caplog) -> None:
     sim = flopy.mf6.MFSimulation(sim_name="hfb", sim_ws=str(tmp_path))
     flopy.mf6.ModflowTdis(sim)
-    model = resolver_model({"flow_barriers": {"w": {"barrier": WALL, "line": CUT}}})
+    model = resolver_model(
+        {"flow_barriers": {"w": {"enabled": True, "barrier": WALL, "line": CUT}}}
+    )
     model.gwf = flopy.mf6.ModflowGwf(sim, modelname="hfb")
     # The 2 x 2 unit quads of grid(2) as a DISV grid, vertex v = 3 * j + i.
     vertices = [[3 * j + i, float(i), float(j)] for j in range(3) for i in range(3)]
@@ -383,7 +388,7 @@ def test_hfb_package_holds_the_barrier_rows(tmp_path, caplog) -> None:
 
 
 def test_zero_hydchr_without_a_modflow_config_is_allowed() -> None:
-    cfg = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=0.0)
+    cfg = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=0.0)
     barrier = SimpleNamespace(barrier=cfg, line=CUT)  # a config object, not a dict
     model = SimpleNamespace(inputs=make_model(flow_barriers={"w": barrier}))
 
@@ -394,12 +399,12 @@ def test_zero_hydchr_without_a_modflow_config_is_allowed() -> None:
 
 
 def test_barrier_without_a_barrier_table_is_skipped() -> None:
-    model = resolver_model({"flow_barriers": {"w": {"line": CUT}}})
+    model = resolver_model({"flow_barriers": {"w": {"enabled": True, "line": CUT}}})
 
     assert resolve_flow_barrier_hfb_rows(model, grid(2)) == []
 
 
-WALL = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
+WALL = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
 OFF_MESH = LineString([(10.0, 10.0), (11.0, 11.0)])
 
 REFUSALS = [
@@ -422,8 +427,8 @@ def test_depth_refusals(depths) -> None:
 
 
 def test_lake_wall_without_a_trace_is_refused() -> None:
-    wall = FlowBarrierConfig(line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
-    model = resolver_model({"lakes": {"reservoir": {"cutoff_wall": wall}}})
+    wall = FlowBarrierConfig(enabled=True, line=CUT_COORDS, depths=[7.0], hydchr=1e-9)
+    model = resolver_model({"lakes": {"reservoir": {"enabled": True, "cutoff_wall": wall}}})
 
     with pytest.raises(ValueError, match=r"lakes\.reservoir\.cutoff_wall is declared"):
         resolve_flow_barrier_hfb_rows(model, grid(2))

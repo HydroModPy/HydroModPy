@@ -193,7 +193,7 @@ def lake_behind_a_wall(cells: list[int]):
     model = SimpleNamespace(
         inputs=make_model(
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
-            lakes={"res": {"cutoff_wall_line": WALL}},
+            lakes={"res": {"enabled": True, "cutoff_wall_line": WALL}},
         )
     )
     solver_mesh = SimpleNamespace(cell_mesh=regular_mesh(6, 6))

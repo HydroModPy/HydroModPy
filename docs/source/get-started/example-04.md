@@ -18,17 +18,21 @@ cd ~/hydromodpy/projects/04_streamflow_intermittence_in_transient
 `hmp example add` downloads the files of the example, about 92 MiB, most of it a regional DEM.
 Files are cached by content, so a second workspace costs nothing. `hmp example list` shows the
 examples your version ships and `hmp example show 04` lists the files one by one.
+`hmp example add 00 07 08` installs several examples at once and `hmp example add --all`
+installs every one. Each becomes a project of the workspace, and the regional DEM they share
+is downloaded once.
 
 ## The model file
 
-The file opens with the catchment. `[site]` names it and its gauge, `NANCON`. Every series
-below reads that station: the discharge, and the SIM2 recharge and runoff averaged over the
-catchment. `[metrics]` sets the window the discharge is scored on, 2001 and 2002, so the year
-2000 is spin-up.
+`hmp run` plays the file as one forward simulation, as {toml}`workflow.mode` says. The file
+then names the catchment. `[site]` names it and its gauge, `NANCON`.
+Every series below reads that station: the discharge, and the SIM2 recharge and runoff averaged
+over the catchment. `[metrics]` sets the window the discharge is scored on, 2001 and 2002, so
+the year 2000 is spin-up.
 
 ```{hmp-toml}
 :file: 04_streamflow_intermittence_in_transient/project.toml
-:tables: site, metrics, simulation, simulation.time, simulation.process
+:tables: workflow, site, metrics, simulation, simulation.time, simulation.process
 ```
 
 The catchment is cut out of a regional DEM of 75 m, upstream of the outlet, after the
@@ -41,16 +45,18 @@ cells, and the aquifer is one layer of 30 m under the ground.
 ```
 
 `[data]` lists what the run reads, each from a file of the shared `data/` folder of the
-workspace, named by `workspace:`. A folder source, `workspace:.`, reads the station that
-{toml}`site.gauge` names.
+workspace, named by `workspace:` and read in the folder of its variable. The discharge, the
+recharge and the runoff are chronicles of the station {toml}`site.gauge` names, each read with
+the location file of its folder, which gives the place and the unit of the station.
 
 ```{hmp-toml}
 :file: 04_streamflow_intermittence_in_transient/project.toml
 :tables: data, data.dem.sources, data.hydrography.sources, data.hydrometry.sources, data.recharge.sources, data.runoff.sources
 ```
 
-The aquifer has one K, one Sy and one Ss. Every cell drains at the ground, with a conductance
-that follows K. The first month is solved in steady state under the recharge of January 2000,
+The flow is transient, so the heads move from one month to the next and the aquifer stores
+water. The aquifer has one K, one Sy and one Ss. Every cell drains at the ground, with a
+conductance that follows K. The first month is solved in steady state under the recharge of January 2000,
 so the run starts from a wet winter water table.
 
 ```{hmp-toml}

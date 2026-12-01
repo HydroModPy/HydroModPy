@@ -13,7 +13,7 @@ import pytest
 
 from hydromodpy.config.hydromodpy_config import ROOT_CONFIG
 from hydromodpy.core.exceptions import ConfigError
-from hydromodpy.core.payload.resolve import project_data
+from hydromodpy.core.payload.resolve import authored_files, project_data
 
 CALIBRATION = """
 [calibration.outputs.net]
@@ -193,3 +193,91 @@ def test_a_station_folder_of_the_workspace_ships_its_file_and_its_row(tmp_path: 
     assert [(row.dest, row.id) for row in stations] == [
         ("data/discharge/discharge_file_LOC.csv", "A1")
     ]
+
+
+@pytest.mark.parametrize(
+    ("registry", "extra", "shipped", "refusal"),
+    [
+        ("id,x,y\nA1,1,2\nB2,3,4\n", 'station_ids = ["A1"]', ["A1"], None),
+        ("id,x,y\nA1,1,2\n", "", ["A1"], None),
+        ("id,x,y\nA1,1,2\nB2,3,4\n", "", [], r"belongs to one station, and the source names 0"),
+        (None, "", [], None),
+    ],
+)
+def test_a_named_chronicle_ships_the_row_of_its_station(
+    tmp_path: Path, registry: str | None, extra: str, shipped: list[str], refusal: str | None
+) -> None:
+    """A named chronicle is read with the registry of its folder, so that row ships too."""
+    data = tmp_path / "data"
+    folder = data / "discharge"
+    folder.mkdir(parents=True)
+    chronicle = folder / "discharge_file_A1_20000101_20001231_M.csv"
+    chronicle.write_text("", encoding="utf-8")
+    (folder / "discharge_file_A1_20000101_20001231_D.csv").write_text("", encoding="utf-8")
+    if registry is not None:
+        (folder / "discharge_file_LOC.csv").write_text(registry, encoding="utf-8")
+    project = tmp_path / "project"
+    _config(
+        project,
+        SOURCE.format(variable="discharge", path=f"workspace:{chronicle.name}", extra=extra),
+    )
+
+    if refusal is not None:
+        with pytest.raises(ConfigError, match=refusal):
+            project_data(project, data, root=ROOT_CONFIG)
+        return
+    files, stations = project_data(project, data, root=ROOT_CONFIG)
+
+    assert files == [chronicle]
+    assert [row.id for row in stations] == shipped
+
+
+def test_a_file_named_outside_data_ships_with_its_shapefile_parts(tmp_path: Path) -> None:
+    """A catchment polygon and a forcing file are named outside [data], and still ship."""
+    data_root = tmp_path / "data"
+    polygons = data_root / "watershed_polygon"
+    polygons.mkdir(parents=True)
+    for suffix in (".shp", ".shx", ".dbf", ".prj"):
+        (polygons / f"area{suffix}").write_bytes(b"x")
+    (polygons / "area.qmd").write_bytes(b"QGIS notes")
+    (data_root / "oceanic").mkdir()
+    (data_root / "oceanic" / "tide.csv").write_text("t,v\n", encoding="utf-8")
+    project = tmp_path / "projects" / "coast"
+    project.parent.mkdir()
+    _config(
+        project,
+        '[geographic.catchment]\npolyg_shp_path = "workspace:area.shp"\n'
+        '[flow.bc.ocean]\nforcing = { path_file = "../../data/oceanic/tide.csv" }\n'
+        f'[simulation]\nname = "not/a/path"\ndescription = "{"x" * 300}"\n',
+    )
+
+    files, stations = project_data(project, data_root, root=None)
+
+    assert [path.relative_to(data_root).as_posix() for path in files] == [
+        "oceanic/tide.csv",
+        "watershed_polygon/area.dbf",
+        "watershed_polygon/area.prj",
+        "watershed_polygon/area.shp",
+        "watershed_polygon/area.shx",
+    ]
+    assert stations == ()
+
+
+def test_the_tables_of_a_sites_project_travel_with_it(tmp_path: Path) -> None:
+    project = tmp_path / "campaign"
+    project.mkdir()
+    (project / "project.toml").write_text(
+        '[sites]\ntable = "catchments.csv"\nrecipes_table = "recipes.csv"\n'
+    )
+    for name in ("catchments.csv", "recipes.csv", "results.csv"):
+        (project / name).write_text("site\nnancon\n")
+
+    names = [path.name for path in authored_files(project)]
+
+    assert names == ["catchments.csv", "project.toml", "recipes.csv"]
+
+    # A table out of the root of the project would not travel with it.
+    (project / "project.toml").write_text('[sites]\ntable = "../catchments.csv"\n')
+    (tmp_path / "catchments.csv").write_text("site\nnancon\n")
+    with pytest.raises(ConfigError, match="no file at the root of the project"):
+        authored_files(project)

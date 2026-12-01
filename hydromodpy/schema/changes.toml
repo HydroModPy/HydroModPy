@@ -68,7 +68,7 @@ schema = "hydromodpy.changes.v1"
 
 # One key that moves, in the TOML grammar (document = "config") or in a stored
 # document (document = "manifest", "published", "sidecar", ...). The commit that
-# moves or retires the key adds its row, one row per key. Three shapes:
+# moves or retires the key adds its row, one row per key. Four shapes:
 #
 # A key that moves. Its sub-keys keep their names.
 # [[migration]]
@@ -92,6 +92,14 @@ schema = "hydromodpy.changes.v1"
 # key = "<section>.<key>"
 # old_value = "<old>"
 # new_value = "<new>"
+# since = "2.0.0"
+#
+# A key a table may no longer leave out. A file written before reads with old_value,
+# the default it was written against. A live file is told to write the key.
+# [[migration]]
+# document = "config"
+# key = "<section>.<key>"
+# old_value = true
 # since = "2.0.0"
 #
 # Any shape may add rule = "<name>" when one row cannot say the whole change. The
@@ -1164,3 +1172,242 @@ since = "2.0.0"
 effect = "numbers"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
 text = "Each edge of a time grid with a step in months or years is the start plus k steps. A start on the 29th, 30th or 31st drifted, because each step was added to the previous edge: from 31 January the periods began on 28 February, 28 March and 28 April, and they now begin on 28 February, 31 March and 30 April. A start on the 1st to the 28th, and a step in days or hours, give the same grid as before."
+
+[[bug]]
+id = "flat_substratum_sentinel_at_the_mask_edge"
+since = "2.0.1"
+versions = ">=2.0.0a1,<=2.0.0"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
+text = "With depth_model kind = \"flat_substratum\", the aquifer bottom of a DEM pixel without data was set 1 m under the no-data value, so it stopped being read as no data. A mesh that samples the bottom (triangle, voronoi, a regular grid resampled from the DEM) blended it with the flat elevation on the cells next to the mask. With domain_extent = \"watershed\" these are the cells of the catchment edge: on a 31 km2 catchment at a flat bottom of 15 m, 768 of 779 edge cells had a bottom between -800 and -9 891 m, a column 100 times thicker than the 76 m of the others. A no-data pixel now keeps the no-data value and every sampled cell gets the flat elevation. A constant_thickness model and a regular grid on the DEM pixels do not change."
+
+[[recipe]]
+id = "protocol_1_4_draws_the_map_as_given"
+since = "2.0.1"
+effect = "numbers"
+quantities = ["metrics"]
+text = "map.drawn_by defaults to \"crossing\": the mapped network is drawn on the cells as the data gives it, the rule of the paper, still cut to the catchment. It defaulted to \"heads\", which kept only the stream heads of the map and drew the rest down the model's own descent. A calibration with no pin on the protocol follows 1.4, which differs from 1.3 by this rule alone. A pin on 1.3, or map.drawn_by = \"heads\" in the network output, gives the heads rule back. A run that sealed no network output draws its network figures by the crossing rule too. A file of edition 2.0 that writes no drawn_by moves with it, at the request of the owner, so its K and costs change wherever heads and crossing draw different cells."
+
+[[recipe]]
+id = "lake_keeps_the_cells_it_covers"
+since = "2.0.1"
+effect = "numbers"
+quantities = ["heads@modflow6", "fluxes@modflow6", "metrics"]
+text = "On a mesh whose faces follow the lake shores but leave the ring open somewhere (an arm narrower than a cell, a wall that leaves the shore), a lake owns the cells its polygon covers for more than half of their area, each cell whole. It owned every cell the polygon touched, so a ring of land cells one cell wide joined the lake and had its top carved under the highest stage of the abacus. On a reservoir of 200.3 ha whose shore the faces cover at 99.45 %, the lake goes from 1 256 cells and 296.3 ha to 885 cells and 201.3 ha, and the cells it leaves keep their terrain and get their drain back. A mesh that closes every shore, and a mesh without lake faces, do not change."
+
+[[recipe]]
+id = "uniform_recharge_written_as_constant"
+since = "2.0.1"
+effect = "numbers"
+quantities = ["heads@modflow6", "fluxes@modflow6", "metrics"]
+text = "A recharge or soil ETP period with the same rate on every cell, such as the recharge of one station spread over the catchment, is written to MODFLOW 6 as one CONSTANT line with 16 significant digits. A chronicle of 64 periods or more wrote it in one binary file per period, read at full precision, so its rates move by at most 2 units in the last place: 4.4e-16 in relative terms, on 3 288 of 12 418 daily rates. A daily run of 34 years on 28 545 cells writes 2.4 MB of input in 25 s instead of 2.7 GB in 84 s. A shorter chronicle and a rate that varies over the cells do not change."
+
+[[recipe]]
+id = "lake_and_sfr_observations_read_in_binary"
+since = "2.0.1"
+effect = "numbers"
+quantities = ["fluxes@modflow6", "metrics"]
+text = "The observations of the LAK and SFR packages of MODFLOW 6 are written in binary and read at the double precision of the solver. They were written as CSV text with 10 significant digits, so a lake stage, a lake flow or a reach flow moves by at most 5e-10 in relative terms. The files are lake.lak.obs.bin and model.sfr.obs.bin instead of .csv. The CSV form came out garbled once MODFLOW runs with FORT_BUFFERED."
+
+[[recipe]]
+id = "specific_yield_ceiling_at_one"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "A specific yield is accepted up to 1, in a field and in the bounds of a calibration. The ceiling was 0.5, so a calibration that searched Sy up to 0.8, as some v1 scripts did, was refused when the file was read. The floor stays at 1e-4. A value that was accepted reads as before."
+
+[[recipe]]
+id = "specific_yield_floor_at_1e_6"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "A specific yield is accepted down to 1e-6, in a field and in the bounds of a calibration. The floor was 1e-4, so a search could not go below 0.01 per cent, while a sparsely fractured bedrock drains some 1e-5. A value that was accepted reads as before."
+
+[[recipe]]
+id = "interval_end_at_the_bound_when_nothing_lies_beyond"
+since = "2.0.1"
+effect = "label"
+quantities = []
+text = "An end of the cost_profile interval of a calibrated value is marked as reaching the bound of its range when no solved trial lies beyond it. It was marked only when a trial sat exactly on the bound, which a design drawn over the whole box (lhs, lhs_zoom, random_search, scipy_de) never does, so a band that ran to a bound was reported as closed. A local search (scipy_nelder_mead, cma_es) keeps the old rule, since its band may stop where it stopped looking. The interval itself and the calibrated value do not change, and a session sealed before keeps the flag it was written with."
+
+[[recipe]]
+id = "sites_read_from_project_toml_only"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "hmp check and hmp run --dry-run refuse a [sites] section written in a file other than project.toml, and say to move it there. They used to expand the plan from that file, while hmp run reads [sites] from project.toml only and then stopped with 'project.toml declares no [sites]'."
+
+[[recipe]]
+id = "switches_enter_the_request_id"
+since = "2.0.1"
+effect = "identity"
+quantities = []
+text = "The request id of a run or of a calibration session changes once for a configuration that holds a boundary, a sink or a source, because the document it reads now writes its enabled switch. An unchanged file computes its run again once, under the next version of its name, and its numbers do not move. On example 04 the id goes from 4734042b to 1c046a30."
+
+# A table that switches a process writes enabled = true or false since 2.0.1. It
+# switched the process on by being written, or the geographic steps off by leaving
+# the key out. A file written before reads with that old meaning and a warning.
+
+[[migration]]
+document = "config"
+key = "flow.bc.{*}.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.recharge.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.etp.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.wells.{*}.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.cutoff_wall.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.sfr.{*}.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.flow_barriers.{*}.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "geographic.river_network.enabled"
+old_value = false
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "geographic.enforce_lakes.enabled"
+old_value = false
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "geographic.crossings.enabled"
+old_value = false
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "geographic.bed_regularization.enabled"
+old_value = false
+since = "2.0.1"
+
+# The tables an empty form switched on write enabled too since 2.0.1: snow, the
+# carving of a lake bed, the lake refinement of a mesh, the two-bound mode of a
+# network output and the recharge estimates. A file written before meant true.
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.recharge.soil.snow.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "recharge_estimates.soil.snow.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.bed_reconstruction.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "mesh.lake_refinement.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "calibration.outputs.{*}.model.extent.enabled"
+old_value = true
+since = "2.0.1"
+
+[[migration]]
+document = "config"
+key = "recharge_estimates.enabled"
+old_value = true
+since = "2.0.1"
+
+[[recipe]]
+id = "sites_share_a_station_folder"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "A [sites] project accepts the folder of a station source of hydrometry, recharge or runoff written once for every site, when the source writes no station_ids, and a value a field offers itself, such as map.complete = \"data.hydrography\". Each case reads the chronicle of its own station in that folder, data.<variable>.station or [site] gauge. Both were refused as a literal shared by every site, and had to be written in site_overrides/<site>.toml."
+
+[[recipe]]
+id = "chronicle_covering_the_run_is_read"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "A folder with several chronicles of one station reads the one whose dates cover the run, and among several that cover it the one whose dates are exactly those of the run. Every folder with two chronicles of a station was refused. A tie, or no chronicle that covers the run, is still refused."
+
+# Every file writes its workflow since 2.0.1. A file written before left it out, and
+# its sections chose it: [calibration] calibrates, [overview] without [simulation]
+# draws the overview, anything else simulates. It reads with that mode and a warning.
+
+[[migration]]
+document = "config"
+key = "workflow.mode"
+old_value = "simulation"
+since = "2.0.1"
+rule = "the_mode_the_sections_imply"
+
+[[recipe]]
+id = "file_source_without_path_reads_its_folder"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "A file source of station chronicles that writes no path reads the folder of its variable in the workspace, data/<variable>/, as path = \"workspace:.\" did. It was refused with 'File source requires path'. Without a workspace data folder it is still refused."
+
+[[bug]]
+id = "calendar_record_stamped_at_its_end_held_the_next_month"
+since = "2.0.1"
+versions = ">=2.0.0a1,<=2.0.0"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "A forcing record of one value per calendar month or year was read as the rate from its date to the next date. Stamped on the last day of each month, as an export of monthly means often is, each value was held over the next month under shorter stress periods: under daily periods, the January value fed February and the days of the first month were refused as not covered. The last value also stood for the median spacing of the dates, 29.5 days for a monthly record, so the 31st day of its month was not covered. Each value of a calendar record now holds its own month or year, wherever it is stamped in it. A daily record, and a monthly record stamped on the first day under monthly periods, do not change."
+
+[[recipe]]
+id = "finest_step_read_among_chronicles_of_the_same_dates"
+since = "2.0.1"
+effect = "refusal"
+quantities = []
+text = "Among the chronicles of one station in a folder that have the same dates, the one with the finest step is read, its step read in its first dates. Two such chronicles, a daily and a monthly one, were refused. A period averages a finer record and could only hold a coarser one."
+
+[[recipe]]
+id = "value_digests_skip_the_volume_closure_factor"
+since = "2.0.1"
+effect = "layout"
+quantities = []
+text = "The value digests of a seal no longer read the volume_closure_factor column of simulation.parquet. The factor scales the recharge and runoff a run reads, so a factor that moves already moves the fields. The replay of a run of 2.0.0, which has no such column, was told a deviation for that column alone. A run sealed with the column replays with it listed as removed."

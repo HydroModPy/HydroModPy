@@ -532,7 +532,7 @@ class Project:
         Returns
         -------
         pandas.DataFrame
-            ``site`` (or ``recipe``), ``case_id``, ``rel_dir``, ``sim_id``,
+            ``site`` and ``recipe``, the group first, then ``case_id``, ``rel_dir``, ``sim_id``,
             ``label``, the global parameters (``K`` ...), the metric under
             its own name, ``station``, ``window_start``, ``window_end``.
 
@@ -584,7 +584,9 @@ class Project:
         ``environment`` rides on every launched case: it reaches the children
         of ``run_plan`` as options of their own command line, typed with the
         words of :func:`~hydromodpy.cli.environment.environment_from_args`.
-        ``None`` reuses the environment the project was opened with.
+        ``None`` reuses the environment the project was opened with. A launch
+        that runs to the end and completes a case writes ``summary/``, whose
+        folder the report gives as ``summary``.
         """
         from hydromodpy.project.launch.local import run_plan
 
@@ -651,6 +653,7 @@ class Project:
         keep_versions: int | None = DEFAULT_KEEP_VERSIONS,
         max_age_days: int | None = None,
         trial_fields_days: int | None = DEFAULT_TRIAL_FIELDS_DAYS,
+        solver_files_days: int | None = None,
     ) -> GcReport:
         """Collect what the project no longer needs, the words of ``hmp catalog gc``.
 
@@ -658,7 +661,9 @@ class Project:
         ``keep_versions`` and the runs older than ``max_age_days``, removes the
         scratch of dead runs and the earlier attempts of sealed ones, evicts the
         product store down to its cap, and removes the fields of kept trials
-        older than ``trial_fields_days``, all but the best. With ``dry_run`` it
+        older than ``trial_fields_days``, all but the best. With
+        ``solver_files_days`` it also removes the ``solver/`` folder of sealed
+        runs older than that, a rule off by default. With ``dry_run`` it
         reports the plan and the bytes of each category, and changes nothing.
         """
         from datetime import UTC, datetime
@@ -671,6 +676,7 @@ class Project:
             keep_versions=keep_versions,
             max_age_days=max_age_days,
             trial_fields_days=trial_fields_days,
+            solver_files_days=solver_files_days,
         )
         report = collect(
             self.root,

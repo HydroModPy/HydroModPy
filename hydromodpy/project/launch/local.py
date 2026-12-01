@@ -48,21 +48,23 @@ from __future__ import annotations
 import os
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from hydromodpy.config.sites import (
     SitesRunConfig,
 )
-from hydromodpy.core.exceptions import ConfigError
+from hydromodpy.core.exceptions import ConfigError, HydroModPyError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
+from hydromodpy.core.summary import summary
 from hydromodpy.project.launch.children import (
     Child,
     PlannedCase,
     close_dead_child,
+    drop_progress,
     exit_of,
     log_tail,
     planned_cases,
@@ -79,6 +81,7 @@ from hydromodpy.project.launch.prepare import (
     write_lockfile_once,
 )
 from hydromodpy.project.launch.selection import (
+    drawn_paths,
     effective_parallel,
     effective_prepare_parallel,
     select_cases,
@@ -121,6 +124,20 @@ class LaunchReport:
     until: str | None = None
     prepared: tuple[str, ...] = ()
     """Cases whose prepare phase ended well."""
+    summary: Path | None = None
+    """The ``summary/`` folder the launch wrote, None when it wrote none."""
+
+    def __repr__(self) -> str:
+        stopped = f", stopped after {self.until}" if self.until else ""
+        title = (
+            f"Launch of plan {self.plan_hash}{stopped}: {len(self.cases)} cases, "
+            f"{self.n_completed} completed, {self.n_failed} not"
+        )
+        rows = [
+            (case.case_id, case.status + (f": {case.error.splitlines()[0]}" if case.error else ""))
+            for case in self.cases
+        ]
+        return summary(title, [*rows, ("journal", self.journal), ("summary", self.summary)])
 
     @property
     def n_completed(self) -> int:
@@ -183,6 +200,7 @@ def run_plan(
     force: bool = False,
     resume: bool = False,
     environment_flags: Sequence[str] = (),
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> LaunchReport:
     """Launch the current plan of *project_root* and return what happened.
 
@@ -200,6 +218,15 @@ def run_plan(
     identical sealed run and the refusal of a stale case whose death is not
     proven; a stale calibration session is reopened under the same rule.
     :func:`plan_project` takes it too, to plan over a running case.
+
+    *on_event* receives every line of the journal as it is written, so a
+    command can show the launch while it runs. The ``prepare_start`` and
+    ``case_start`` lines name the ``progress`` file the child writes its
+    progress events to while it runs.
+
+    A launch that runs to the end and completes a case writes ``summary/``, as
+    ``hmp campaign collect`` does. A summary it cannot write is logged with the
+    reason, and the launch keeps its outcome.
     """
     if until not in (None, UNTIL_DATA):
         raise ConfigError(
@@ -218,7 +245,7 @@ def run_plan(
             force=force,
         )
         job_dir = new_job_dir(root, "local")
-        journal = Journal(job_dir)
+        journal = Journal(job_dir, on_event)
         journal.append(
             "launch_start",
             plan_hash=stored.plan.plan_hash,
@@ -256,7 +283,20 @@ def run_plan(
             prepared=prepared,
         )
         journal.append("launch_end", n_completed=report.n_completed, n_failed=report.n_failed)
+    if until is None and report.n_completed:
+        report = replace(report, summary=_collect(root))
     return report
+
+
+def _collect(root: Path) -> Path | None:
+    """Write ``summary/`` once the cases are done; log why when it cannot be written."""
+    from hydromodpy.project.launch.summary import collect_project
+
+    try:
+        return collect_project(root).readme.parent
+    except (HydroModPyError, ValueError, OSError) as exc:
+        logger.warning("summary/ not written: %s. Run hmp campaign collect once it is fixed.", exc)
+        return None
 
 
 def _solve_budget(
@@ -315,6 +355,7 @@ def _launch(
             parallel=prepare_parallel,
             threads_per_case=run_config.threads_per_case,
             environment_flags=environment_flags,
+            drawn=drawn_paths(root),
         )
         failed_prepare = {item.case_id for item in prepared if not item.ok}
         prepared_ok = tuple(item.case_id for item in prepared if item.ok)
@@ -402,6 +443,7 @@ def _run_cases(
                     solves=case.solves,
                     flags=flags,
                     log=str(child.log_path),
+                    progress=str(child.progress_path),
                 )
                 running.append(child)
                 used += case.solves
@@ -438,6 +480,7 @@ def _close_case(root: Path, child: Child, *, journal: Journal) -> CaseOutcome:
     returncode = child.process.returncode
     assert returncode is not None
     exit_code, signal = exit_of(returncode)
+    drop_progress(child)
     if exit_code != 0:
         close_dead_child(root, child, exit_code, signal)
     try:

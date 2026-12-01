@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 # All method configs forbid unknown keys so typos and method/kwarg
 # mismatches raise at validation time instead of leaking into the adapter
@@ -55,16 +55,15 @@ class RandomSearchMethodConfig(BaseModel):
     model_config = _MODEL_CONFIG
 
 
-class LhsMethodConfig(BaseModel):
-    """One Latin hypercube design, drawn before any solve and evaluated whole.
+class LhsOptions(BaseModel):
+    """How one Latin hypercube design is drawn, whatever sizes it.
 
-    Each stratum of each parameter is hit once. Use it for an even scan with a
-    fixed budget on more parameters than a grid affords.
+    A calibration and a ``[sites.design]`` plan both read it, so the option is
+    written once.
     """
 
     model_config = _MODEL_CONFIG
 
-    n_samples: int = Field(gt=0, description="Points drawn in the design. Required.")
     optimization: Literal["random-cd", "lloyd"] | None = Field(
         default=None,
         description="Post-processing passed to scipy.stats.qmc.LatinHypercube: "
@@ -74,6 +73,52 @@ class LhsMethodConfig(BaseModel):
         "relaxation that is not guaranteed to keep the one-point-per-stratum "
         "property.",
     )
+
+
+class SobolOptions(BaseModel):
+    """A scrambled Sobol sequence takes no option: its size and its seed are all it reads."""
+
+    model_config = _MODEL_CONFIG
+
+
+class LhsMethodConfig(LhsOptions):
+    """One Latin hypercube design, drawn before any solve and evaluated whole.
+
+    Each stratum of each parameter is hit once. Use it for an even scan with a
+    fixed budget on more parameters than a grid affords.
+    """
+
+    n_samples: int = Field(gt=0, description="Points drawn in the design. Required.")
+
+
+class LhsZoomMethodConfig(LhsOptions):
+    """Latin hypercubes in turn, each one in the zone the trials so far leave open.
+
+    Level 1 covers the bounds of the phase. Each next level covers the range of the
+    trials whose cost stays within the phase margin of the best one, widened to the solved
+    trial on each side and by at least one stratum of the level before. It moves one
+    parameter, whose cost curve it reads. Use it to find a flat bottom and its width with a
+    fixed budget.
+    """
+
+    levels: list[int] = Field(
+        default=[24, 16],
+        description="Points of each level, in order. Each level is a Latin hypercube. At "
+        "least two levels of at least two points. The budget is their sum. A multiple of "
+        "``parallel`` keeps the workers busy.",
+    )
+
+    @field_validator("levels")
+    @classmethod
+    def _levels_are_a_zoom(cls, levels: list[int]) -> list[int]:
+        if len(levels) < 2:
+            raise ValueError(
+                "a zoom needs at least two levels, so the second can be drawn in the zone of "
+                "the first. For one level write method = 'lhs' with n_samples"
+            )
+        if min(levels) < 2:
+            raise ValueError(f"each level needs at least two points, got {levels}")
+        return levels
 
 
 class ScipyDEMethodConfig(BaseModel):
@@ -492,11 +537,14 @@ __all__ = [
     "GPMappingMethodConfig",
     "GridMethodConfig",
     "LhsMethodConfig",
+    "LhsOptions",
+    "LhsZoomMethodConfig",
     "OptunaMethodConfig",
     "RandomSearchMethodConfig",
     "REFUSED_OPTIONS",
     "ScipyDEMethodConfig",
     "ScipyNelderMeadMethodConfig",
+    "SobolOptions",
     "default_relative_precision",
     "method_options_are_its_defaults",
     "method_options_problem",

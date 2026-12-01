@@ -69,7 +69,7 @@ def _length_m(value: object) -> float:
 def _active_sfr_definitions(model) -> dict[str, dict[str, Any]]:
     """Return the active SFR network definitions keyed by network id.
 
-    A network is active when its table is declared and not switched off, which
+    A network is active when its table says enabled = true, which
     ``Model.boundaries`` says as ``sfr``. The payloads come from ``Model.sfr`` (config
     objects or runtime mappings carrying the binder-attached ``reach_trace``).
     """

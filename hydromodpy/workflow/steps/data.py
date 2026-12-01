@@ -7,9 +7,12 @@ A way to bind loaded data is a function of this module that calls the binder of
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
+
+import pandas as pd
 
 from hydromodpy.catchment.algorithms.derived_features import attach_reference_hydrographic_network
 from hydromodpy.catchment.algorithms.lake_catchments import lake_areas_or_even_split, payload_attr
@@ -53,7 +56,24 @@ from hydromodpy.model.boundaries.streams import (
 from hydromodpy.model.domain.structure_binders import apply_geology_to_domain
 from hydromodpy.model.flow import Flow
 from hydromodpy.model.forcing import soil_stored
-from hydromodpy.model.forcing.soil_budget import gauged_discharge_line, soil_budget_lines
+from hydromodpy.model.forcing.etp_computed import computed_etp
+from hydromodpy.model.forcing.recharge_computed import computed_recharge
+from hydromodpy.model.forcing.recharge_estimates_run import (
+    estimate_lines,
+    estimate_recharge,
+    gauge_infiltration_ratio,
+    gauge_mm_per_day,
+    run_water_series,
+    soil_law_water,
+    soil_rain_minus_etr,
+)
+from hydromodpy.model.forcing.recharge_scenario import recharge_scenario
+from hydromodpy.model.forcing.soil_budget import (
+    gauged_discharge_line,
+    gauged_mm_per_day,
+    soil_budget_lines,
+)
+from hydromodpy.model.forcing.soil_columns import SOIL_MAPS
 from hydromodpy.model.forcing.soil_config import (
     soil_reservoir_of,
     spinup_refusal,
@@ -61,7 +81,10 @@ from hydromodpy.model.forcing.soil_config import (
 )
 from hydromodpy.model.forcing.soil_forcing import compute_soil_forcings, ru_ladder
 from hydromodpy.model.forcing.soil_grids import load_forcing_grid, window_days
+from hydromodpy.model.forcing.soil_ru_budget import ru_closing_budget
+from hydromodpy.model.forcing.volume_closure import close_the_volume
 from hydromodpy.results.products.key import array_digest, product_key
+from hydromodpy.workflow.cited_inputs import cited_input_digests
 from hydromodpy.workflow.products import ask
 from hydromodpy.workflow.record.run_store import run_dir_of_state
 from hydromodpy.workflow.state import PipelineState
@@ -80,7 +103,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _log_soil_budget(lines: tuple[str, ...]) -> None:
+def _log_block(lines: tuple[str, ...]) -> None:
     logger.info("\n".join(lines), extra=MILESTONE)
 
 
@@ -137,8 +160,43 @@ def step_data_loading(ctx: WorkflowContext) -> None:
         data_plan=data_plan,
         bounds=ctx.bounds,
         locked=getattr(ctx.setup, "locked_inputs", None),
+        cited_by=cited_input_digests,
     )
     loader.load_all(ctx)
+    closure_config = getattr(getattr(ctx.cfg, "data", None), "volume_closure", None)
+    ctx.setup.volume_closure = None
+    if closure_config is not None:
+        _close_the_volume(ctx, closure_config)
+    scenario = getattr(
+        getattr(getattr(getattr(ctx.cfg, "flow", None), "sinks_sources", None), "recharge", None),
+        "scenario",
+        None,
+    )
+    if scenario is not None and getattr(ctx.loaded_data, "recharge", None) is not None:
+        ctx.loaded_data.recharge = recharge_scenario(ctx.loaded_data.recharge, scenario)
+    estimates_config = getattr(ctx.cfg, "recharge_estimates", None)
+    if estimates_config is not None and estimates_config.compare_loaded:
+        # Set aside before the model is bound, so the soil run never receives them.
+        data = ctx.loaded_data
+        ctx.setup.compared_water = (data.recharge, getattr(data, "runoff", None))
+        data.recharge = None
+        data.runoff = None
+    etp_config = getattr(getattr(ctx.cfg, "data", None), "etp", None)
+    if etp_config is not None and etp_config.formula is not None:
+        ctx.loaded_data.etp = computed_etp(
+            getattr(ctx.loaded_data, "temperature", None), etp_config.formula
+        )
+    recharge_config = getattr(getattr(ctx.cfg, "data", None), "recharge", None)
+    if recharge_config is not None and recharge_config.formula is not None:
+        window = _resolved_window(ctx)
+        steady = computed_recharge(
+            getattr(ctx.loaded_data, "precipitation", None),
+            getattr(ctx.loaded_data, "temperature", None),
+            recharge_config.formula,
+            (window.start, window.end),
+        )
+        ctx.loaded_data.recharge = steady.load_result
+        progress.after_phase(partial(_log_block, (steady.line(),)))
     check_run_gauge_area(
         getattr(ctx.cfg, "site", None),
         ctx.loaded_data.hydrometry,
@@ -150,17 +208,111 @@ def step_data_loading(ctx: WorkflowContext) -> None:
 
     soil = ctx.setup.soil_forcings
     if soil is not None and not ctx.execution.lightweight:
+        area_km2 = getattr(ctx.setup.geographic, "catch_area", None)
+        gauged = gauged_mm_per_day(
+            ctx.loaded_data.hydrometry, days=soil.days, catchment_area_km2=area_km2
+        )
+        closure = None if isinstance(gauged, str) else ru_closing_budget(soil, gauged[0])
+        ctx.setup.ru_closure = closure
         lines = soil_budget_lines(
             soil,
             ladder=ru_ladder(soil),
             gauged_line=gauged_discharge_line(
-                ctx.loaded_data.hydrometry,
-                days=soil.days,
-                catchment_area_km2=getattr(ctx.setup.geographic, "catch_area", None),
+                ctx.loaded_data.hydrometry, days=soil.days, catchment_area_km2=area_km2
             ),
             sent_to_evt="etp" in ctx.cfg.flow.active_sinks_sources,
+            closure=closure,
         )
-        progress.after_phase(partial(_log_soil_budget, lines))
+        lines = (*lines, *_gauge_ratio_lines(ctx, soil.days, area_km2))
+        progress.after_phase(partial(_log_block, lines))
+
+    if estimates_config is not None and not ctx.execution.lightweight:
+        data = ctx.loaded_data
+        window = _resolved_window(ctx)
+        compared, law_notes = _compared_water(ctx, estimates_config, soil, window)
+        rows, notes = estimate_recharge(
+            estimates_config,
+            window=(window.start, window.end),
+            precipitation=getattr(data, "precipitation", None),
+            temperature=getattr(data, "temperature", None),
+            hydrometry=getattr(data, "hydrometry", None),
+            piezometry=getattr(data, "piezometry", None),
+            area_km2=getattr(ctx.setup.geographic, "catch_area", None),
+            run_water=run_water_series(
+                soil, getattr(data, "recharge", None), getattr(data, "runoff", None)
+            ),
+            rain_minus_etr=soil_rain_minus_etr(soil),
+            etp=getattr(data, "etp", None),
+            compared=compared,
+        )
+        notes = law_notes + notes
+        ctx.setup.recharge_estimates = rows
+        progress.after_phase(partial(_log_block, estimate_lines(rows, notes)))
+
+
+def _close_the_volume(ctx: WorkflowContext, config) -> None:
+    """Multiply the loaded recharge and runoff by F, and keep the record on the setup."""
+    data = ctx.loaded_data
+    window = None
+    if config.from_gauge and config.window is None:
+        start, end = _resolved_window(ctx).to_date_bounds()
+        window = (date.fromisoformat(start), date.fromisoformat(end))
+    closure, data.recharge, data.runoff = close_the_volume(
+        config,
+        recharge=data.recharge,
+        runoff=getattr(data, "runoff", None),
+        hydrometry=getattr(data, "hydrometry", None),
+        area_km2=getattr(ctx.setup.geographic, "catch_area", None),
+        default_window=window,
+    )
+    ctx.setup.volume_closure = closure
+    logger.warning(closure.warning())
+
+
+def _gauge_ratio_lines(ctx: WorkflowContext, days, area_km2) -> tuple[str, ...]:
+    """The infiltration ratio ESPERE would take from the gauge, as a line to copy, or nothing."""
+    gauge = gauge_mm_per_day(ctx.loaded_data.hydrometry, area_km2)
+    if not isinstance(gauge, str):
+        first, last = pd.Timestamp(days[0]), pd.Timestamp(days[-1])
+        gauge = gauge[(gauge.index >= first) & (gauge.index <= last)]
+    found = gauge_infiltration_ratio(gauge)
+    if isinstance(found, str):
+        return ()
+    ratio, yearly = found
+    return (
+        f"infiltration ratio the gauge suggests: {ratio:.2f}, the lowest yearly baseflow index "
+        f"of Wallingford over {len(yearly)} years ({yearly.min():.2f} to {yearly.max():.2f}), "
+        "ESPERE's rule; write it as infiltration_ratio to send the rest of the soil excess to "
+        "the streams, the ru closing the budget stays the same",
+    )
+
+
+def _compared_water(ctx: WorkflowContext, estimates: object, soil: object | None, window):
+    """The daily water of each soil law and loaded product the comparison sets beside the run."""
+    compared, notes = {}, []
+    laws = estimates.laws()
+    if laws:
+        if soil is None:
+            data = ctx.loaded_data
+            soil = compute_soil_forcings(
+                precipitation=data.precipitation,
+                etp=data.etp,
+                config=estimates.soil,
+                window=window,
+                model_crs=str(ctx.setup.geographic.crs_proj),
+                temperature=getattr(data, "temperature", None),
+                catchment=catchment_outline(ctx.setup.geographic),
+            )
+        compared, notes = soil_law_water(soil, laws)
+    aside = ctx.setup.compared_water
+    if aside is not None:
+        loaded = run_water_series(None, aside[0], aside[1])
+        if loaded is None:
+            notes.append("compare_loaded: [data.recharge] loaded no series")
+        else:
+            names = dict.fromkeys(source.source for source in ctx.cfg.data.recharge.sources)
+            compared["+".join(names)] = loaded
+    return compared, notes
 
 
 # ---------------------------------------------------------------------------
@@ -268,9 +420,21 @@ def _soil_input_digests(run_state: WorkflowContext, window, model_crs: str, catc
         "precipitation": _combined_digest([p_grid, p_x, p_y, p_time.values]),
         "etp": _combined_digest([e_grid, e_x, e_y, e_time.values]),
     }
-    soil_capacity = getattr(data_state, "soil_capacity", None)
-    if soil_capacity is not None:
-        inputs["soil_capacity"] = _capacity_digest(soil_capacity)
+    soil_config = soil_reservoir_of(getattr(run_state.cfg, "flow", None))
+    if soil_config is not None and soil_config.snow is not None:
+        t_grid, t_x, t_y, t_time, _ = load_forcing_grid(
+            getattr(data_state, "temperature", None),
+            section="[data.temperature]",
+            family="temperature",
+            window=window,
+            days=days,
+            model_crs=model_crs,
+        )
+        inputs["temperature"] = _combined_digest([t_grid, t_x, t_y, t_time.values])
+    for family in ("soil_capacity", *SOIL_MAPS):
+        raster = getattr(data_state, family, None)
+        if raster is not None:
+            inputs[family] = _raster_digest(raster)
     if catchment is not None:
         inputs["catchment"] = _catchment_digest(catchment, model_crs)
     return inputs
@@ -288,6 +452,8 @@ def _soil_sources(run_state: WorkflowContext, window, model_crs: str) -> tuple:
         data_state.precipitation,
         data_state.etp,
         getattr(data_state, "soil_capacity", None),
+        *(getattr(data_state, name, None) for name in SOIL_MAPS),
+        getattr(data_state, "temperature", None),
         run_state.setup.geographic,
         (window.start.isoformat(), window.end.isoformat()),
         model_crs,
@@ -305,8 +471,8 @@ def _same_sources(cached: tuple, current: tuple) -> bool:
     )
 
 
-def _capacity_digest(load_result) -> str:
-    """The digest of a soil capacity raster: the bytes of its file, or its values."""
+def _raster_digest(load_result) -> str:
+    """The digest of a raster the soil reads: the bytes of its file, or its values."""
     record = load_result.fields[0]
     data = record.data
     if isinstance(data, (str, Path)):
@@ -372,6 +538,8 @@ def _bind_soil_recharge_etp(run_state: WorkflowContext, window):
                     window=window,
                     model_crs=model_crs,
                     soil_capacity=getattr(data_state, "soil_capacity", None),
+                    temperature=getattr(data_state, "temperature", None),
+                    **{name: getattr(data_state, name, None) for name in SOIL_MAPS},
                     catchment=catchment,
                 ),
                 read=lambda directory: soil_stored.read_soil_forcings(

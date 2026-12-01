@@ -142,10 +142,10 @@ class FlowBoundaryConditionConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether the run builds this boundary. Declaring it is what activates it. "
-            "false keeps the table and builds nothing from it."
+            "Whether the run builds this boundary: true builds it, false keeps the table "
+            "and builds nothing from it. Required, so a table never switches itself on."
         ),
     )
     id: Annotated[str, Profile.USER] = Field(
@@ -161,8 +161,8 @@ class FlowBoundaryConditionConfig(HydroModelBase):
         default=None,
         description=(
             "Boundary-condition value, scalar or one value per stress period. On a head "
-            "boundary it is the head in metres; left out with no forcing, the table only "
-            "activates the boundary and no constant head is built. On a "
+            "boundary it is the head in metres; left out with no forcing, the boundary is "
+            "kept and no constant head is built. On a "
             "drainage boundary it is a conductance in m2/s, and it may be left out: "
             "the run then derives it from the conductivity, C = K * cell_area / "
             "solver.drain_bed_thickness_m, which keeps the drain proportional to K "
@@ -372,7 +372,7 @@ class DirichletBC(FlowBoundaryConditionConfig):
             payload["value"] = None
             payload["units"] = "m"
         elif "value" not in payload:
-            # An empty table activates the boundary and gives it no head.
+            # A table without a value builds no head.
             payload["units"] = "m"
         else:
             value, units = _coerce_boundary_value_and_units(

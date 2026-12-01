@@ -28,7 +28,7 @@ BASE = make_model(
         conditions={"west_side": object()}, active_ids=("west_side",)
     ),
     wells={"w1": object()},
-    lakes={"lac": {"bedleak": 0.1}},
+    lakes={"lac": {"enabled": True, "bedleak": 0.1}},
 )
 CELLS = BASE.geometry.cells.n_cells
 

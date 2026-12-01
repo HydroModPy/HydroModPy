@@ -40,6 +40,7 @@ from typing import Any, Literal
 
 from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME, runs_dir_for
 from hydromodpy.core.state.result_dirs import run_dir_rel, session_dir_rel
+from hydromodpy.core.summary import summary
 from hydromodpy.results.outcome import (
     DEFAULT_STALE_AFTER_S,
     EffectiveStatus,
@@ -126,6 +127,12 @@ class StatusReport:
     plan_stale: bool
     rows: tuple[StatusRow, ...] = field(default_factory=tuple)
 
+    def __repr__(self) -> str:
+        counts = ", ".join(f"{n} {status}" for status, n in self.counts().items()) or "no case"
+        stale = ", stale against project.toml" if self.plan_stale else ""
+        title = f"Status of plan {self.plan_hash}{stale}: {counts}"
+        return summary(title, ((row.case_id, _status_line(row)) for row in self.rows))
+
     def counts(self) -> dict[str, int]:
         """Return the number of cases per status, in the order of the rows."""
         out: dict[str, int] = {}
@@ -149,6 +156,13 @@ class StatusReport:
                 for row in self.rows
             ],
         }
+
+
+def _status_line(row: StatusRow) -> str:
+    """Return the status of one case, with the first line of its error."""
+    if not row.error:
+        return row.status
+    return f"{row.status}: {row.error.splitlines()[0]}"
 
 
 def _cell(value: object) -> str:

@@ -10,6 +10,9 @@
 # validation can run without a full geographic project; this file documents the
 # user-facing contract and the SI values the LAK builder consumes.
 
+[workflow]
+mode = "simulation"
+
 [[simulation.process]]
 solvers = ["modflow6"]
 
@@ -21,6 +24,7 @@ mf6_ims_complexity = "MODERATE"
 flow_regime = "steady"
 
 [flow.sinks_sources.lakes.lac0]
+enabled = true
 # Lakebed leakance (1/day) and initial stage (32.6136 m bed; start at 33.528 m).
 bedleak = 0.1
 bedleak_unit = "1/day"
@@ -40,7 +44,10 @@ value = 0.0031394
 units = "m/day"
 
 [flow.sinks_sources.recharge]
+enabled = true
 
 [flow.bc.left_side]
+enabled = true
 
 [flow.bc.right_side]
+enabled = true

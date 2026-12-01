@@ -45,23 +45,23 @@ def flow_examples(threshold: int, section_renderer: Callable[..., list[str]]) ->
     out.append("# Flow boundary conditions. A boundary is keyed by WHAT IT IS,")
     out.append("# [flow.bc.<id>], with the canonical ids and their kind, domain")
     out.append("# and units held by the flow boundary-condition registry.")
-    out.append("# Declaring a block is what activates the boundary. A boundary the")
-    out.append("# registry describes entirely takes an empty block. Write keys")
-    out.append("# only to depart from that default, for instance to impose a")
-    out.append("# conductance. enabled = false keeps the block and switches it off.")
+    out.append("# Each block says enabled = true to build the boundary, or false to")
+    out.append("# keep it and build nothing. A boundary the registry describes")
+    out.append("# entirely needs no other key. Write keys only to depart from that")
+    out.append("# default, for instance to impose a conductance.")
     out.append("# " + "-" * 70)
     out.extend(
         section_renderer(
             "flow.bc.drainage",
             FlowBoundaryConditionConfig,
             threshold,
-            values={"unit": "m2/s"},
+            values={"enabled": True, "unit": "m2/s"},
         )
     )
 
     out.append("")
     out.append("# " + "-" * 70)
-    out.append("# Flow diffuse recharge - declaring the table activates it. A series")
+    out.append("# Flow diffuse recharge - enabled = true builds it. A series")
     out.append("# loaded from [data.recharge]")
     out.append("# or computed by the soil section replaces values.")
     out.append("# " + "-" * 70)
@@ -70,6 +70,7 @@ def flow_examples(threshold: int, section_renderer: Callable[..., list[str]]) ->
             "flow.sinks_sources.recharge",
             FlowRechargeConfig,
             threshold,
+            values={"enabled": True},
         )
     )
     return out

@@ -24,13 +24,15 @@ failure makes the number a fiction rather than coarse.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any, Final
+from datetime import date
+from typing import Annotated, Any, Final, get_args
 
 from pydantic import ConfigDict, Field, field_validator
 
 from hydromodpy.core.config_kit.base import HydroModelBase
 from hydromodpy.core.config_kit.stored import Vocabulary
 from hydromodpy.core.io.document_version import VersionWindow
+from hydromodpy.model.forcing.volume_closure import ClosureSource
 from hydromodpy.results.metric_rule import DateWindow, PeriodWindow, calibration_extent
 
 CHECKS_SCHEMA: Final[str] = "hydromodpy.checks.v2"
@@ -40,6 +42,9 @@ CHECKS_VERSIONS: Final[VersionWindow] = VersionWindow(
     oldest="hydromodpy.checks.v2", current=CHECKS_SCHEMA
 )
 """Versions of the block this code reads."""
+
+ClosureSourceWord = Annotated[str, Vocabulary(*get_args(ClosureSource))]
+"""How a volume closure factor was set: computed against a gauge, or written by hand."""
 
 CalibrationSessionStatus = Annotated[str, Vocabulary("completed", "partial", "aborted")]
 """How the session that promoted a run ended."""
@@ -139,10 +144,33 @@ class CalibratedBy(HydroModelBase):
         description="Version of the metric rule the cost of the case was read under; "
         "null when not recorded",
     )
-    components: dict[str, float] = Field(
+    components: dict[str, float | None] = Field(
         default_factory=dict,
         description="Parts of the cost of the case at that trial, by name, without the "
-        "validation cost, which has its own field",
+        "validation cost, which has its own field; null for a part the trial could not "
+        "define, such as the ratio of two distances that are both zero",
+    )
+
+
+class VolumeClosureCheck(HydroModelBase):
+    """The factor that multiplied the recharge and the runoff of the run, and how it was set.
+
+    ``source`` is ``computed`` when F was computed against a gauge over a window, and
+    ``written`` when it was written by hand. The fields after ``source`` are null for a
+    written factor.
+    """
+
+    factor: float = Field(gt=0.0, description="Factor F that multiplied recharge and runoff")
+    source: ClosureSourceWord = Field(description="Computed against a gauge, or written by hand")
+    station: str | None = Field(default=None, description="Gauge F was computed against")
+    window_start: date | None = Field(default=None, description="First day F was computed on")
+    window_end: date | None = Field(default=None, description="Last day F was computed on")
+    n_days: int | None = Field(default=None, ge=0, description="Days F was computed on")
+    gauge_mm_per_year: float | None = Field(
+        default=None, description="Mean gauged discharge depth over the window, mm/year"
+    )
+    forcing_mm_per_year: float | None = Field(
+        default=None, description="Mean recharge plus runoff before the factor, mm/year"
     )
 
 
@@ -182,6 +210,10 @@ class Checks(HydroModelBase):
     code_reproducible: bool | None = Field(
         default=None, description="False for a dirty checkout or an editable install"
     )
+    volume_closure: VolumeClosureCheck | None = Field(
+        default=None,
+        description="Present when [data.volume_closure] multiplied the recharge and the runoff",
+    )
 
     def failed_validities(self) -> tuple[Validity, ...]:
         """Return the validities that did not pass, in order."""
@@ -196,6 +228,7 @@ class Checks(HydroModelBase):
         failed = self.failed_validities()
         by = self.calibrated_by
         by_window = None if by is None else calibration_extent(by.windows)
+        closure = self.volume_closure
         return {
             "budget_pct": self.budget_pct,
             "budget_threshold_pct": self.budget_threshold_pct,
@@ -216,6 +249,8 @@ class Checks(HydroModelBase):
             "fatal_failed": self.fatal_failed(),
             "bounds_hit": ",".join(self.bounds_hit) if self.bounds_hit else None,
             "code_reproducible": self.code_reproducible,
+            "volume_closure_factor": None if closure is None else closure.factor,
+            "volume_closure_source": None if closure is None else closure.source,
         }
 
 
@@ -229,6 +264,7 @@ __all__ = [
     "FROZE_BUDGET_ONLY",
     "StopState",
     "Validity",
+    "VolumeClosureCheck",
     "stop_line",
     "stop_text",
 ]

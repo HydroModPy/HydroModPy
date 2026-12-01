@@ -71,9 +71,9 @@ def mesh_payload(
 ) -> dict[str, Any]:
     sinks: dict[str, Any] = {}
     if well is not None:
-        sinks["wells"] = {"W1": {"location": well, "flux": -1.0}}
+        sinks["wells"] = {"W1": {"enabled": True, "location": well, "flux": -1.0}}
     if reach is not None:
-        sinks["sfr"] = {"net": {"reaches": [reach]}}
+        sinks["sfr"] = {"net": {"enabled": True, "reaches": [reach]}}
     payload: dict[str, Any] = {
         "workflow": {"mode": "simulation"},
         "workspace": {"project_root": "."},
@@ -345,7 +345,7 @@ def test_written_backend_refuses_a_later_flow_solver() -> None:
 
 
 def test_boussinesq_refuses_a_lake() -> None:
-    lakes = {"lac0": {"bedleak": 0.1, "initial_stage": "85 m"}}
+    lakes = {"lac0": {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}}
     flow = Flow(FlowConfig(sinks_sources={"lakes": lakes}))
     model = model_from_flow(
         flow,
@@ -388,7 +388,10 @@ def test_height_zone_with_a_threshold_loads() -> None:
     cfg = validate(
         payload_of(
             mesh={"engine": "voronoi", "families": {"rivers": "none"}, "refinement_zone": [zone]},
-            geographic={"catchment": {"kind": "dem"}, "river_network": {"threshold_area_km2": 0.5}},
+            geographic={
+                "catchment": {"kind": "dem"},
+                "river_network": {"enabled": False, "threshold_area_km2": 0.5},
+            },
         )
     )
 
@@ -399,7 +402,7 @@ def test_stream_boundary_on_a_mesh_file_names_the_file() -> None:
     mesh = {"engine": "triangle", "triangle": {"path": "mesh/catchment.msh"}}
 
     with pytest.raises(ValueError) as excinfo:
-        validate(payload_of(mesh=mesh, flow={"bc": {"stream": {}}}))
+        validate(payload_of(mesh=mesh, flow={"bc": {"stream": {"enabled": True}}}))
 
     message = str(excinfo.value)
     assert "The 'stream' boundary on a [mesh.triangle] path mesh" in message
@@ -623,7 +626,7 @@ PAYLOAD_REFUSALS = [
             mesh={"engine": "voronoi"},
             geographic={
                 "catchment": {"kind": "dem"},
-                "river_network": {"threshold_mode": "cells"},
+                "river_network": {"enabled": False, "threshold_mode": "cells"},
             },
         ),
         ValueError,

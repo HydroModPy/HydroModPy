@@ -31,17 +31,21 @@ def test_sfr_config_rejects_a_threshold_of_its_own_and_bad_units() -> None:
     # A owns the threshold: a threshold on the SFR block is an unknown field.
     for key, value in (("stream_threshold_km2", 1.0), ("stream_threshold_cells", 100)):
         with pytest.raises(ValidationError, match=key):
-            FlowReachNetworkConfig.model_validate({key: value})
+            FlowReachNetworkConfig.model_validate({"enabled": True, key: value})
     with pytest.raises(ValidationError):
-        FlowReachNetworkConfig.model_validate({"streambed_k_unit": "kg"})
+        FlowReachNetworkConfig.model_validate({"enabled": True, "streambed_k_unit": "kg"})
     with pytest.raises(ValidationError, match="FACTOR"):
-        FlowReachNetworkConfig.model_validate({"outflow_to_lake": 1, "outflow_value": 2.0})
+        FlowReachNetworkConfig.model_validate(
+            {"enabled": True, "outflow_to_lake": 1, "outflow_value": 2.0}
+        )
     with pytest.raises(ValidationError):
-        FlowReachNetworkConfig.model_validate({"bogus": 1})
+        FlowReachNetworkConfig.model_validate({"enabled": True, "bogus": 1})
 
 
 def test_sfr_rides_on_the_container_and_is_registered() -> None:
-    container = FlowSinksSourcesConfig.model_validate({"sfr": {"main": {"manning": 0.05}}})
+    container = FlowSinksSourcesConfig.model_validate(
+        {"sfr": {"main": {"enabled": True, "manning": 0.05}}}
+    )
     assert "main" in container.sfr
     assert container.sfr["main"].manning == pytest.approx(0.05)
     assert "sfr" in SUPPORTED_FLOW_BOUNDARY_IDS

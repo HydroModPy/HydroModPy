@@ -29,7 +29,7 @@ How a run starts
 which builds the ``RunRequest`` with ``request_of`` of ``project/request.py``. A ``.json`` file
 is the request itself, and ``--overlay`` is refused with it. ``--set``, ``--overlay`` and
 ``--case`` join the request. The command then calls ``project.api.run``, and the workflow is the
-declared ``[workflow].mode`` or the one that the sections imply. An exception that leaves the
+declared ``[workflow].mode``, or for a file written before 2.0.1 the one its sections imply. An exception that leaves the
 handler goes to ``fail`` in ``exit_codes.py``, which prints its message on stderr and exits with
 the code of its class.
 

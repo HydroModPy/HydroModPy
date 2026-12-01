@@ -102,6 +102,7 @@ def run_boussinesq_hantush_recharge_mound_case(
             "ic": {"kind": "custom", "value": initial_head_m},
             "sinks_sources": {
                 "recharge": {
+                    "enabled": True,
                     "heterogeneous_source": recharge_source,
                     "spatial_mode": "heterogeneous",
                     "interpolation_method": "nearest",

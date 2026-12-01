@@ -220,10 +220,10 @@ class FlowWellConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether this well pumps or injects. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether this well pumps or injects: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
     location: Annotated[FlowWellLocation, Profile.USER] = Field(

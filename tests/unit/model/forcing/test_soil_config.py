@@ -7,6 +7,7 @@ mm and days. Each bound has its own message, written for a hydrogeologist, not P
 from __future__ import annotations
 
 import re
+import typing
 
 import pandas as pd
 import pytest
@@ -92,7 +93,7 @@ def test_recharge_rate_beside_a_soil_reservoir_is_refused():
         "or remove the soil section to impose this rate."
     )
     with pytest.raises(ValidationError, match=re.escape(text)):
-        FlowRechargeConfig(values=2.0, soil=SoilReservoirConfig(ru=100.0))
+        FlowRechargeConfig(enabled=True, values=2.0, soil=SoilReservoirConfig(ru=100.0))
 
 
 BOUNDS = [
@@ -110,8 +111,13 @@ BOUNDS = [
 
 @pytest.mark.parametrize(("name", "bounds"), BOUNDS)
 def test_range_is_declared_on_the_field(name, bounds):
+    field = SoilReservoirConfig.model_fields[name]
+    metadata = list(field.metadata)
+    for member in typing.get_args(field.annotation):
+        # kc is a number or a seasonal table: the bound sits on the number.
+        metadata.extend(getattr(member, "__metadata__", ()))
     declared = {}
-    for item in SoilReservoirConfig.model_fields[name].metadata:
+    for item in metadata:
         for attr in ("ge", "gt", "le", "lt"):
             if getattr(item, attr, None) is not None:
                 declared[attr] = getattr(item, attr)
@@ -151,7 +157,7 @@ def one_year_window() -> ResolvedSimulationTimeWindow:
 
 
 def flow_with_soil(*, flow_regime: str, first_period_steady: bool) -> FlowConfig:
-    recharge = FlowRechargeConfig(soil=SoilReservoirConfig(ru=100.0))
+    recharge = FlowRechargeConfig(enabled=True, soil=SoilReservoirConfig(ru=100.0))
     flow = FlowConfig.homogeneous(K=1e-4, flow_regime=flow_regime)
     return flow.model_copy(
         update={

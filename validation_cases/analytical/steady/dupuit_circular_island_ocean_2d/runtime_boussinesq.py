@@ -62,6 +62,7 @@ def run_boussinesq_dupuit_circular_island_ocean_case(
     simulations_folder.mkdir(parents=True, exist_ok=True)
     wells_payload = {
         f"ocean_comp_{index:03d}": {
+            "enabled": True,
             "location": {
                 "kind": "absolute_xy",
                 "layer": 0,
@@ -82,6 +83,7 @@ def run_boussinesq_dupuit_circular_island_ocean_case(
                         "ic": {"kind": "custom", "value": 1.0},
                         "sinks_sources": {
                             "recharge": {
+                                "enabled": True,
                                 "values": recharge_rate_m_s,
                                 "first_clim": "mean",
                                 "units": "m/s",
@@ -89,7 +91,10 @@ def run_boussinesq_dupuit_circular_island_ocean_case(
                             "wells": wells_payload,
                         },
                         "bc": {
-                            "ocean": {"value": float(reference_cfg["sea_level_m"])},
+                            "ocean": {
+                                "enabled": True,
+                                "value": float(reference_cfg["sea_level_m"]),
+                            },
                         },
                     },
                     flow_regime="steady",

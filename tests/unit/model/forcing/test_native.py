@@ -187,7 +187,7 @@ def test_native_aligns_to_model_recharge() -> None:
         step_unit="day",
         coverage_policy="error",
     )
-    flow = Flow(FlowConfig.model_validate({"sinks_sources": {"recharge": {}}}))
+    flow = Flow(FlowConfig.model_validate({"sinks_sources": {"recharge": {"enabled": True}}}))
 
     bound = apply_recharge_load_result_to_flow(
         flow=flow,

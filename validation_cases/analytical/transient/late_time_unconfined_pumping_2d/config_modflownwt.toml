@@ -67,22 +67,27 @@ kind = "custom"
 value = "30.0 m"
 
 [flow.bc.west_side]
+enabled = true
 kind = "dirichlet"
 value = "30.0 m"
 
 [flow.bc.east_side]
+enabled = true
 kind = "dirichlet"
 value = "30.0 m"
 
 [flow.bc.north_side]
+enabled = true
 kind = "dirichlet"
 value = "30.0 m"
 
 [flow.bc.south_side]
+enabled = true
 kind = "dirichlet"
 value = "30.0 m"
 
 [flow.sinks_sources.wells.P1]
+enabled = true
 units = "m3/day"
 description = "Central pumping well"
 

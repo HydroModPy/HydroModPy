@@ -8,6 +8,12 @@
 #
 #   hmp run project.toml
 
+# hmp run plays this file as one forward simulation. A calibration file that
+# names this one as its base_config writes mode = "calibration" in its own
+# [workflow] table.
+[workflow]
+mode = "simulation"
+
 # The catchment. The gauge is the station of every series below: the discharge,
 # the recharge and the runoff read station NANCON. The recharge and the runoff
 # are the SIM2 means over the catchment. The uri is the Hub'Eau code of the
@@ -58,7 +64,10 @@ thickness = "30 m"
 
 # The DEM, the mapped streams, the gauge, and the monthly recharge and runoff of
 # station NANCON. The mapped streams are drawn and exported. The model does not
-# read them.
+# read them. Each name is read in the folder of its variable, data/dem/,
+# data/hydrometry/ and so on. A chronicle CSV is read with the location file of
+# its folder, here hydrometry_custom_LOC.csv, recharge_custom_LOC.csv and
+# runoff_custom_LOC.csv, which give the place and the unit of station NANCON.
 [data]
 types = ["dem", "hydrography", "hydrometry", "recharge", "runoff"]
 
@@ -70,19 +79,26 @@ path = "workspace:DEM_armorican_massif.tif"
 source = "file"
 path = "workspace:nancon_stream_network.gpkg"
 
+# Daily discharge of the gauge, 1982 to 2022.
 [[data.hydrometry.sources]]
 source = "file"
-path = "workspace:."
+path = "workspace:hydrometry_custom_NANCON_19820201_20220125_D.csv"
 
+# Monthly SIM2 recharge and runoff of the catchment, 2000 to 2002, in mm/day.
 [[data.recharge.sources]]
 source = "file"
-path = "workspace:."
+path = "workspace:recharge_custom_NANCON_20000101_20021231_M.csv"
 
 [[data.runoff.sources]]
 source = "file"
-path = "workspace:."
+path = "workspace:runoff_custom_NANCON_20000101_20021231_M.csv"
 
+# The heads are solved through the 36 months, with storage. The first month is
+# solved in steady state, and [flow.sinks_sources.recharge] says under which
+# recharge.
 [flow]
+flow_regime = "transient"
+first_period_steady = true # No period adds to the steady state, but the first period is solved in steady state.
 param_list = ["K", "Sy", "Ss"]
 
 # py1_run_and_plot.py gives Sy three values: 0.001, 0.05 and 0.3.
@@ -104,10 +120,12 @@ value = 1e-5
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
 [flow.bc.drainage]
+enabled = true
 
 # January 2000 is solved in steady state under the recharge of January, so the
 # run starts from a wet winter water table.
 [flow.sinks_sources.recharge]
+enabled = true
 first_clim = "first"
 
 # The figures land in runs/nancon_intermittence_mf6/figures/. Each one that

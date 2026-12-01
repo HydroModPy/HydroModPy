@@ -7,6 +7,7 @@ configuration, so it lists what this project carries, with the value it holds to
 from __future__ import annotations
 
 import argparse
+import re
 import textwrap
 import tomllib
 from pathlib import Path
@@ -15,6 +16,9 @@ import pytest
 
 from hydromodpy.cli.commands import config as config_cmd
 from tests._helpers.cli_runner import CliRunner
+
+# A section header line, written or commented out. A field description may still name [sites].
+_SITES_HEADER = re.compile(r"^(# )?\[sites(\.[^\]]+)?\]\s*$", re.MULTILINE)
 
 PROJECT_TOML = textwrap.dedent(
     """
@@ -61,6 +65,7 @@ LAKE_TOML = textwrap.dedent(
     [flow.sinks_sources.lakes.mylake]
     bedleak = 1e-6
     initial_stage = "10 m"
+    enabled = true
 
     [calibration]
     method = "optuna"
@@ -159,7 +164,7 @@ def test_template_without_modules_holds_no_sites_section(tmp_path) -> None:
     result = CliRunner().invoke(["config", "template", "--to", str(template)])
 
     assert result.exit_code == 0, result.stderr
-    assert "[sites" not in template.read_text(encoding="utf-8")
+    assert not _SITES_HEADER.search(template.read_text(encoding="utf-8"))
     checked = CliRunner().invoke(["check", str(template)])
     assert "[sites]" not in checked.stderr + checked.stdout
     assert "anchored by project.toml" not in checked.stderr + checked.stdout
@@ -171,7 +176,7 @@ def test_template_writes_sites_only_when_asked(tmp_path) -> None:
     result = CliRunner().invoke(["config", "template", "--to", str(template), "--modules", "sites"])
 
     assert result.exit_code == 0, result.stderr
-    assert "[sites" in template.read_text(encoding="utf-8")
+    assert _SITES_HEADER.search(template.read_text(encoding="utf-8"))
 
 
 def test_resolve_prints_the_merged_chain(tmp_path) -> None:
@@ -181,7 +186,8 @@ def test_resolve_prints_the_merged_chain(tmp_path) -> None:
     )
     child = tmp_path / "child.toml"
     child.write_text(
-        'base_config = "base.toml"\n\n[[export]]\nvariable = "budget"\n', encoding="utf-8"
+        'base_config = "base.toml"\n\n[workflow]\nmode = "simulation"\n\n[[export]]\nvariable = "budget"\n',
+        encoding="utf-8",
     )
 
     result = CliRunner().invoke(["config", "resolve", str(child)])
@@ -190,6 +196,7 @@ def test_resolve_prints_the_merged_chain(tmp_path) -> None:
     assert tomllib.loads(result.stdout) == {
         "export": [{"variable": "budget"}],
         "flow": {"flow_regime": "steady"},
+        "workflow": {"mode": "simulation"},
     }
 
 
@@ -213,7 +220,10 @@ def _two_bases(tmp_path, site_k: str = "") -> Path:
         "base_config = 'model.toml'\n[flow]\nK = 5.0\n", encoding="utf-8"
     )
     run = tmp_path / "run.toml"
-    run.write_text("base_config = ['site.toml', 'steady.toml']\n", encoding="utf-8")
+    run.write_text(
+        "base_config = ['site.toml', 'steady.toml']\n[workflow]\nmode = 'simulation'\n",
+        encoding="utf-8",
+    )
     return run
 
 
@@ -225,6 +235,7 @@ def test_resolve_names_the_file_of_each_value(tmp_path) -> None:
         "flow.K = 5.0  # steady.toml",
         "flow.Sy = 0.1  # model.toml",
         'site.name = "nancon"  # site.toml',
+        'workflow.mode = "simulation"  # run.toml',
     ]
 
 

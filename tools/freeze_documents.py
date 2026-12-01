@@ -67,6 +67,7 @@ import hydromodpy.schema.job.outcome as outcome_module
 import hydromodpy.schema.job.seal as seal_module
 import hydromodpy.schema.job.worker as worker_module
 import hydromodpy_annex.schema.job_chain.chain as chain_module
+from hydromodpy.catchment.algorithms.job_inputs import output_records
 from hydromodpy.core.payload.index import (
     InstallIndex,
     PayloadFile,
@@ -76,7 +77,6 @@ from hydromodpy.core.payload.index import (
 from hydromodpy.core.site.row import SiteRow
 from hydromodpy.core.version import __version__
 from hydromodpy.data.provenance.sidecars import Sidecar, compute_sha256, write_sidecar
-from hydromodpy.model.domain.job_inputs import output_records
 from hydromodpy.schema.capability import CapabilityDecl, OutputDecl
 from hydromodpy.schema.job.directory import JobDirectory
 from hydromodpy.schema.job.inputset import build_inputset, inline_resource
@@ -146,6 +146,7 @@ value = 5e-5
 
 [flow.bc.drainage]
 kind = "drain"
+enabled = true
 
 [sites]
 table = "sites.csv"

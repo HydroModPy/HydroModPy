@@ -58,7 +58,7 @@ def bind_mf6_series(values, *, first_clim, steady, deferred):
     """Bind a recharge series the way the build does, with the model's first_clim left unset."""
     model = mf6_model(nper=len(steady), steady=steady, first_clim=None)
     cfg = FlowRechargeConfig(
-        values=list(values), first_clim=first_clim, units="m/s", negative_to_evt=True
+        enabled=True, values=list(values), first_clim=first_clim, units="m/s", negative_to_evt=True
     )
     model.inputs = make_model(active_sinks_sources=("recharge",), recharge=cfg)
     if deferred:
@@ -251,7 +251,9 @@ def test_mf6_one_steady_period(first_clim):
     "first_clim", [pytest.param("mean", id="mean"), pytest.param("first", id="first"), -1.5]
 )
 def test_nwt_routes_steady_deficit(first_clim):
-    cfg = FlowRechargeConfig(values=NET, first_clim=first_clim, units="m/s", negative_to_evt=True)
+    cfg = FlowRechargeConfig(
+        enabled=True, values=NET, first_clim=first_clim, units="m/s", negative_to_evt=True
+    )
     adapter = nwt_adapter(cfg, regime="transient", first_period_steady=True, nper=4)
 
     rch = adapter._build_recharge_payload()
@@ -312,8 +314,8 @@ def test_boussinesq_period_series(regime, first_period_steady, record, nper, fir
 
 def test_negative_steady_rate_needs_evt_routing():
     with pytest.raises(ValueError, match="negative_to_evt is false"):
-        FlowRechargeConfig(values=[1.0, 2.0], first_clim=-1.0, negative_to_evt=False)
-    FlowRechargeConfig(values=[1.0, 2.0], first_clim=-1.0, negative_to_evt=True)
+        FlowRechargeConfig(enabled=True, values=[1.0, 2.0], first_clim=-1.0, negative_to_evt=False)
+    FlowRechargeConfig(enabled=True, values=[1.0, 2.0], first_clim=-1.0, negative_to_evt=True)
 
 
 def test_mf6_and_nwt_share_the_split():

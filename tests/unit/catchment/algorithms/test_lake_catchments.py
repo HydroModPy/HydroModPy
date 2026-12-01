@@ -142,4 +142,7 @@ def test_default_runoff_split(tmp_path):
     assert lake_runoff_areas(_setup_state(pointer, lakes=two, sfr=True)) is None
     assert lake_runoff_areas(_setup_state(pointer, lakes={"a": two["a"]})) is None
     # Lakes without a footprint fall back to the even split.
-    assert lake_runoff_areas(_setup_state(pointer, lakes={"a": two["a"], "b": {}})) is None
+    assert (
+        lake_runoff_areas(_setup_state(pointer, lakes={"a": two["a"], "b": {"enabled": True}}))
+        is None
+    )

@@ -93,7 +93,7 @@ def test_failed_steady_start_stops_the_run(tmp_path: Path, monkeypatch: pytest.M
     model = make_model(
         time=ModelTime(grid=grid, regime="transient", first_period_steady=False),
         initial=SteadyStart(),
-        recharge=FlowRechargeConfig(values=[1.0e-8], units="m/s", first_clim=1.0e-9),
+        recharge=FlowRechargeConfig(enabled=True, values=[1.0e-8], units="m/s", first_clim=1.0e-9),
     )
     # One Newton iteration cannot close the steady balance of a row started at the top.
     solver = row_solver(tmp_path, model, max_iterations=1)

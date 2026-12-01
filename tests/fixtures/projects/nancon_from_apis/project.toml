@@ -77,8 +77,10 @@ unit = "-"
 value = 0.05
 
 [flow.bc.drainage]
+enabled = true
 
 [flow.sinks_sources.recharge]
+enabled = true
 [calibration]
 seed = 42
 save_runs = "best_n"

@@ -33,6 +33,7 @@ def soil_budget_rows(soil: object, budget: object) -> list[dict[str, object]]:
     columns = soil.columns
     ru_mm = soil.parameters.ru_mm
     n_years, n_columns = budget.precipitation.shape
+    quick = budget.runoff_quick if budget.runoff_quick is not None else 0.0 * budget.runoff
 
     rows: list[dict[str, object]] = []
     for j in range(n_columns):
@@ -56,10 +57,12 @@ def soil_budget_rows(soil: object, budget: object) -> list[dict[str, object]]:
                     "recharge": float(budget.recharge[i, j]),
                     "runoff": float(budget.runoff[i, j]),
                     "runoff_cn": float(budget.runoff_cn[i, j]),
+                    "runoff_quick": float(quick[i, j]),
                     "soil_storage_change": float(budget.soil_storage_change[i, j]),
                     "transit_storage_change": float(budget.transit_storage_change[i, j]),
                     "cn_storage_change": float(budget.cn_storage_change[i, j]),
                     "lag_storage_change": float(budget.lag_storage_change[i, j]),
+                    "snow_storage_change": float(budget.snow_storage_change[i, j]),
                     "balance_residual": float(budget.residual[i, j]),
                     "unit": "mm",
                 }
@@ -85,10 +88,12 @@ def soil_budget_rows(soil: object, budget: object) -> list[dict[str, object]]:
                 "recharge": float(budget.basin("recharge")[i]),
                 "runoff": float(budget.basin("runoff")[i]),
                 "runoff_cn": float(budget.basin("runoff_cn")[i]),
+                "runoff_quick": float(quick[i] @ budget.weights),
                 "soil_storage_change": float(budget.basin("soil_storage_change")[i]),
                 "transit_storage_change": float(budget.basin("transit_storage_change")[i]),
                 "cn_storage_change": float(budget.basin("cn_storage_change")[i]),
                 "lag_storage_change": float(budget.basin("lag_storage_change")[i]),
+                "snow_storage_change": float(budget.basin("snow_storage_change")[i]),
                 "balance_residual": float(budget.basin("residual")[i]),
                 "unit": "mm",
             }
@@ -96,11 +101,19 @@ def soil_budget_rows(soil: object, budget: object) -> list[dict[str, object]]:
     return rows
 
 
-def persist_soil_columns(sz: SimulationZarr, soil: object) -> None:
-    """Write the soil reservoir's daily columns under ``forcing/soil``."""
+def persist_soil_columns(sz: SimulationZarr, soil: object, closure: object = None) -> None:
+    """Write the soil reservoir's daily columns under ``forcing/soil``.
+
+    ``closure``, when the data step found one, is the ``ru`` closing the budget
+    against the gauge; its numbers join the attributes.
+    """
     fluxes = soil.fluxes
     config = soil.config
     columns = soil.columns
+    impervious, curve_number, ratio = (
+        None if values is None else float(np.sum(values * columns.basin_weight))
+        for values in (columns.impervious, columns.curve_number, columns.infiltration_ratio)
+    )
     series = {
         "etr": (fluxes.etr, "mm/day", "time: mean", "Actual evapotranspiration of the soil"),
         "residual_etp": (
@@ -119,7 +132,13 @@ def persist_soil_columns(sz: SimulationZarr, soil: object) -> None:
             fluxes.runoff,
             "mm/day",
             "time: mean",
-            "Runoff of the sealed share plus the routed curve-number share",
+            "Runoff of the sealed share, the routed curve-number share and the quick share",
+        ),
+        "runoff_quick": (
+            fluxes.runoff_quick if fluxes.runoff_quick is not None else 0.0 * fluxes.runoff,
+            "mm/day",
+            "time: mean",
+            "Share of the soil excess beyond the infiltration ratio, run off on the day",
         ),
         "runoff_cn": (
             fluxes.runoff_cn,
@@ -152,6 +171,12 @@ def persist_soil_columns(sz: SimulationZarr, soil: object) -> None:
             "Routed curve-number runoff delayed by runoff_lag, not yet released, at "
             "the end of the day",
         ),
+        "snow_storage": (
+            fluxes.snow_storage,
+            "mm",
+            "time: point",
+            "Snow pack at the end of the day, per unit of column area",
+        ),
     }
     columns_arrays = {
         "cell_index": columns.cell_index,
@@ -164,11 +189,18 @@ def persist_soil_columns(sz: SimulationZarr, soil: object) -> None:
     }
     attrs = {
         "source": "soil_reservoir",
+        "method": config.method,
         "crs": soil.crs,
         "ru_mm": config.ru,
         "alpha": config.alpha,
-        "kc": config.kc,
-        "impervious_fraction": config.impervious_fraction,
+        "kc": config.kc if isinstance(config.kc, float) else config.kc.model_dump(mode="json"),
+        "snow": None if config.snow is None else config.snow.model_dump(mode="json"),
+        "impervious_fraction": config.impervious_fraction if impervious is None else impervious,
+        "impervious_from_map": impervious is not None,
+        "curve_number": config.curve_number if curve_number is None else curve_number,
+        "curve_number_from_map": curve_number is not None,
+        "infiltration_ratio": config.infiltration_ratio if ratio is None else ratio,
+        "infiltration_ratio_from_map": ratio is not None,
         "bypass_fraction": config.bypass_fraction,
         "transit_time_days": config.transit_time,
         "spinup": config.spinup,
@@ -177,6 +209,13 @@ def persist_soil_columns(sz: SimulationZarr, soil: object) -> None:
         "n_cells": int(np.unique(columns.cell_index).size),
         "n_columns": int(columns.cell_index.shape[0]),
     }
+    if closure is not None:
+        attrs["ru_closing_budget_mm"] = closure.ru_mm
+        attrs["ru_closing_budget_band_mm"] = (
+            None if closure.band_mm is None else list(closure.band_mm)
+        )
+        attrs["ru_closing_budget_years"] = closure.years
+        attrs["ru_closing_budget_reason"] = closure.reason
     sz.write_soil_columns(
         timestamps=soil.days,
         series=series,

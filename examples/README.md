@@ -16,7 +16,8 @@ hmp doctor               # environment diagnosis
 ## The suite
 
 The twelve examples of HydroModPy version 1, tag `v1.0.0`, remade for this version and all
-solved with MODFLOW 6. Each folder holds a `project.toml`, a Python script that plays it step
+solved with MODFLOW 6, then example 12, new in this version: one `[sites]` project over four
+catchments. Each folder holds a `project.toml`, a Python script that plays it step
 by step in `hmp.Lab` and draws or prints what each step built, and a `README.md`.
 
 | # | Folder | Theme | Regime | Run |
@@ -33,6 +34,7 @@ by step in `hmp.Lab` and draws or prints what each step built, and a `README.md`
 | 09 | [`09_transport_model_for_an_agricultural_catchment`](projects/09_transport_model_for_an_agricultural_catchment/) | nitrate through an agricultural headwater, Kervidy, MODFLOW 6 GWT | transient + GWT | ~20 min |
 | 10 | [`10_coupling_with_land_surface_model_pyhelp`](projects/10_coupling_with_land_surface_model_pyhelp/) | Urse: the flow under a recharge grid computed by PyHELP, then K from the network | steady + calibration | ~40 s |
 | 11 | [`11_run_from_scratch_without_plots`](projects/11_run_from_scratch_without_plots/) | a run that writes files and draws nothing | steady + PRT | ~25 s |
+| 12 | [`12_four_catchments_in_one_project`](projects/12_four_catchments_in_one_project/) | four catchments from a table, a simulation and a calibration of each, every input from an API, `summary/` | monthly transient + calibration, 8 cases | ~20 min |
 
 Run any of them from its folder:
 
@@ -42,6 +44,27 @@ python py1_run_and_plot.py
 ```
 
 The script of example 11 is `py1_run.py`, since it draws nothing.
+
+### In a workspace of your own
+
+After `pip install hydromodpy` there is no `examples/` folder. `hmp example` fetches the
+examples into a workspace, each one as a project under `projects/` with its data in the shared
+`data/` folder:
+
+```bash
+hmp workspace init
+cd ~/hydromodpy
+hmp example list          # what this version ships
+hmp example add 04        # one example
+hmp example add 00 07 08  # several
+hmp example add --all     # every one
+```
+
+The list comes from `hydromodpy/project/examples/catalog.toml`, which
+`python -m tools.dev examples manifest` writes from this folder. A folder `NN_name` that holds
+a `project.toml` and a `README.md` is an example: its id is `NN`, the first heading of the
+README is its title, and the first paragraph its summary, with the sentence "A run takes about
+...". A new example needs no code. Write the folder, run the command, commit the catalog.
 
 ### Suggested reading order
 

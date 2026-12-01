@@ -5,7 +5,7 @@ a polyline, modeled in MODFLOW 6 as a Horizontal Flow Barrier (HFB). It is the
 canonical barrier payload, used in two places:
 
 * a general addon ``[flow.sinks_sources.flow_barriers.<id>]`` (modflow6 backend
-  only; declaring one activates it, like any other boundary), and
+  only; enabled = true builds it, like any other boundary), and
 * the dam cutoff wall / grout curtain ``[...lakes.<id>.cutoff_wall]``, where the
   barrier sits on the dam axis and forces the under-dam seepage below the wall.
 
@@ -51,10 +51,10 @@ class FlowBarrierConfig(HydroModelBase):
     """
 
     enabled: Annotated[bool, Profile.USER] = Field(
-        default=True,
+        ...,
         description=(
-            "Whether this barrier is built. Declaring it is what activates it. false keeps the table "
-            "and builds nothing from it."
+            "Whether this barrier is built: true builds it, false keeps the table and builds "
+            "nothing from it. Required, so a table never switches itself on."
         ),
     )
     auto: Annotated[bool, Profile.USER] = Field(

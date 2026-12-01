@@ -46,8 +46,8 @@ QUESTION_16 = (
     "soil_first_year_beside_a_cyclic_aquifer",
 )
 FLOWS = tuple(solvers.names("flow"))
-LAKE = {"bedleak": 0.1, "initial_stage": "85 m"}
-WALL = {"line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
+LAKE = {"enabled": True, "bedleak": 0.1, "initial_stage": "85 m"}
+WALL = {"enabled": True, "line": [[0.0, 0.0], [10.0, 0.0]], "depths": [5.0], "hydchr": 1e-9}
 K_FIELD = {"kind": "homogeneous", "value": "1e-5 m/s"}
 SOIL = {
     "simulation": {
@@ -64,7 +64,7 @@ SOIL = {
     },
     "flow": {
         "first_period_steady": False,
-        "sinks_sources": {"recharge": {"soil": {"ru": "150 mm"}}},
+        "sinks_sources": {"recharge": {"enabled": True, "soil": {"ru": "150 mm"}}},
     },
 }
 SURFACES = {
@@ -79,15 +79,20 @@ SURFACES = {
 
 # One row per trait of SUPPORTS: a document that uses it, under MODFLOW 6.
 TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
-    "west_side": {"flow": {"bc": {"west_side": {"value": "10 m"}}}},
-    "east_side": {"flow": {"bc": {"east_side": {"value": "10 m"}}}},
-    "north_side": {"flow": {"bc": {"north_side": {"value": "10 m"}}}},
-    "south_side": {"flow": {"bc": {"south_side": {"value": "10 m"}}}},
-    "stream": {"flow": {"bc": {"stream": {"value": "10 m"}}}},
-    "ocean": {"flow": {"bc": {"ocean": {"value": "0 m"}}}},
-    "drainage": {"flow": {"bc": {"drainage": {}}}},
+    "west_side": {"flow": {"bc": {"west_side": {"enabled": True, "value": "10 m"}}}},
+    "east_side": {"flow": {"bc": {"east_side": {"enabled": True, "value": "10 m"}}}},
+    "north_side": {"flow": {"bc": {"north_side": {"enabled": True, "value": "10 m"}}}},
+    "south_side": {"flow": {"bc": {"south_side": {"enabled": True, "value": "10 m"}}}},
+    "stream": {"flow": {"bc": {"stream": {"enabled": True, "value": "10 m"}}}},
+    "ocean": {"flow": {"bc": {"ocean": {"enabled": True, "value": "0 m"}}}},
+    "drainage": {"flow": {"bc": {"drainage": {"enabled": True}}}},
     "lake": {"flow": {"sinks_sources": {"lakes": {"lac": LAKE}}}},
-    "sfr": {"flow": {"bc": {"drainage": {}}, "sinks_sources": {"sfr": {"main": {}}}}},
+    "sfr": {
+        "flow": {
+            "bc": {"drainage": {"enabled": True}},
+            "sinks_sources": {"sfr": {"main": {"enabled": True}}},
+        }
+    },
     "sink_fill": {"solver": {"sink_fill": True}},
     "drain_band_depth_m": {"solver": {"drain_band_depth_m": 0.5}},
     "drain_bed_thickness_m": {"solver": {"drain_bed_thickness_m": 0.5}},
@@ -96,22 +101,25 @@ TRAIT_DOCUMENTS: dict[str, dict[str, Any]] = {
     "steady_start": {"flow": {"ic": {"kind": "steady_state"}}},
     "cyclic_start": {"flow": {"ic": {"kind": "spinup_cyclic"}}},
     "prior_state": {"flow": {"restart_from": "runs/spinup/fields.zarr"}},
-    "recharge": {"flow": {"sinks_sources": {"recharge": {}}}},
+    "recharge": {"flow": {"sinks_sources": {"recharge": {"enabled": True}}}},
     "wells": {
         "flow": {
             "sinks_sources": {
                 "wells": {
                     "w1": {
+                        "enabled": True,
                         "location": {"kind": "absolute_xy", "x": 1.0, "y": 2.0},
                         "flux": -1.0,
                     }
                 }
-            }
+            },
         }
     },
-    "etp": {"flow": {"sinks_sources": {"etp": {}}}},
+    "etp": {"flow": {"sinks_sources": {"etp": {"enabled": True}}}},
     "flow_barriers": {"flow": {"sinks_sources": {"flow_barriers": {"wall": WALL}}}},
-    "cutoff_wall": {"flow": {"sinks_sources": {"lakes": {"lac": {**LAKE, "cutoff_wall": WALL}}}}},
+    "cutoff_wall": {
+        "flow": {"sinks_sources": {"lakes": {"lac": {**LAKE, "cutoff_wall": WALL}}}},
+    },
     "soil": SOIL,
     "properties": {"flow": {"param": {"K": {"field": K_FIELD}}}},
     "k_tensor": {
@@ -453,7 +461,9 @@ SOIL_REFUSALS = [
         _soil_with(
             flow={
                 "first_period_steady": False,
-                "sinks_sources": {"recharge": {"soil": {"ru": "150 mm", "spinup": "sometimes"}}},
+                "sinks_sources": {
+                    "recharge": {"enabled": True, "soil": {"ru": "150 mm", "spinup": "sometimes"}}
+                },
             }
         ),
         'write "first_year" to repeat the first year',
@@ -486,7 +496,7 @@ SOIL_REFUSALS = [
         _soil_with(
             flow={
                 **SOIL["flow"],
-                "bc": {"drainage": {}},
+                "bc": {"drainage": {"enabled": True}},
                 "sinks_sources": {
                     **SOIL["flow"]["sinks_sources"],
                     "lakes": {"lac": LAKE},
@@ -518,3 +528,108 @@ def test_a_flow_that_does_not_read_the_soil_refuses_it_by_name(
 ) -> None:
     with pytest.raises(IncompatibleCapabilitiesError, match="soil"):
         _load(tmp_path, SOIL, backend=backend)
+
+
+# --- volume closure: valid alone, refused beside what already sets the volume ------------
+
+WINDOW = {"start": "2010-01-01", "end": "2011-12-31"}
+CLOSURE_DATA = {
+    "types": ["recharge", "hydrometry"],
+    "recharge": {"sources": [{"source": "sim2", "extent": "watershed"}]},
+    "hydrometry": {"sources": [{"source": "hubeau", "station_ids": ["J301433001"]}]},
+}
+CLOSURE_REFUSALS = [
+    pytest.param(
+        {"data": {**CLOSURE_DATA, "volume_closure": {"factor": 1.1, "window": WINDOW}}},
+        "window is read only when",
+        id="a factor with a window",
+    ),
+    pytest.param(
+        {
+            "data": {
+                "types": ["hydrometry"],
+                "hydrometry": CLOSURE_DATA["hydrometry"],
+                "volume_closure": {"factor": "gauge"},
+            }
+        },
+        'data.types does not list "recharge"',
+        id="no recharge in data.types",
+    ),
+    pytest.param(
+        {
+            "data": {
+                "types": ["recharge"],
+                "recharge": CLOSURE_DATA["recharge"],
+                "volume_closure": {"factor": "gauge"},
+            }
+        },
+        'data.types does not list "hydrometry"',
+        id="a computed factor without a gauge",
+    ),
+    pytest.param(
+        {
+            **SOIL,
+            "data": {
+                **SOIL["data"],
+                "types": [*SOIL["data"]["types"], "recharge"],
+                "recharge": CLOSURE_DATA["recharge"],
+                "volume_closure": {"factor": 1.1},
+            },
+        },
+        "already closes the budget through ru",
+        id="beside the soil reservoir",
+    ),
+    pytest.param(
+        {
+            "data": {**CLOSURE_DATA, "volume_closure": {"factor": "gauge"}},
+            "flow": {"sinks_sources": {"recharge": {"enabled": True, "factor": 1.3}}},
+        },
+        "both multiply the recharge",
+        id="beside a recharge factor",
+    ),
+    pytest.param(
+        {
+            "data": {
+                **CLOSURE_DATA,
+                "volume_closure": {"factor": 1.1},
+                "recharge": {"formula": "turc"},
+            }
+        },
+        "formula replaces it after the load",
+        id="beside a recharge formula",
+    ),
+]
+
+
+@pytest.mark.parametrize(("extra", "fragment"), CLOSURE_REFUSALS)
+def test_a_volume_closure_is_refused_with_the_key_to_change(
+    tmp_path: Path, extra: dict[str, Any], fragment: str
+) -> None:
+    with pytest.raises(ConfigValidationError) as caught:
+        _load(tmp_path, extra)
+
+    assert caught.value.code == "HMPY.E101"
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [{"factor": "gauge"}, {"factor": 1.12}, {"factor": "gauge", "window": WINDOW}],
+    ids=["gauge", "written", "gauge on a window"],
+)
+def test_a_volume_closure_alone_is_accepted_and_survives_the_frozen_document(
+    tmp_path: Path, section: dict[str, Any]
+) -> None:
+    from hydromodpy.workflow.steps.prepare_solver.freeze import portable_config_document
+
+    config = _load(tmp_path, {"data": {**CLOSURE_DATA, "volume_closure": section}})
+    run_dir = tmp_path / "runs" / "frozen"
+    run_dir.mkdir(parents=True)
+    sealed = run_dir / "config.toml"
+    sealed.write_text(portable_config_document(config, run_dir, tmp_path), encoding="utf-8")
+
+    again = HydroModPyConfig.from_toml(sealed)
+
+    assert config.data.volume_closure is not None
+    assert "volume_closure" in sealed.read_text(encoding="utf-8")
+    assert again.data.volume_closure == config.data.volume_closure

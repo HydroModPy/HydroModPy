@@ -145,7 +145,9 @@ def test_use_ts6(forcing, mode, nper, use_ts6) -> None:
 def test_long_forcing_is_a_ts6_series(tmp_path: Path) -> None:
     model, forcing, values = daily_inflow(tmp_path, 130, "ts6")
 
-    rows, ts_specs = build_lake_period_data(model, lakes={"lac0": {"inflow": forcing}})
+    rows, ts_specs = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "inflow": forcing}}
+    )
 
     (spec,) = ts_specs
     assert spec.name == "lak0_inflow"
@@ -166,7 +168,9 @@ def test_short_forcing_is_written_per_period(tmp_path: Path) -> None:
     # Below the threshold the forcing is expanded per period, never dropped.
     model, forcing, values = daily_inflow(tmp_path, 5, "auto")
 
-    rows, ts_specs = build_lake_period_data(model, lakes={"lac0": {"inflow": forcing}})
+    rows, ts_specs = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "inflow": forcing}}
+    )
 
     assert ts_specs == []
     assert set(rows) == set(range(model.nper))
@@ -178,7 +182,9 @@ def test_constant_tail_is_one_row(tmp_path: Path) -> None:
     # Inline expansion emits a row only when the value changes.
     model, forcing, _ = daily_inflow(tmp_path, 4, "inline", flat=7.0)
 
-    rows, ts_specs = build_lake_period_data(model, lakes={"lac0": {"inflow": forcing}})
+    rows, ts_specs = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "inflow": forcing}}
+    )
 
     assert ts_specs == []
     assert rows == {0: [[0, "inflow", pytest.approx(7.0)]]}
@@ -189,7 +195,9 @@ def test_managed_forcing_is_zero_on_steady_warmup(tmp_path: Path) -> None:
     # without a storage term, so the steady period holds it at zero.
     model, forcing, values = daily_inflow(tmp_path, 5, "inline", steady_first=True)
 
-    rows, _ = build_lake_period_data(model, lakes={"lac0": {"withdrawal": forcing}})
+    rows, _ = build_lake_period_data(
+        model, lakes={"lac0": {"enabled": True, "withdrawal": forcing}}
+    )
 
     assert rows[0] == [[0, "withdrawal", pytest.approx(0.0)]]
     for kper in range(1, model.nper):
@@ -200,7 +208,7 @@ def test_natural_forcing_stays_on_steady_warmup(tmp_path: Path) -> None:
     # Runoff is not management: the lake equilibrates under real hydrology.
     model, forcing, values = daily_inflow(tmp_path, 5, "inline", steady_first=True)
 
-    rows, _ = build_lake_period_data(model, lakes={"lac0": {"runoff": forcing}})
+    rows, _ = build_lake_period_data(model, lakes={"lac0": {"enabled": True, "runoff": forcing}})
 
     assert rows[0] == [[0, "runoff", pytest.approx(values[0])]]
 
@@ -214,7 +222,7 @@ def test_steady_stage_hold(tmp_path: Path) -> None:
     model, _, _ = daily_inflow(tmp_path, 4, "inline", steady_first=True)
 
     rows, _ = build_lake_period_data(
-        model, lakes={"lac0": {"steady_stage_hold": True, "initial_stage": 81.82}}
+        model, lakes={"lac0": {"enabled": True, "steady_stage_hold": True, "initial_stage": 81.82}}
     )
 
     assert [0, "status", "CONSTANT"] in rows[0]
@@ -224,7 +232,9 @@ def test_steady_stage_hold(tmp_path: Path) -> None:
 def test_no_stage_hold_without_opt_in_or_steady(tmp_path: Path, caplog) -> None:
     model, _, _ = daily_inflow(tmp_path, 4, "inline", steady_first=True)
     with caplog.at_level(logging.WARNING):
-        rows, _ = build_lake_period_data(model, lakes={"lac0": {"initial_stage": 81.82}})
+        rows, _ = build_lake_period_data(
+            model, lakes={"lac0": {"enabled": True, "initial_stage": 81.82}}
+        )
     assert not has_status_row(rows)
     # The steady solve overrides initial_stage, and the build says so.
     assert "only its first guess" in caplog.text
@@ -232,7 +242,7 @@ def test_no_stage_hold_without_opt_in_or_steady(tmp_path: Path, caplog) -> None:
 
     model.steady = (False,) * model.nper
     rows, _ = build_lake_period_data(
-        model, lakes={"lac0": {"steady_stage_hold": True, "initial_stage": 81.82}}
+        model, lakes={"lac0": {"enabled": True, "steady_stage_hold": True, "initial_stage": 81.82}}
     )
     assert not has_status_row(rows)
 

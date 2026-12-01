@@ -2,6 +2,13 @@
   "$schema": "urn:hmp:profile:process-index:v1",
   "processes": [
     {
+      "id": "catchment-delineate",
+      "version": "1.0.0",
+      "major": 1,
+      "title": "Catchment polygon from a terrain and an outlet",
+      "file": "catchment-delineate@1.json"
+    },
+    {
       "id": "data-request",
       "version": "1.0.0",
       "major": 1,

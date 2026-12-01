@@ -350,7 +350,13 @@ OUTPUTS: tuple[Output, ...] = (
         version=2,
     ),
     _object(
-        "catalog gc", "applied", "keep_versions", "max_age_days", "trial_fields_days", "projects"
+        "catalog gc",
+        "applied",
+        "keep_versions",
+        "max_age_days",
+        "trial_fields_days",
+        "solver_files_days",
+        "projects",
     ),
     _object(
         "catalog reindex", "index", "full", "indexed", "sessions", "removed", "skipped", "rows"
@@ -441,6 +447,23 @@ OUTPUTS: tuple[Output, ...] = (
         "physical_bounds",
         "registry_id",
     ),
+    # Process
+    _rows("process ls", "id", "version", "title"),
+    _object(
+        "process run",
+        "schema",
+        "job_id",
+        "process",
+        "status",
+        "exit_code",
+        "started_at",
+        "finished_at",
+        "duration_s",
+        "reused",
+        "outputs",
+        "warnings",
+        "errors",
+    ),
     # Data
     _rows(
         "data ls",
@@ -502,8 +525,9 @@ OUTPUTS: tuple[Output, ...] = (
         "files",
         "data",
     ),
-    _object(
+    _rows(
         "example add",
+        "example_id",
         "workspace",
         "project_dir",
         "entry_config",
@@ -514,6 +538,7 @@ OUTPUTS: tuple[Output, ...] = (
         "unchanged",
         "kept",
         "stations_written",
+        version=2,
     ),
     # Privacy
     _object(

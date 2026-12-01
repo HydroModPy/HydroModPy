@@ -43,12 +43,22 @@ ENGINES = {
     "triangle": {
         "engine": "triangle",
         "cell_size": 60.0,
-        "lake_refinement": {"cell_size": 30.0, "dam_cell_size": 15.0, "dam_buffer": 60.0},
+        "lake_refinement": {
+            "enabled": True,
+            "cell_size": 30.0,
+            "dam_cell_size": 15.0,
+            "dam_buffer": 60.0,
+        },
     },
     "voronoi": {
         "engine": "voronoi",
         "cell_size": 60.0,
-        "lake_refinement": {"cell_size": 30.0, "dam_cell_size": 15.0, "dam_buffer": 60.0},
+        "lake_refinement": {
+            "enabled": True,
+            "cell_size": 30.0,
+            "dam_cell_size": 15.0,
+            "dam_buffer": 60.0,
+        },
     },
 }
 
@@ -80,7 +90,7 @@ def _built(engine: str, offset: float, *, snapped: bool = True) -> SimpleNamespa
     coords = [list(xy) for xy in declared.coords]
     payload = {
         "polygon": wall.polygon,
-        "cutoff_wall": CutoffWallConfig(line=coords, depths=[8.0], hydchr=1e-9),
+        "cutoff_wall": CutoffWallConfig(enabled=True, line=coords, depths=[8.0], hydchr=1e-9),
         "cutoff_wall_trace": declared,
         "cutoff_wall_line": line,
         "cutoff_wall_shore": shore,

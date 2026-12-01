@@ -1,0 +1,287 @@
+{
+  "$schema": "urn:hmp:profile:process:v1",
+  "id": "catchment-delineate",
+  "version": "1.0.0",
+  "title": "Catchment polygon from a terrain and an outlet",
+  "description": "Conditions the terrain, routes the flow over it, moves the outlet onto the flow network inside its window and delineates the catchment that drains to it, as one polygon, a mask on the grid of the terrain and a document that gives its area and the outlet it was cut from.",
+  "keywords": [
+    "hydrology",
+    "catchment",
+    "watershed",
+    "outlet",
+    "delineation"
+  ],
+  "jobControlOptions": [
+    "sync-execute"
+  ],
+  "outputTransmission": [
+    "reference"
+  ],
+  "inputs": {
+    "dem": {
+      "title": "Dem",
+      "minOccurs": 1,
+      "maxOccurs": 1,
+      "schema": {
+        "$ref": "#/$defs/FileLink",
+        "description": "elevation raster carrying its own metric CRS and an axis-aligned grid of square cells; band 1 is routed, and its grid is the grid of the mask",
+        "x-hmp-profile": "user",
+        "$defs": {
+          "FileLink": {
+            "additionalProperties": false,
+            "description": "A file input: where it is, what it is, and optionally what it hashes to.",
+            "properties": {
+              "href": {
+                "description": "absolute path, or a path relative to the job directory",
+                "title": "Href",
+                "type": "string"
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "IANA media type of the file",
+                "title": "Type"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "expected digest, lowercase hex",
+                "title": "Sha256"
+              }
+            },
+            "required": [
+              "href"
+            ],
+            "title": "FileLink",
+            "type": "object"
+          }
+        },
+        "$id": "urn:hmp:schema:catchment-delineate:1.0.0:dem",
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "description": "elevation raster carrying its own metric CRS and an axis-aligned grid of square cells; band 1 is routed, and its grid is the grid of the mask"
+    },
+    "x_outlet": {
+      "title": "X Outlet",
+      "minOccurs": 1,
+      "maxOccurs": 1,
+      "schema": {
+        "description": "Easting of the outlet in the CRS of the dem, in metres.",
+        "examples": [
+          352400.0
+        ],
+        "title": "X Outlet",
+        "type": "number",
+        "x-hmp-profile": "user",
+        "$id": "urn:hmp:schema:catchment-delineate:1.0.0:x_outlet",
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "description": "Easting of the outlet in the CRS of the dem, in metres."
+    },
+    "y_outlet": {
+      "title": "Y Outlet",
+      "minOccurs": 1,
+      "maxOccurs": 1,
+      "schema": {
+        "description": "Northing of the outlet in the CRS of the dem, in metres.",
+        "examples": [
+          6788300.0
+        ],
+        "title": "Y Outlet",
+        "type": "number",
+        "x-hmp-profile": "user",
+        "$id": "urn:hmp:schema:catchment-delineate:1.0.0:y_outlet",
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "description": "Northing of the outlet in the CRS of the dem, in metres."
+    },
+    "snap_dist": {
+      "title": "Snap Dist",
+      "minOccurs": 1,
+      "maxOccurs": 1,
+      "schema": {
+        "description": "Width in whole metres of the square window the outlet is moved inside, centred on the declared point, onto the cell of largest flow accumulation. The window reaches floor(snap_dist / (2 * cell size)) cells on each side, so a value equal to the cell size moves nothing.",
+        "examples": [
+          150
+        ],
+        "exclusiveMinimum": 0,
+        "title": "Snap Dist",
+        "type": "integer",
+        "x-hmp-profile": "user",
+        "$id": "urn:hmp:schema:catchment-delineate:1.0.0:snap_dist",
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "description": "Width in whole metres of the square window the outlet is moved inside, centred on the declared point, onto the cell of largest flow accumulation. The window reaches floor(snap_dist / (2 * cell size)) cells on each side, so a value equal to the cell size moves nothing."
+    }
+  },
+  "outputs": {
+    "watershed": {
+      "title": "Catchment polygon, one feature in one layer",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "application/geopackage+sqlite3"
+      },
+      "hmp:path": "outputs/watershed.gpkg",
+      "hmp:role": [
+        "data",
+        "primary"
+      ],
+      "minOccurs": 1,
+      "hmp:layer": "watershed"
+    },
+    "mask": {
+      "title": "Catchment cells on the grid of the terrain",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "image/tiff; application=geotiff"
+      },
+      "hmp:path": "outputs/watershed.tif",
+      "hmp:role": [
+        "data"
+      ],
+      "minOccurs": 1,
+      "hmp:values": {
+        "1": "inside"
+      }
+    },
+    "outlet": {
+      "title": "Outlet the catchment was cut from, after the snap",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "application/geopackage+sqlite3"
+      },
+      "hmp:path": "outputs/outlet.gpkg",
+      "hmp:role": [
+        "data"
+      ],
+      "minOccurs": 1,
+      "hmp:layer": "outlet"
+    },
+    "catchment": {
+      "title": "Area, outlet, terrain digest and the routing that cut the catchment",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "application/json"
+      },
+      "hmp:path": "outputs/catchment.json",
+      "hmp:role": [
+        "metadata"
+      ],
+      "minOccurs": 1,
+      "hmp:conformsTo": [
+        "hmp-catchment/v1"
+      ]
+    },
+    "inputset": {
+      "title": "Resolved, hashed, licence-annotated input set",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "application/json"
+      },
+      "hmp:path": "inputset.json",
+      "hmp:role": [
+        "metadata",
+        "provenance"
+      ],
+      "minOccurs": 1
+    },
+    "outcome": {
+      "title": "Typed job outcome",
+      "schema": {
+        "type": "string",
+        "contentMediaType": "application/json"
+      },
+      "hmp:path": "outcome.json",
+      "hmp:role": [
+        "metadata"
+      ],
+      "minOccurs": 1
+    }
+  },
+  "hmp:exceptions": [
+    {
+      "type": "urn:hmp:error:HMPY.E1100",
+      "code": "HMPY.E1100",
+      "exit_code": 2,
+      "title": "The job directory is not usable as the caller gave it."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E1101",
+      "code": "HMPY.E1101",
+      "exit_code": 11,
+      "title": "The request targets a different major version of the capability."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E101",
+      "code": "HMPY.E101",
+      "exit_code": 14,
+      "title": "The configuration document failed validation."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E211",
+      "code": "HMPY.E211",
+      "exit_code": 10,
+      "title": "A file the job request names is not on disk."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E201",
+      "code": "HMPY.E201",
+      "exit_code": 16,
+      "title": "A dataset does not satisfy its declared contract."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E1003",
+      "code": "HMPY.E1003",
+      "exit_code": 15,
+      "title": "The request itself is malformed, before any engine is asked to serve it."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E1001",
+      "code": "HMPY.E1001",
+      "exit_code": 15,
+      "title": "The selected terrain engine does not implement the requested option."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E1002",
+      "code": "HMPY.E1002",
+      "exit_code": 15,
+      "title": "A terrain product does not satisfy what the member it is passed to needs."
+    },
+    {
+      "type": "urn:hmp:error:HMPY.E1000",
+      "code": "HMPY.E1000",
+      "exit_code": 15,
+      "title": "Terrain engine failure."
+    }
+  ],
+  "hmp:artifacts": {
+    "seal": "manifest.json",
+    "seal_rule": "present if and only if the job succeeded and every declared output exists and hashes"
+  },
+  "links": [
+    {
+      "rel": "self",
+      "href": "catchment-delineate@1.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "describedby",
+      "href": "urn:hmp:profile:process:v1",
+      "type": "application/json"
+    }
+  ]
+}

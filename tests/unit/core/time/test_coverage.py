@@ -54,6 +54,35 @@ def test_a_calendar_record_averages_by_month_length():
 
 
 @pytest.mark.parametrize(
+    "stamps",
+    [
+        pd.to_datetime(["2010-01-01", "2010-02-01", "2010-03-01"]),
+        pd.to_datetime(["2010-01-31", "2010-02-28", "2010-03-31"]),
+        pd.to_datetime(["2010-01-15", "2010-02-15", "2010-03-15"]),
+    ],
+    ids=["month-start", "month-end", "mid-month"],
+)
+def test_a_monthly_sample_holds_its_own_month_under_daily_periods(stamps):
+    # Wherever it is stamped in its month, a sample holds that month, the last one included.
+    ps = samples_by_period(stamps, _days("2010-01-01", 91))
+
+    taken = [ps.value_of(np.array([1.0, 2.0, 3.0]), day) for day in range(90)]
+
+    assert taken == [1.0] * 31 + [2.0] * 28 + [3.0] * 31
+    assert ps.uncovered == ()
+
+
+def test_a_yearly_sample_stamped_at_its_end_holds_its_own_year():
+    stamps = pd.to_datetime(["2010-12-31", "2011-12-31"])
+    edges = pd.to_datetime(["2010-01-01", "2010-07-01", "2011-07-01", "2012-01-01"])
+
+    ps = samples_by_period(stamps, edges)
+
+    assert [ps.value_of(np.array([1.0, 2.0]), i) for i in range(3)] == [1.0, 2.0, 2.0]
+    assert ps.uncovered == ()
+
+
+@pytest.mark.parametrize(
     ("stamps", "match"),
     [
         (pd.DatetimeIndex([]), "at least one sample"),

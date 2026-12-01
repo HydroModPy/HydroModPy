@@ -23,6 +23,9 @@ base_config = "project.toml"
 # dropped, and the blocks at the end of this file replace them.
 export__delete = true
 
+[workflow]
+mode = "simulation"
+
 [simulation]
 name = "nancon_soil_reservoir_daily"
 description = "Nancon, daily 2015-2020, recharge from a soil reservoir on the SIM2 rain and ETP."
@@ -81,6 +84,7 @@ ru = "150 mm"
 # evaporates it where it is shallow: the rate is full at the drain elevation
 # and falls to zero 2 m below it (extinction_depth).
 [flow.sinks_sources.etp]
+enabled = true
 
 # A figure that fails is logged and the run goes on.
 [display]

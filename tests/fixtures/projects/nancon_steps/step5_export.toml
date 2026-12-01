@@ -10,6 +10,9 @@ base_config = "step4_transient.toml"
 # instead: the inherited blocks are dropped first.
 export__delete = true
 
+[workflow]
+mode = "simulation"
+
 [simulation]
 name = "nancon_step5_export"
 

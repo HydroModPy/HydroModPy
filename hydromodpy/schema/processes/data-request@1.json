@@ -308,6 +308,38 @@
             "title": "BrgmGeology50kSource",
             "type": "object"
           },
+          "ClosureWindow": {
+            "additionalProperties": false,
+            "description": "A closed range of days, ``start`` and ``end`` included.",
+            "properties": {
+              "start": {
+                "description": "First day F is computed on, as an ISO 8601 date.",
+                "examples": [
+                  "2010-01-01"
+                ],
+                "format": "date",
+                "title": "Start",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "end": {
+                "description": "Last day F is computed on, included, as an ISO 8601 date.",
+                "examples": [
+                  "2020-12-31"
+                ],
+                "format": "date",
+                "title": "End",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "title": "ClosureWindow",
+            "type": "object"
+          },
           "CrossingsConfig": {
             "additionalProperties": false,
             "description": "Top-level crossings variable configuration.\n\nExample TOML::\n\n    [[data.crossings.sources]]\n    source = \"bdtopo\"\n\n    [[data.crossings.sources]]\n    source = \"roe\"\n\n``mask_path`` sits here and not on a source because every source is asked\nover the same box.",
@@ -368,12 +400,61 @@
             "title": "CrossingsConfig",
             "type": "object"
           },
+          "CurveNumberConfig": {
+            "additionalProperties": false,
+            "description": "SCS curve number raster, read by the soil reservoir.\n\nExample TOML::\n\n    [[data.curve_number.sources]]\n    source = \"ocsge\"\n    year = 2023\n    hsg = \"C\"",
+            "properties": {
+              "sources": {
+                "description": "Exactly one curve number source. Each soil column takes the mean curve number of its SAFRAN cell inside the catchment, in place of curve_number. A source built from land cover leaves the sealed and built-up classes out, since [data.impervious] runs them off whole, and leaves water and snow out, which GCN250 gives no curve number.",
+                "items": {
+                  "description": "One source of the curve number.",
+                  "discriminator": {
+                    "mapping": {
+                      "file": "#/$defs/FileCurveNumberSource",
+                      "land_cover": "#/$defs/LandCoverCurveNumberSource",
+                      "ocsge": "#/$defs/OcsgeCurveNumberSource",
+                      "url": "#/$defs/UrlCurveNumberSource",
+                      "worldcover": "#/$defs/WorldcoverCurveNumberSource"
+                    },
+                    "propertyName": "source"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/FileCurveNumberSource"
+                    },
+                    {
+                      "$ref": "#/$defs/UrlCurveNumberSource"
+                    },
+                    {
+                      "$ref": "#/$defs/LandCoverCurveNumberSource"
+                    },
+                    {
+                      "$ref": "#/$defs/WorldcoverCurveNumberSource"
+                    },
+                    {
+                      "$ref": "#/$defs/OcsgeCurveNumberSource"
+                    }
+                  ]
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "title": "Sources",
+                "type": "array",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "sources"
+            ],
+            "title": "CurveNumberConfig",
+            "type": "object"
+          },
           "DataConfig": {
             "additionalProperties": false,
             "description": "Top-level ``[data]`` configuration for the data variables.\n\nThe `types` list declares user-requested data variables. The effective\nactive set can also include planner-inferred variables deduced from other\nsections (domain, flow) depending on `inference_mode`.\n\nFor each active type, the matching nested section can be validated dynamically:\n- `geology` already uses its dedicated Pydantic model (`GeologyConfig`),\n- `oceanic` uses `OceanicConfig`,\n- the other data families are kept as validated mappings for now.\n\nUse this model for validation only. Runtime activation order is represented\nby ``DataLoadPlan`` and loaded by ``DataLoader``.",
             "properties": {
               "types": {
-                "description": "Ordered list of data variables explicitly requested in [data]. The launcher may append inferred types deduced from other sections (for example domain.zone_ids, a [flow.bc.stream] table). Allowed values: 'crossings', 'dem', 'etp', 'geology', 'humidity', 'hydrography', 'hydrometry', 'intermittency', 'lake_abacus', 'lake_bathymetry', 'lake_geometry', 'lake_inflow', 'lake_levels', 'lake_outflow', 'lake_withdrawal', 'layer_base', 'oceanic', 'piezometry', 'precipitation', 'property_map', 'radiation', 'recharge', 'runoff', 'soil_capacity', 'soil_moisture', 'substratum', 'temperature', 'water_quality', 'wind'.",
+                "description": "Ordered list of data variables explicitly requested in [data]. The launcher may append inferred types deduced from other sections (for example domain.zone_ids, a [flow.bc.stream] table). Allowed values: 'crossings', 'curve_number', 'dem', 'etp', 'geology', 'humidity', 'hydrography', 'hydrometry', 'impervious', 'infiltration_ratio', 'intermittency', 'lake_abacus', 'lake_bathymetry', 'lake_geometry', 'lake_inflow', 'lake_levels', 'lake_outflow', 'lake_withdrawal', 'layer_base', 'oceanic', 'piezometry', 'precipitation', 'property_map', 'radiation', 'recharge', 'runoff', 'soil_capacity', 'soil_moisture', 'substratum', 'temperature', 'water_quality', 'wind'.",
                 "items": {
                   "type": "string"
                 },
@@ -771,6 +852,58 @@
                 "default": null,
                 "description": "Soil capacity configuration (RU raster read by the soil reservoir, [flow.sinks_sources.recharge.soil]).",
                 "x-hmp-profile": "user"
+              },
+              "impervious": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ImperviousConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Sealed share of the ground, 0 to 1 per pixel, read by the soil reservoir in place of its impervious_fraction ([flow.sinks_sources.recharge.soil]).",
+                "x-hmp-profile": "user"
+              },
+              "infiltration_ratio": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InfiltrationRatioConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Share of the soil excess that reaches the aquifer, 0 to 1 per pixel, read by the soil reservoir in place of its infiltration_ratio ([flow.sinks_sources.recharge.soil]); the rest runs off.",
+                "x-hmp-profile": "user"
+              },
+              "curve_number": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CurveNumberConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "SCS curve number (AMC II), read by the soil reservoir in place of its curve_number ([flow.sinks_sources.recharge.soil]): a raster, or a land cover (OCS GE, WorldCover, a raster of a named legend) read in the GCN250 table.",
+                "x-hmp-profile": "user"
+              },
+              "volume_closure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/VolumeClosureConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Volume closure: the loaded recharge and runoff are multiplied by one factor F so their multi-year mean matches the gauged discharge (Abherve 2022, eq. 12). The section turns it on. Alone or with a window, F is computed against the gauge in [data.hydrometry]; with factor, F is written by hand and no gauge is read.",
+                "x-hmp-profile": "user"
               }
             },
             "title": "DataConfig",
@@ -859,19 +992,37 @@
                 "x-hmp-profile": "user"
               },
               "sources": {
-                "description": "At least one data source.",
+                "description": "Data sources of the ETP. Write at least one, or a formula, not both.",
                 "items": {
                   "$ref": "#/$defs/EtpSourceConfig"
                 },
-                "minItems": 1,
                 "title": "Sources",
                 "type": "array",
                 "x-hmp-profile": "user"
+              },
+              "formula": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Compute the ETP from the daily mean temperature of [data.temperature], which the run then loads, instead of loading an ETP product. \"oudin\" uses the extraterrestrial radiation (Oudin et al. 2005), \"hamon\" the day length (Hamon 1963). The result is mm/day on the grid of the temperature, and every reader of [data.etp] receives it.",
+                "examples": [
+                  "oudin"
+                ],
+                "stability": "experimental",
+                "title": "Formula",
+                "value_docs": {
+                  "hamon": "temperature and day length",
+                  "oudin": "temperature and extraterrestrial radiation"
+                },
+                "x-hmp-profile": "user"
               }
             },
-            "required": [
-              "sources"
-            ],
             "title": "EtpConfig",
             "type": "object"
           },
@@ -892,7 +1043,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -1087,7 +1238,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -1173,6 +1324,48 @@
               "path"
             ],
             "title": "FileCrossingsSource",
+            "type": "object"
+          },
+          "FileCurveNumberSource": {
+            "additionalProperties": false,
+            "description": "User-provided raster of the SCS curve number (GeoTIFF/ASC), AMC II, such as GCN250.",
+            "properties": {
+              "source": {
+                "const": "file",
+                "default": "file",
+                "description": "Discriminator tag selecting the 'file' curve number provider.",
+                "examples": [
+                  "file"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "path": {
+                "description": "Path to a raster of the SCS curve number under average moisture (AMC II), for instance the GCN250 map of Jaafar et al. (2019) (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+                "examples": [
+                  "data/input.csv"
+                ],
+                "format": "path",
+                "title": "Path",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "default_crs": {
+                "default": "EPSG:2154",
+                "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+                "examples": [
+                  "EPSG:2154"
+                ],
+                "title": "Default Crs",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "FileCurveNumberSource",
             "type": "object"
           },
           "FileDemSource": {
@@ -1408,6 +1601,90 @@
               "path"
             ],
             "title": "FileGeologySource",
+            "type": "object"
+          },
+          "FileImperviousSource": {
+            "additionalProperties": false,
+            "description": "User-provided raster of the sealed share (GeoTIFF/ASC), 0 to 1 per pixel.",
+            "properties": {
+              "source": {
+                "const": "file",
+                "default": "file",
+                "description": "Discriminator tag selecting the 'file' impervious provider.",
+                "examples": [
+                  "file"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "path": {
+                "description": "Path to a raster of the sealed share of each pixel, 0 to 1 (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+                "examples": [
+                  "data/input.csv"
+                ],
+                "format": "path",
+                "title": "Path",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "default_crs": {
+                "default": "EPSG:2154",
+                "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+                "examples": [
+                  "EPSG:2154"
+                ],
+                "title": "Default Crs",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "FileImperviousSource",
+            "type": "object"
+          },
+          "FileInfiltrationRatioSource": {
+            "additionalProperties": false,
+            "description": "User-provided raster of the infiltration ratio (GeoTIFF/ASC), 0 to 1 per pixel.",
+            "properties": {
+              "source": {
+                "const": "file",
+                "default": "file",
+                "description": "Discriminator tag selecting the 'file' infiltration ratio provider.",
+                "examples": [
+                  "file"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "path": {
+                "description": "Path to a raster of the share of the soil excess that reaches the aquifer, 0 to 1 per pixel (GeoTIFF, ASC). Read only by [flow.sinks_sources.recharge.soil].",
+                "examples": [
+                  "data/input.csv"
+                ],
+                "format": "path",
+                "title": "Path",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "default_crs": {
+                "default": "EPSG:2154",
+                "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+                "examples": [
+                  "EPSG:2154"
+                ],
+                "title": "Default Crs",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "FileInfiltrationRatioSource",
             "type": "object"
           },
           "FileLakeAbacusSource": {
@@ -1869,7 +2146,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -2064,7 +2341,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -2344,7 +2621,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -2498,7 +2775,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -2548,6 +2825,92 @@
               }
             },
             "title": "HydrometrySourceConfig",
+            "type": "object"
+          },
+          "ImperviousConfig": {
+            "additionalProperties": false,
+            "description": "Sealed share of the ground, read by the soil reservoir as its impervious fraction.\n\nExample TOML::\n\n    [[data.impervious.sources]]\n    source = \"ocsge\"\n    year = 2023",
+            "properties": {
+              "sources": {
+                "description": "Exactly one source of the sealed share. Each soil column takes the mean share of its SAFRAN cell inside the catchment, in place of impervious_fraction.",
+                "items": {
+                  "description": "One source of the sealed share.",
+                  "discriminator": {
+                    "mapping": {
+                      "file": "#/$defs/FileImperviousSource",
+                      "ocsge": "#/$defs/OcsgeImperviousSource",
+                      "url": "#/$defs/UrlImperviousSource",
+                      "worldcover": "#/$defs/WorldcoverImperviousSource"
+                    },
+                    "propertyName": "source"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/FileImperviousSource"
+                    },
+                    {
+                      "$ref": "#/$defs/UrlImperviousSource"
+                    },
+                    {
+                      "$ref": "#/$defs/OcsgeImperviousSource"
+                    },
+                    {
+                      "$ref": "#/$defs/WorldcoverImperviousSource"
+                    }
+                  ]
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "title": "Sources",
+                "type": "array",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "sources"
+            ],
+            "title": "ImperviousConfig",
+            "type": "object"
+          },
+          "InfiltrationRatioConfig": {
+            "additionalProperties": false,
+            "description": "Infiltration ratio of the soil excess, read by the soil reservoir cell by cell.\n\nExample TOML::\n\n    [[data.infiltration_ratio.sources]]\n    source = \"ocsge\"\n    year = 2023\n    ratios = { \"CS2.1\" = 0.8, \"CS2.2\" = 0.6, \"CS\" = 0.5 }",
+            "properties": {
+              "sources": {
+                "description": "Exactly one source of the infiltration ratio. Each soil column takes the mean ratio of its SAFRAN cell inside the catchment, in place of infiltration_ratio.",
+                "items": {
+                  "description": "One source of the infiltration ratio.",
+                  "discriminator": {
+                    "mapping": {
+                      "file": "#/$defs/FileInfiltrationRatioSource",
+                      "ocsge": "#/$defs/OcsgeInfiltrationRatioSource",
+                      "url": "#/$defs/UrlInfiltrationRatioSource"
+                    },
+                    "propertyName": "source"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/FileInfiltrationRatioSource"
+                    },
+                    {
+                      "$ref": "#/$defs/UrlInfiltrationRatioSource"
+                    },
+                    {
+                      "$ref": "#/$defs/OcsgeInfiltrationRatioSource"
+                    }
+                  ]
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "title": "Sources",
+                "type": "array",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "sources"
+            ],
+            "title": "InfiltrationRatioConfig",
             "type": "object"
           },
           "IntermittencyConfig": {
@@ -2637,7 +3000,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -2790,7 +3153,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -2985,7 +3348,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3139,7 +3502,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -3223,7 +3586,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3377,7 +3740,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -3461,7 +3824,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3615,7 +3978,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -3699,7 +4062,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3853,7 +4216,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -3863,6 +4226,145 @@
               "source"
             ],
             "title": "LakeWithdrawalSourceConfig",
+            "type": "object"
+          },
+          "LandCoverCurveNumberSource": {
+            "additionalProperties": false,
+            "description": "A land cover raster of a named legend, turned into the curve number.",
+            "properties": {
+              "hsg": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+                "title": "Hsg",
+                "value_docs": {
+                  "A": "Low runoff potential, sand or gravel that drains freely.",
+                  "B": "Moderately low runoff potential, loam of moderate infiltration.",
+                  "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+                  "D": "High runoff potential, clay or a shallow soil on rock."
+                },
+                "x-hmp-profile": "user"
+              },
+              "hsg_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+                "title": "Hsg Path",
+                "x-hmp-profile": "user"
+              },
+              "classes": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+                "examples": [
+                  {
+                    "30": 11
+                  }
+                ],
+                "title": "Classes",
+                "type": "object",
+                "x-hmp-profile": "user"
+              },
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "land_cover",
+                "default": "land_cover",
+                "description": "Discriminator tag selecting a land cover raster.",
+                "examples": [
+                  "land_cover"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "path": {
+                "description": "Path to a land cover raster, one class code per pixel (GeoTIFF, ASC).",
+                "examples": [
+                  "data/input.csv"
+                ],
+                "format": "path",
+                "title": "Path",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "nomenclature": {
+                "description": "Legend of the raster: \"cci\" (ESA CCI LC), \"worldcover\" (ESA WorldCover), \"clc\" (Corine Land Cover level 3, such as 211), or \"custom\" for any other legend, whose every class classes then sends to an ESA CCI class.",
+                "enum": [
+                  "cci",
+                  "worldcover",
+                  "clc",
+                  "custom"
+                ],
+                "examples": [
+                  "cci"
+                ],
+                "title": "Nomenclature",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "default_crs": {
+                "default": "EPSG:2154",
+                "description": "CRS to use for a raster that carries none of its own. Only a value written here is used: without it, a file with no CRS is refused.",
+                "examples": [
+                  "EPSG:2154"
+                ],
+                "title": "Default Crs",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "path",
+              "nomenclature"
+            ],
+            "title": "LandCoverCurveNumberSource",
             "type": "object"
           },
           "LayerBaseConfig": {
@@ -3980,7 +4482,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -4133,7 +4635,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -4168,6 +4670,259 @@
               "source"
             ],
             "title": "OceanicSourceConfig",
+            "type": "object"
+          },
+          "OcsgeCurveNumberSource": {
+            "additionalProperties": false,
+            "description": "OCS GE of the IGN, its covers sent to the ESA CCI pivot, 10 m, France.",
+            "properties": {
+              "hsg": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+                "title": "Hsg",
+                "value_docs": {
+                  "A": "Low runoff potential, sand or gravel that drains freely.",
+                  "B": "Moderately low runoff potential, loam of moderate infiltration.",
+                  "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+                  "D": "High runoff potential, clay or a shallow soil on rock."
+                },
+                "x-hmp-profile": "user"
+              },
+              "hsg_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+                "title": "Hsg Path",
+                "x-hmp-profile": "user"
+              },
+              "classes": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+                "examples": [
+                  {
+                    "30": 11
+                  }
+                ],
+                "title": "Classes",
+                "type": "object",
+                "x-hmp-profile": "user"
+              },
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "ocsge",
+                "default": "ocsge",
+                "description": "Discriminator tag selecting the IGN OCS GE provider.",
+                "examples": [
+                  "ocsge"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "year": {
+                "description": "Latest edition read in each department, up to this year. Written down so that a new edition of the IGN does not move a run.",
+                "examples": [
+                  2023
+                ],
+                "maximum": 2100,
+                "minimum": 2000,
+                "title": "Year",
+                "type": "integer",
+                "unit": "year",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "year"
+            ],
+            "title": "OcsgeCurveNumberSource",
+            "type": "object"
+          },
+          "OcsgeImperviousSource": {
+            "additionalProperties": false,
+            "description": "OCS GE of the IGN, its built and unbuilt sealed covers rasterized at 10 m.",
+            "properties": {
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "ocsge",
+                "default": "ocsge",
+                "description": "Discriminator tag selecting the IGN OCS GE provider.",
+                "examples": [
+                  "ocsge"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "year": {
+                "description": "Latest edition read in each department, up to this year: 2023 reads the 2023 edition of Ille-et-Vilaine and the 2021 one of a department without 2023. Written down so that a new edition of the IGN does not move a run.",
+                "examples": [
+                  2023
+                ],
+                "maximum": 2100,
+                "minimum": 2000,
+                "title": "Year",
+                "type": "integer",
+                "unit": "year",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "year"
+            ],
+            "title": "OcsgeImperviousSource",
+            "type": "object"
+          },
+          "OcsgeInfiltrationRatioSource": {
+            "additionalProperties": false,
+            "description": "OCS GE of the IGN, each cover given the ratio the section writes for it, 10 m.",
+            "properties": {
+              "source": {
+                "const": "ocsge",
+                "default": "ocsge",
+                "description": "Discriminator tag selecting the IGN OCS GE provider.",
+                "examples": [
+                  "ocsge"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "year": {
+                "description": "Latest edition read in each department, up to this year. Written down so that a new edition of the IGN does not move a run.",
+                "examples": [
+                  2023
+                ],
+                "maximum": 2100,
+                "minimum": 2000,
+                "title": "Year",
+                "type": "integer",
+                "unit": "year",
+                "x-hmp-profile": "user"
+              },
+              "ratios": {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "description": "Infiltration ratio, 0 to 1, of each OCS GE cover, keyed by its code or the start of one: \"CS2.1\" holds for every woody cover, and the longest key that starts a code wins. \"CS\" alone gives every cover left. HydroModPy ships no value: the ratios belong to the site and to the study that sets them. The sealed covers CS1.1.1.1 and CS1.1.1.2 are left out of the map, since [data.impervious] runs them off whole. A cover of the area that no key starts is refused, with its share of the area.",
+                "examples": [
+                  {
+                    "CS": 0.5,
+                    "CS2.1": 0.8,
+                    "CS2.2": 0.6
+                  }
+                ],
+                "minProperties": 1,
+                "title": "Ratios",
+                "type": "object",
+                "x-hmp-profile": "user"
+              },
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "year",
+              "ratios"
+            ],
+            "title": "OcsgeInfiltrationRatioSource",
             "type": "object"
           },
           "PiezometryConfig": {
@@ -4257,7 +5012,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -4414,7 +5169,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -4536,7 +5291,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -4754,7 +5509,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file. For source = 'explore2', the local DRIAS Explore2 NetCDF to read.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -4859,7 +5614,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5078,7 +5833,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -5128,20 +5883,57 @@
                 "title": "Date End",
                 "x-hmp-profile": "user"
               },
+              "station": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+                "examples": [
+                  "J301433001"
+                ],
+                "site_scoped": true,
+                "title": "Station",
+                "x-hmp-profile": "user"
+              },
               "sources": {
-                "description": "At least one data source.",
+                "description": "Data sources of the recharge. Write at least one, or a formula, not both.",
                 "items": {
                   "$ref": "#/$defs/RechargeSourceConfig"
                 },
-                "minItems": 1,
                 "title": "Sources",
                 "type": "array",
                 "x-hmp-profile": "user"
+              },
+              "formula": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Compute a steady recharge from the yearly weather instead of loading a series: the formula runs on each complete calendar year of the run on the basin mean of [data.precipitation] (and of [data.temperature] for turc), and the run takes the mean over the years as its one rate. Only a run with [flow] flow_regime = \"steady\" reads it. \"turc\" gives an effective rainfall, which the run takes whole as recharge, so the drains do the share a RIPE would do. Guttman and Zuckerman and Kessler were fitted on karsts.",
+                "examples": [
+                  "turc"
+                ],
+                "stability": "experimental",
+                "title": "Formula",
+                "value_docs": {
+                  "guttman_zuckerman": "Guttman and Zuckerman (1995)",
+                  "kessler": "Kessler (1967)",
+                  "turc": "Turc (1954)"
+                },
+                "x-hmp-profile": "user"
               }
             },
-            "required": [
-              "sources"
-            ],
             "title": "RechargeConfig",
             "type": "object"
           },
@@ -5162,7 +5954,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5357,7 +6149,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -5630,6 +6422,24 @@
                 "title": "Date End",
                 "x-hmp-profile": "user"
               },
+              "station": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+                "examples": [
+                  "J301433001"
+                ],
+                "site_scoped": true,
+                "title": "Station",
+                "x-hmp-profile": "user"
+              },
               "sources": {
                 "description": "At least one data source.",
                 "items": {
@@ -5664,7 +6474,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5859,7 +6669,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -5972,7 +6782,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -6167,7 +6977,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -6280,7 +7090,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -6475,7 +7285,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -6555,6 +7365,66 @@
               "url"
             ],
             "title": "UrlCrossingsSource",
+            "type": "object"
+          },
+          "UrlCurveNumberSource": {
+            "additionalProperties": false,
+            "description": "Remote curve number raster, downloaded into the data cache by the ``url`` source.",
+            "properties": {
+              "url": {
+                "description": "Remote URL of the one file this source reads.",
+                "examples": [
+                  "example"
+                ],
+                "title": "Url",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+                "title": "Sha256",
+                "x-hmp-profile": "user"
+              },
+              "license": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+                "title": "License",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "url",
+                "default": "url",
+                "description": "Discriminator tag selecting the 'url' curve number provider.",
+                "examples": [
+                  "url"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "title": "UrlCurveNumberSource",
             "type": "object"
           },
           "UrlDemSource": {
@@ -6806,6 +7676,126 @@
               "url"
             ],
             "title": "UrlGeologySource",
+            "type": "object"
+          },
+          "UrlImperviousSource": {
+            "additionalProperties": false,
+            "description": "Remote raster of the sealed share, downloaded into the data cache by the ``url`` source.",
+            "properties": {
+              "url": {
+                "description": "Remote URL of the one file this source reads.",
+                "examples": [
+                  "example"
+                ],
+                "title": "Url",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+                "title": "Sha256",
+                "x-hmp-profile": "user"
+              },
+              "license": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+                "title": "License",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "url",
+                "default": "url",
+                "description": "Discriminator tag selecting the 'url' impervious provider.",
+                "examples": [
+                  "url"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "title": "UrlImperviousSource",
+            "type": "object"
+          },
+          "UrlInfiltrationRatioSource": {
+            "additionalProperties": false,
+            "description": "Remote raster of the infiltration ratio, downloaded into the data cache by ``url``.",
+            "properties": {
+              "url": {
+                "description": "Remote URL of the one file this source reads.",
+                "examples": [
+                  "example"
+                ],
+                "title": "Url",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "SHA256 checksum pinning the downloaded file, 64 hexadecimal digits.",
+                "title": "Sha256",
+                "x-hmp-profile": "user"
+              },
+              "license": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Licence of the downloaded file, written to its sidecar. Unset means undetermined.",
+                "title": "License",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "url",
+                "default": "url",
+                "description": "Discriminator tag selecting the 'url' infiltration ratio provider.",
+                "examples": [
+                  "url"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "title": "UrlInfiltrationRatioSource",
             "type": "object"
           },
           "UrlLakeAbacusSource": {
@@ -7203,6 +8193,56 @@
             "title": "UrlSubstratumSource",
             "type": "object"
           },
+          "VolumeClosureConfig": {
+            "additionalProperties": false,
+            "description": "Multiply the loaded recharge and runoff by one factor F that closes the volume.",
+            "properties": {
+              "factor": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0.0,
+                    "type": "number"
+                  },
+                  {
+                    "const": "gauge",
+                    "type": "string"
+                  }
+                ],
+                "description": "Where F comes from, required. \"gauge\" computes it as the mean gauged discharge depth over the mean of recharge plus runoff on the window. A number is F written by hand: no gauge is read and no window is allowed.",
+                "examples": [
+                  "gauge",
+                  1.12
+                ],
+                "title": "Factor",
+                "unit": "-",
+                "x-hmp-profile": "user"
+              },
+              "window": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClosureWindow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Days F is computed on when factor = \"gauge\", as {start, end}, both included. Unset, it is the simulation window. At least one year of days with a gauge, a recharge and a runoff is needed. The scores computed on this window are no longer independent of the gauge.",
+                "examples": [
+                  {
+                    "end": "2020-12-31",
+                    "start": "2010-01-01"
+                  }
+                ],
+                "x-hmp-profile": "user"
+              }
+            },
+            "required": [
+              "factor"
+            ],
+            "title": "VolumeClosureConfig",
+            "type": "object"
+          },
           "WaterQualityConfig": {
             "additionalProperties": false,
             "description": "Top-level water quality configuration.\n\nThe section groups water-quality sources and an optional date window. It is\ndesigned for post-processing, model evaluation, and calibration workflows\nthat compare simulated variables against observed chemistry.",
@@ -7290,7 +8330,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -7474,7 +8514,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs.",
+                "description": "Folder of chronicle CSVs and their location file, or one chronicle CSV read with the location file of its folder.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -7568,7 +8608,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused. A file source that writes no path reads the folder of its variable in the workspace, data/<variable>/.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -7763,7 +8803,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Directory containing location file and chronicle CSVs, or a single .nc/.tif file.",
+                "description": "Folder of chronicle CSVs and their location file, one chronicle CSV read with the location file of its folder, or a single .nc/.tif file.",
                 "site_scoped": true,
                 "title": "Path",
                 "x-hmp-profile": "user"
@@ -7773,6 +8813,185 @@
               "source"
             ],
             "title": "WindSourceConfig",
+            "type": "object"
+          },
+          "WorldcoverCurveNumberSource": {
+            "additionalProperties": false,
+            "description": "ESA WorldCover, its classes sent to the ESA CCI pivot, 10 m over the world.",
+            "properties": {
+              "hsg": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hydrologic soil group of the whole area, A (low runoff potential) to D (high). Write it, or hsg_path, never both: HydroModPy picks no soil group for a site.",
+                "title": "Hsg",
+                "value_docs": {
+                  "A": "Low runoff potential, sand or gravel that drains freely.",
+                  "B": "Moderately low runoff potential, loam of moderate infiltration.",
+                  "C": "Moderately high runoff potential, fine soil of slow infiltration.",
+                  "D": "High runoff potential, clay or a shallow soil on rock."
+                },
+                "x-hmp-profile": "user"
+              },
+              "hsg_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Raster of the hydrologic soil group coded as HYSOGs250m (Ross et al. 2018, ORNL DAAC 1566): 1 to 4 for A to D, 11 to 14 for the wet groups A/D to D/D, read as D like GCN250 does. Any other value is no data.",
+                "title": "Hsg Path",
+                "x-hmp-profile": "user"
+              },
+              "classes": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Classes of the land cover sent to another ESA CCI class than the shipped crosswalk, keyed by their code, such as { \"30\" = 11 } to read WorldCover grassland as managed meadow. 0 leaves a class out of the map. A class of the area that neither the crosswalk nor this table names is refused.",
+                "examples": [
+                  {
+                    "30": 11
+                  }
+                ],
+                "title": "Classes",
+                "type": "object",
+                "x-hmp-profile": "user"
+              },
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "worldcover",
+                "default": "worldcover",
+                "description": "Discriminator tag selecting the ESA WorldCover provider.",
+                "examples": [
+                  "worldcover"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "year": {
+                "default": 2021,
+                "description": "Map read: 2020 (algorithm v100) or 2021 (v200). The two differ by their algorithm as much as by the ground, so a change between them is no trend.",
+                "enum": [
+                  2020,
+                  2021
+                ],
+                "examples": [
+                  2021
+                ],
+                "title": "Year",
+                "type": "integer",
+                "unit": "year",
+                "value_docs": {
+                  "2020": "Map of 2020, algorithm v100.",
+                  "2021": "Map of 2021, algorithm v200."
+                },
+                "x-hmp-profile": "user"
+              }
+            },
+            "title": "WorldcoverCurveNumberSource",
+            "type": "object"
+          },
+          "WorldcoverImperviousSource": {
+            "additionalProperties": false,
+            "description": "ESA WorldCover, its built-up class read as sealed, 10 m over the world.",
+            "properties": {
+              "mask_path": {
+                "anyOf": [
+                  {
+                    "format": "path",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Vector polygon file (shp, gpkg or GeoJSON) whose extent this source is requested over. A project run fills it with the delineated watershed.",
+                "site_scoped": true,
+                "title": "Mask Path",
+                "x-hmp-profile": "user"
+              },
+              "force_refresh": {
+                "default": false,
+                "description": "Build the map again instead of reading the cache.",
+                "examples": [
+                  false
+                ],
+                "title": "Force Refresh",
+                "type": "boolean",
+                "x-hmp-profile": "user"
+              },
+              "source": {
+                "const": "worldcover",
+                "default": "worldcover",
+                "description": "Discriminator tag selecting the ESA WorldCover provider.",
+                "examples": [
+                  "worldcover"
+                ],
+                "title": "Source",
+                "type": "string",
+                "x-hmp-profile": "user"
+              },
+              "year": {
+                "default": 2021,
+                "description": "Map read: 2020 (algorithm v100) or 2021 (v200). The two differ by their algorithm as much as by the ground, so a change between them is no trend.",
+                "enum": [
+                  2020,
+                  2021
+                ],
+                "examples": [
+                  2021
+                ],
+                "title": "Year",
+                "type": "integer",
+                "unit": "year",
+                "x-hmp-profile": "user"
+              }
+            },
+            "title": "WorldcoverImperviousSource",
             "type": "object"
           }
         },

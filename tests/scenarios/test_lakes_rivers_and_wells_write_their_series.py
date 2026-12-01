@@ -328,7 +328,6 @@ def test_a_valley_river_feeds_its_lake(
 
 LAKE_ON = "flow.sinks_sources.lakes.reservoir.enabled"
 DAM_ON = "flow.sinks_sources.flow_barriers.dam.enabled"
-DAM_HEAD = "[flow.sinks_sources.flow_barriers.dam]"
 
 TOGGLE_SCRIPT = """
 import json
@@ -350,8 +349,8 @@ open("seen.json", "w").write(json.dumps(seen))
 """
 
 
-LAKE_OFF = ("bedleak = 1.0e-6", "enabled = false\nbedleak = 1.0e-6")
-DAM_OFF = (DAM_HEAD, DAM_HEAD + "\nenabled = false")
+LAKE_OFF = ('initial_stage = "10.0 m"\nenabled = true', 'initial_stage = "10.0 m"\nenabled = false')
+DAM_OFF = ("enabled = true\n\n[mesh]", "enabled = false\n\n[mesh]")
 
 
 @pytest.mark.parametrize(

@@ -234,7 +234,10 @@ def test_cheze_lakes_mesh_in_voronoi() -> None:
         *(square(*_xy(680.0 + 20.0 * k, 300.0)) for k in range(4)),
     )
     mesh_cfg = MeshConfig(
-        engine="voronoi", cell_size=80.0, river_cell_size=40.0, lake_refinement={"cell_size": 40.0}
+        engine="voronoi",
+        cell_size=80.0,
+        river_cell_size=40.0,
+        lake_refinement={"enabled": True, "cell_size": 40.0},
     )
     river = LineString([_xy(0.0, 980.0), _xy(300.0, 900.0), _xy(1000.0, 20.0)])
 
@@ -321,7 +324,7 @@ def test_clean_input_unchanged(
         engine="triangle",
         cell_size=80.0,
         river_cell_size=20.0,
-        lake_refinement={"cell_size": 20.0},
+        lake_refinement={"enabled": True, "cell_size": 20.0},
         families={"watershed_boundary": "face"},
     )
 

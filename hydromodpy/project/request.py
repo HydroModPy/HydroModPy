@@ -44,6 +44,7 @@ from hydromodpy.config.loading import (
     refuse_base_config,
     refuse_file_type,
 )
+from hydromodpy.config.workflow_mode import workflow_of_sections
 from hydromodpy.core.config_kit.written import written_as_a_file
 from hydromodpy.core.exceptions import ConfigError, ConfigValidationError
 from hydromodpy.core.logging import get_logger
@@ -61,7 +62,6 @@ from hydromodpy.workflow.dispatch import (
     WorkflowName,
     check_workflow_name,
     extract_workflow_field,
-    workflow_of_sections,
 )
 
 if TYPE_CHECKING:

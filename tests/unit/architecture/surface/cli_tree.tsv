@@ -100,6 +100,7 @@ hmp catalog gc --format	choices=['csv', 'json', 'table'] default='table'
 hmp catalog gc --keep-versions	default=5
 hmp catalog gc --max-age-days	
 hmp catalog gc --quiet,-q	nargs=0
+hmp catalog gc --solver-files-days	
 hmp catalog gc --trial-fields-days	default=90
 hmp catalog gc --verbose,-v	nargs=0
 hmp catalog gc --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
@@ -210,8 +211,10 @@ hmp check --debug	nargs=0
 hmp check --format	choices=['csv', 'json', 'table'] default='table'
 hmp check --inputs	nargs=0
 hmp check --lang	choices=['en', 'fr'] default='en'
+hmp check --overlay	default=[]
 hmp check --partial	nargs=0
 hmp check --quiet,-q	nargs=0
+hmp check --set	default=[]
 hmp check --verbose,-v	nargs=0
 hmp check --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
 hmp check --workspace,-w	
@@ -358,11 +361,12 @@ hmp doctor --prt	nargs=0
 hmp doctor --workspace,-w	
 hmp example	command
 hmp example add	command
+hmp example add --all	nargs=0
 hmp example add --force	nargs=0
 hmp example add --format	choices=['csv', 'json', 'table'] default='table'
 hmp example add --ref	
 hmp example add --workspace,-w	
-hmp example add <example_id>	required
+hmp example add <example_id>	nargs=*
 hmp example list	command
 hmp example list --format	choices=['csv', 'json', 'table'] default='table'
 hmp example list --workspace,-w	
@@ -439,6 +443,30 @@ hmp privacy verify --format	choices=['csv', 'json', 'table'] default='table'
 hmp privacy verify --strict	nargs=0
 hmp privacy verify --workspace,-w	
 hmp privacy verify <certificate>	required
+hmp process	command
+hmp process describe	command
+hmp process describe --debug	nargs=0
+hmp process describe --quiet,-q	nargs=0
+hmp process describe --verbose,-v	nargs=0
+hmp process describe --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process describe --workspace,-w	
+hmp process describe <process_id>	required
+hmp process ls	command
+hmp process ls --debug	nargs=0
+hmp process ls --format	choices=['csv', 'json', 'table'] default='table'
+hmp process ls --quiet,-q	nargs=0
+hmp process ls --verbose,-v	nargs=0
+hmp process ls --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process ls --workspace,-w	
+hmp process run	command
+hmp process run --debug	nargs=0
+hmp process run --format	choices=['csv', 'json', 'table'] default='table'
+hmp process run --quiet,-q	nargs=0
+hmp process run --verbose,-v	nargs=0
+hmp process run --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
+hmp process run --workspace,-w	
+hmp process run <job>	required
+hmp process run <process_id>	required
 hmp project	command
 hmp project delete	command
 hmp project delete --debug	nargs=0

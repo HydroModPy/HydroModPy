@@ -52,6 +52,7 @@ param_list = ["K", "Sy"]
 
 # Any cell drains at the ground surface: the excess leaves as seepage.
 [flow.bc.drainage]
+enabled = true
 
 [flow.param.K.field]
 kind = "homogeneous"
@@ -66,6 +67,7 @@ value = 0.05
 
 # mm/d, the 2000-2002 mean of the observed recharge.
 [flow.sinks_sources.recharge]
+enabled = true
 values = 0.78
 
 # The catchment, the depth to the water table and where it reaches the

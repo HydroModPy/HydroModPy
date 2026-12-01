@@ -239,6 +239,28 @@ calibrated bypass often stands in for the slow drainage that this store does not
 0.18 and 0.36 mm/day of recharge from July to September, for 0.000 without a bypass. So a bypass
 rebuilds a summer floor, and it stays at 0 unless the site shows preferential flow.
 
+### Infiltration ratio
+
+The key {toml}`infiltration_ratio|flow.sinks_sources.recharge.soil.infiltration_ratio` gives the
+share $r$ of the water leaving the soil that goes on to the aquifer, the ratio of infiltration of
+the effective rainfall (RIPE) of ESPERE {cite:p}`lanini2016`. The rest runs off on the same day,
+beside the sealed share and the curve number, so the inflow of the transit store and the quick
+runoff read
+
+$$
+I_t = r\,(X_t + B_t), \qquad Q^{\text{quick}}_t = (1 - r)\,(X_t + B_t).
+$$ (eq-soil-ratio)
+
+With $r = 1$, the default, all of it reaches the aquifer and the drains of MODFLOW give back what
+saturates, bit for bit as before. ESPERE v2 proposes the lowest yearly baseflow index of the
+Wallingford filter on the gauge, after Caballero et al. (2020, BRGM/RP-69217-FR). The soil budget
+of `hmp run --until load_data` prints that value when a gauge is loaded, and the user copies it,
+since the gauge the run is scored on never sets the model by itself. On the Nancon over 2015 to
+2020 the lowest index is 0.70. With it the recharge falls from 421 to 295 mm/year and 126 mm/year
+runs off. The pbias of the discharge moves from 20.5 % to 22.1 %, so the quick runoff reaches the
+gauge, and the ru that closes the budget does not move, because the gauge sees recharge and runoff
+together.
+
 ### Transit through the unsaturated zone
 
 The water can take time to cross the unsaturated zone. The key
@@ -364,6 +386,36 @@ mean capacity and the raster only spreads it. A capacity spread below the cell b
 family of {cite:t}`moore2007`, and these classes are our choice. The basin value of a flux gives
 each cell its share of the catchment, or the same weight without a catchment polygon.
 
+{toml}`data.impervious`, {toml}`data.curve_number` and {toml}`data.infiltration_ratio` give the
+sealed share, the curve number and the infiltration ratio as rasters. Each cell takes the mean of the pixels that lie inside the catchment, so a town beside
+the catchment does not seal it, and every column of the cell reads that mean in place of
+{toml}`impervious_fraction|flow.sinks_sources.recharge.soil.impervious_fraction` or
+{toml}`curve_number|flow.sinks_sources.recharge.soil.curve_number`. A cell the catchment does not reach takes the catchment
+mean. The sealed share comes from OCS GE of the IGN over France, its built and unbuilt sealed covers
+burnt on a 10 m grid, or from the built-up class of ESA WorldCover over the world, or from a file.
+On the Nancon, OCS GE 2023 gives 3.95 % sealed and WorldCover 2021 gives 2.39 %, because a road
+narrower than a 10 m pixel falls in the field beside it. The curve number comes from a file, such
+as the GCN250 map of {cite:t}`jaafar2019`, or from a land cover. Then each class goes to one
+class of the ESA CCI legend, and the curve number is the row of GCN250 for that class and the
+hydrologic soil group, a letter or a HYSOGs250m map {cite:p}`ross2018` written in the section.
+The ESA CCI legend is the pivot because GCN250 is the only published bridge from a land cover
+legend to the curve number, and no correspondence between OCS GE, Corine Land Cover and WorldCover
+is official. So every class points to one published row and no row is a mean of ours. The
+crosswalks of OCS GE, Corine Land Cover and WorldCover are our choice, written beside each class,
+and the section may override any row or describe a legend of its own. Managed meadows read the
+managed grass row (75 on group C), not grassland (81), which GCN250 builds with 40 % bare soil.
+Sealed and built-up classes stay out of the map, since the sealed share runs them off whole, and
+so do water and snow, which have no curve number. On the Nancon with group C, OCS GE 2023 gives a
+basin mean of 74.2 and WorldCover 2021 76.8, while the GCN250 map, on its own soil groups, gives
+78.5. The tables of the curve number come from small American catchments and storms of a day, so
+on a catchment where the water table makes the runoff the value is a relative index of the
+surface, to calibrate, more than a law. The mean of a cell is its composite curve number, and
+the SCS law is not linear, so it runs off a little less than its pixels would one by one. The
+infiltration ratio comes from a file or from OCS GE, where the section writes one ratio for each
+cover, keyed by its code or the start of one. HydroModPy ships no value per cover, because no
+published table fits every site. The sealed covers stay out of that map, since the sealed share
+runs them off whole, so a cell averages the ratio over its unsealed ground.
+
 ## Where the pieces come from
 
 The threshold balance and its overflow are the soil budget of {cite:t}`thornthwaite1957`, which
@@ -412,11 +464,80 @@ The runoff goes where a loaded runoff would go, to the stream networks, the lake
 that a calibration compares with the gauge. A file that also loads a runoff through
 {toml}`data.types` is refused, because the same water would count twice.
 
+## Four storage laws
+
+The {toml}`method|flow.sinks_sources.recharge.soil.method` names the law that shares the water
+of the day between ETR, the store and the overflow. Everything around it stays the same. The
+sealed share, the curve number, the bypass, the transit and the snow work the same way under
+every law, and every law closes the balance $W_t = \mathrm{ETR}_t + S_t + X_t$.
+
+`fao56`, the default, is the law above. `thornthwaite` (Thornthwaite 1948) meets the full
+demand while water is left, $\mathrm{ETR}_t = \min(W_t, k_c E_t)$. It is `fao56` with no stress
+line, the limit $\alpha \to 0$. `dingman` (Dingman 2008) meets the full demand on a wet day. On
+a day with less water in than $k_c E_t$, it empties the store as an exponential of the deficit,
+
+$$
+S_t = S_{t-1}\,\exp\!\left(\frac{P_t - k_c E_t}{\mathrm{RU}}\right).
+$$ (eq-soil-dingman)
+
+`edijatno_michel` is the production store of GR4J (Edijatno and Michel 1989, Perrin et al.
+2003) without its percolation. On a wet day with net rain $P_n = P_t - k_c E_t$, the store
+fills by
+
+$$
+S_t = \frac{S_{t-1} + \mathrm{RU}\tanh(P_n/\mathrm{RU})}
+{1 + (S_{t-1}/\mathrm{RU})\tanh(P_n/\mathrm{RU})},
+\qquad X_t = P_n - (S_t - S_{t-1}),
+$$ (eq-soil-gr)
+
+so part of the rain leaves before the store is full. On a dry day the store empties by the
+matching $\tanh$ form and nothing leaves. These three laws follow ESPERE (BRGM report
+RP-69538-FR) except on one point. ESPERE tests the wet branch of `edijatno_michel` on the ETP
+without $k_c$, which breaks the balance when $k_c \neq 1$. Here the test reads the demand
+$k_c E_t$.
+
+Only `fao56` reads {toml}`alpha|flow.sinks_sources.recharge.soil.alpha`. A file that writes it
+beside another law is refused, and so is a calibration that searches it.
+
+## Snow and a seasonal crop coefficient
+
+A {toml}`snow|flow.sinks_sources.recharge.soil.snow` table turns on a snow pack, read from the
+daily mean temperature of `[data.temperature]`. The melt factor $f$ goes linearly from 0 at
+`melt_start` to 1 at `melt_full`, 0 and 6 °C by default, as in ESPERE. A share $1 - f$ of the
+day's precipitation falls as snow, and a share $f$ of the pack plus that snow melts. The pack is
+a store of its own, so it enters the balance and the table `soil_budget`.
+
+The factor `kc` may also be a table `{low, high, months}`. It is `low` outside the growing
+season, rises linearly to `high` from planting to full cover, holds it, and falls back at
+harvest. Each of the four months starts its change on its first day, and a winter crop wraps
+over the new year. A calibration can search `kc` only when it is a number.
+
+## The capacity that closes the budget
+
+Over several years, the water that leaves the soil, recharge plus runoff, has to match the
+gauged discharge, give or take the storage of the aquifer and its own evaporation. The recharge
+falls when $\mathrm{RU}$ grows, so one capacity closes that budget. When a gauge is loaded at
+the outlet, the run finds it by bisection on the soil alone and prints it under the budget
+block, with three numbers that say how firm it is:
+
+- the range of the answer when the years are drawn again at random, 5 to 95 %;
+- the answer with the rain, then the gauge, 5 % lower or higher;
+- the change for 10 mm/year of evaporation by the water table.
+
+The value is an effective capacity, since a bias of the rain moves it as much as the range of
+the soils of Brittany. Writing it as `ru` and calibrating K and Sy with it fixed separates the
+volume, which the budget sets, from the dynamics, which the heads and the hydrograph set. Only
+the calendar years the gauge covers on 90 % of their days count. The run keeps the numbers as
+attributes of `forcing/soil` (`ru_closing_budget_mm` and its band). A calibration phase with
+`regime = "soil"` does the same search and freezes the value for the phases after it
+({doc}`../how-to/write-calibration-phases`).
+
 ## Parameters of this page
 
 The fields below are the ones that appear in the equations. Open a row for its card.
 
 ```{hmp-params}
+flow.sinks_sources.recharge.soil.method
 flow.sinks_sources.recharge.soil.ru
 flow.sinks_sources.recharge.soil.alpha
 flow.sinks_sources.recharge.soil.kc
@@ -424,8 +545,10 @@ flow.sinks_sources.recharge.soil.impervious_fraction
 flow.sinks_sources.recharge.soil.bypass_fraction
 flow.sinks_sources.recharge.soil.transit_time
 flow.sinks_sources.recharge.soil.curve_number
+flow.sinks_sources.recharge.soil.infiltration_ratio
 flow.sinks_sources.recharge.soil.runoff_time
 flow.sinks_sources.recharge.soil.runoff_lag
+flow.sinks_sources.recharge.soil.snow
 flow.sinks_sources.recharge.soil.spinup
 flow.sinks_sources.etp.extinction_depth
 ```
@@ -435,6 +558,9 @@ declares it also reads the rain and the ETP in `[data]`, and no recharge.
 
 ```{hmp-toml}
 # not checked: the section alone, without the rain and the ETP it reads
+[flow.sinks_sources.recharge]
+enabled = true
+
 [flow.sinks_sources.recharge.soil]
 ru = "150 mm"
 alpha = 0.45
@@ -455,6 +581,8 @@ the next build.
 
 ```{hmp-tested-by}
 hydromodpy.model.soil.kernel
+hydromodpy.model.soil.laws
+hydromodpy.model.forcing.soil_ru_budget
 hydromodpy.model.forcing.soil_budget
 hydromodpy.model.forcing.soil_columns
 hydromodpy.model.forcing.soil_config
@@ -467,6 +595,9 @@ hydromodpy.model.forcing.soil_grids
 | What | Where |
 |---|---|
 | The daily step and the balance | `hydromodpy/model/soil/kernel.py` (`soil_step`, `run_soil_balance`, `balance_residual`) |
+| The four storage laws | `hydromodpy/model/soil/laws.py` (`SOIL_METHODS`) |
+| Snow and the seasonal kc | `hydromodpy/model/soil/kernel.py` (`snow_step`, `seasonal_kc`) |
+| The capacity that closes the budget | `hydromodpy/model/forcing/soil_ru_budget.py` |
 | The starting state | the same file, `spinup_state` |
 | What a file may say, and its ranges | `hydromodpy/model/forcing/soil_config.py` |
 | Grids in, columns, grids out | `hydromodpy/model/forcing/` (`soil_grids.py`, `soil_columns.py`, `soil_forcing.py`, `soil_budget.py`) |

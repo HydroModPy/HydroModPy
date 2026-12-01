@@ -100,8 +100,8 @@ def run_boussinesq_fixed_head_piecewise_k_case(
                         "flow_regime": "steady",
                         "ic": {"kind": "custom", "value": 7.5},
                         "bc": {
-                            "west_side": {"value": WEST_HEAD_M},
-                            "east_side": {"value": EAST_HEAD_M},
+                            "west_side": {"enabled": True, "value": WEST_HEAD_M},
+                            "east_side": {"enabled": True, "value": EAST_HEAD_M},
                         },
                     },
                     flow_regime="steady",

@@ -14,9 +14,12 @@ from pathlib import Path
 import pytest
 
 PAGE = Path(__file__).resolve().parents[3] / "docs" / "source" / "theory" / "soil-reservoir.md"
-# The block may open with the comment that tells tools.docs.check_page to skip it.
+# The block may open with the comment that tells tools.docs.check_page to skip it, then
+# with the recharge table the soil fills.
 _BLOCK = re.compile(
-    r"```\{hmp-toml\}\n(?:# not checked:[^\n]*\n)?(\[flow\.sinks_sources\.recharge\.soil\]\n.*?)```",
+    r"```\{hmp-toml\}\n(?:# not checked:[^\n]*\n)?"
+    r"((?:\[flow\.sinks_sources\.recharge\]\nenabled = true\n\n)?"
+    r"\[flow\.sinks_sources\.recharge\.soil\]\n.*?)```",
     re.S,
 )
 
@@ -83,10 +86,10 @@ first_period_steady = false
 kind = "steady_state"
 
 [flow.bc.drainage]
-
-[flow.sinks_sources.recharge]
+enabled = true
 
 [flow.sinks_sources.etp]
+enabled = true
 """
     config_path = tmp_path / "project.toml"
     config_path.write_text(boilerplate + "\n" + _block(), encoding="utf-8")

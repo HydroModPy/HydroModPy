@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hydromodpy.core.config_kit.introspect import iter_basemodels
@@ -29,6 +31,23 @@ def test_the_file_of_a_variable_has_the_role_of_its_folder(variable: str) -> Non
 def test_a_listed_type_without_its_section_is_refused(tmp_path):
     with pytest.raises(ValueError, match=r"lists 'hydrometry'.*no \[data.hydrometry\]"):
         DataConfig.from_toml_section({"types": ["hydrometry"]}, base_dir=tmp_path)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("variable", ["hydrometry", "recharge"])
+def test_a_file_source_without_a_path_reads_the_folder_of_its_variable(tmp_path, variable):
+    def section():
+        return {"types": [variable], variable: {"sources": [{"source": "file"}]}}
+
+    config = DataConfig.from_toml_section(
+        section(), base_dir=tmp_path, workspace_data_dir=tmp_path / "data"
+    )
+
+    assert Path(getattr(config, variable).sources[0].path) == tmp_path / "data" / variable
+
+    # Without a workspace data folder the source still has to name its path.
+    with pytest.raises(ValueError, match="requires 'path'"):
+        DataConfig.from_toml_section(section(), base_dir=tmp_path)
 
 
 @pytest.mark.fast

@@ -127,7 +127,9 @@ def test_summary_without_network_or_order(tmp_path) -> None:
     order = write_geotiff(tmp_path / "order.tif", np.zeros((2, 2)), nodata=-9999.0)
 
     summary = compute_river_network_summary(
-        river_network=RiverNetworkConfig(threshold_mode="cells", threshold_cells=50.0),
+        river_network=RiverNetworkConfig(
+            enabled=False, threshold_mode="cells", threshold_cells=50.0
+        ),
         threshold_cells=50.0,
         active_streams_tif=streams,
         watershed_shp=_watershed(tmp_path),

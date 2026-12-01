@@ -347,7 +347,7 @@ def test_vectorized_lower_layer() -> None:
 
 
 def base_etp() -> FlowEtpConfig:
-    cfg = FlowEtpConfig(extinction_depth=1.0, heterogeneous_source=object())
+    cfg = FlowEtpConfig(enabled=True, extinction_depth=1.0, heterogeneous_source=object())
     cfg._from_soil_reservoir = True
     return cfg
 

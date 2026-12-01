@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from hydromodpy.results.publication import redact
 from hydromodpy.results.run.ranking import clean_cell
+from hydromodpy.results.storage.contract import TABLES_DIRNAME, geographic_feature_files
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -112,6 +113,39 @@ def in_one_crs(by_site: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+CATCHMENT_COLUMN: Final[str] = "catchment"
+"""Column of the map frame that holds the catchment of the best case of each site."""
+
+
+def with_catchments(root: Path, map_frame: pd.DataFrame) -> pd.DataFrame:
+    """Return ``map_frame`` with the catchment of the best case of each site.
+
+    The polygon is the ``watershed`` layer the run of ``rel_dir`` stored, moved
+    into the CRS of the outlets of the frame. A site without a run or without
+    that layer gets None, and its outlet alone is drawn.
+    """
+    if "rel_dir" not in map_frame.columns:
+        return map_frame
+    from hydromodpy.core.io.geoparquet import read_geoparquet
+
+    crs_cells = map_frame["crs"] if "crs" in map_frame.columns else [None] * len(map_frame)
+    shapes: list[Any] = []
+    for rel_dir, crs in zip(map_frame["rel_dir"], crs_cells, strict=True):
+        layers = {}
+        if clean_cell(rel_dir) is not None:
+            layers = geographic_feature_files(root / str(rel_dir) / TABLES_DIRNAME)
+        if "watershed" not in layers:
+            shapes.append(None)
+            continue
+        layer = read_geoparquet(layers["watershed"])
+        if clean_cell(crs) is not None and layer.crs is not None:
+            layer = layer.to_crs(str(crs))
+        shapes.append(layer.geometry.union_all())
+    out = map_frame.copy()
+    out[CATCHMENT_COLUMN] = shapes
+    return out
+
+
 def write_gpkg(map_frame: pd.DataFrame, target: Path, *, layer: str) -> Path:
     """Write the sites as points at their declared outlet."""
     import geopandas as gpd
@@ -133,10 +167,12 @@ def write_gpkg(map_frame: pd.DataFrame, target: Path, *, layer: str) -> Path:
 
 
 __all__ = [
+    "CATCHMENT_COLUMN",
     "INTEGER_COLUMNS",
     "in_one_crs",
     "portable",
     "relative_paths",
+    "with_catchments",
     "write_csv",
     "write_gpkg",
     "write_table",

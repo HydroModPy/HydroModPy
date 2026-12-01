@@ -53,6 +53,7 @@ def _two_lake_model(*, strt0: float, strt1: float) -> SimpleNamespace:
             boundaries=BoundaryConditionBundle(conditions={}, active_ids=("lake",)),
             lakes={
                 "lac0": {
+                    "enabled": True,
                     "polygon": None,
                     "bedleak": 0.0,  # sealed bed: isolate the weir coupling
                     "abacus": abacus,
@@ -60,6 +61,7 @@ def _two_lake_model(*, strt0: float, strt1: float) -> SimpleNamespace:
                     "outlets": [{"kind": "WEIR", "invert": _CREST, "width": 24.0, "lakeout": 2}],
                 },
                 "lac1": {
+                    "enabled": True,
                     "polygon": None,
                     "bedleak": 0.0,
                     "abacus": abacus,

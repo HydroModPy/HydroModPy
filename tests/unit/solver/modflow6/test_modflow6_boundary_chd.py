@@ -88,6 +88,7 @@ def test_side_chd_from_scalar_and_transient_heads() -> None:
 
 def test_boundary_forcing_needs_no_runtime_binding() -> None:
     east = FlowBoundaryConditionConfig(
+        enabled=True,
         id="east_side",
         kind="dirichlet",
         units="cm",
@@ -145,6 +146,7 @@ def test_stream_start_heads_on_two_triangles() -> None:
 
 def test_support_label_picks_the_side_cells() -> None:
     east = FlowBoundaryConditionConfig(
+        enabled=True,
         id="east_side",
         value=6.0,
         units="m",
@@ -166,6 +168,7 @@ def test_support_label_picks_the_side_cells() -> None:
 
 def test_support_label_picks_the_stream_cells() -> None:
     stream = FlowBoundaryConditionConfig(
+        enabled=True,
         id="stream",
         value=5.0,
         units="m",

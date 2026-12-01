@@ -118,6 +118,13 @@ class SetupContext:
     # Soil reservoir outputs of this context (model.forcing.soil_forcing.SoilForcings),
     # None outside soil mode. Assigned on every binder call, never mutated.
     soil_forcings: Any = None
+    ru_closure: Any = None  # the ru closing the budget against the gauge, or None
+    # What [data.volume_closure] did (model.forcing.volume_closure.VolumeClosure), or None.
+    volume_closure: Any = None
+    recharge_estimates: Any = None  # rows of [recharge_estimates], or None
+    # The recharge and runoff [recharge_estimates] compare_loaded set aside from a soil
+    # run, (recharge, runoff) load results the model never receives, or None.
+    compared_water: Any = None
     # Product keys this context asked the store for, ``{kind: key}``. Replaced
     # whole and never mutated in place: a forked trial shares the object by
     # reference, and an edit in one trial would leak into the others. A plain
@@ -166,6 +173,9 @@ class LoadedDataContext:
     layer_base: Any = None
     property_map: Any = None
     soil_capacity: Any = None
+    impervious: Any = None
+    curve_number: Any = None
+    infiltration_ratio: Any = None
     crossings: Any = None
     # Data-plan types covered by the last completed load; None = never loaded.
     loaded_plan_types: tuple[str, ...] | None = None

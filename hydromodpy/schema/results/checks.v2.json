@@ -6,9 +6,16 @@
       "properties": {
         "components": {
           "additionalProperties": {
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "description": "Parts of the cost of the case at that trial, by name, without the validation cost, which has its own field",
+          "description": "Parts of the cost of the case at that trial, by name, without the validation cost, which has its own field; null for a part the trial could not define, such as the ratio of two distances that are both zero",
           "title": "Components",
           "type": "object",
           "x-hmp-profile": "user"
@@ -284,6 +291,128 @@
       ],
       "title": "Validity",
       "type": "object"
+    },
+    "VolumeClosureCheck": {
+      "additionalProperties": true,
+      "description": "The factor that multiplied the recharge and the runoff of the run, and how it was set.\n\n``source`` is ``computed`` when F was computed against a gauge over a window, and\n``written`` when it was written by hand. The fields after ``source`` are null for a\nwritten factor.",
+      "properties": {
+        "factor": {
+          "description": "Factor F that multiplied recharge and runoff",
+          "examples": [
+            1.0
+          ],
+          "exclusiveMinimum": 0.0,
+          "title": "Factor",
+          "type": "number",
+          "x-hmp-profile": "user"
+        },
+        "forcing_mm_per_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mean recharge plus runoff before the factor, mm/year",
+          "title": "Forcing Mm Per Year",
+          "x-hmp-profile": "user"
+        },
+        "gauge_mm_per_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mean gauged discharge depth over the window, mm/year",
+          "title": "Gauge Mm Per Year",
+          "x-hmp-profile": "user"
+        },
+        "n_days": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Days F was computed on",
+          "title": "N Days",
+          "x-hmp-profile": "user"
+        },
+        "source": {
+          "description": "Computed against a gauge, or written by hand",
+          "examples": [
+            "example"
+          ],
+          "title": "Source",
+          "type": "string",
+          "x-hmp-profile": "user",
+          "x-hmp-vocabulary": [
+            "computed",
+            "written"
+          ]
+        },
+        "station": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Gauge F was computed against",
+          "title": "Station",
+          "x-hmp-profile": "user"
+        },
+        "window_end": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Last day F was computed on",
+          "title": "Window End",
+          "x-hmp-profile": "user"
+        },
+        "window_start": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "First day F was computed on",
+          "title": "Window Start",
+          "x-hmp-profile": "user"
+        }
+      },
+      "required": [
+        "factor",
+        "source"
+      ],
+      "title": "VolumeClosureCheck",
+      "type": "object"
     }
   },
   "additionalProperties": true,
@@ -424,6 +553,19 @@
       },
       "title": "Validities",
       "type": "array",
+      "x-hmp-profile": "user"
+    },
+    "volume_closure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VolumeClosureCheck"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Present when [data.volume_closure] multiplied the recharge and the runoff",
       "x-hmp-profile": "user"
     }
   },

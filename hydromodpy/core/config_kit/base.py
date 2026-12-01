@@ -189,6 +189,25 @@ class HydroModelBase(BaseModel):
                 raise ValueError(f"{key!r} is not accepted any more: {advice}")
         return data
 
+    model_switch_written: ClassVar[bool] = False
+    """Whether a written table of this model must write its ``enabled`` switch.
+
+    For a table that is always there, off by default, so ``enabled`` keeps a
+    default. Once the file writes any key of it, it writes the switch too, and the
+    table never switches a step on or off by itself.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_an_unwritten_switch(cls, data: Any) -> Any:
+        if cls.model_switch_written and isinstance(data, Mapping) and data:
+            if "enabled" not in data:
+                raise ValueError(
+                    "this table writes no enabled: write enabled = true to run its step, "
+                    "or enabled = false to leave it off unless another setting needs it."
+                )
+        return data
+
     @model_validator(mode="before")
     @classmethod
     def _refuse_quoted_booleans(cls, data: Any) -> Any:
@@ -310,6 +329,18 @@ class HydroModelBase(BaseModel):
         from hydromodpy.core.config_kit.dump import dump_toml_with_comments
 
         return dump_toml_with_comments(self, path, profile=profile, written_only=written_only)
+
+
+def off_as_absent(table: Any) -> Any:
+    """Read a table that says ``enabled = false`` as absent.
+
+    It stays in the file and builds nothing, so every reader that tests the table
+    for ``None`` reads it as switched off. Pass it as ``AfterValidator(off_as_absent)``
+    on the optional field that holds the table.
+    """
+    if table is not None and getattr(table, "enabled", True) is False:
+        return None
+    return table
 
 
 def frozen_copy(model: HydroModelBase) -> HydroModelBase:

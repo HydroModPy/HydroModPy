@@ -79,12 +79,18 @@ def _model(active, networks):
 @pytest.mark.parametrize(
     ("model", "routes"),
     [
-        (_model(["sfr"], {"sfr": {"a": {}}}), True),
-        (_model(["SFR"], {"sfr": {"a": {"route_drainage": True}}}), True),
-        (_model(["sfr"], {"sfr": {"a": {"route_drainage": False}}}), False),
-        (_model(["sfr"], {"sfr": {"a": SimpleNamespace(route_drainage=False), "b": {}}}), False),
+        (_model(["sfr"], {"sfr": {"a": {"enabled": True}}}), True),
+        (_model(["SFR"], {"sfr": {"a": {"enabled": True, "route_drainage": True}}}), True),
+        (_model(["sfr"], {"sfr": {"a": {"enabled": True, "route_drainage": False}}}), False),
+        (
+            _model(
+                ["sfr"],
+                {"sfr": {"a": SimpleNamespace(route_drainage=False), "b": {"enabled": True}}},
+            ),
+            False,
+        ),
         (_model(["sfr"], {"sfr": {"a": SimpleNamespace(route_drainage=True)}}), True),
-        (_model(["lak"], {"sfr": {"a": {}}}), False),
+        (_model(["lak"], {"sfr": {"a": {"enabled": True}}}), False),
         (_model(["sfr"], {"sfr": {}}), False),
         (_model(["sfr"], None), False),
         (_model(None, None), False),
@@ -384,7 +390,7 @@ def _from_sfr(signed, *, tmp_path, **_):
     # gains it, so the value is already in the sign of the aquifer. The aquifer loses what the reach gains.
     spec = SfrObsSpec.from_mapping(
         {
-            "obs_csv": "s.csv",
+            "obs_file": "s.csv",
             "network_id": "n",
             "reach_count": 1,
             "entries": [
@@ -402,7 +408,7 @@ def _from_lake(signed, *, tmp_path, monkeypatch, **_):
     # The lake exchange is positive when the lake gains water, which the aquifer loses.
     spec = LakeObsSpec.from_mapping(
         {
-            "obs_csv": "l.csv",
+            "obs_file": "l.csv",
             "entries": [{"obsname": "l_stage", "lake_id": "l", "quantity": "stage"}],
         }
     )

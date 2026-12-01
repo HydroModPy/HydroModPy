@@ -90,8 +90,8 @@ def test_bundle_active_side_ids() -> None:
 def test_bundle_from_flow_config() -> None:
     cfg = FlowConfig(
         bc={
-            "west_side": {"kind": "dirichlet", "value": "10 m"},
-            "east_side": {"kind": "dirichlet", "value": "8 m"},
+            "west_side": {"enabled": True, "kind": "dirichlet", "value": "10 m"},
+            "east_side": {"enabled": True, "kind": "dirichlet", "value": "8 m"},
         },
     )
 
@@ -106,7 +106,9 @@ def test_bundle_from_flow_config() -> None:
 
 
 def test_bundle_follows_active_ids() -> None:
-    flow = Flow(FlowConfig(bc={"west_side": {"kind": "dirichlet", "value": "10 m"}}))
+    flow = Flow(
+        FlowConfig(bc={"west_side": {"enabled": True, "kind": "dirichlet", "value": "10 m"}})
+    )
     flow.active_bc = []
 
     bundle = boundary_condition_bundle_from_flow(flow)

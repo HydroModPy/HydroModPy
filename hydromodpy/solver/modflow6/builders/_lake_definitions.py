@@ -20,7 +20,7 @@ def _scalar(value: object) -> float:
 def _active_lake_definitions(model) -> dict[str, dict[str, Any]]:
     """Return the active lake definitions ``{lake_id: {polygon, bedleak, abacus}}``.
 
-    A lake is active when its table is declared and not switched off, which
+    A lake is active when its table says enabled = true, which
     ``Model.boundaries`` says as ``lake``. Geometry, bedleak and abacus are surfaced by the data /
     model layers; this helper only normalizes the lookup so the orchestrator
     stays grid-focused.

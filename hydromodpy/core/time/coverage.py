@@ -8,7 +8,10 @@ axis.
    where each counts by the length of its month or year.
 2. A sample is the rate of the interval from its stamp to the next stamp. The
    last sample stands for one step of the record: the median spacing of its
-   stamps. A record of one sample stands for all later time.
+   stamps. A record of one sample stands for all later time. A sample of a
+   calendar record stands for its own month or year, wherever it is stamped in
+   it, so a monthly file stamped on the last day of each month reads as one
+   stamped on the first, and its last sample covers its whole month.
 3. A period with no sample inside is covered when the interval of the latest
    earlier sample reaches into it. It takes that sample.
 4. A period that no interval reaches is not covered: it lies before the first
@@ -57,13 +60,12 @@ class PeriodSamples:
         return np.average(samples[inside], axis=0, weights=self.weights[inside])
 
 
-def calendar_sample_days(stamps: pd.DatetimeIndex) -> np.ndarray | None:
-    """Return the days each sample of a calendar record stands for, or None.
+def calendar_unit(stamps: pd.DatetimeIndex) -> str | None:
+    """Return ``"M"`` or ``"Y"`` for a calendar record, None for any other.
 
     A record of one sample per calendar month or year, each stamped at the same
     place of it, stands for those months or years. The rule does not ask whether
-    that place is the start or the end, so both conventions weigh a sample alike.
-    Any other record answers None: its samples have equal weights.
+    that place is the start or the end, so both conventions read alike.
     """
     index = pd.DatetimeIndex(stamps)
     if len(index) < 2 or not (index.is_month_end.all() or index.day.nunique() == 1):
@@ -72,8 +74,23 @@ def calendar_sample_days(stamps: pd.DatetimeIndex) -> np.ndarray | None:
     if np.any(steps < 1):
         return None
     if np.median(steps) == 1:
-        return np.asarray(index.days_in_month, dtype=float)
+        return "M"
     if np.all(steps % 12 == 0):
+        return "Y"
+    return None
+
+
+def calendar_sample_days(stamps: pd.DatetimeIndex) -> np.ndarray | None:
+    """Return the days each sample of a calendar record stands for, or None.
+
+    Any record that is not a calendar one answers None: its samples have equal
+    weights.
+    """
+    index = pd.DatetimeIndex(stamps)
+    unit = calendar_unit(index)
+    if unit == "M":
+        return np.asarray(index.days_in_month, dtype=float)
+    if unit == "Y":
         return np.where(index.is_leap_year, 366.0, 365.0)
     return None
 
@@ -105,13 +122,21 @@ def samples_by_period(
     if not index.is_monotonic_increasing:
         raise ValueError("the stamps of a forcing record must be sorted.")
     edges = pd.DatetimeIndex(boundaries).as_unit("ns")
-    step = record_step(index)
-    record_end = None if step is None else index[-1] + step
+    unit = calendar_unit(index)
+    if unit is None:
+        step = record_step(index)
+        record_end = None if step is None else index[-1] + step
+        starts = index
+    else:
+        # Each sample holds its own month or year, from its first day.
+        months = index.to_period(unit)
+        starts = months.to_timestamp().as_unit("ns")
+        record_end = (months[-1] + 1).to_timestamp().as_unit("ns")
 
     inside: list[np.ndarray] = []
     fill = np.full(max(len(edges) - 1, 0), -1, dtype=int)
     uncovered: list[int] = []
-    values = index.asi8
+    values = starts.asi8
     edge_values = edges.asi8
     for i, (left, right) in enumerate(zip(edge_values[:-1], edge_values[1:], strict=False)):
         first = int(np.searchsorted(values, left, side="left"))
@@ -177,6 +202,8 @@ def enforce_coverage(
 __all__ = [
     "COVERAGE_POLICIES",
     "PeriodSamples",
+    "calendar_sample_days",
+    "calendar_unit",
     "enforce_coverage",
     "record_step",
     "samples_by_period",

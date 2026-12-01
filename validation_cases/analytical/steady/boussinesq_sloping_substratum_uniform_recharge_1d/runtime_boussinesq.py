@@ -74,14 +74,15 @@ def run_boussinesq_sloping_substratum_uniform_recharge_case(
             },
             "sinks_sources": {
                 "recharge": {
+                    "enabled": True,
                     "values": _mm_day_to_m_s(float(reference_cfg["recharge_mm_day"])),
                     "first_clim": "mean",
                     "units": "m/s",
                 }
             },
             "bc": {
-                "west_side": {"value": float(reference_cfg["west_head"])},
-                "east_side": {"value": float(reference_cfg["east_head"])},
+                "west_side": {"enabled": True, "value": float(reference_cfg["west_head"])},
+                "east_side": {"enabled": True, "value": float(reference_cfg["east_head"])},
             },
         },
         plan_name="Boussinesq sloping-substratum recharge validation",

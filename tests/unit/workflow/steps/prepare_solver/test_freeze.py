@@ -111,6 +111,9 @@ kind = "homogeneous"
 unit = "m-1"
 value = 1e-5
 
+[flow.sinks_sources.recharge]
+enabled = true
+
 [flow.sinks_sources.recharge.soil]
 ru = "150 mm"
 spinup = "none"
@@ -118,8 +121,10 @@ transit_time = "5 days"
 
 [flow.sinks_sources.etp]
 extinction_depth = "2 m"
+enabled = true
 
 [flow.bc.drainage]
+enabled = true
 
 [display]
 enabled = false
@@ -222,7 +227,7 @@ def _config(project: Path, *zones: dict) -> HydroModPyConfig:
             "site": {"name": "site_a"},
             "geographic": {
                 "catchment": {"kind": "dem"},
-                "river_network": {"threshold_area_km2": 0.5},
+                "river_network": {"enabled": False, "threshold_area_km2": 0.5},
             },
             "data": {
                 "types": ["dem"],

@@ -44,6 +44,7 @@ PHASE_REGIME_PATHS: dict[str, tuple[str, ...]] = {
         "simulation.time.step_value",
     ),
     "transient": ("flow.flow_regime",),
+    "soil": (),
 }
 """The dotted paths a phase's ``regime`` writes, by regime.
 
@@ -290,7 +291,9 @@ class CalibPhaseDecl(HydroModelBase):
             "and [calibration] writes no method. "
             "Built-ins: 'grid' (regular sweep, sized by "
             "method_options.points_per_dim), 'lhs' (stratified Latin hypercube, "
-            "sized by method_options.n_samples), 'random_search', 'bisection' (root of "
+            "sized by method_options.n_samples), 'lhs_zoom' (Latin hypercubes in turn, "
+            "each in the zone the trials so far leave open, sized by "
+            "method_options.levels, one parameter), 'random_search', 'bisection' (root of "
             "a signed criterion on one parameter, the stream-network stage), 'optuna' "
             "(TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. "
             "An unknown name is refused when the file is read, "
@@ -302,7 +305,8 @@ class CalibPhaseDecl(HydroModelBase):
         description="Maximum number of evaluations for this phase. Unset, the phase "
         "takes the max_trials of [calibration]. 'auto' lets an "
         "engine that counts its evaluations size it: the bisection budgets its worst "
-        "case, the grid and the Latin hypercube their design, and each refuses before "
+        "case, the grid, the Latin hypercube and its zoomed form their design, and "
+        "each refuses before "
         "the first solve a number below its nominal count "
         "(see [calibration].max_trials). Any other engine gets 100 from 'auto', and no "
         "extension when it spends them before its stopping rule.",
@@ -395,17 +399,21 @@ class CalibPhaseDecl(HydroModelBase):
         "names the phase.",
         json_schema_extra=field_metadata(renamed_from=["calibration.phases.optimizer_kwargs"]),
     )
-    regime: Annotated[Literal["steady", "transient"] | None, Profile.USER] = Field(
+    regime: Annotated[Literal["steady", "transient", "soil"] | None, Profile.USER] = Field(
         default=None,
         description="Flow regime this phase runs, a property of the model and not of "
         "the search. 'steady' is one period over steady_window, by default the extent "
-        "of [simulation.time]. 'transient' is the project's own time grid. Unset, the "
-        "phase runs the model as the project and its overrides declare it.",
+        "of [simulation.time]. 'transient' is the project's own time grid. 'soil' runs "
+        "no solver: it sets ru to the capacity that closes recharge plus runoff against "
+        "the gauge, on the soil reservoir alone, and holds it for the phases after it. "
+        "Unset, the phase runs the model as the project and its overrides declare it.",
         json_schema_extra={
             "value_docs": {
                 "steady": "One period over steady_window, so the recharge over it "
                 "averages to its mean. A steady solve carries no storage.",
                 "transient": "The project's time grid, with only the regime restated.",
+                "soil": "No solver: ru closes the water budget of the soil against the "
+                "gauge, then the next phases calibrate K and Sy with it fixed.",
             }
         },
     )

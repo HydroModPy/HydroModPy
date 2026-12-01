@@ -164,7 +164,9 @@ class CalibrationConfig(HydroModelBase):
             "[[calibration.phases]] names its own. "
             "Built-ins: 'grid' (regular sweep, sized by "
             "method_options.points_per_dim), 'lhs' (stratified Latin hypercube, "
-            "sized by method_options.n_samples), 'random_search', 'bisection' (root of "
+            "sized by method_options.n_samples), 'lhs_zoom' (Latin hypercubes in turn, "
+            "each in the zone the trials so far leave open, sized by "
+            "method_options.levels, one parameter), 'random_search', 'bisection' (root of "
             "a signed criterion on one parameter, the stream-network stage), 'optuna' "
             "(TPE), 'cma_es', 'scipy_de', 'scipy_nelder_mead' and 'gp_mapping'. "
             "An unknown name is refused when the file is read, "
@@ -193,9 +195,10 @@ class CalibrationConfig(HydroModelBase):
         description=(
             "Maximum number of evaluations of the search. It is the only bound on how "
             "long a search runs: no method option counts evaluations of its own. 'auto' lets an engine that "
-            "counts its evaluations before the first solve size its own budget. Three "
-            "do. The grid and the Latin hypercube count their design, one evaluation "
-            "per point, and refuse a smaller number before the first solve, since a "
+            "counts its evaluations before the first solve size its own budget. Four "
+            "do. The grid, the Latin hypercube and the zoomed Latin hypercube count "
+            "their design, one evaluation per point (per point of every level for "
+            "the zoom), and refuse a smaller number before the first solve, since a "
             "sweep cut short is not its design. The bisection counts with d the "
             "declared interval in decades, t = "
             "log10(1 + rel_tol), S the sweep points (counted as 2 for sweep_points 0), s = d / "
@@ -946,7 +949,8 @@ class CalibrationConfig(HydroModelBase):
         if len(phases) < 2:
             return self
         for phase in phases:
-            if phase.objective_blocks or phase.is_single_metric:
+            # A soil phase scores no block: it closes the water budget of the soil.
+            if phase.objective_blocks or phase.is_single_metric or phase.regime == "soil":
                 continue
             raise ValueError(
                 f"phase {phase.name!r} names neither objective_blocks nor a "
@@ -1020,6 +1024,27 @@ class CalibrationConfig(HydroModelBase):
                     f"criterion reads {sorted(readable)}. A network output produces the "
                     "pair (D_so, D_os), two distances and no time; every other support "
                     "produces a series. One criterion cannot read both."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _check_a_baseflow_index_reads_a_discharge(self) -> CalibrationConfig:
+        """Refuse ``bfi_error`` on a head or a lake level: a baseflow index splits a discharge."""
+        for block in self.objective_blocks:
+            if str(block.metric) != "bfi_error":
+                continue
+            wrong = sorted(
+                (name, str(getattr(self.outputs[name], "variable", "")))
+                for name in block.uses_outputs
+                if name in self.outputs
+                and str(getattr(self.outputs[name], "variable", "")) != "discharge"
+            )
+            if wrong:
+                listed = ", ".join(f"{name!r} ({variable})" for name, variable in wrong)
+                raise ValueError(
+                    f"block {block.name!r} scores bfi_error on {listed}: the baseflow index "
+                    "splits a discharge into baseflow and quick flow, so it reads discharge "
+                    "outputs only."
                 )
         return self
 

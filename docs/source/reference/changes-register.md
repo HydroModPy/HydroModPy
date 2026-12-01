@@ -43,7 +43,9 @@ a refusal, the label of a run, the identity of a run or the layout of its folder
 One key or one value that moves, in the configuration or in a stored document. A live
 configuration loads a move with a warning until the version in the column Refused from, and
 is refused with the new name after it. A sealed run reads the row in silence for the whole major
-line. A key that left is refused at once, with what to write instead.
+line. A key that left is refused at once, with what to write instead. A key that became required
+is read, in a file that leaves it out, with the value that file meant, and the warning names the
+line to write.
 
 ```{hmp-changes-register} migration
 ```

@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from hydromodpy.config.hydromodpy_config import HydroModPyConfig
 from hydromodpy.core.toml_io.paths import BareInputNameError
 from hydromodpy.core.tracking.walker import collect_input_files
+from hydromodpy.mesh.mesh_config import MeshConfig
 from hydromodpy.mesh.refinement_config import LakeRefinementConfig, RefinementZoneConfig
 from hydromodpy.workflow.steps.prepare_solver.resolved import portable_config_payload
 
@@ -163,21 +164,22 @@ def test_layer_tracked_and_frozen_as_workspace_name(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("table", "match"),
     [
-        ({"cell_size": 40.0, "interior_size": 20.0}, "interior_size"),
-        ({"cell_size": 40.0, "shoreline_band": 5.0}, "shoreline_band"),
-        ({"dam_cell_size": 60.0, "hfb_buffer": 10.0}, "hfb_buffer"),
-        ({"enabled": True, "cell_size": 40.0}, r"\[mesh\.lake_refinement\] has no 'enabled' key"),
-        ({"enabled": False, "cell_size": 40.0}, r"\[mesh\.lake_refinement\] has no 'enabled' key"),
-        ({"cell_size": 0.0}, r"cell_size\n.*greater than 0"),
-        ({"dam_buffer": float("inf")}, r"dam_buffer\n.*finite number"),
-        ({"cell_size": 40.0, "interior_size": float("inf")}, r"interior_size\n.*finite number"),
+        ({"enabled": True, "cell_size": 40.0, "interior_size": 20.0}, "interior_size"),
+        ({"enabled": True, "cell_size": 40.0, "shoreline_band": 5.0}, "shoreline_band"),
+        ({"enabled": True, "dam_cell_size": 60.0, "hfb_buffer": 10.0}, "hfb_buffer"),
+        ({"cell_size": 40.0}, r"enabled\n\s+Field required"),
+        ({"enabled": True, "cell_size": 0.0}, r"cell_size\n.*greater than 0"),
+        ({"enabled": True, "dam_buffer": float("inf")}, r"dam_buffer\n.*finite number"),
+        (
+            {"enabled": True, "cell_size": 40.0, "interior_size": float("inf")},
+            r"interior_size\n.*finite number",
+        ),
     ],
     ids=[
         "interior finer than the shore",
         "shore band thinner than a cell",
         "wall zone thinner than a dam cell",
-        "enabled true",
-        "enabled false",
+        "no switch",
         "cell size of zero",
         "infinite dam buffer",
         "infinite interior size",
@@ -186,3 +188,11 @@ def test_layer_tracked_and_frozen_as_workspace_name(tmp_path: Path) -> None:
 def test_lake_refinement_refusals(table: dict, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         LakeRefinementConfig.model_validate(table)
+
+
+def test_lake_refinement_switched_off_reads_as_absent() -> None:
+    off = MeshConfig.model_validate({"lake_refinement": {"enabled": False, "cell_size": 40.0}})
+    on = MeshConfig.model_validate({"lake_refinement": {"enabled": True}})
+
+    assert off.lake_refinement is None
+    assert on.lake_refinement is not None

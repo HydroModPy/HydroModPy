@@ -81,8 +81,10 @@ def _island_soil_toml(name: str, *, products_cap_mb: int | None = None) -> str:
     text = text.replace(
         "[flow.sinks_sources.recharge]\nvalues = [1.0, 4.0, 2.0]",
         '[flow.ic]\nkind = "steady_state"\n\n'
+        "[flow.sinks_sources.recharge]\nenabled = true\n\n"
         '[flow.sinks_sources.recharge.soil]\nru = "150 mm"\nspinup = "none"\n'
         'transit_time = "5 days"\n\n'
+        # The enabled = true that closed the replaced recharge table now closes the ETP.
         '[flow.sinks_sources.etp]\nextinction_depth = "2 m"',
     )
     if products_cap_mb is not None:
