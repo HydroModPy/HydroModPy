@@ -5,8 +5,9 @@ Replaces the per-variable custom.py boilerplate. Handles:
 - Chronicle file discovery ({variable}_custom_{id}_*.csv), or one chronicle the
   config names, read with the location file of its folder. A station with
   several chronicles in a folder reads the one whose dates cover the run (the
-  one with exactly the dates of the run among several), and is refused when
-  none does or the tie stays, since nothing tells which one to read.
+  one with exactly the dates of the run among several, the finest step among
+  the same dates), and is refused when none does or the tie stays, since
+  nothing tells which one to read.
 - Unit resolution (strict or fallback)
 - Constant expansion over project period
 - Optional value clamping (intermittency)
@@ -149,7 +150,9 @@ def load_file_points(
         chronicle_path = (
             path
             if named_file
-            else _find_chronicle_file(data_dir, variable_name, loc.id, known_ids, project_period)
+            else _find_chronicle_file(
+                data_dir, variable_name, loc.id, known_ids, project_period, col_datetime
+            )
         )
         if chronicle_path is None:
             logger.warning("No chronicle for station %s", loc.id)
@@ -412,6 +415,7 @@ def _find_chronicle_file(
     station_id: str,
     known_ids: Sequence[str] = (),
     period: tuple[datetime, datetime] | None = None,
+    col_datetime: str = "datetime",
 ) -> Path | None:
     """Return the one chronicle of a station in a folder, None when it has none.
 
@@ -419,8 +423,10 @@ def _find_chronicle_file(
     (``NANCON_REA`` beside ``NANCON``) belongs to that station. With several
     chronicles for one station, the one whose name says it covers the whole
     *period* is read, and among several that cover it the one whose dates are
-    exactly the period. Any other tie, or no chronicle that covers the period,
-    is refused rather than picked by name order.
+    exactly the period. Among chronicles with the same dates, the one with the
+    finest step is read, its step read in its first dates: a period averages a
+    finer record, and could only hold a coarser one. Any other tie, or no
+    chronicle that covers the period, is refused rather than picked by name order.
     """
     heads = _chronicle_heads(variable_name, station_id)
     longer = [
@@ -441,6 +447,8 @@ def _find_chronicle_file(
     exact = [c for c in covering if period is not None and _covers(c.name, period, exactly=True)]
     if len(covering) > 1 and len(exact) == 1:
         covering = exact
+    if len(covering) > 1:
+        covering = _finest_of_same_dates(covering, col_datetime)
     if len(covering) == 1:
         others = ", ".join(c.name for c in found if c != covering[0])
         logger.info(
@@ -463,6 +471,31 @@ def _find_chronicle_file(
         f"{data_dir}: {names}. {why} Point the path of the source at the one to "
         f'read, as path = "workspace:{found[0].name}" in a workspace.'
     )
+
+
+def _finest_of_same_dates(chronicles: list[Path], col_datetime: str) -> list[Path]:
+    """Return the one chronicle with the finest step when all have the same dates.
+
+    Chronicles with other dates, or with the same step, are returned as they came.
+    """
+    parsed = [parse_chronicle_filename(c.name) for c in chronicles]
+    if any(p is None for p in parsed) or len({(p["start"], p["end"]) for p in parsed}) != 1:
+        return chronicles
+    steps = {c: _first_step(c, col_datetime) for c in chronicles}
+    if any(step is None for step in steps.values()):
+        return chronicles
+    finest = min(steps.values())
+    chosen = [c for c, step in steps.items() if step == finest]
+    return chosen if len(chosen) == 1 else chronicles
+
+
+def _first_step(chronicle: Path, col_datetime: str) -> pd.Timedelta | None:
+    """Return the spacing of the first dates of a chronicle, None when it has fewer than two."""
+    head = pd.read_csv(chronicle, usecols=[col_datetime], nrows=3)
+    dates = pd.to_datetime(head[col_datetime], errors="coerce").dropna()
+    if len(dates) < 2:
+        return None
+    return pd.Timedelta((dates.diff().dropna()).min())
 
 
 def _covers(name: str, period: tuple[datetime, datetime], *, exactly: bool = False) -> bool:

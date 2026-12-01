@@ -1390,3 +1390,17 @@ since = "2.0.2"
 effect = "refusal"
 quantities = []
 text = "A file source of station chronicles that writes no path reads the folder of its variable in the workspace, data/<variable>/, as path = \"workspace:.\" did. It was refused with 'File source requires path'. Without a workspace data folder it is still refused."
+
+[[bug]]
+id = "calendar_record_stamped_at_its_end_held_the_next_month"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.0"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "A forcing record of one value per calendar month or year was read as the rate from its date to the next date. Stamped on the last day of each month, as an export of monthly means often is, each value was held over the next month under shorter stress periods: under daily periods, the January value fed February and the days of the first month were refused as not covered. The last value also stood for the median spacing of the dates, 29.5 days for a monthly record, so the 31st day of its month was not covered. Each value of a calendar record now holds its own month or year, wherever it is stamped in it. A daily record, and a monthly record stamped on the first day under monthly periods, do not change. Release 2.0.1 carries the bug too, and is not listed because this tree still reads as 2.0.1."
+
+[[recipe]]
+id = "finest_step_read_among_chronicles_of_the_same_dates"
+since = "2.0.2"
+effect = "refusal"
+quantities = []
+text = "Among the chronicles of one station in a folder that have the same dates, the one with the finest step is read, its step read in its first dates. Two such chronicles, a daily and a monthly one, were refused. A period averages a finer record and could only hold a coarser one."

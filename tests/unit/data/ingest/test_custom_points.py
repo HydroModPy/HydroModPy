@@ -103,6 +103,23 @@ def test_a_folder_reads_the_chronicle_that_covers_the_run(
             load()
 
 
+def test_the_finest_step_is_read_among_chronicles_of_the_same_dates(tmp_path: Path) -> None:
+    folder = _folder(tmp_path, ("NANCON",), {MONTHLY: 1.0})
+    days = "".join(f"2000-01-{d:02d},2.0\n" for d in range(1, 4))
+    (folder / DAILY).write_text("datetime,value\n" + days)
+    period = (datetime(2000, 1, 1), datetime(2002, 12, 31))
+
+    (record,) = load_file_points(
+        path=folder,
+        variable_name="recharge",
+        internal_unit="mm/day",
+        station_ids=["NANCON"],
+        project_period=period,
+    )
+
+    assert record.file_path.name == DAILY
+
+
 @pytest.mark.parametrize(
     ("stations", "station_ids"), [(("NANCON",), ["NANCON"]), (("NANCON",), None)]
 )
