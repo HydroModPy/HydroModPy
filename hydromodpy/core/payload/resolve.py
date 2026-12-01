@@ -17,11 +17,13 @@ from __future__ import annotations
 import csv
 import os
 import re
+import tomllib
 from pathlib import Path
 
 from hydromodpy.core.config_kit.root import RootConfig
 from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.core.payload.index import PayloadStation
+from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
 from hydromodpy.core.toml_io.loader import load_toml_with_base_config
 from hydromodpy.core.toml_io.paths import is_workspace_name, workspace_file
 
@@ -38,16 +40,46 @@ _STATION_FILE_RE = re.compile(
 def authored_files(project_dir: Path) -> list[Path]:
     """Return the files at the project root that its author wrote.
 
-    A leading underscore or dot marks a scratch or machine-local file, which
-    is how a working checkout keeps its own clutter out of what ships.
+    These are the TOML, Markdown and Python files, and the site and recipe tables
+    the ``[sites]`` section of ``project.toml`` names. A leading underscore or dot
+    marks a scratch or machine-local file, which is how a working checkout keeps
+    its own clutter out of what ships.
     """
-    return sorted(
+    written = {
         path
         for path in project_dir.iterdir()
         if path.is_file()
         and path.suffix in AUTHORED_SUFFIXES
         and not path.name.startswith(("_", "."))
-    )
+    }
+    return sorted(written | _site_tables(project_dir))
+
+
+def _site_tables(project_dir: Path) -> set[Path]:
+    """Return the tables ``[sites] table`` and ``recipes_table`` of project.toml name.
+
+    A table outside the project root is refused, since a project travels by the
+    files at its root.
+    """
+    marker = project_dir / PROJECT_MARKER_FILENAME
+    if not marker.is_file():
+        return set()
+    sites = tomllib.loads(marker.read_text(encoding="utf-8")).get("sites")
+    if not isinstance(sites, dict):
+        return set()
+    tables = set()
+    for key in ("table", "recipes_table"):
+        name = sites.get(key)
+        if not isinstance(name, str):
+            continue
+        table = Path(os.path.normpath(project_dir / name))
+        if table.parent != Path(os.path.normpath(project_dir)) or not table.is_file():
+            raise ConfigError(
+                f"{marker}: [sites] {key} = {name!r} is no file at the root of the project, "
+                "and a project travels by the files at its root. Move the table there."
+            )
+        tables.add(project_dir / table.name)
+    return tables
 
 
 def authored_configs(project_dir: Path) -> list[Path]:

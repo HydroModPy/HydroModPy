@@ -593,3 +593,53 @@ repo_path = "examples/data/dem/DEM_armorican_massif.tif"
 dest = "data/dem/DEM_armorican_massif.tif"
 size = 94812848
 sha256 = "e20127a48fa42f9955a64417114c90a0a679b3cece8c94f352f0e78618d69f0f"
+
+[[example]]
+id = "12"
+directory = "12_four_catchments_in_one_project"
+title = "Four catchments in one project"
+summary = "Four catchments of Ille-et-Vilaine, the Nançon, the Flume, the Canut and the Néal, run in one `[sites]` project from a table of their outlets. Every input comes from a public API: the BD ALTI of the IGN for the DEM, BD Topage for the streams, Hub'Eau for the discharge, and the SIM2 rain and ETP of Météo-France, which a soil reservoir turns into recharge day by day. Each catchment is run with three versions of the model, so the project holds twelve cases, solved monthly from 2015 to 2020 by MODFLOW 6. A run takes about nine minutes, downloads included."
+runtime = "about nine minutes, downloads included"
+entry_config = "project.toml"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/README.md"
+dest = "projects/12_four_catchments_in_one_project/README.md"
+size = 4810
+sha256 = "3e33c8f72f6b8b7f66c71d3cd1c93df5727836b8363de98858865d8fd6fb6c5c"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/catchments.csv"
+dest = "projects/12_four_catchments_in_one_project/catchments.csv"
+size = 257
+sha256 = "9d82cf656e331bf66a8dec916c884e9fff776160512b3b37e2b9eec797e52ce4"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/low_sy.toml"
+dest = "projects/12_four_catchments_in_one_project/low_sy.toml"
+size = 559
+sha256 = "639e2085fd8e3ca1a9081f9a47bcb8b0dcc567049621685bcab54ba7431b2a2e"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/model.toml"
+dest = "projects/12_four_catchments_in_one_project/model.toml"
+size = 3740
+sha256 = "0f9ab260f613a310d948d0898219bf1c03b96400bae6b32b4944465f2242a875"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/project.toml"
+dest = "projects/12_four_catchments_in_one_project/project.toml"
+size = 2534
+sha256 = "7713a7db85c17c4b9c06fa9a9c7344f1365cb1a2fbdffeb0206700b8aae3de56"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/py1_plan_and_launch.py"
+dest = "projects/12_four_catchments_in_one_project/py1_plan_and_launch.py"
+size = 2994
+sha256 = "25012ab8669227b53e8ef9603be83430478a21d5a44c7f46713af0dd1d65b266"
+
+[[example.file]]
+repo_path = "examples/projects/12_four_catchments_in_one_project/py2_explore_the_results.py"
+dest = "projects/12_four_catchments_in_one_project/py2_explore_the_results.py"
+size = 5025
+sha256 = "9c0fc83ccb46bc04b9ad29ed3cbe26266f1f87110179a9db16bc2e2ce0539655"

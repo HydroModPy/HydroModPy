@@ -1,0 +1,17 @@
+# Example 12: the recipe low_sy, a specific yield five times smaller.
+#
+# A recipe file inherits project.toml, so it carries the model, the figures and
+# the exports of the two files below it. It writes only what changes, and adds
+# one figure with __append.
+
+base_config = "project.toml"
+
+[flow.param.Sy.field]
+value = 0.01
+
+# The same depth as the export of project.toml, drawn: with less storage the
+# water table falls further in a dry summer.
+[[display.figure__append]]
+variable = "watertable_depth"
+time = "2019-09-15"
+overlays = ["seepage", "outline"]

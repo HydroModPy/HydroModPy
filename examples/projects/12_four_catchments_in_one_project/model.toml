@@ -1,0 +1,139 @@
+# Example 12: the model the four catchments share.
+#
+# A 30 m aquifer in one layer under the 25 m BD ALTI averaged to 75 m cells,
+# seepage at the ground surface, monthly from 2015 to 2020. The recharge is
+# computed day by day by a soil reservoir from the SIM2 rain and ETP. Every
+# input comes from a public API at the first run and from the cache after it.
+#
+# This file names no catchment. project.toml lays it on each row of
+# catchments.csv, which gives the name, the gauge and the outlet. Alone it is
+# not a run: launch project.toml.
+
+[workflow]
+mode = "simulation"
+
+# 2015 settles the soil and the aquifer. The scores at the gauge are read on
+# 2016 to 2020.
+[metrics]
+window = { start = "2016-01-01", end = "2020-12-31" }
+
+# Seventy-two monthly stress periods. The soil reservoir still runs day by day
+# and gives each month the mean of its days.
+[simulation.time]
+start_datetime = "2015-01-01"
+end_datetime = "2020-12-31"
+step_value = "1 month"
+
+[[simulation.process]]
+id = "flow_main"
+kind = "flow"
+solvers = ["modflow6"]
+
+# The catchment is drawn upstream of the outlet of each row, after the
+# depressions of the DEM are breached. The 25 m DEM is averaged to 75 m.
+[geographic]
+crs_project = "EPSG:2154"
+dem_correc_type = "breach"
+
+[geographic.catchment]
+kind = "from_outlet_coord"
+snap_dist = "150 m"
+buff_area = "10% of sqrt(area)"
+dem_resolution = "75 m"
+
+[domain.depth_model]
+kind = "constant_thickness"
+thickness = "30 m"
+
+# Every source below is an API. No station is named: the Hub'Eau source reads
+# [site] gauge, which each row of catchments.csv fills.
+[data]
+types = ["dem", "hydrography", "hydrometry", "precipitation", "etp"]
+
+# BD ALTI 25 m from the IGN Géoplateforme, cut to the box of the catchment.
+[[data.dem.sources]]
+source = "bdalti"
+
+# BD Topage (Sandre): the mapped streams, drawn on the figures, never read by
+# the model.
+[[data.hydrography.sources]]
+source = "bdtopage"
+
+# Hub'Eau daily mean discharge of the gauge.
+[[data.hydrometry.sources]]
+source = "hubeau"
+product = "QmnJ"
+
+# Météo-France SIM2, 8 km grid, averaged over the catchment.
+[[data.precipitation.sources]]
+source = "sim2"
+extent = "watershed"
+
+[[data.etp.sources]]
+source = "sim2"
+extent = "watershed"
+
+# A steady first month would hold the soil recharge of that month alone. Every
+# month is transient instead, and the run starts from the steady state under
+# the mean recharge of 2015-2020.
+[flow]
+flow_regime = "transient"
+first_period_steady = false
+param_list = ["K", "Sy", "Ss"]
+
+[flow.ic]
+kind = "steady_state"
+
+[flow.param.K.field]
+kind = "homogeneous"
+unit = "m/s"
+value = 5e-5
+
+[flow.param.Sy.field]
+kind = "homogeneous"
+unit = "-"
+value = 0.05
+
+[flow.param.Ss.field]
+kind = "homogeneous"
+unit = "m-1"
+value = 1e-5
+
+# Every cell drains at the ground surface. The conductance follows K.
+[flow.bc.drainage]
+enabled = true
+
+[flow.sinks_sources.recharge]
+enabled = true
+
+# ru is the water the roots can draw, 150 mm on the schist and granite of
+# Brittany. The soil repeats 2015 until its storage settles, then runs the six
+# years. Water the soil cannot hold drains to the aquifer.
+[flow.sinks_sources.recharge.soil]
+ru = "150 mm"
+
+# A figure that fails is logged and the run goes on.
+[display]
+on_error = "warn"
+
+[[display.figure]]
+preset = "watershed_id_card"
+
+# The gauge against the model, with the scores of [metrics] on the panel.
+[[display.figure]]
+variable = "discharge"
+observed = true
+scores = true
+scale = "log"
+name = "discharge_scores"
+
+[[display.figure]]
+preset = "water_budget"
+
+# Simulated and gauged discharge, month by month: CSV.
+[[export]]
+variable = ["discharge", "discharge_obs"]
+
+# The catchment and the mapped streams: GeoPackage.
+[[export]]
+variable = ["watershed", "hydrographic_network_reference"]

@@ -1,0 +1,72 @@
+# Example 12: four catchments of Ille-et-Vilaine in one project, every input
+# from a public API.
+#
+# A [sites] project crosses a table of catchments with recipes. Each row of
+# catchments.csv is a catchment, each recipe a version of the model, and each
+# pair a case named <site>-<recipe>, run in its own process. Here 4 catchments
+# and 3 recipes give 12 cases.
+#
+#   hmp check project.toml
+#   hmp run project.toml --dry-run    # the plan, nothing solved
+#   hmp run project.toml              # the 12 cases, then summary/
+#
+# The model is in model.toml. This file adds the table, the recipes, what
+# summary/ gathers, and a figure and an export appended to those of the model.
+
+base_config = "model.toml"
+
+[sites]
+table = "catchments.csv"
+
+# reference is this file as it is. low_sy is a file of its own, which inherits
+# this one. thin_soil is this file with one key set inline. A recipe file
+# inherits the [sites] file and writes no [sites] of its own.
+[sites.recipes]
+reference = "project.toml"
+low_sy = "low_sy.toml"
+thin_soil = { file = "project.toml", set = { "flow.sinks_sources.recharge.soil.ru" = "75 mm" } }
+
+# Each column of the table fills one key of every case of its row. The names
+# of the columns are free; this table says which key each one fills.
+[sites.bind]
+"site.name" = "site"
+"site.label" = "label"
+"site.gauge" = "gauge"
+"geographic.catchment.x_outlet" = "x_outlet"
+"geographic.catchment.y_outlet" = "y_outlet"
+
+# Eight cases run side by side.
+[sites.run]
+parallel = 8
+
+# What summary/ gathers once the cases are done: one table per case and one
+# per catchment, with these scores and parameters, and two figures of the
+# cohort. The best case of a catchment is the one with the best KGE. These
+# cases are simulations, so best = "any" ranks them all.
+[sites.summary]
+metrics = ["nse", "kge", "nse_log", "pbias"]
+rank_by = "kge"
+best = "any"
+parameters = ["K", "Sy"]
+figures = ["map", "distribution"]
+variable = ["kge", "nse_log"]
+
+# The table of the catchments, also as a CSV under summary/exports/.
+[[sites.export]]
+table = "by_site"
+format = "csv"
+
+# __append adds to the list of model.toml. A [[display.figure]] written here
+# would replace its three figures, so every case would lose them.
+[[display.figure__append]]
+preset = "hydrograph"
+
+[[display.figure__append]]
+variable = "simulated_active_network"
+reduce = "frequency"
+overlays = ["outline", "network"]
+
+# The water-table depth at the end of the dry summer of 2019: GeoTIFF.
+[[export__append]]
+variable = "watertable_depth"
+time = "2019-09-15"

@@ -13,7 +13,7 @@ import pytest
 
 from hydromodpy.config.hydromodpy_config import ROOT_CONFIG
 from hydromodpy.core.exceptions import ConfigError
-from hydromodpy.core.payload.resolve import project_data
+from hydromodpy.core.payload.resolve import authored_files, project_data
 
 CALIBRATION = """
 [calibration.outputs.net]
@@ -261,3 +261,23 @@ def test_a_file_named_outside_data_ships_with_its_shapefile_parts(tmp_path: Path
         "watershed_polygon/area.shx",
     ]
     assert stations == ()
+
+
+def test_the_tables_of_a_sites_project_travel_with_it(tmp_path: Path) -> None:
+    project = tmp_path / "campaign"
+    project.mkdir()
+    (project / "project.toml").write_text(
+        '[sites]\ntable = "catchments.csv"\nrecipes_table = "recipes.csv"\n'
+    )
+    for name in ("catchments.csv", "recipes.csv", "results.csv"):
+        (project / name).write_text("site\nnancon\n")
+
+    names = [path.name for path in authored_files(project)]
+
+    assert names == ["catchments.csv", "project.toml", "recipes.csv"]
+
+    # A table out of the root of the project would not travel with it.
+    (project / "project.toml").write_text('[sites]\ntable = "../catchments.csv"\n')
+    (tmp_path / "catchments.csv").write_text("site\nnancon\n")
+    with pytest.raises(ConfigError, match="no file at the root of the project"):
+        authored_files(project)
