@@ -1114,12 +1114,12 @@ def test_fixing_a_missing_file_raises(tmp_path: Path) -> None:
         fix_config_file(tmp_path / "nope.toml")
 
 
-# A key a table may no longer leave out: switch.{*}.enabled became required in 2.0.2, and a
+# A key a table may no longer leave out: switch.{*}.enabled became required in 2.0.1, and a
 # file written before meant true by leaving it out.
 FILL_REGISTER = read(
     HEAD
     + '[[migration]]\ndocument = "config"\nkey = "switch.{*}.enabled"\nold_value = true\n'
-    + 'since = "2.0.2"\n'
+    + 'since = "2.0.1"\n'
 )
 
 
@@ -1170,7 +1170,7 @@ def test_the_doctor_writes_a_switch_first_in_its_table(tmp_path: Path) -> None:
     )
 
 
-# Every file writes its workflow since 2.0.2. A file written before reads the mode its
+# Every file writes its workflow since 2.0.1. A file written before reads the mode its
 # sections imply, from the shipped register.
 
 

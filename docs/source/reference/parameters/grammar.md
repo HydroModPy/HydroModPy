@@ -46,7 +46,7 @@ Three rules hold for the whole file.
   and `[geographic]`. In its standard mode, `[geographic]` needs
   `[geographic.catchment]` with {toml}`geographic.catchment.kind`, and
   `kind = "dem"` needs a DEM declared in {toml}`data.dem.sources`. With these keys,
-  `hmp check` accepts the file. A file written before 2.0.2 that leaves out the mode runs
+  `hmp check` accepts the file. A file written before 2.0.1 that leaves out the mode runs
   the one its sections imply, with a warning. A file never writes the project root: it is
   the folder that holds `project.toml`.
 
@@ -447,7 +447,7 @@ The tables are {toml}`flow.bc.<name>`, `[flow.sinks_sources.recharge]`, `[flow.s
 one table per entry of `wells`, `lakes`, `sfr` and `flow_barriers`, and the `cutoff_wall` of a
 lake. The steps of `[geographic]` that are off by default, `river_network`, `enforce_lakes`,
 `crossings` and `bed_regularization`, write `enabled` as soon as their table writes another
-key. A file written before 2.0.2 that leaves the key out is read as it was meant then, on for a
+key. A file written before 2.0.1 that leaves the key out is read as it was meant then, on for a
 boundary and off for a geographic step, with a warning that names the line to write, and
 `hmp doctor --fix-config` writes it.
 

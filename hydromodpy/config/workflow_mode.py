@@ -1,6 +1,6 @@
 """The three workflows a file runs, and the one its sections imply.
 
-A file writes its workflow as ``[workflow] mode``. A file written before 2.0.2 may
+A file writes its workflow as ``[workflow] mode``. A file written before 2.0.1 may
 leave it out, and its sections then said it: ``[calibration]`` calibrates,
 ``[overview]`` without ``[simulation]`` draws the data overview, anything else
 simulates. :func:`workflow_of_sections` is the one place that rule is written. The

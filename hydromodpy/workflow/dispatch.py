@@ -1,6 +1,6 @@
 """Which workflow a configuration file runs.
 
-A file names its workflow with ``[workflow] mode``. A file written before 2.0.2
+A file names its workflow with ``[workflow] mode``. A file written before 2.0.1
 that leaves it out is read with the mode its sections imply, the rule of
 :func:`hydromodpy.config.workflow_mode.workflow_of_sections`, and the migration
 asks for the line. :func:`resolve_workflow` reads a file, so ``hmp run`` and

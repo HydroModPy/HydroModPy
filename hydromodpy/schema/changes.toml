@@ -1196,54 +1196,54 @@ text = "On a mesh whose faces follow the lake shores but leave the ring open som
 
 [[recipe]]
 id = "uniform_recharge_written_as_constant"
-since = "2.0.2"
+since = "2.0.1"
 effect = "numbers"
 quantities = ["heads@modflow6", "fluxes@modflow6", "metrics"]
 text = "A recharge or soil ETP period with the same rate on every cell, such as the recharge of one station spread over the catchment, is written to MODFLOW 6 as one CONSTANT line with 16 significant digits. A chronicle of 64 periods or more wrote it in one binary file per period, read at full precision, so its rates move by at most 2 units in the last place: 4.4e-16 in relative terms, on 3 288 of 12 418 daily rates. A daily run of 34 years on 28 545 cells writes 2.4 MB of input in 25 s instead of 2.7 GB in 84 s. A shorter chronicle and a rate that varies over the cells do not change."
 
 [[recipe]]
 id = "lake_and_sfr_observations_read_in_binary"
-since = "2.0.2"
+since = "2.0.1"
 effect = "numbers"
 quantities = ["fluxes@modflow6", "metrics"]
 text = "The observations of the LAK and SFR packages of MODFLOW 6 are written in binary and read at the double precision of the solver. They were written as CSV text with 10 significant digits, so a lake stage, a lake flow or a reach flow moves by at most 5e-10 in relative terms. The files are lake.lak.obs.bin and model.sfr.obs.bin instead of .csv. The CSV form came out garbled once MODFLOW runs with FORT_BUFFERED."
 
 [[recipe]]
 id = "specific_yield_ceiling_at_one"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "A specific yield is accepted up to 1, in a field and in the bounds of a calibration. The ceiling was 0.5, so a calibration that searched Sy up to 0.8, as some v1 scripts did, was refused when the file was read. The floor stays at 1e-4. A value that was accepted reads as before."
 
 [[recipe]]
 id = "specific_yield_floor_at_1e_6"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "A specific yield is accepted down to 1e-6, in a field and in the bounds of a calibration. The floor was 1e-4, so a search could not go below 0.01 per cent, while a sparsely fractured bedrock drains some 1e-5. A value that was accepted reads as before."
 
 [[recipe]]
 id = "interval_end_at_the_bound_when_nothing_lies_beyond"
-since = "2.0.2"
+since = "2.0.1"
 effect = "label"
 quantities = []
 text = "An end of the cost_profile interval of a calibrated value is marked as reaching the bound of its range when no solved trial lies beyond it. It was marked only when a trial sat exactly on the bound, which a design drawn over the whole box (lhs, lhs_zoom, random_search, scipy_de) never does, so a band that ran to a bound was reported as closed. A local search (scipy_nelder_mead, cma_es) keeps the old rule, since its band may stop where it stopped looking. The interval itself and the calibrated value do not change, and a session sealed before keeps the flag it was written with."
 
 [[recipe]]
 id = "sites_read_from_project_toml_only"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "hmp check and hmp run --dry-run refuse a [sites] section written in a file other than project.toml, and say to move it there. They used to expand the plan from that file, while hmp run reads [sites] from project.toml only and then stopped with 'project.toml declares no [sites]'."
 
 [[recipe]]
 id = "switches_enter_the_request_id"
-since = "2.0.2"
+since = "2.0.1"
 effect = "identity"
 quantities = []
 text = "The request id of a run or of a calibration session changes once for a configuration that holds a boundary, a sink or a source, because the document it reads now writes its enabled switch. An unchanged file computes its run again once, under the next version of its name, and its numbers do not move. On example 04 the id goes from 4734042b to 1c046a30."
 
-# A table that switches a process writes enabled = true or false since 2.0.2. It
+# A table that switches a process writes enabled = true or false since 2.0.1. It
 # switched the process on by being written, or the geographic steps off by leaving
 # the key out. A file written before reads with that old meaning and a warning.
 
@@ -1251,75 +1251,75 @@ text = "The request id of a run or of a calibration session changes once for a c
 document = "config"
 key = "flow.bc.{*}.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.recharge.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.etp.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.wells.{*}.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.lakes.{*}.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.lakes.{*}.cutoff_wall.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.sfr.{*}.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.flow_barriers.{*}.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "geographic.river_network.enabled"
 old_value = false
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "geographic.enforce_lakes.enabled"
 old_value = false
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "geographic.crossings.enabled"
 old_value = false
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "geographic.bed_regularization.enabled"
 old_value = false
-since = "2.0.2"
+since = "2.0.1"
 
-# The tables an empty form switched on write enabled too since 2.0.2: snow, the
+# The tables an empty form switched on write enabled too since 2.0.1: snow, the
 # carving of a lake bed, the lake refinement of a mesh, the two-bound mode of a
 # network output and the recharge estimates. A file written before meant true.
 
@@ -1327,53 +1327,53 @@ since = "2.0.2"
 document = "config"
 key = "flow.sinks_sources.recharge.soil.snow.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "recharge_estimates.soil.snow.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "flow.sinks_sources.lakes.{*}.bed_reconstruction.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "mesh.lake_refinement.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "calibration.outputs.{*}.model.extent.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[migration]]
 document = "config"
 key = "recharge_estimates.enabled"
 old_value = true
-since = "2.0.2"
+since = "2.0.1"
 
 [[recipe]]
 id = "sites_share_a_station_folder"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "A [sites] project accepts the folder of a station source of hydrometry, recharge or runoff written once for every site, when the source writes no station_ids, and a value a field offers itself, such as map.complete = \"data.hydrography\". Each case reads the chronicle of its own station in that folder, data.<variable>.station or [site] gauge. Both were refused as a literal shared by every site, and had to be written in site_overrides/<site>.toml."
 
 [[recipe]]
 id = "chronicle_covering_the_run_is_read"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "A folder with several chronicles of one station reads the one whose dates cover the run, and among several that cover it the one whose dates are exactly those of the run. Every folder with two chronicles of a station was refused. A tie, or no chronicle that covers the run, is still refused."
 
-# Every file writes its workflow since 2.0.2. A file written before left it out, and
+# Every file writes its workflow since 2.0.1. A file written before left it out, and
 # its sections chose it: [calibration] calibrates, [overview] without [simulation]
 # draws the overview, anything else simulates. It reads with that mode and a warning.
 
@@ -1381,33 +1381,33 @@ text = "A folder with several chronicles of one station reads the one whose date
 document = "config"
 key = "workflow.mode"
 old_value = "simulation"
-since = "2.0.2"
+since = "2.0.1"
 rule = "the_mode_the_sections_imply"
 
 [[recipe]]
 id = "file_source_without_path_reads_its_folder"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "A file source of station chronicles that writes no path reads the folder of its variable in the workspace, data/<variable>/, as path = \"workspace:.\" did. It was refused with 'File source requires path'. Without a workspace data folder it is still refused."
 
 [[bug]]
 id = "calendar_record_stamped_at_its_end_held_the_next_month"
-since = "2.0.2"
+since = "2.0.1"
 versions = ">=2.0.0a1,<=2.0.0"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
-text = "A forcing record of one value per calendar month or year was read as the rate from its date to the next date. Stamped on the last day of each month, as an export of monthly means often is, each value was held over the next month under shorter stress periods: under daily periods, the January value fed February and the days of the first month were refused as not covered. The last value also stood for the median spacing of the dates, 29.5 days for a monthly record, so the 31st day of its month was not covered. Each value of a calendar record now holds its own month or year, wherever it is stamped in it. A daily record, and a monthly record stamped on the first day under monthly periods, do not change. Release 2.0.1 carries the bug too, and is not listed because this tree still reads as 2.0.1."
+text = "A forcing record of one value per calendar month or year was read as the rate from its date to the next date. Stamped on the last day of each month, as an export of monthly means often is, each value was held over the next month under shorter stress periods: under daily periods, the January value fed February and the days of the first month were refused as not covered. The last value also stood for the median spacing of the dates, 29.5 days for a monthly record, so the 31st day of its month was not covered. Each value of a calendar record now holds its own month or year, wherever it is stamped in it. A daily record, and a monthly record stamped on the first day under monthly periods, do not change."
 
 [[recipe]]
 id = "finest_step_read_among_chronicles_of_the_same_dates"
-since = "2.0.2"
+since = "2.0.1"
 effect = "refusal"
 quantities = []
 text = "Among the chronicles of one station in a folder that have the same dates, the one with the finest step is read, its step read in its first dates. Two such chronicles, a daily and a monthly one, were refused. A period averages a finer record and could only hold a coarser one."
 
 [[recipe]]
 id = "value_digests_skip_the_volume_closure_factor"
-since = "2.0.2"
+since = "2.0.1"
 effect = "layout"
 quantities = []
 text = "The value digests of a seal no longer read the volume_closure_factor column of simulation.parquet. The factor scales the recharge and runoff a run reads, so a factor that moves already moves the fields. The replay of a run of 2.0.0, which has no such column, was told a deviation for that column alone. A run sealed with the column replays with it listed as removed."

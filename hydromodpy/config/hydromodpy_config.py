@@ -138,7 +138,7 @@ class WorkflowConfig(HydroModelBase):
         default=None,
         description=(
             "What `hmp run` does with the file. Every file that is run writes it, so "
-            "no section chooses the workflow. A file written before 2.0.2 that leaves "
+            "no section chooses the workflow. A file written before 2.0.1 that leaves "
             "it out reads the mode its sections imply, with a warning: [calibration] "
             "calibrates, [overview] without [simulation] draws the overview, anything "
             "else simulates."
