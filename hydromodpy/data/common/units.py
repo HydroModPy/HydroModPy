@@ -19,7 +19,7 @@ from hydromodpy.core.units.quantities import (
     normalize_m_per_s_unit,
     normalize_radiation_unit,
 )
-from hydromodpy.core.units.scalar import canonical_unit_token as _canonical_unit_token
+from hydromodpy.core.units.scalar import canonical_unit_token
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ _CF_REMAP: dict[str, str] = {
 
 
 def _resolve_manual_unit(unit: str) -> _ResolvedUnit | None:
-    token = _canonical_unit_token(unit)
+    token = canonical_unit_token(unit)
 
     # Temperature (affine)
     temp = _TEMPERATURE_UNITS.get(token)
@@ -162,7 +162,7 @@ def _resolve_unit(unit: str) -> _ResolvedUnit:
         return resolved
 
     # CF-convention remap: try remapping then resolve again.
-    remapped = _CF_REMAP.get(_canonical_unit_token(unit))
+    remapped = _CF_REMAP.get(canonical_unit_token(unit))
     if remapped is not None:
         resolved = _resolve_via_support_units(remapped) or _resolve_manual_unit(remapped)
         if resolved is not None:
