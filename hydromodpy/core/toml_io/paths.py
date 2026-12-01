@@ -46,6 +46,9 @@ _SCHEME_PATTERN = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.\-]*):")
 WORKSPACE_PREFIX = "workspace:"
 """Starts an input path read in the workspace data folder, as in ``workspace:dem.tif``."""
 
+WORKSPACE_SECTION_FOLDER = f"{WORKSPACE_PREFIX}."
+"""The workspace name of the folder of a variable itself, ``data/<variable>/``."""
+
 
 def has_url_scheme(value: str) -> bool:
     """Return True when value starts with a URL scheme of two letters or more.

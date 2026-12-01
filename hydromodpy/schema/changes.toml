@@ -1372,3 +1372,10 @@ since = "2.0.2"
 effect = "refusal"
 quantities = []
 text = "A folder with several chronicles of one station reads the one whose dates cover the run, and among several that cover it the one whose dates are exactly those of the run. Every folder with two chronicles of a station was refused. A tie, or no chronicle that covers the run, is still refused."
+
+[[recipe]]
+id = "file_source_without_path_reads_its_folder"
+since = "2.0.2"
+effect = "refusal"
+quantities = []
+text = "A file source of station chronicles that writes no path reads the folder of its variable in the workspace, data/<variable>/, as path = \"workspace:.\" did. It was refused with 'File source requires path'. Without a workspace data folder it is still refused."

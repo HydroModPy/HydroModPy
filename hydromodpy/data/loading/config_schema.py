@@ -568,18 +568,32 @@ def _resolve_section_paths(
     sub-models (e.g. ``sources`` lists containing ``path`` fields).
 
     A workspace name, ``workspace:<name>``, is read under
-    ``<workspace_data_dir>/<role>/`` for a field marked ``InputFile``. A bare
+    ``<workspace_data_dir>/<role>/`` for a field marked ``InputFile``. A file
+    source of station chronicles that writes no path reads that folder itself,
+    ``data/<role>/``, when the workspace data folder is known. A bare
     file name is refused when the file is not at the project root, and the
     refusal gives the workspace name to write when the file is in the folder
     of its variable.
     """
     from hydromodpy.core.toml_io.paths import (
+        WORKSPACE_SECTION_FOLDER,
         BareInputNameError,
         bare_name_refusal,
         is_bare_filename,
         resolve_declared_path,
     )
     from hydromodpy.core.tracking.input_file import input_file_role
+
+    fields = model_cls.model_fields
+    if (
+        workspace_data_dir is not None
+        and data.get("source") == "file"
+        and not data.get("path")
+        and "station_ids" in fields
+        and "path" in fields
+        and input_file_role(fields["path"]) is not None
+    ):
+        data["path"] = WORKSPACE_SECTION_FOLDER
 
     for field_name, field_info in model_cls.model_fields.items():
         value = data.get(field_name)

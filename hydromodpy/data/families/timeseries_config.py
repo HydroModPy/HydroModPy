@@ -128,7 +128,8 @@ class TimeseriesSelectionMixin(HydroModelBase):
             "source or fetched from an API source such as Hub'Eau. For a station "
             "source of hydrometry, recharge or runoff, unset means the station of the "
             "section (data.<variable>.station, else [site] gauge), and a list that "
-            "leaves that station out is refused."
+            "leaves that station out is refused. A file source that writes no path "
+            "reads the folder of its variable in the workspace, data/<variable>/."
         ),
         json_schema_extra=field_metadata(site_scoped=True),
     )
