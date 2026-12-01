@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,42 @@ def test_a_folder_with_two_chronicles_of_a_station_is_refused(tmp_path: Path) ->
     folder = _folder(tmp_path, ("NANCON",), {MONTHLY: 1.0, DAILY: 2.0})
     with pytest.raises(DataSourceError, match=rf"2 chronicles.*{DAILY}, {MONTHLY}"):
         _load(folder, ["NANCON"])
+
+
+OLD = "recharge_custom_NANCON_19900101_20241231_D.csv"
+LATE = "recharge_custom_NANCON_20010101_20251231_D.csv"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "read"),
+    [
+        ("2000-01-01", "2002-12-31", DAILY),
+        ("1995-01-01", "2002-12-31", OLD),
+        ("2001-01-01", "2002-06-30", "3 of them cover the run"),
+        ("1980-01-01", "2002-12-31", "None covers the run from 1980-01-01 to 2002-12-31"),
+    ],
+)
+def test_a_folder_reads_the_chronicle_that_covers_the_run(
+    tmp_path: Path, start: str, end: str, read: str
+) -> None:
+    folder = _folder(tmp_path, ("NANCON",), {OLD: 1.0, DAILY: 2.0, LATE: 3.0})
+    period = (datetime.fromisoformat(start), datetime.fromisoformat(end))
+
+    def load():
+        return load_file_points(
+            path=folder,
+            variable_name="recharge",
+            internal_unit="mm/day",
+            station_ids=["NANCON"],
+            project_period=period,
+        )
+
+    if read.endswith(".csv"):
+        (record,) = load()
+        assert record.file_path.name == read
+    else:
+        with pytest.raises(DataSourceError, match=read):
+            load()
 
 
 @pytest.mark.parametrize(

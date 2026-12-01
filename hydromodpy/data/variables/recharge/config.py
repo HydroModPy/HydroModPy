@@ -13,6 +13,7 @@ from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.core.tracking.input_file import InputFile
 from hydromodpy.data.families.base_config import BaseVariableConfig
 from hydromodpy.data.families.timeseries_config import (
+    SectionStationMixin,
     TimeseriesColumnsMixin,
     TimeseriesSelectionMixin,
     UrlSourceFieldsMixin,
@@ -145,7 +146,7 @@ class RechargeSourceConfig(UrlSourceFieldsMixin, TimeseriesColumnsMixin, Timeser
         return self
 
 
-class RechargeConfig(BaseVariableConfig):
+class RechargeConfig(SectionStationMixin, BaseVariableConfig):
     """Top-level recharge configuration.
 
     The section groups recharge sources and an optional date window. Loaded

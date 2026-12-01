@@ -1358,3 +1358,17 @@ document = "config"
 key = "recharge_estimates.enabled"
 old_value = true
 since = "2.0.2"
+
+[[recipe]]
+id = "sites_share_a_station_folder"
+since = "2.0.2"
+effect = "refusal"
+quantities = []
+text = "A [sites] project accepts the folder of a station source of hydrometry, recharge or runoff written once for every site, when the source writes no station_ids, and a value a field offers itself, such as map.complete = \"data.hydrography\". Each case reads the chronicle of its own station in that folder, data.<variable>.station or [site] gauge. Both were refused as a literal shared by every site, and had to be written in site_overrides/<site>.toml."
+
+[[recipe]]
+id = "chronicle_covering_the_run_is_read"
+since = "2.0.2"
+effect = "refusal"
+quantities = []
+text = "A folder with several chronicles of one station reads the one whose dates cover the run, and among several that cover it the one whose dates are exactly those of the run. Every folder with two chronicles of a station was refused. A tie, or no chronicle that covers the run, is still refused."

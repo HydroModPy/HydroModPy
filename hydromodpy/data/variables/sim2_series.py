@@ -17,6 +17,7 @@ from hydromodpy.core.tracking.input_file import InputFile
 from hydromodpy.data.families.base_config import BaseVariableConfig
 from hydromodpy.data.families.grids import GridVariable
 from hydromodpy.data.families.timeseries_config import (
+    SectionStationMixin,
     Sim2GridSourceConfig,
     UrlSourceFieldsMixin,
 )
@@ -136,7 +137,7 @@ class RunoffSourceConfig(UrlSourceFieldsMixin, Sim2GridSourceConfig):
     )
 
 
-class RunoffConfig(BaseVariableConfig):
+class RunoffConfig(SectionStationMixin, BaseVariableConfig):
     """Top-level runoff configuration.
 
     The section groups runoff sources and an optional date window. Loaded data

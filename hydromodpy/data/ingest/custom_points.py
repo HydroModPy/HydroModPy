@@ -3,8 +3,10 @@
 Replaces the per-variable custom.py boilerplate. Handles:
 - Location file discovery ({variable}_custom_LOC.*)
 - Chronicle file discovery ({variable}_custom_{id}_*.csv), or one chronicle the
-  config names, read with the location file of its folder. A station with two
-  chronicles in a folder is refused, since nothing tells which one to read.
+  config names, read with the location file of its folder. A station with
+  several chronicles in a folder reads the one whose dates cover the run (the
+  one with exactly the dates of the run among several), and is refused when
+  none does or the tie stays, since nothing tells which one to read.
 - Unit resolution (strict or fallback)
 - Constant expansion over project period
 - Optional value clamping (intermittency)
@@ -145,7 +147,9 @@ def load_file_points(
 
     for loc in locations:
         chronicle_path = (
-            path if named_file else _find_chronicle_file(data_dir, variable_name, loc.id, known_ids)
+            path
+            if named_file
+            else _find_chronicle_file(data_dir, variable_name, loc.id, known_ids, project_period)
         )
         if chronicle_path is None:
             logger.warning("No chronicle for station %s", loc.id)
@@ -407,12 +411,16 @@ def _find_chronicle_file(
     variable_name: str,
     station_id: str,
     known_ids: Sequence[str] = (),
+    period: tuple[datetime, datetime] | None = None,
 ) -> Path | None:
     """Return the one chronicle of a station in a folder, None when it has none.
 
     A file that also reads as the chronicle of a longer id of *known_ids*
-    (``NANCON_REA`` beside ``NANCON``) belongs to that station. Two chronicles
-    for one station are refused rather than picked by name order.
+    (``NANCON_REA`` beside ``NANCON``) belongs to that station. With several
+    chronicles for one station, the one whose name says it covers the whole
+    *period* is read, and among several that cover it the one whose dates are
+    exactly the period. Any other tie, or no chronicle that covers the period,
+    is refused rather than picked by name order.
     """
     heads = _chronicle_heads(variable_name, station_id)
     longer = [
@@ -427,12 +435,43 @@ def _find_chronicle_file(
         if _is_chronicle_of(candidate.name, heads)
         and not any(_is_chronicle_of(candidate.name, other) for other in longer)
     )
-    if len(found) > 1:
-        names = ", ".join(candidate.name for candidate in found)
-        raise DataSourceError(
-            f"{variable_name}: station {station_id} has {len(found)} chronicles in "
-            f"{data_dir}: {names}. Nothing tells which one to read. Point the path of "
-            f'the source at the one to read, as path = "workspace:{found[0].name}" in '
-            "a workspace."
+    if len(found) < 2:
+        return found[0] if found else None
+    covering = [c for c in found if period is not None and _covers(c.name, period)]
+    exact = [c for c in covering if period is not None and _covers(c.name, period, exactly=True)]
+    if len(covering) > 1 and len(exact) == 1:
+        covering = exact
+    if len(covering) == 1:
+        others = ", ".join(c.name for c in found if c != covering[0])
+        logger.info(
+            "%s: station %s reads %s, the one chronicle that covers the run (also there: %s)",
+            variable_name,
+            station_id,
+            covering[0].name,
+            others,
         )
-    return found[0] if found else None
+        return covering[0]
+    names = ", ".join(candidate.name for candidate in found)
+    if period is None:
+        why = "Nothing tells which one to read."
+    elif covering:
+        why = f"{len(covering)} of them cover the run, so nothing tells which one to read."
+    else:
+        why = f"None covers the run from {period[0]:%Y-%m-%d} to {period[1]:%Y-%m-%d}."
+    raise DataSourceError(
+        f"{variable_name}: station {station_id} has {len(found)} chronicles in "
+        f"{data_dir}: {names}. {why} Point the path of the source at the one to "
+        f'read, as path = "workspace:{found[0].name}" in a workspace.'
+    )
+
+
+def _covers(name: str, period: tuple[datetime, datetime], *, exactly: bool = False) -> bool:
+    """Whether a chronicle named <start>_<end> holds every day of *period*, or just them."""
+    parsed = parse_chronicle_filename(name)
+    if parsed is None:
+        return False
+    start = datetime.strptime(parsed["start"], "%Y%m%d").date()
+    end = datetime.strptime(parsed["end"], "%Y%m%d").date()
+    if exactly:
+        return start == period[0].date() and end == period[1].date()
+    return start <= period[0].date() and end >= period[1].date()

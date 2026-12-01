@@ -585,6 +585,7 @@ data.recharge.sources.start_date	str | None	None	stable
 data.recharge.sources.station_ids	list[str] | None	None	stable
 data.recharge.sources.url	str | None	None	stable
 data.recharge.sources.values	list[float] | None	None	stable
+data.recharge.station	str | None	None	stable
 data.runoff	table | None	None	stable
 data.runoff.date_end	str | None	None	stable
 data.runoff.date_start	str | None	None	stable
@@ -606,6 +607,7 @@ data.runoff.sources.source	str	<required>	stable
 data.runoff.sources.source_unit	str | None	None	stable
 data.runoff.sources.station_ids	list[str] | None	None	stable
 data.runoff.sources.url	str | None	None	stable
+data.runoff.station	str | None	None	stable
 data.soil_capacity	table | None	None	stable
 data.soil_capacity.sources	list[table]	<required>	stable
 data.soil_capacity.sources.default_crs	str	'EPSG:2154'	stable

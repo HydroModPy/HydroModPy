@@ -1043,7 +1043,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -2146,7 +2146,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -2621,7 +2621,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3000,7 +3000,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3348,7 +3348,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3586,7 +3586,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -3824,7 +3824,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -4062,7 +4062,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -4482,7 +4482,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5012,7 +5012,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5291,7 +5291,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5614,7 +5614,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -5883,6 +5883,24 @@
                 "title": "Date End",
                 "x-hmp-profile": "user"
               },
+              "station": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+                "examples": [
+                  "J301433001"
+                ],
+                "site_scoped": true,
+                "title": "Station",
+                "x-hmp-profile": "user"
+              },
               "sources": {
                 "description": "Data sources of the recharge. Write at least one, or a formula, not both.",
                 "items": {
@@ -5936,7 +5954,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -6404,6 +6422,24 @@
                 "title": "Date End",
                 "x-hmp-profile": "user"
               },
+              "station": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Code of the chronicle this section reads in a station source, the <code> of <variable>_custom_<code>_<start>_<end>_<step>.csv in a folder of chronicles. Unset, it is [site] gauge. A source whose station_ids leaves it out is refused. In a [sites] project a column of the site table can fill it.",
+                "examples": [
+                  "J301433001"
+                ],
+                "site_scoped": true,
+                "title": "Station",
+                "x-hmp-profile": "user"
+              },
               "sources": {
                 "description": "At least one data source.",
                 "items": {
@@ -6438,7 +6474,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -6746,7 +6782,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -7054,7 +7090,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -8294,7 +8330,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"
@@ -8572,7 +8608,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means [site] gauge, and a list that leaves the gauge out is refused.",
+                "description": "Station identifiers to select, whether stations are read from a custom source or fetched from an API source such as Hub'Eau. For a station source of hydrometry, recharge or runoff, unset means the station of the section (data.<variable>.station, else [site] gauge), and a list that leaves that station out is refused.",
                 "site_scoped": true,
                 "title": "Station Ids",
                 "x-hmp-profile": "user"

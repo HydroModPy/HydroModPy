@@ -35,7 +35,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args, get_origin
 
 import pandas as pd
 from pydantic import TypeAdapter, ValidationError
@@ -55,6 +55,7 @@ from hydromodpy.core.config_kit.introspect import (
     TABLE_KEY_MARK,
     iter_basemodels,
     site_scoped_paths,
+    unwrap_members,
 )
 from hydromodpy.core.config_kit.written import written_experimental_keys, written_payload
 from hydromodpy.core.diagnostic import Diagnostic, Severity
@@ -80,6 +81,7 @@ from hydromodpy.core.toml_io.paths import UnknownPathError, assign, lookup, pars
 from hydromodpy.core.toml_io.writer import dumps
 from hydromodpy.core.version import __version__
 from hydromodpy.core.workspace.workspace_toml import near_site_m as workspace_near_site_m
+from hydromodpy.data.sites.gauge import reads_the_station_of_its_site
 from hydromodpy.results.exporters.destination import DELIVER_TO_KEY
 from hydromodpy.results.outcome import effective_status
 from hydromodpy.results.plan_store import (
@@ -451,11 +453,45 @@ def _literal_site_keys(document: Mapping[str, Any], varying: set[tuple]) -> list
         for path in _match(document, pattern.split(".")):
             if any(all(a == b for a, b in zip(path, v, strict=False)) for v in varying):
                 continue
+            if _shared_on_purpose(document, path):
+                continue
             text = ""
             for part in path:
                 text += f"[{part}]" if isinstance(part, int) else (f".{part}" if text else part)
             found.append(text)
     return sorted(found)
+
+
+def _shared_on_purpose(document: Mapping[str, Any], path: tuple) -> bool:
+    """Whether a site scoped key holds a value every site may share.
+
+    Two values are. The folder of a station source that writes no station_ids,
+    where each site reads the chronicle of its own station. And one of the
+    choices the field itself offers, such as "data.hydrography", which names
+    the data each case loads on its own catchment.
+    """
+    if len(path) == 5 and path[0] == "data" and path[2] == "sources" and path[4] == "path":
+        return reads_the_station_of_its_site(str(path[1]), _at(document, path[:4]))
+    value = _at(document, path)
+    if not isinstance(value, str) or any(isinstance(part, int) for part in path):
+        return False
+    try:
+        info = resolve_field(HydroModPyConfig, ".".join(str(p) for p in path))
+    except (UnknownPathError, ConfigError):
+        return False
+    return any(
+        value in get_args(member)
+        for member in unwrap_members(info.annotation)
+        if get_origin(member) is Literal
+    )
+
+
+def _at(document: Mapping[str, Any], path: tuple) -> Any:
+    """Return the value a path of :func:`_match` reaches, list indices included."""
+    node: Any = document
+    for part in path:
+        node = node[part]
+    return node
 
 
 # -- the draft ----------------------------------------------------------------

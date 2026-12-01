@@ -472,6 +472,36 @@ def test_literal_site_key_refused(tmp_path: Path) -> None:
     )
 
 
+SHARED_FOLDER = '[[data.recharge.sources]]\nsource = "file"\npath = "inputs/recharge"\n'
+NETWORK_MAP = (
+    '[calibration.outputs.network]\nsupport = "network"\nmap = { complete = "data.hydrography" }\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "refused"),
+    [
+        (SHARED_FOLDER, None),
+        (SHARED_FOLDER + 'station_ids = ["J0014010"]\n', "data.recharge.sources[0].path"),
+        (NETWORK_MAP, None),
+        (NETWORK_MAP.replace('"data.hydrography"', '"inputs/network.shp"'), "map.complete"),
+    ],
+)
+def test_values_every_site_may_share(tmp_path: Path, extra: str, refused: str | None) -> None:
+    # A folder each site reads its own station in, and a choice of the field
+    # itself, are shared on purpose; a written list or a file is not.
+    project = write_sites_project(tmp_path, extra=extra)
+
+    draft = expand_plan(project, project / "project.toml")
+
+    literal = [line for line in group_issues(draft.errors) if "site scoped" in line]
+    if refused is None:
+        assert not literal
+    else:
+        [line] = literal
+        assert refused in line
+
+
 def test_literal_site_key_accepted_on_one_site(tmp_path: Path) -> None:
     project = write_sites_project(
         tmp_path, extra=MASKED_CROSSINGS, sites_extra='include = ["nancon"]\n'

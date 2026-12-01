@@ -20,7 +20,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-DATA_SCHEMA_SHA256 = "4992d7024c20b5a063aade3cdc1bb33727a7f278d855d42901472341c7ca02c1"
+DATA_SCHEMA_SHA256 = "13710e918bdcd69943a3d8af4dd86b653b5bf6c40f088dd9c2150e0d19dc0b39"
 
 
 def test_the_data_config_schema_keeps_its_fingerprint() -> None:
