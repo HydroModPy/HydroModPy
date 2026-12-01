@@ -141,7 +141,11 @@ def test_a_draft_is_checked_in_python_as_it_is_written(tmp_path, scenario_env, s
 
     assert played.returncode == 0, played.log.read_text(encoding="utf-8")[-2000:]
     result = json.loads((played.root / "check.json").read_text(encoding="utf-8"))
-    assert result["empty"] == [["geographic", "to_fill", "to_fill"]]
+    # A whole document is a file that is run, so it is told to write its mode.
+    assert result["empty"] == [
+        ["workflow.mode", "old_key", "warning"],
+        ["geographic", "to_fill", "to_fill"],
+    ]
     assert result["draft"] == [["geographic", "to_fill", "to_fill"]]
     assert result["whole"] == []
     assert result["no_base"] == [["", "refused_value", "error"]]

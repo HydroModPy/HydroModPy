@@ -62,6 +62,7 @@ def run_boussinesq_dupuit_circular_island_ocean_case(
     simulations_folder.mkdir(parents=True, exist_ok=True)
     wells_payload = {
         f"ocean_comp_{index:03d}": {
+            "enabled": True,
             "location": {
                 "kind": "absolute_xy",
                 "layer": 0,
