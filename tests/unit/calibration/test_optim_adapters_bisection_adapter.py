@@ -301,7 +301,7 @@ name = "network"
 metric = "distance_gap"
 uses_outputs = ["net"]
 """
-EXTENT = "[calibration.outputs.net.model.extent]"
+EXTENT = "[calibration.outputs.net.model.extent]\nenabled = true"
 SHARES = "{ permanent = 0.5, complete = 0.5 }"
 
 

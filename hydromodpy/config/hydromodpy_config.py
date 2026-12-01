@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
+    AfterValidator,
     Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
@@ -72,7 +73,7 @@ from hydromodpy.config.section_loader import (
 )
 from hydromodpy.config.sites import SitesConfig
 from hydromodpy.config.solver_supports import deduce_the_mesh_engine
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.introspect import (
     collect_profile_violations,
@@ -458,7 +459,9 @@ class HydroModPyConfig(HydroModelBase):
         ),
     )
 
-    recharge_estimates: Annotated[RechargeEstimatesConfig | None, Profile.USER] = Field(
+    recharge_estimates: Annotated[
+        RechargeEstimatesConfig | None, Profile.USER, AfterValidator(off_as_absent)
+    ] = Field(
         default=None,
         description=(
             "Recharge estimated from the loaded weather, gauge and piezometers with the "

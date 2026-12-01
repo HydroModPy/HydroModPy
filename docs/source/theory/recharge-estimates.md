@@ -138,6 +138,7 @@ data.recharge.formula
 ```{hmp-toml}
 # not checked: the section alone, without the data it reads
 [recharge_estimates]
+enabled = true
 methods = "all"
 
 [recharge_estimates.eckhardt]

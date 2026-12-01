@@ -1318,3 +1318,43 @@ document = "config"
 key = "geographic.bed_regularization.enabled"
 old_value = false
 since = "2.0.2"
+
+# The tables an empty form switched on write enabled too since 2.0.2: snow, the
+# carving of a lake bed, the lake refinement of a mesh, the two-bound mode of a
+# network output and the recharge estimates. A file written before meant true.
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.recharge.soil.snow.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "recharge_estimates.soil.snow.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "flow.sinks_sources.lakes.{*}.bed_reconstruction.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "mesh.lake_refinement.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "calibration.outputs.{*}.model.extent.enabled"
+old_value = true
+since = "2.0.2"
+
+[[migration]]
+document = "config"
+key = "recharge_estimates.enabled"
+old_value = true
+since = "2.0.2"

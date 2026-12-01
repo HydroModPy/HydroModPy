@@ -40,7 +40,10 @@ _GRID = grid_over(_DOMAIN, 10.0)
 _BODY = box(X0 + 400.0, Y0 + 350.0, X0 + 1100.0, Y0 + 650.0)
 _RIVER = LineString([(X0, Y0 + 480.0), (X0 + 1600.0, Y0 + 520.0)])
 _CONFIG = MeshConfig(
-    engine="voronoi", cell_size=60.0, river_cell_size=30.0, lake_refinement={"cell_size": 30.0}
+    engine="voronoi",
+    cell_size=60.0,
+    river_cell_size=30.0,
+    lake_refinement={"enabled": True, "cell_size": 30.0},
 )
 
 

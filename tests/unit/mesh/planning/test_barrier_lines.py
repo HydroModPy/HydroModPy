@@ -25,7 +25,11 @@ from tests._helpers.reservoir_dam import DOMAIN, reservoir, trace
 
 pytestmark = pytest.mark.usefixtures("builtin_engines")
 
-GRADED = {"engine": "voronoi", "cell_size": 60.0, "lake_refinement": {"cell_size": 30.0}}
+GRADED = {
+    "engine": "voronoi",
+    "cell_size": 60.0,
+    "lake_refinement": {"enabled": True, "cell_size": 30.0},
+}
 
 
 def _inputs(barriers: tuple[LineString, ...], *, lakes: tuple = ()) -> PlanningInputs:

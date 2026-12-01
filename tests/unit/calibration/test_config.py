@@ -245,7 +245,7 @@ def _network(**tables: object) -> CalibOutputNetwork:
 
 ONE_MAP = {"complete": "c.gpkg"}
 TWO_MAPS = {**ONE_MAP, "permanent": "p.gpkg"}
-EXTENT = {"extent": {"flowing_at_least": "1 month"}}
+EXTENT = {"extent": {"enabled": True, "flowing_at_least": "1 month"}}
 
 
 _SHARES = {"permanent": 0.5, "complete": 0.5}
@@ -270,7 +270,10 @@ _REFUSED_NETWORK_OUTPUTS = {
     ),
     "a zero validity": ({"verdict": {"validity_length": "0 m"}}, "validity_length = 0 m"),
     "a time beside the extent": ({"model": EXTENT, "time": "first"}, "time = 'first'"),
-    "a zero flow": ({"model": {"extent": {"flowing_at_least": "0 d"}}}, "longer than zero"),
+    "a zero flow": (
+        {"model": {"extent": {"enabled": True, "flowing_at_least": "0 d"}}},
+        "longer than zero",
+    ),
 }
 
 

@@ -42,7 +42,7 @@ def test_the_sealed_visible_flow_cuts_the_summer_outlet() -> None:
                     "map": {"complete": "data.hydrography"},
                     "model": {
                         "seepage_threshold": 1.0e-4,
-                        "extent": {"visible_flow": "5 L/s"},
+                        "extent": {"enabled": True, "visible_flow": "5 L/s"},
                     },
                 }
             }

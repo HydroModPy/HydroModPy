@@ -182,7 +182,9 @@ def test_marnage_pinched_top_flat(tmp_path) -> None:
 def test_carve_without_bathymetry_is_refused() -> None:
     from hydromodpy.model.sinks_sources.lake import BathymetryReconstructionConfig
 
-    model = lake_model({"bed_reconstruction": BathymetryReconstructionConfig(), "bedleak": 1e-6})
+    model = lake_model(
+        {"bed_reconstruction": BathymetryReconstructionConfig(enabled=True), "bedleak": 1e-6}
+    )
 
     with pytest.raises(ValueError, match=r"lakes\.lac0 sets bed_reconstruction but no"):
         carve_lake_bed(

@@ -29,6 +29,15 @@
       "additionalProperties": false,
       "description": "Opt-in carving of the real lake bed from bathymetry into the grid.\n\nWhen set, the loaded ``lake_bathymetry`` raster is resampled onto the lake\ncells and (by default) reconciled to the abacus by area-weighted quantile\nmapping, then carved into the mesh ``top``/``botm`` so the LAK vertical\nexchange happens at the real bed and the groundwater flow lines follow the\nreal basin instead of a flat reservoir. The raster must be declared in the\ndata layer (``[data.lake_bathymetry]``); a lake without that data and with\nreconstruction enabled raises at build time.",
       "properties": {
+        "enabled": {
+          "description": "Whether the real lake bed is carved into the grid. false keeps the table in the file and reads it as absent: the lake keeps a flat reservoir. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "reconcile_to_abacus": {
           "default": true,
           "description": "Re-map the regridded bed so the cell area-vs-elevation distribution matches the abacus (the abacus is the storage source of truth). When False, the raw regridded bathymetry is carved as-is.",
@@ -840,8 +849,17 @@
     },
     "CalibNetworkExtent": {
       "additionalProperties": false,
-      "description": "The transient two-bound mode of a network output.\n\nDeclared, the output stops reading one state. For every complete calendar\nyear of the run, the maximal simulated mask holds the cells flowing for at\nleast ``flowing_at_least``, and the minimal one the cells flowing at every\ntimestep but for at most ``dry_at_most``. A cell enters the mask scored when\nit meets the rule in at least ``year_quorum`` of the scored years. Each bound\nis scored once by the distance criterion: the maximal mask against the\ncomplete map, the minimal mask against the permanent map when one is declared.\nBoth durations are converted to whole timesteps with the run's step, so the\nsame file means the same on a daily and a monthly run.",
+      "description": "The transient two-bound mode of a network output.\n\nSwitched on, the output stops reading one state. For every complete calendar\nyear of the run, the maximal simulated mask holds the cells flowing for at\nleast ``flowing_at_least``, and the minimal one the cells flowing at every\ntimestep but for at most ``dry_at_most``. A cell enters the mask scored when\nit meets the rule in at least ``year_quorum`` of the scored years. Each bound\nis scored once by the distance criterion: the maximal mask against the\ncomplete map, the minimal mask against the permanent map when one is declared.\nBoth durations are converted to whole timesteps with the run's step, so the\nsame file means the same on a daily and a monthly run.",
       "properties": {
+        "enabled": {
+          "description": "Whether the output scores the two bounds of a transient run. false keeps the table in the file and reads it as absent: the output reads one state. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "flowing_at_least": {
           "anyOf": [
             {
@@ -1250,7 +1268,7 @@
             }
           ],
           "default": null,
-          "description": "The transient two-bound mode. Unset, the output reads one state, the method of the papers. Set, it reads every timestep of a transient run and scores the maximal simulated mask against the complete map and, when 'map.permanent' is declared, the minimal mask against the permanent map. Refused on a run with a single period or no complete calendar year.",
+          "description": "The transient two-bound mode. Unset or enabled = false, the output reads one state, the method of the papers. With enabled = true, it reads every timestep of a transient run and scores the maximal simulated mask against the complete map and, when 'map.permanent' is declared, the minimal mask against the permanent map. Refused on a run with a single period or no complete calendar year.",
           "renamed_from": [
             "calibration.outputs.extent"
           ],
@@ -10437,7 +10455,7 @@
             }
           ],
           "default": null,
-          "description": "Optional bathymetry-driven bed carving. When set, the real lake bed is reconstructed from the lake_bathymetry raster (reconciled to the abacus) and carved into the grid instead of a flat reservoir.",
+          "description": "Optional bathymetry-driven bed carving. With enabled = true, the real lake bed is reconstructed from the lake_bathymetry raster (reconciled to the abacus) and carved into the grid instead of a flat reservoir.",
           "x-hmp-profile": "user"
         },
         "outlets": {
@@ -16440,6 +16458,15 @@
       "additionalProperties": false,
       "description": "Local mesh-refinement targets for the lake shoreline and the hydraulic structures.",
       "properties": {
+        "enabled": {
+          "description": "Whether the mesh is refined on the lake shore and the structures. false keeps the table in the file and reads it as absent: the mesh keeps its own cell size there. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "cell_size": {
           "default": 40.0,
           "description": "Target cell size, in metres, in the lake shoreline band: the side of the square of the same mean area as the cells, as mesh.cell_size.",
@@ -17564,7 +17591,7 @@
             }
           ],
           "default": null,
-          "description": "Local refinement on the lake shoreline band and the hydraulic structures (cutoff wall, sill, dam outlet), with sizes that have the meaning of cell_size. The table switches it on.",
+          "description": "Local refinement on the lake shoreline band and the hydraulic structures (cutoff wall, sill, dam outlet), with sizes that have the meaning of cell_size. enabled = true in the table switches it on.",
           "x-hmp-profile": "user"
         },
         "families": {
@@ -22842,6 +22869,15 @@
       "additionalProperties": false,
       "description": "Recharge estimated from the loaded data, to compare with the run's own.\n\nEach method reads its data families, which the run then loads: precipitation\nand temperature for the yearly formulas, [data.hydrometry] at the outlet for\nthe baseflow filters and the closing factor, [data.piezometry] for WTF. The\nrun prints one block of yearly values and writes the table\n``recharge_estimates``; the run's recharge sits beside them.",
       "properties": {
+        "enabled": {
+          "description": "Whether the run computes the recharge estimates. false keeps the table in the file and reads it as absent: no estimate is computed. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "methods": {
           "anyOf": [
             {
@@ -25696,8 +25732,17 @@
     },
     "SnowConfig": {
       "additionalProperties": false,
-      "description": "Snow on the ground, melted linearly with the daily temperature.\n\nIts presence turns snow on and loads ``[data.temperature]``. A share of the\nprecipitation falls as snow below ``melt_full`` and the pack melts as the\ntemperature rises from ``melt_start`` to ``melt_full``. The defaults, 0 and\n6 degC, are those of ESPERE (BRGM RP-69538-FR).",
+      "description": "Snow on the ground, melted linearly with the daily temperature.\n\n``enabled = true`` turns snow on and loads ``[data.temperature]``. A share of the\nprecipitation falls as snow below ``melt_full`` and the pack melts as the\ntemperature rises from ``melt_start`` to ``melt_full``. The defaults, 0 and\n6 degC, are those of ESPERE (BRGM RP-69538-FR).",
       "properties": {
+        "enabled": {
+          "description": "Whether the snow pack melts the precipitation over the days. false keeps the table in the file and reads it as absent: all precipitation reaches the ground as rain the same day. Required, so the table never switches itself on.",
+          "examples": [
+            false
+          ],
+          "title": "Enabled",
+          "type": "boolean",
+          "x-hmp-profile": "user"
+        },
         "melt_start": {
           "default": 0.0,
           "description": "Temperature at or below which nothing melts and all precipitation is snow, in degC.",
@@ -26417,7 +26462,7 @@
             }
           ],
           "default": null,
-          "description": "Snow pack melted with the daily temperature of [data.temperature]. Absent, all precipitation reaches the ground as rain the same day.",
+          "description": "Snow pack melted with the daily temperature of [data.temperature]. Absent or enabled = false, all precipitation reaches the ground as rain the same day.",
           "stability": "experimental",
           "x-hmp-profile": "user"
         },

@@ -102,7 +102,7 @@ def test_lake_table_reaches_the_planner() -> None:
     }
     ctx = _ctx(_geographic(enabled=False))
     ctx.setup.flow = SimpleNamespace(sinks_sources={"lakes": lakes})
-    table = LakeRefinementConfig(dam_cell_size=60.0, dam_outlet_disk=True)
+    table = LakeRefinementConfig(enabled=True, dam_cell_size=60.0, dam_outlet_disk=True)
     mesh_cfg = MeshConfig(
         engine="triangle", families={"rivers": "none", "geology": "none"}, lake_refinement=table
     )

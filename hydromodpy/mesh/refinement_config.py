@@ -22,8 +22,7 @@ background size over its buffer, so the mesh stays coarse elsewhere.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -208,6 +207,13 @@ class LakeRefinementConfig(HydroModelBase):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the mesh is refined on the lake shore and the structures. false keeps the table in the file and reads it as absent: "
+            "the mesh keeps its own cell size there. Required, so the table never switches itself on."
+        ),
+    )
     cell_size: Annotated[float, Profile.USER] = Field(
         default=40.0,
         gt=0.0,
@@ -290,18 +296,6 @@ class LakeRefinementConfig(HydroModelBase):
     def resolved_hfb_buffer(self) -> float:
         """Half-width of the cutoff-wall zone, in meters: the key, else ``2 * dam_buffer``."""
         return self.hfb_buffer if self.hfb_buffer is not None else 2.0 * self.dam_buffer
-
-    @model_validator(mode="before")
-    @classmethod
-    def _the_table_alone_switches_the_refinement_on(cls, data: Any) -> Any:
-        """Refuse ``enabled``: the table is the switch, and removing it switches it off."""
-        if isinstance(data, Mapping) and "enabled" in data:
-            raise ValueError(
-                "[mesh.lake_refinement] has no 'enabled' key: the table being present "
-                "switches the lake refinement on. Remove the key, or remove the table to "
-                "mesh without lake refinement."
-            )
-        return data
 
     @model_validator(mode="after")
     def _validate_cross_constraints(self) -> LakeRefinementConfig:

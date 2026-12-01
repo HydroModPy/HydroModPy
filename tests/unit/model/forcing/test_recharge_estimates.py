@@ -189,7 +189,7 @@ def loaded_data():
 
 
 def test_every_method_gives_its_rows_on_loaded_series():
-    config = RechargeEstimatesConfig(wtf={"specific_yield": 0.05})
+    config = RechargeEstimatesConfig(enabled=True, wtf={"specific_yield": 0.05})
     rows, notes = estimate_recharge(config, **loaded_data())
 
     frame = pd.DataFrame(rows)
@@ -215,7 +215,9 @@ def test_every_method_gives_its_rows_on_loaded_series():
 def test_a_method_without_its_data_is_skipped_with_a_reason():
     data = loaded_data()
     data["hydrometry"] = None
-    rows, notes = estimate_recharge(RechargeEstimatesConfig(methods=["eckhardt", "turc"]), **data)
+    rows, notes = estimate_recharge(
+        RechargeEstimatesConfig(enabled=True, methods=["eckhardt", "turc"]), **data
+    )
 
     assert {row["method"] for row in rows} == {"turc", "run"}
     assert notes == ["eckhardt: no [data.hydrometry] loaded"]
@@ -224,12 +226,12 @@ def test_a_method_without_its_data_is_skipped_with_a_reason():
 
 
 def test_all_skips_wtf_without_a_specific_yield_and_a_list_requires_it():
-    assert "wtf" not in RechargeEstimatesConfig().selected()
-    assert "piezometry" not in RechargeEstimatesConfig().families()
+    assert "wtf" not in RechargeEstimatesConfig(enabled=True).selected()
+    assert "piezometry" not in RechargeEstimatesConfig(enabled=True).families()
     with pytest.raises(ValueError, match="needs the specific yield"):
-        RechargeEstimatesConfig(methods=["wtf"])
+        RechargeEstimatesConfig(enabled=True, methods=["wtf"])
     with pytest.raises(ValueError, match="write a list taken from"):
-        RechargeEstimatesConfig(methods=["espere"])
+        RechargeEstimatesConfig(enabled=True, methods=["espere"])
 
 
 def test_the_water_balance_rows_are_monthly_sums_of_covered_months():
@@ -265,7 +267,7 @@ def test_wtf_does_not_extend_declines_that_grow():
 
 def test_every_estimate_reads_the_years_of_the_run_only():
     data = loaded_data()
-    config = RechargeEstimatesConfig(methods=["eckhardt", "guttman_zuckerman"])
+    config = RechargeEstimatesConfig(enabled=True, methods=["eckhardt", "guttman_zuckerman"])
     rows, _ = estimate_recharge(
         config, window=(pd.Timestamp("2016-01-01"), pd.Timestamp("2017-12-31")), **data
     )
@@ -349,12 +351,16 @@ def test_the_printed_block_gives_the_runoff_of_each_compared_method():
 
 def test_soil_methods_is_refused_with_an_unknown_law_and_the_soil_table_needs_it():
     with pytest.raises(ValueError, match="write a list taken from fao56"):
-        RechargeEstimatesConfig(soil_methods=["gr4j"])
+        RechargeEstimatesConfig(enabled=True, soil_methods=["gr4j"])
     with pytest.raises(ValueError, match="is read by soil_methods only"):
-        RechargeEstimatesConfig(soil={"ru": 150})
+        RechargeEstimatesConfig(enabled=True, soil={"ru": 150})
     with pytest.raises(ValueError, match="is replaced by each law"):
-        RechargeEstimatesConfig(soil_methods="all", soil={"ru": 150, "method": "dingman"})
-    config = RechargeEstimatesConfig(soil_methods="all", soil={"ru": 150, "snow": {}})
+        RechargeEstimatesConfig(
+            enabled=True, soil_methods="all", soil={"ru": 150, "method": "dingman"}
+        )
+    config = RechargeEstimatesConfig(
+        enabled=True, soil_methods="all", soil={"ru": 150, "snow": {"enabled": True}}
+    )
     assert config.laws() == ("fao56", "thornthwaite", "dingman", "edijatno_michel")
     assert {"precipitation", "etp", "temperature"} <= set(config.families())
 
@@ -367,7 +373,7 @@ def test_the_gauge_ratio_is_the_lowest_yearly_wallingford_index():
     ratio, yearly = gauge_infiltration_ratio(gauge)
 
     rows = estimate_recharge(
-        RechargeEstimatesConfig(methods=["wallingford"]),
+        RechargeEstimatesConfig(enabled=True, methods=["wallingford"]),
         precipitation=None,
         temperature=None,
         hydrometry=LoadResult(points=[series_record("discharge", days, gauge.to_numpy())]),

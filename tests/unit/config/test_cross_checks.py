@@ -1142,7 +1142,7 @@ ROWS += [
         "refuse_a_comparison_the_run_cannot_make",
         "soil laws without a soil",
         lambda d: _document(
-            d.plain, recharge_estimates=RechargeEstimatesConfig(soil_methods="all")
+            d.plain, recharge_estimates=RechargeEstimatesConfig(enabled=True, soil_methods="all")
         ),
         "add [recharge_estimates.soil] with its ru",
     ),
@@ -1151,7 +1151,9 @@ ROWS += [
         "two soils",
         lambda d: _document(
             d.soil,
-            recharge_estimates=RechargeEstimatesConfig(soil_methods="all", soil={"ru": 150}),
+            recharge_estimates=RechargeEstimatesConfig(
+                enabled=True, soil_methods="all", soil={"ru": 150}
+            ),
         ),
         "remove [recharge_estimates.soil], the laws read the run's soil",
     ),
@@ -1159,7 +1161,7 @@ ROWS += [
         "refuse_a_comparison_the_run_cannot_make",
         "a loaded product without a soil",
         lambda d: _document(
-            d.plain, recharge_estimates=RechargeEstimatesConfig(compare_loaded=True)
+            d.plain, recharge_estimates=RechargeEstimatesConfig(enabled=True, compare_loaded=True)
         ),
         "its loaded recharge is the run's own, written as run",
     ),
@@ -1167,7 +1169,7 @@ ROWS += [
         "refuse_a_comparison_the_run_cannot_make",
         "a loaded product not listed",
         lambda d: _document(
-            d.soil, recharge_estimates=RechargeEstimatesConfig(compare_loaded=True)
+            d.soil, recharge_estimates=RechargeEstimatesConfig(enabled=True, compare_loaded=True)
         ),
         'and "recharge" is not in data.types',
     ),
@@ -1263,7 +1265,9 @@ def test_a_compared_product_passes_beside_the_soil(documents: SimpleNamespace) -
     document = _document(
         documents.soil,
         data=data,
-        recharge_estimates=RechargeEstimatesConfig(compare_loaded=True, soil_methods="all"),
+        recharge_estimates=RechargeEstimatesConfig(
+            enabled=True, compare_loaded=True, soil_methods="all"
+        ),
     )
 
     for rule in (

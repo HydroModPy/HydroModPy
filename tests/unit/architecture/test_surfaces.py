@@ -936,10 +936,24 @@ _UNSET = "not set"
 # The baseline is the tree prepared for the 2.0.0 tag, so the table is empty until a field
 # is added after the tag.
 NEW_FIELDS: dict[str, tuple[Any, str]] = {
+    "calibration.outputs.*.model.extent.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
+    "flow.sinks_sources.lakes.*.bed_reconstruction.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
+    "mesh.lake_refinement.enabled": (
+        _UNSET,
+        "required, and a file of 2.0 reads with true, its fill row",
+    ),
     "data.curve_number": (_UNSET, "unset, the soil reads its curve_number as in 2.0"),
     "data.etp.formula": (_UNSET, "unset, the ETP is loaded from its sources as in 2.0"),
     "data.impervious": (_UNSET, "unset, the soil reads its impervious_fraction as in 2.0"),
     "data.recharge.formula": (_UNSET, "unset, the recharge is loaded from its sources as in 2.0"),
+    "data.recharge.station": (_UNSET, "unset, a station source reads [site] gauge as in 2.0"),
+    "data.runoff.station": (_UNSET, "unset, a station source reads [site] gauge as in 2.0"),
     "data.infiltration_ratio": (_UNSET, "unset, the soil reads its infiltration_ratio"),
     "flow.sinks_sources.recharge.scenario": (
         _UNSET,

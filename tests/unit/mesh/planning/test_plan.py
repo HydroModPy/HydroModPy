@@ -88,7 +88,7 @@ _TRIANGLE = MeshConfig(
     engine="triangle",
     cell_size=80.0,
     river_cell_size=20.0,
-    lake_refinement={"cell_size": 20.0},
+    lake_refinement={"enabled": True, "cell_size": 20.0},
     families={"watershed_boundary": "face"},
 )
 
@@ -244,7 +244,11 @@ def test_polygon_structure_refined(tmp_path: Path) -> None:
 def test_interior_size_refines_lake(tmp_path: Path) -> None:
     # The shore term alone leaves the center of a lake coarser than the interior size.
     interior = _TRIANGLE.model_copy(
-        update={"lake_refinement": LakeRefinementConfig(cell_size=20.0, interior_size=30.0)}
+        update={
+            "lake_refinement": LakeRefinementConfig(
+                enabled=True, cell_size=20.0, interior_size=30.0
+            )
+        }
     )
     centre = np.array([[300.0, 750.0]])
 

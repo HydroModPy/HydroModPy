@@ -1716,14 +1716,24 @@ def run_network(monkeypatch, bench, output, stack, bounds):
 
 SCHEMA_REFUSALS = [
     pytest.param(
-        {"model": {"extent": {}}, "time": "first"}, "drop 'time'", id="state beside two bounds"
+        {"model": {"extent": {"enabled": True}}, "time": "first"},
+        "drop 'time'",
+        id="state beside two bounds",
     ),
     pytest.param(
-        {"model": {"extent": {"visible_flow": "2"}}}, "no unit", id="visible flow without unit"
+        {"model": {"extent": {"enabled": True, "visible_flow": "2"}}},
+        "no unit",
+        id="visible flow without unit",
     ),
-    pytest.param({"model": {"extent": {"flowing_at_least": "0 d"}}}, None, id="zero flowing"),
-    pytest.param({"model": {"extent": {"dry_at_most": "-1 d"}}}, None, id="negative dry"),
-    pytest.param({"model": {"extent": {"year_quorum": 0.0}}}, None, id="zero quorum"),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "flowing_at_least": "0 d"}}}, None, id="zero flowing"
+    ),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "dry_at_most": "-1 d"}}}, None, id="negative dry"
+    ),
+    pytest.param(
+        {"model": {"extent": {"enabled": True, "year_quorum": 0.0}}}, None, id="zero quorum"
+    ),
 ]
 
 

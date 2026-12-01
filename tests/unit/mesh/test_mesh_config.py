@@ -100,8 +100,7 @@ def _refused(data: dict, *words: str) -> None:
             ("triangulation", "path"),
         ),
         ({"engine": "triangle", "cell_size": 50.0, "river_cell_size": 80.0}, ("river_cell_size",)),
-        ({"lake_refinement": {"enabled": True}}, ("[mesh.lake_refinement]", "'enabled'", "table")),
-        ({"lake_refinement": {"enabled": False}}, ("[mesh.lake_refinement]", "'enabled'", "table")),
+        ({"lake_refinement": {"cell_size": 30.0}}, ("lake_refinement.enabled", "Field required")),
     ],
 )
 def test_refusals(data: dict, words: tuple[str, ...]) -> None:

@@ -136,6 +136,9 @@ def network_output(
 ):
     """A validated network output reading the stream map at `path`, and `permanent` when given."""
     maps = {"complete": str(path), **(map or {})}
+    model = dict(model or {})
+    if isinstance(model.get("extent"), dict):
+        model["extent"] = {"enabled": True, **model["extent"]}
     if permanent is not None:
         maps |= {"permanent": str(permanent), "calibrate_on": calibrate_on}
     return validate_calib_output(

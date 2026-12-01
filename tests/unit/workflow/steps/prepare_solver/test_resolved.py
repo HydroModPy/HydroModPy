@@ -66,17 +66,21 @@ def test_defaults_written_no_machine_key(tmp_path: Path) -> None:
     [
         ({}, ("geographic", "terrain_engine"), terrain_registry.DEFAULT_ENGINE_ID),
         (
-            {"mesh": {"lake_refinement": {"cell_size": 40.0}}},
+            {"mesh": {"lake_refinement": {"enabled": True, "cell_size": 40.0}}},
             ("mesh", "lake_refinement", "shoreline_band"),
             80.0,
         ),
         (
-            {"mesh": {"lake_refinement": {"cell_size": 40.0, "shoreline_band": 50.0}}},
+            {
+                "mesh": {
+                    "lake_refinement": {"enabled": True, "cell_size": 40.0, "shoreline_band": 50.0}
+                }
+            },
             ("mesh", "lake_refinement", "shoreline_band"),
             50.0,
         ),
         (
-            {"mesh": {"lake_refinement": {"dam_buffer": 100.0}}},
+            {"mesh": {"lake_refinement": {"enabled": True, "dam_buffer": 100.0}}},
             ("mesh", "lake_refinement", "hfb_buffer"),
             200.0,
         ),

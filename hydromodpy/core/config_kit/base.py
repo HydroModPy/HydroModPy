@@ -331,6 +331,18 @@ class HydroModelBase(BaseModel):
         return dump_toml_with_comments(self, path, profile=profile, written_only=written_only)
 
 
+def off_as_absent(table: Any) -> Any:
+    """Read a table that says ``enabled = false`` as absent.
+
+    It stays in the file and builds nothing, so every reader that tests the table
+    for ``None`` reads it as switched off. Pass it as ``AfterValidator(off_as_absent)``
+    on the optional field that holds the table.
+    """
+    if table is not None and getattr(table, "enabled", True) is False:
+        return None
+    return table
+
+
 def frozen_copy(model: HydroModelBase) -> HydroModelBase:
     """Return a deep copy of *model* that refuses every assignment, at every depth.
 

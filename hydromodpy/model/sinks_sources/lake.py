@@ -32,9 +32,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Literal, TypeAlias
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.calibrable import Calibrable
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.profile import Profile
@@ -329,6 +329,13 @@ class BathymetryReconstructionConfig(HydroModelBase):
     reconstruction enabled raises at build time.
     """
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the real lake bed is carved into the grid. false keeps the table in the file and reads it as absent: "
+            "the lake keeps a flat reservoir. Required, so the table never switches itself on."
+        ),
+    )
     reconcile_to_abacus: Annotated[bool, Profile.USER] = Field(
         default=True,
         description=(
@@ -529,10 +536,12 @@ class FlowLakeConfig(HydroModelBase):
         ),
         json_schema_extra=field_metadata(unit="m"),
     )
-    bed_reconstruction: Annotated[BathymetryReconstructionConfig | None, Profile.USER] = Field(
+    bed_reconstruction: Annotated[
+        BathymetryReconstructionConfig | None, Profile.USER, AfterValidator(off_as_absent)
+    ] = Field(
         default=None,
         description=(
-            "Optional bathymetry-driven bed carving. When set, the real lake bed "
+            "Optional bathymetry-driven bed carving. With enabled = true, the real lake bed "
             "is reconstructed from the lake_bathymetry raster (reconciled to the "
             "abacus) and carved into the grid instead of a flat reservoir."
         ),

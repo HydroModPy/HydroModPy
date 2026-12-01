@@ -24,7 +24,12 @@ _WALL_FAR_FROM_THE_OUTLET = LineString([(329300.0, 6781273.0), (329400.0, 678127
 
 def _table(**overrides: object) -> LakeRefinementConfig:
     return LakeRefinementConfig(
-        cell_size=80.0, buffer=160.0, dam_cell_size=60.0, dam_buffer=130.0, **overrides
+        enabled=True,
+        cell_size=80.0,
+        buffer=160.0,
+        dam_cell_size=60.0,
+        dam_buffer=130.0,
+        **overrides,
     )
 
 
@@ -95,7 +100,7 @@ def _two_lakes(gap: float) -> dict[str, Polygon]:
 def test_sill_zone_between_lakes() -> None:
     # A cell wider than the gap would straddle both lakes, and MF6 LAK takes one lake per cell.
     gap = 40.0
-    table = LakeRefinementConfig(dam_cell_size=60.0)
+    table = LakeRefinementConfig(enabled=True, dam_cell_size=60.0)
 
     structures = {s.label: s for s in lake_structures({}, _two_lakes(gap), None, table)}
 
@@ -108,14 +113,14 @@ def test_sill_zone_between_lakes() -> None:
 
 @pytest.mark.parametrize("gap", [0.0, -50.0], ids=["touching", "overlapping"])
 def test_no_sill_for_touching_lakes(gap: float) -> None:
-    assert lake_structures({}, _two_lakes(gap), None, LakeRefinementConfig()) == ()
+    assert lake_structures({}, _two_lakes(gap), None, LakeRefinementConfig(enabled=True)) == ()
 
 
 def test_empty_sill_zone() -> None:
     # A bump 0.1 m from the other lake goes with the simplification, and the zones miss.
     bump = Polygon([(0, 0), (10, 0), (10, 4.9), (10.4, 5), (10, 5.1), (10, 10), (0, 10)])
     lakes = {"a": bump, "b": box(10.5, 0.0, 20.0, 10.0)}
-    table = LakeRefinementConfig(dam_cell_size=0.1, dam_buffer=0.1)
+    table = LakeRefinementConfig(enabled=True, dam_cell_size=0.1, dam_buffer=0.1)
 
     assert sill_zone(lakes["a"], lakes["b"], 0.15, sill_size=5.0).is_empty
     assert lake_structures({}, lakes, None, table) == ()

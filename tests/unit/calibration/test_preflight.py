@@ -89,6 +89,7 @@ map.complete = "{maximal}"
 map.permanent = "{minimal}"
 map.calibrate_on = {{ permanent = 0.5, complete = 0.5 }}
 [calibration.outputs.net.model.extent]
+enabled = true
 """
 
 
@@ -418,7 +419,7 @@ MONTH = nominal_step_days(1, "month")
 
 
 def test_duration_read_with_its_unit() -> None:
-    extent = CalibNetworkExtent(flowing_at_least="1 month", dry_at_most="0 d")
+    extent = CalibNetworkExtent(enabled=True, flowing_at_least="1 month", dry_at_most="0 d")
 
     assert (extent.flowing_at_least, extent.dry_at_most) == ("1 month", "0 d")
 
@@ -435,7 +436,7 @@ def test_duration_read_with_its_unit() -> None:
 )
 def test_duration_refusals(field, value, reason) -> None:
     with pytest.raises(ValidationError, match=reason):
-        CalibNetworkExtent(**{field: value})
+        CalibNetworkExtent(enabled=True, **{field: value})
 
 
 def test_timestep_of_the_run_window() -> None:

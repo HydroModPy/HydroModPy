@@ -28,7 +28,7 @@ from hydromodpy.calibration.config_terms import (
     validated_method_for,
 )
 from hydromodpy.catchment.stream_network.extent import parse_extent_duration
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.core.config_kit.types import (
@@ -511,7 +511,7 @@ class CalibNetworkMap(HydroModelBase):
 class CalibNetworkExtent(HydroModelBase):
     """The transient two-bound mode of a network output.
 
-    Declared, the output stops reading one state. For every complete calendar
+    Switched on, the output stops reading one state. For every complete calendar
     year of the run, the maximal simulated mask holds the cells flowing for at
     least ``flowing_at_least``, and the minimal one the cells flowing at every
     timestep but for at most ``dry_at_most``. A cell enters the mask scored when
@@ -548,6 +548,13 @@ class CalibNetworkExtent(HydroModelBase):
         ),
     }
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the output scores the two bounds of a transient run. false keeps the table in the file and reads it as absent: "
+            "the output reads one state. Required, so the table never switches itself on."
+        ),
+    )
     flowing_at_least: Annotated[str | None, Profile.USER] = Field(
         default=None,
         description="How long a cell has to flow in a year to enter the maximal mask, "
@@ -643,14 +650,16 @@ class CalibNetworkModel(HydroModelBase):
             },
         },
     )
-    extent: Annotated[CalibNetworkExtent | None, Profile.USER] = Field(
-        default=None,
-        description="The transient two-bound mode. Unset, the output reads one state, the "
-        "method of the papers. Set, it reads every timestep of a transient run and scores "
-        "the maximal simulated mask against the complete map and, when 'map.permanent' is "
-        "declared, the minimal mask against the permanent map. Refused on a run with a "
-        "single period or no complete calendar year.",
-        json_schema_extra=moved_from("extent"),
+    extent: Annotated[CalibNetworkExtent | None, Profile.USER, AfterValidator(off_as_absent)] = (
+        Field(
+            default=None,
+            description="The transient two-bound mode. Unset or enabled = false, the output reads one "
+            "state, the method of the papers. With enabled = true, it reads every timestep of a transient run and scores "
+            "the maximal simulated mask against the complete map and, when 'map.permanent' is "
+            "declared, the minimal mask against the permanent map. Refused on a run with a "
+            "single period or no complete calendar year.",
+            json_schema_extra=moved_from("extent"),
+        )
     )
 
 

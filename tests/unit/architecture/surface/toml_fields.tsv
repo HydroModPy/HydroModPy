@@ -36,6 +36,7 @@ calibration.outputs.map.position_accuracy	Any | None	None	experimental
 calibration.outputs.model	table	<table>	experimental
 calibration.outputs.model.extent	table | None	None	experimental
 calibration.outputs.model.extent.dry_at_most	str | None	None	experimental
+calibration.outputs.model.extent.enabled	bool	<required>	experimental
 calibration.outputs.model.extent.flowing_at_least	str | None	None	experimental
 calibration.outputs.model.extent.visible_flow	str	'1 L/s'	experimental
 calibration.outputs.model.extent.year_quorum	float	0.5	experimental
@@ -1008,6 +1009,7 @@ flow.sinks_sources.lakes	dict[str, table]	{}	stable
 flow.sinks_sources.lakes.bed_reconstruction	table | None	None	stable
 flow.sinks_sources.lakes.bed_reconstruction.bank_seepage	bool	True	stable
 flow.sinks_sources.lakes.bed_reconstruction.dynamic_area	bool	False	stable
+flow.sinks_sources.lakes.bed_reconstruction.enabled	bool	<required>	stable
 flow.sinks_sources.lakes.bed_reconstruction.exposed_band_runoff	bool	False	stable
 flow.sinks_sources.lakes.bed_reconstruction.min_pixels	int	1	stable
 flow.sinks_sources.lakes.bed_reconstruction.min_thickness	float	0.5	stable
@@ -1252,6 +1254,7 @@ flow.sinks_sources.recharge.soil.ru	float	<required>	stable
 flow.sinks_sources.recharge.soil.runoff_lag	float	0.0	experimental
 flow.sinks_sources.recharge.soil.runoff_time	float	1.0	experimental
 flow.sinks_sources.recharge.soil.snow	table | None	None	experimental
+flow.sinks_sources.recharge.soil.snow.enabled	bool	<required>	experimental
 flow.sinks_sources.recharge.soil.snow.melt_full	float	6.0	experimental
 flow.sinks_sources.recharge.soil.snow.melt_start	float	0.0	experimental
 flow.sinks_sources.recharge.soil.spinup	Literal['first_year', 'none']	'first_year'	experimental
@@ -1584,6 +1587,7 @@ mesh.lake_refinement.cell_size	float	40.0	stable
 mesh.lake_refinement.dam_buffer	float	150.0	stable
 mesh.lake_refinement.dam_cell_size	float	30.0	stable
 mesh.lake_refinement.dam_outlet_disk	bool | None	None	stable
+mesh.lake_refinement.enabled	bool	<required>	stable
 mesh.lake_refinement.hfb_buffer	float | None	None	stable
 mesh.lake_refinement.interior_size	float | None	None	stable
 mesh.lake_refinement.shoreline_band	float | None	None	stable
@@ -1650,6 +1654,7 @@ recharge_estimates.compare_loaded	bool	False	experimental
 recharge_estimates.eckhardt	table	<table>	experimental
 recharge_estimates.eckhardt.bfi_max	float | None	None	experimental
 recharge_estimates.eckhardt.k	float | None	None	experimental
+recharge_estimates.enabled	bool	<required>	experimental
 recharge_estimates.methods	list[str] | Literal['all']	'all'	experimental
 recharge_estimates.soil	table | None	None	experimental
 recharge_estimates.soil.alpha	float	0.45	experimental
@@ -1666,6 +1671,7 @@ recharge_estimates.soil.ru	float	<required>	experimental
 recharge_estimates.soil.runoff_lag	float	0.0	experimental
 recharge_estimates.soil.runoff_time	float	1.0	experimental
 recharge_estimates.soil.snow	table | None	None	experimental
+recharge_estimates.soil.snow.enabled	bool	<required>	experimental
 recharge_estimates.soil.snow.melt_full	float	6.0	experimental
 recharge_estimates.soil.snow.melt_start	float	0.0	experimental
 recharge_estimates.soil.spinup	Literal['first_year', 'none']	'first_year'	experimental

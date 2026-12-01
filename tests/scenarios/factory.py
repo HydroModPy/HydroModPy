@@ -898,6 +898,7 @@ cell_size = 60.0
 cell_size = 30.0
 dam_cell_size = 15.0
 dam_buffer = 60.0
+enabled = true
 
 [domain.layers]
 nlay = 2

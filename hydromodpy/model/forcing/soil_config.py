@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 
 from annotated_types import Ge, Le
 from pydantic import (
+    AfterValidator,
     Field,
     ValidationError,
     ValidationInfo,
@@ -23,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from hydromodpy.core.config_kit.base import HydroModelBase
+from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.calibrable import Calibrable
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.profile import Profile
@@ -197,12 +198,19 @@ class SeasonalKc(HydroModelBase):
 class SnowConfig(HydroModelBase):
     """Snow on the ground, melted linearly with the daily temperature.
 
-    Its presence turns snow on and loads ``[data.temperature]``. A share of the
+    ``enabled = true`` turns snow on and loads ``[data.temperature]``. A share of the
     precipitation falls as snow below ``melt_full`` and the pack melts as the
     temperature rises from ``melt_start`` to ``melt_full``. The defaults, 0 and
     6 degC, are those of ESPERE (BRGM RP-69538-FR).
     """
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the snow pack melts the precipitation over the days. false keeps the table in the file and reads it as absent: "
+            "all precipitation reaches the ground as rain the same day. Required, so the table never switches itself on."
+        ),
+    )
     melt_start: Annotated[float, Profile.USER] = Field(
         default=0.0,
         ge=-10.0,
@@ -420,11 +428,11 @@ class SoilReservoirConfig(HydroModelBase):
             calibrable=Calibrable(bounds=(0.0, 5.0), units="day"), stability="experimental"
         ),
     )
-    snow: Annotated[SnowConfig | None, Profile.USER] = Field(
+    snow: Annotated[SnowConfig | None, Profile.USER, AfterValidator(off_as_absent)] = Field(
         default=None,
         description=(
             "Snow pack melted with the daily temperature of [data.temperature]. "
-            "Absent, all precipitation reaches the ground as rain the same day."
+            "Absent or enabled = false, all precipitation reaches the ground as rain the same day."
         ),
         json_schema_extra=field_metadata(stability="experimental"),
     )

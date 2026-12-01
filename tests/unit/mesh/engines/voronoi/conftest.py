@@ -26,7 +26,12 @@ GRADED = {
     "engine": "voronoi",
     "cell_size": 60.0,
     "river_cell_size": 20.0,
-    "lake_refinement": {"cell_size": 30.0, "dam_cell_size": 15.0, "dam_buffer": 60.0},
+    "lake_refinement": {
+        "enabled": True,
+        "cell_size": 30.0,
+        "dam_cell_size": 15.0,
+        "dam_buffer": 60.0,
+    },
 }
 """The graded voronoi mesh of the reservoir, cells of 15 m on the dam."""
 

@@ -83,6 +83,13 @@ class RechargeEstimatesConfig(HydroModelBase):
     ``recharge_estimates``; the run's recharge sits beside them.
     """
 
+    enabled: Annotated[bool, Profile.USER] = Field(
+        ...,
+        description=(
+            "Whether the run computes the recharge estimates. false keeps the table in the file and reads it as absent: "
+            "no estimate is computed. Required, so the table never switches itself on."
+        ),
+    )
     methods: Annotated[list[str] | Literal["all"], Profile.USER] = Field(
         default="all",
         description=(
