@@ -133,7 +133,9 @@ def test_fix_config_follows_base_config(monkeypatch, tmp_path, capsys) -> None:
     parent = tmp_path / "project.toml"
     parent.write_text('[modflow6.runtime]\nmf6_ims_complexity = "SIMPLE"\n', encoding="utf-8")
     child = tmp_path / "run.toml"
-    child.write_text('base_config = "project.toml"\n', encoding="utf-8")
+    child.write_text(
+        'base_config = "project.toml"\n[workflow]\nmode = "simulation"\n', encoding="utf-8"
+    )
 
     told = [item.detail for item in check(child) if item.code == "old_key"]
     assert any(line.startswith(f"{parent}: modflow6 -> [solver.modflow6]") for line in told)
@@ -154,7 +156,9 @@ def test_fix_config_old_forms_left(monkeypatch, tmp_path, capsys) -> None:
     from hydromodpy.core.diagnostic import Diagnostic
 
     config = tmp_path / "run.toml"
-    config.write_text('[simulation]\nname = "demo"\n', encoding="utf-8")
+    config.write_text(
+        '[workflow]\nmode = "simulation"\n[simulation]\nname = "demo"\n', encoding="utf-8"
+    )
     left = Diagnostic(
         path="flow.old", code="old_key", severity="warning", detail="flow.old -> flow.new"
     )
@@ -174,7 +178,9 @@ def test_fix_config_retired_keys(monkeypatch, tmp_path, capsys) -> None:
     from hydromodpy.core.diagnostic import Diagnostic
 
     config = tmp_path / "run.toml"
-    config.write_text('[simulation]\nname = "demo"\n', encoding="utf-8")
+    config.write_text(
+        '[workflow]\nmode = "simulation"\n[simulation]\nname = "demo"\n', encoding="utf-8"
+    )
     retired = Diagnostic(
         path="flow.gone",
         code="retired_key",

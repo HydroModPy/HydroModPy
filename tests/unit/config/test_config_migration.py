@@ -115,7 +115,9 @@ complete = "inputs/nancon_stream_network.gpkg"
 name = "matching_hydrographic_network"
 """
 NEW_TABLE = "[solver.modflow6.process_specific]\nvka = 2.0\n"
-MODFLOW6 = "[modflow6.process_specific]\nvka = 2.0\n"
+MODFLOW6 = '[workflow]\nmode = "simulation"\n[modflow6.process_specific]\nvka = 2.0\n'
+SIMULATION = {"workflow": {"mode": "simulation"}}
+CALIBRATION_MODE = {"workflow": {"mode": "calibration"}}
 
 
 def _write(tmp_path: Path, body: str, name: str = "project.toml") -> Path:
@@ -932,18 +934,21 @@ def test_transport_beside_parameters() -> None:
 
 
 def test_empty_transport_parent_dropped() -> None:
-    doc = {"transport": {"modflow6gwt": {}, "modflow6": {"porosity": 0.2}}}
+    doc = {**SIMULATION, "transport": {"modflow6gwt": {}, "modflow6": {"porosity": 0.2}}}
 
     changes = migrate_config_doc(doc)
 
-    assert doc == {"transport": {"modflow6": {"porosity": 0.2}}}
+    assert doc == {**SIMULATION, "transport": {"modflow6": {"porosity": 0.2}}}
     assert changes == [
         "transport.modflow6gwt dropped ([transport.modflow6] already set; it was empty)"
     ]
 
 
 def test_source_kind_renamed() -> None:
-    doc = {"data": {"dem": {"sources": [{"source": "custom", "path": "inputs/dem.tif"}]}}}
+    doc = {
+        **SIMULATION,
+        "data": {"dem": {"sources": [{"source": "custom", "path": "inputs/dem.tif"}]}},
+    }
 
     changes = migrate_config_doc(doc)
 
@@ -953,7 +958,9 @@ def test_source_kind_renamed() -> None:
 
 def test_doctor_writes_dem_row(tmp_path: Path) -> None:
     path = _write(
-        tmp_path, '[geographic.catchment]\nkind = "dem"\ndem_init_path = "inputs/dem.tif"\n'
+        tmp_path,
+        '[workflow]\nmode = "simulation"\n'
+        '[geographic.catchment]\nkind = "dem"\ndem_init_path = "inputs/dem.tif"\n',
     )
 
     told = fix_config_file(path)
@@ -1011,7 +1018,10 @@ def test_ign_dem_source_splits(old: dict, new: dict) -> None:
 def test_scored_evaluator_dropped(
     tmp_path: Path,
 ) -> None:
-    path = _write(tmp_path, '[calibration]\nevaluator = "scored_forward_model"\n')
+    path = _write(
+        tmp_path,
+        '[workflow]\nmode = "calibration"\n[calibration]\nevaluator = "scored_forward_model"\n',
+    )
 
     told = fix_config_file(path)
 
@@ -1021,20 +1031,20 @@ def test_scored_evaluator_dropped(
 
 
 def test_sealed_null_forward_model() -> None:
-    doc = {"calibration": {"forward_model": None}}
+    doc = {**CALIBRATION_MODE, "calibration": {"forward_model": None}}
 
     migrate_sealed_config_doc(doc)
 
-    assert doc == {"calibration": {}}
+    assert doc == {**CALIBRATION_MODE, "calibration": {}}
 
 
 def test_sealed_forward_model_name_warns() -> None:
-    doc = {"calibration": {"forward_model": "linear_reservoir"}}
+    doc = {**CALIBRATION_MODE, "calibration": {"forward_model": "linear_reservoir"}}
 
     with pytest.warns(ConfigKeyRenamedWarning, match="calibration.forward_model retired"):
         migrate_sealed_config_doc(doc)
 
-    assert doc == {"calibration": {}}
+    assert doc == {**CALIBRATION_MODE, "calibration": {}}
 
 
 FROZEN_V1 = Path(__file__).parent / "fixtures" / "frozen_run_config_export_v1.toml"
@@ -1158,3 +1168,53 @@ def test_the_doctor_writes_a_switch_first_in_its_table(tmp_path: Path) -> None:
     assert file.read_text(encoding="utf-8") == (
         "# the drain\n[switch.a]\nenabled = true\nx = 1\n\n# next\n[switch.b]\nenabled = true\n"
     )
+
+
+# Every file writes its workflow since 2.0.2. A file written before reads the mode its
+# sections imply, from the shipped register.
+
+
+@pytest.mark.parametrize(
+    ("body", "mode"),
+    [
+        ("[flow]\nflow_regime = 'steady'\n", "simulation"),
+        ("[calibration]\nmethod = 'lhs'\n", "calibration"),
+        ("[overview]\n", "overview"),
+    ],
+    ids=["simulation", "calibration", "overview"],
+)
+def test_a_file_without_a_mode_reads_the_one_its_sections_imply(
+    tmp_path: Path, body: str, mode: str
+) -> None:
+    doc = tomllib.loads(body)
+
+    with pytest.warns(ConfigKeyRenamedWarning, match=rf'write mode = "{mode}" in \[workflow\]'):
+        migrate_config_doc_on_load(doc, source=tmp_path / "project.toml")
+
+    assert doc["workflow"] == {"mode": mode}
+
+
+def test_the_doctor_writes_the_mode_in_the_file_that_is_run(tmp_path: Path) -> None:
+    parent, child = _chain(tmp_path, "[flow]\nflow_regime = 'steady'\n", "[calibration]\n")
+
+    fix_config_chain(child)
+
+    assert "workflow" not in tomllib.loads(parent.read_text(encoding="utf-8"))
+    assert tomllib.loads(child.read_text(encoding="utf-8"))["workflow"] == {"mode": "calibration"}
+
+
+def test_a_mode_taken_from_the_base_against_the_sections_is_told(tmp_path: Path) -> None:
+    _, child = _chain(tmp_path, '[workflow]\nmode = "simulation"\n', "[calibration]\n")
+
+    with pytest.warns(UserWarning, match="comes from its base_config"):
+        merged = load_toml_with_base_config(child, root=ROOT_CONFIG)
+
+    assert merged["workflow"] == {"mode": "simulation"}
+
+
+def test_a_workflow_written_as_a_value_is_left_for_the_model_to_refuse() -> None:
+    doc = {"workflow": "simulation"}
+
+    migrate_config_doc(doc)
+
+    assert doc == {"workflow": "simulation"}

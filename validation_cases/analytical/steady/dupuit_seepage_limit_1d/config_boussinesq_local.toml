@@ -1,3 +1,6 @@
+[workflow]
+mode = "simulation"
+
 # Default local engine (regularized partition closure) on the base scenario. The
 # validation runtime drops the runtime keys of the case and reads only the [flow]
 # of this file, so the closure is stated here. Its Newton closure is absolute (m3/s).

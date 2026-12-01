@@ -217,7 +217,7 @@ def _migrated_chain(written: Sequence[ChainFile]) -> tuple[list[ChainFile], list
     for item in written:
         own = copy.deepcopy(item.own)
         try:
-            changes = migrate_config_doc(own)
+            changes = migrate_config_doc(own, fills=False)
         except (HydroModPyError, ValueError):
             return list(written), []
         # The migration marks a change a load refuses by a subclass of str.

@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hydromodpy.config.workflow_mode import workflow_of_sections
 from hydromodpy.core.console.ndjson import ENV_VAR as PROGRESS_FILE_ENV
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.state.host import host_name
@@ -41,7 +42,7 @@ from hydromodpy.results.session.descriptor import (
     write_session,
 )
 from hydromodpy.results.storage.json_io import readable
-from hydromodpy.workflow.dispatch import WorkflowName, workflow_of_sections
+from hydromodpy.workflow.dispatch import WorkflowName
 
 logger = get_logger(__name__)
 

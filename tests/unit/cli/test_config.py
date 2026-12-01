@@ -182,7 +182,8 @@ def test_resolve_prints_the_merged_chain(tmp_path) -> None:
     )
     child = tmp_path / "child.toml"
     child.write_text(
-        'base_config = "base.toml"\n\n[[export]]\nvariable = "budget"\n', encoding="utf-8"
+        'base_config = "base.toml"\n\n[workflow]\nmode = "simulation"\n\n[[export]]\nvariable = "budget"\n',
+        encoding="utf-8",
     )
 
     result = CliRunner().invoke(["config", "resolve", str(child)])
@@ -191,6 +192,7 @@ def test_resolve_prints_the_merged_chain(tmp_path) -> None:
     assert tomllib.loads(result.stdout) == {
         "export": [{"variable": "budget"}],
         "flow": {"flow_regime": "steady"},
+        "workflow": {"mode": "simulation"},
     }
 
 
@@ -214,7 +216,10 @@ def _two_bases(tmp_path, site_k: str = "") -> Path:
         "base_config = 'model.toml'\n[flow]\nK = 5.0\n", encoding="utf-8"
     )
     run = tmp_path / "run.toml"
-    run.write_text("base_config = ['site.toml', 'steady.toml']\n", encoding="utf-8")
+    run.write_text(
+        "base_config = ['site.toml', 'steady.toml']\n[workflow]\nmode = 'simulation'\n",
+        encoding="utf-8",
+    )
     return run
 
 
@@ -226,6 +231,7 @@ def test_resolve_names_the_file_of_each_value(tmp_path) -> None:
         "flow.K = 5.0  # steady.toml",
         "flow.Sy = 0.1  # model.toml",
         'site.name = "nancon"  # site.toml',
+        'workflow.mode = "simulation"  # run.toml',
     ]
 
 

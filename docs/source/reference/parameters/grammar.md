@@ -41,13 +41,14 @@ Three rules hold for the whole file.
   `Unknown top-level TOML section(s): flows`.
 - A key that the table does not know is refused, and the message names the table:
   `Unknown TOML key(s) in [flow]: flow_regme`.
-- Two things are required in every file: a `[site]` with {toml}`site.name` when the file
-  models a real catchment, and `[geographic]`. In its standard mode, `[geographic]` needs
+- Three things are required in every file: {toml}`workflow.mode`, which says what
+  `hmp run` does, a `[site]` with {toml}`site.name` when the file models a real catchment,
+  and `[geographic]`. In its standard mode, `[geographic]` needs
   `[geographic.catchment]` with {toml}`geographic.catchment.kind`, and
   `kind = "dem"` needs a DEM declared in {toml}`data.dem.sources`. With these keys,
-  `hmp check` accepts the file. `[workflow]` can be left out: the sections of the file
-  say what it does. A file never writes the project root: it is the folder that holds
-  `project.toml`.
+  `hmp check` accepts the file. A file written before 2.0.2 that leaves out the mode runs
+  the one its sections imply, with a warning. A file never writes the project root: it is
+  the folder that holds `project.toml`.
 
 (base-config)=
 

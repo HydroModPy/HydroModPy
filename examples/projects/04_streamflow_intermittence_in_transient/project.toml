@@ -8,10 +8,11 @@
 #
 #   hmp run project.toml
 
-# hmp run plays this file as one forward simulation. No key says so: with no
-# [workflow] mode, a file without [calibration] or [overview] simulates. A
-# calibration file that names this one as its base_config and adds
-# [calibration] calibrates, which a written mode = "simulation" would prevent.
+# hmp run plays this file as one forward simulation. A calibration file that
+# names this one as its base_config writes mode = "calibration" in its own
+# [workflow] table.
+[workflow]
+mode = "simulation"
 
 # The catchment. The gauge is the station of every series below: the discharge,
 # the recharge and the runoff read station NANCON. The recharge and the runoff

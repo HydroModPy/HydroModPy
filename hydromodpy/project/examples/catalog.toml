@@ -219,8 +219,8 @@ sha256 = "ca5a08f97b47e9ace5fa59c6ed31990aa132732af7e967b34ef5c1252c543b51"
 [[example.file]]
 repo_path = "examples/projects/04_streamflow_intermittence_in_transient/project.toml"
 dest = "projects/04_streamflow_intermittence_in_transient/project.toml"
-size = 6170
-sha256 = "70150a8211ada467f3c8d0b68af45c8b72355bb0da12f6959380eb218f5db4a6"
+size = 6075
+sha256 = "4a07195da5864a6c2e3fcdec356b25e6159250c82d13a3f3938ab35c95f680e4"
 
 [[example.file]]
 repo_path = "examples/projects/04_streamflow_intermittence_in_transient/py1_run_and_plot.py"

@@ -10,6 +10,9 @@
 # validation can run without a full geographic project; this file documents the
 # user-facing contract and the SI values the LAK builder consumes.
 
+[workflow]
+mode = "simulation"
+
 [[simulation.process]]
 solvers = ["modflow6"]
 

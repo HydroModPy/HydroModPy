@@ -6,4 +6,7 @@
 # triangles of the case mesh. Each stress period takes the
 # [simulation.time].substeps_per_period backward-Euler steps of the case.
 
+[workflow]
+mode = "simulation"
+
 [flow]

@@ -1373,6 +1373,17 @@ effect = "refusal"
 quantities = []
 text = "A folder with several chronicles of one station reads the one whose dates cover the run, and among several that cover it the one whose dates are exactly those of the run. Every folder with two chronicles of a station was refused. A tie, or no chronicle that covers the run, is still refused."
 
+# Every file writes its workflow since 2.0.2. A file written before left it out, and
+# its sections chose it: [calibration] calibrates, [overview] without [simulation]
+# draws the overview, anything else simulates. It reads with that mode and a warning.
+
+[[migration]]
+document = "config"
+key = "workflow.mode"
+old_value = "simulation"
+since = "2.0.2"
+rule = "the_mode_the_sections_imply"
+
 [[recipe]]
 id = "file_source_without_path_reads_its_folder"
 since = "2.0.2"

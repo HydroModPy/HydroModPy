@@ -1,3 +1,6 @@
+[workflow]
+mode = "simulation"
+
 # Default local engine on the scaled_up scenario.
 [flow]
 

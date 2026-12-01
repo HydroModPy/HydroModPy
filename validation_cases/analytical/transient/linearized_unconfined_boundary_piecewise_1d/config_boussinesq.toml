@@ -1,3 +1,6 @@
+[workflow]
+mode = "simulation"
+
 [flow]
 
 [solver.boussinesq]

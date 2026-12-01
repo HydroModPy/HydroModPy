@@ -6,6 +6,9 @@
 
 base_config = "step2_local_data.toml"
 
+[workflow]
+mode = "simulation"
+
 [simulation]
 name = "nancon_step4_transient"
 

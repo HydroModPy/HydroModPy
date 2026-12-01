@@ -2,6 +2,9 @@
 # default engine (the two-point flux between triangle centroids), so the result
 # is the same; the keys are those of the Dupuit fixed-head case.
 
+[workflow]
+mode = "simulation"
+
 [[simulation.process]]
 solvers = ["boussinesq"]
 

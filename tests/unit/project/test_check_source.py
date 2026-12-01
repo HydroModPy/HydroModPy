@@ -119,7 +119,7 @@ def test_project_root_in_file(tmp_path: Path) -> None:
 
 def test_old_key_in_parent(tmp_path: Path) -> None:
     parent = _write(tmp_path, "[modflownwt]\nheadtol = 1e-6\n", "project.toml")
-    child = _write(tmp_path, 'base_config = "project.toml"\n')
+    child = _write(tmp_path, 'base_config = "project.toml"\n[workflow]\nmode = "simulation"\n')
 
     told = [item for item in check(child) if item.code == "old_key"]
 

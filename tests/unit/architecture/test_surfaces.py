@@ -35,6 +35,7 @@ import hydromodpy as hmp
 from hydromodpy import _lazy
 from hydromodpy._lazy import OLD_NAMES, OldName
 from hydromodpy.cli import conventions
+from hydromodpy.config.config_migration import FILLED_BY
 from hydromodpy.config.config_migration import RULES as CONFIG_RULES
 from hydromodpy.core.runtime.env import ENV_SCOPES, ENV_VARS, env_var
 from hydromodpy.core.version import __version__
@@ -782,7 +783,7 @@ SNAPSHOT_2_0_0 = REPO_ROOT / "tools" / "docs" / "snapshots" / "fields-2.0.0.json
 # Each document a row may name, with the module that reads its rows and the
 # functions a row of that document may name by ``rule``.
 READERS: dict[str, tuple[str, dict[str, Callable[..., Any]]]] = {
-    "config": ("hydromodpy.config.config_migration", CONFIG_RULES),
+    "config": ("hydromodpy.config.config_migration", {**CONFIG_RULES, **FILLED_BY}),
     "sidecar": ("hydromodpy.data.provenance.sidecars", {}),
     "fields": ("hydromodpy.results.zarr_store.zarr_reader", {}),
     "manifest": ("hydromodpy.results.record.forms", RUN_SEAL_RULES),

@@ -5,6 +5,9 @@
 
 base_config = "step1_minimal.toml"
 
+[workflow]
+mode = "simulation"
+
 [simulation]
 name = "nancon_step2_local"
 

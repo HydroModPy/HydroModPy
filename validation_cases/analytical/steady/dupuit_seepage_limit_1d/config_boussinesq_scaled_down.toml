@@ -1,3 +1,6 @@
+[workflow]
+mode = "simulation"
+
 # PETSc VI obstacle on the scaled_down scenario. The absolute residual closure is in
 # m3/s, so it follows the recharge: the same share of what a cell receives.
 [flow]

@@ -11,6 +11,9 @@
 #
 #   hmp run project.toml
 
+[workflow]
+mode = "simulation"
+
 # The catchment. The gauge is the station of every series below: the discharge,
 # the recharge and the runoff read station NANCON, and the calibration files
 # score it, with no station named again. The recharge and the runoff are the

@@ -24,15 +24,15 @@ is downloaded once.
 
 ## The model file
 
-`hmp run` plays the file as one forward simulation, because it holds no `[calibration]` and no
-`[overview]`. The file opens with the catchment. `[site]` names it and its gauge, `NANCON`.
+`hmp run` plays the file as one forward simulation, as {toml}`workflow.mode` says. The file
+then names the catchment. `[site]` names it and its gauge, `NANCON`.
 Every series below reads that station: the discharge, and the SIM2 recharge and runoff averaged
 over the catchment. `[metrics]` sets the window the discharge is scored on, 2001 and 2002, so
 the year 2000 is spin-up.
 
 ```{hmp-toml}
 :file: 04_streamflow_intermittence_in_transient/project.toml
-:tables: site, metrics, simulation, simulation.time, simulation.process
+:tables: workflow, site, metrics, simulation, simulation.time, simulation.process
 ```
 
 The catchment is cut out of a regional DEM of 75 m, upstream of the outlet, after the

@@ -33,7 +33,9 @@ from typing import Any, Final
 import tomlkit
 from packaging.version import Version
 
+from hydromodpy.config.workflow_mode import workflow_of_sections
 from hydromodpy.core.config_kit.base import CANNOT_REWRITE, refuse_old_forms, warn_old_form
+from hydromodpy.core.config_kit.said import say
 from hydromodpy.core.exceptions import ConfigValidationError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.plugin_registry import check_registered_name
@@ -283,7 +285,14 @@ def _wild(path: str) -> bool:
     return "[*]" in path or "{*}" in path
 
 
-_UNKNOWN_RULES = {row.rule for row in migrations_of("config")} - {None, *RULES}
+FILLED_BY: dict[str, Callable[[Mapping[str, Any]], Any]] = {
+    "the_mode_the_sections_imply": workflow_of_sections,
+}
+"""The functions a ``fill`` row names by ``rule``, each ``f(doc)``, that give the value
+a file written before meant. Such a key is needed by every document, so its table is
+written too when the file leaves it out."""
+
+_UNKNOWN_RULES = {row.rule for row in migrations_of("config")} - {None, *RULES, *FILLED_BY}
 if _UNKNOWN_RULES:
     raise ValueError(f"changes.toml names rules that RULES lacks: {sorted(_UNKNOWN_RULES)}")
 
@@ -297,7 +306,10 @@ def _rows(doc: Any, *, sealed: bool, register: Register, fills: bool = True) -> 
     changes: list[str] = []
     ran: set[str] = set()
     for row in migrations_of("config", register):
-        if row.rule is not None:
+        if row.shape == "fill":
+            if fills:
+                changes.extend(_as_told(row, _fill(doc, row), sealed=sealed))
+        elif row.rule is not None:
             if row.rule not in ran:
                 ran.add(row.rule)
                 changes.extend(_as_told(row, RULES[row.rule](doc, sealed=sealed), sealed=sealed))
@@ -305,9 +317,6 @@ def _rows(doc: Any, *, sealed: bool, register: Register, fills: bool = True) -> 
             changes.extend(_as_told(row, _move(doc, row), sealed=sealed))
         elif row.shape == "value":
             changes.extend(_as_told(row, _rename_value(doc, row), sealed=sealed))
-        elif row.shape == "fill":
-            if fills:
-                changes.extend(_as_told(row, _fill(doc, row), sealed=sealed))
         else:
             changes.extend(_retire(doc, row, sealed=sealed))
     changes.extend(_rewrite_dotted_paths(doc, sealed=sealed, register=register))
@@ -405,12 +414,15 @@ def _fill(doc: Any, row: Migration) -> list[str]:
     default it was written against, and a live one is told to write it.
     """
     scope, _, name = str(row.key).rpartition(".")
+    if row.rule is not None and scope and _value_at(doc, scope) is None:
+        _set_at(doc, scope, {})
     changes: list[str] = []
     for where, table in _tables_at(doc, scope) if scope else [("", doc)]:
         if name in table:
             continue
-        _write_first(table, name, row.old_value)
-        changes.append(_fill_change(where, name, row.old_value))
+        value = FILLED_BY[row.rule](_plain(doc)) if row.rule is not None else row.old_value
+        _write_first(table, name, value)
+        changes.append(_fill_change(where, name, value, computed=row.rule is not None))
     return changes
 
 
@@ -423,13 +435,14 @@ def _write_first(table: Any, name: str, value: Any) -> None:
     table[name] = value
 
 
-def _fill_change(where: str, name: str, value: Any) -> str:
+def _fill_change(where: str, name: str, value: Any, *, computed: bool = False) -> str:
     """Say which key a table must now write, and the value it was read with."""
-    written = str(value).lower() if isinstance(value, bool) else value
-    return (
-        f"{where}.{name} -> {written} (a table no longer switches itself on or off: "
-        f"write {name} = {written} in [{where}])"
-    )
+    if isinstance(value, bool):
+        written = str(value).lower()
+    else:
+        written = f'"{value}"' if isinstance(value, str) else str(value)
+    why = "the sections chose it" if computed else "a table no longer switches itself on or off"
+    return f"{where}.{name} -> {written} ({why}: write {name} = {written} in [{where}])"
 
 
 def _retire(doc: Any, row: Migration, *, sealed: bool) -> list[str]:
@@ -826,6 +839,7 @@ def migrate_merged_doc(
                 leaf,
             )
             _tell(holder, [change])
+    _tell_an_inherited_mode(doc, layers)
     apply_edition(
         doc,
         edition=edition_of(doc),
@@ -835,6 +849,29 @@ def migrate_merged_doc(
         else optional_sections,
     )
     return changes
+
+
+def _tell_an_inherited_mode(doc: Any, layers: Sequence[Layer]) -> None:
+    """Warn when the file that is run takes from its base a mode its own sections contradict.
+
+    A calibration file that inherits ``mode = "simulation"`` from the project file
+    simulates. It may mean it, so it loads, but it is told to write its own mode.
+    """
+    files = [(source, own) for source, own in layers if source not in COMMAND_LINE_SOURCES]
+    if len(files) < 2 or any(
+        _value_at(own, "workflow.mode") is not None for _, own in layers[len(files) - 1 :]
+    ):
+        return
+    declared = _plain(_value_at(doc, "workflow.mode"))
+    implied = workflow_of_sections(_plain(doc))
+    if declared is None or declared == implied:
+        return
+    leaf = files[-1][0]
+    say(
+        f"{leaf}: workflow.mode = {declared!r} comes from its base_config, while its "
+        f"sections imply {implied!r}, so it runs {declared!r}. Write mode = "
+        f'"{declared}" or mode = "{implied}" under [workflow] in this file.'
+    )
 
 
 def migrate_config_doc_on_load(
@@ -847,10 +884,13 @@ def migrate_config_doc_on_load(
     return changes
 
 
-def migrate_config_doc(doc: Any, *, register: Register = REGISTER) -> list[str]:
-    """Apply every row to a ``dict`` or ``tomlkit`` *doc* in place, tell nothing, return the changes."""
+def migrate_config_doc(doc: Any, *, register: Register = REGISTER, fills: bool = True) -> list[str]:
+    """Apply every row to a ``dict`` or ``tomlkit`` *doc* in place, tell nothing, return the changes.
+
+    *fills* is false for one file of a chain, which may leave a key to another file.
+    """
     refuse_prerelease_forms([(None, doc)], register=register)
-    return _rows(doc, sealed=False, register=register)
+    return _rows(doc, sealed=False, register=register, fills=fills)
 
 
 def migrate_sealed_config_doc(
@@ -927,11 +967,15 @@ def fix_config_chain(
 def _fill_chain(layers: Sequence[Layer], *, register: Register) -> dict[Any, list[str]]:
     """Write each key a ``fill`` row asks for in the first layer that holds its table.
 
-    A key one layer writes holds for the whole chain, so it is written nowhere else.
+    A key one layer writes holds for the whole chain, so it is written nowhere else. A
+    key every document needs, such as the workflow mode, goes in the file that is run.
     """
     filled: dict[Any, list[str]] = {}
     for row in migrations_of("config", register):
         if row.shape != "fill":
+            continue
+        if row.rule is not None:
+            _fill_the_run_file(layers, row, filled)
             continue
         scope, _, name = str(row.key).rpartition(".")
         first: dict[str, tuple[Any, Any]] = {}
@@ -947,6 +991,24 @@ def _fill_chain(layers: Sequence[Layer], *, register: Register) -> dict[Any, lis
             _write_first(table, name, row.old_value)
             filled.setdefault(source, []).append(_fill_change(where, name, row.old_value))
     return filled
+
+
+def _fill_the_run_file(
+    layers: Sequence[Layer], row: Migration, filled: dict[Any, list[str]]
+) -> None:
+    """Write a computed key in the last layer, the file that is run, unless a layer writes it."""
+    if not layers or any(_value_at(doc, str(row.key)) is not None for _, doc in layers):
+        return
+    sections = {name: True for _, doc in layers for name in _plain(doc)}
+    source, doc = layers[-1]
+    scope, _, name = str(row.key).rpartition(".")
+    if doc.get(scope) is None:
+        doc[scope] = tomlkit.table() if isinstance(doc, tomlkit.TOMLDocument) else {}
+    if not isinstance(doc[scope], Mapping):
+        return
+    value = FILLED_BY[str(row.rule)](sections)
+    _write_first(doc[scope], name, value)
+    filled.setdefault(source, []).append(_fill_change(scope, name, value, computed=True))
 
 
 def fix_config_file(path: str | Path) -> list[str]:

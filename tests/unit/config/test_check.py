@@ -227,7 +227,11 @@ def test_hole_folds_the_pydantic_fault(
 
 
 def test_thirty_unknown_keys(tmp_path: Path) -> None:
-    document = {"geographic": SYNTHETIC, "domain": {f"bogus{index}": index for index in range(30)}}
+    document = {
+        "workflow": {"mode": "simulation"},
+        "geographic": SYNTHETIC,
+        "domain": {f"bogus{index}": index for index in range(30)},
+    }
 
     found = check(document, base=tmp_path)
 
@@ -518,7 +522,10 @@ def _refusal_of_the_registry() -> str:
 
 
 def _move_of_the_migration() -> str:
-    (change,) = migrate_config_doc({"geographic": {"catchment": {"dem_init_path": "dem.tif"}}})
+    document = {"workflow": {"mode": "simulation"}}
+    (change,) = migrate_config_doc(
+        {**document, "geographic": {"catchment": {"dem_init_path": "dem.tif"}}}
+    )
     return change
 
 
@@ -630,6 +637,8 @@ def test_unknown_parameter_unit(tmp_path: Path) -> None:
     path.write_text(
         textwrap.dedent(
             """
+            [workflow]
+            mode = "calibration"
             [geographic]
             source_mode = "synthetic"
             [flow]
