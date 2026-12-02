@@ -26,6 +26,7 @@ def run_state(tmp_path: Path) -> Any:
         setup=SimpleNamespace(workspace=None),
         bounds=Bounds(),
         inputs=None,
+        data_plan=None,
     )
 
 

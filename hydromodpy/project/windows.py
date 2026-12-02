@@ -225,12 +225,16 @@ def _expected_request_id(
     from hydromodpy.data.loading.inputs import resolve_inputs
     from hydromodpy.project.run_overrides import load_with_set
     from hydromodpy.workflow.solution_key import request_id_of
+    from hydromodpy.workflow.steps.data import families_of
     from hydromodpy.workflow.steps.prepare_solver.restart import source_state_digests
 
     document = window_document(request.config, index)
     cfg_at = load_with_set(document, base, request.set, source_path=_source_file(request, base))
     resolved = resolve_inputs(
-        cfg_at, bounds=environment.bounds, data_dir=Path(cfg_at.workspace.data_path)
+        cfg_at,
+        bounds=environment.bounds,
+        data_dir=Path(cfg_at.workspace.data_path),
+        families=families_of(cfg_at),
     )
     window_state = next(
         (

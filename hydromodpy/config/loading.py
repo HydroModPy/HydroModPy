@@ -29,6 +29,7 @@ from hydromodpy.config.hydromodpy_config import (
     HydroModPyConfig,
     run_name_of_file,
 )
+from hydromodpy.config.set_units import keep_the_units, merged_keeping_units
 from hydromodpy.core.config_kit.root import RootConfig
 from hydromodpy.core.exceptions import (
     ConfigError,
@@ -44,7 +45,6 @@ from hydromodpy.core.toml_io.loader import (
     read_toml,
     read_toml_chain,
 )
-from hydromodpy.core.toml_io.merge import merge_toml_payloads
 from hydromodpy.core.toml_io.overrides import SET_SOURCE, nested_changes
 
 MEMORY_NEEDS_BASE = (
@@ -251,7 +251,7 @@ def _migrated(
         layers.append((SET_SOURCE, payload))
     root.migrate_layers(layers)
     try:
-        merged = merge_toml_payloads(document, cli_overrides=payload or None)
+        merged = merged_keeping_units(document, payload) if payload else document
     except ValueError as exc:
         raise ConfigError(f"--set: {exc}") from exc
     root.migrate_merged(merged, layers)
@@ -283,7 +283,7 @@ def _read_files(
     chains = [_read_chain(item) for item in files]
     try:
         document = merge_toml_layers(
-            chains, root=root, cli_overrides=changes_payload(changes) or None
+            chains, root=root, cli_overrides=changes_payload(changes) or None, keep=keep_the_units
         )
     except (TypeError, ValueError) as exc:
         raise ConfigFileError(f"Invalid configuration file {files[0]}: {exc}") from exc

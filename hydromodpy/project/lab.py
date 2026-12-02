@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hydromodpy.config.set_units import merged_with_set
 from hydromodpy.core.config_kit.base import frozen_copy
 from hydromodpy.core.config_kit.written import written_as_a_file, written_payload
 from hydromodpy.core.exceptions import CommandUsageError, ConfigError, ConfigMissingError
@@ -36,7 +37,6 @@ from hydromodpy.core.logging import get_logger
 from hydromodpy.core.state.run_state import LoadedDataContext
 from hydromodpy.core.state.scratch import inherit_run_scratch, scratch_root_for
 from hydromodpy.core.summary import members, one_line, summary
-from hydromodpy.core.toml_io.overrides import with_changes
 from hydromodpy.core.toml_io.writer import dumps
 from hydromodpy.project import phases
 from hydromodpy.project.facade import Project
@@ -490,7 +490,7 @@ class Lab:
 
     def _set_in_the_draft(self, paths: Mapping[str, Any]) -> tuple[str, ...]:
         """Read the draft again with ``paths`` set, and make every step play again."""
-        document = with_changes(self._document, paths)
+        document = merged_with_set(self._document, paths)
         previous, self._project, self._document = self._project, self._open(document), document
         previous.close()
         stale, self._built, self._loaded = tuple(self._names[: self._built + 1]), -1, False

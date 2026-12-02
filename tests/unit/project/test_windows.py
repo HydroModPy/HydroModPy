@@ -384,6 +384,7 @@ def test_expected_request_id_applies_set(tmp_path: Path, monkeypatch: pytest.Mon
         lambda *a, **k: {},
     )
     monkeypatch.setattr("hydromodpy.workflow.solution_key.request_id_of", request_id)
+    monkeypatch.setattr("hydromodpy.workflow.steps.data.families_of", lambda cfg: ())
 
     found = windows_module._expected_request_id(
         _request(tmp_path, set={"flow.param.K.field.value": 1e-5}),

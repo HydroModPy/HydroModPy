@@ -484,15 +484,44 @@ def test_a_number_of_set_keeps_the_unit_of_the_project(
         assert (field.value, field.unit) == expected
 
 
-def test_a_number_of_set_is_refused_when_the_unit_is_not_known(tmp_path: Path) -> None:
-    project = _k_in_m_per_day(tmp_path, ("[flow.bc.drainage]\n", "[flow.bc.drainage]\nodd = 1\n"))
-    given = _field(value=2.0)
-    given["flow"]["bc"] = {"drainage": {"odd__delete": True}}
+def _k_of_cases(project: Path, **given: object) -> dict[str, tuple]:
+    draft = expand_plan(project, project / "project.toml", env={}, **given)
+    assert not draft.errors, group_issues(draft.errors)
+    fields = {
+        case.case_id: HydroModPyConfig.from_dict(case.document, base_dir=project)
+        .flow.param["K"]
+        .field
+        for case in draft.cases
+    }
+    return {name: (field.value, field.unit) for name, field in fields.items()}
 
-    draft = expand_plan(project, project / "project.toml", set_overrides=given, env={})
 
-    assert any("gives a number and no unit" in line for line in group_issues(draft.errors))
-    assert draft.cases == ()
+def test_a_cell_and_the_set_of_a_recipe_keep_the_unit_of_the_project(tmp_path: Path) -> None:
+    project = write_sites_project(tmp_path, k_cells=("2.0", ""))
+    path = project / "project.toml"
+    text = path.read_text(encoding="utf-8")
+    text = text.replace('unit = "m/s"\nvalue = 5e-5', 'value = "8.64 m/day"')
+    path.write_text(text.replace('"flow.param.K.field.value" = 2e-5', f'"{_K_PATH}" = 3'))
+
+    assert _k_of_cases(project) == {
+        "nancon-base": (2.0, "m/day"),
+        "nancon-k2e_5": (3.0, "m/day"),
+        "couesnon-base": (8.64, "m/day"),
+        "couesnon-k2e_5": (3.0, "m/day"),
+    }
+    forced = _k_of_cases(project, set_overrides=_field(value=4.0))
+    assert set(forced.values()) == {(4.0, "m/day")}
+
+
+def test_a_file_of_a_site_replaces_the_value_with_its_unit(tmp_path: Path) -> None:
+    # An override and a recipe file are files: they write the value whole, as base_config does.
+    project = _k_in_m_per_day(tmp_path)
+    (project / "site_overrides" / "nancon.toml").write_text("[flow.param.K.field]\nvalue = 3e-5\n")
+
+    assert _k_of_cases(project) == {
+        "nancon-base": (3e-5, None),
+        "couesnon-base": (8.64, "m/day"),
+    }
 
 
 MASKED_CROSSINGS = (

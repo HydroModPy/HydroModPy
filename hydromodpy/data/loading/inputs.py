@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,12 +38,23 @@ class ResolvedInputs:
         return tuple(res)
 
 
+READ_OUTSIDE_THE_LOADER = frozenset(
+    {"crossings", "geology", "hydrography", "layer_base", "property_map", "substratum"}
+)
+"""The sections the geographic, the domain and the mesh read by themselves, listed or not."""
+
+
+def _is_read(family: str, families: Collection[str] | None) -> bool:
+    return families is None or family in families or family in READ_OUTSIDE_THE_LOADER
+
+
 def resolve_inputs(
     cfg: Any,
     *,
     bounds: Bounds | None = None,
     data_dir: Path | None = None,
     locked: LockedInputs | None = None,
+    families: Collection[str] | None = None,
 ) -> ResolvedInputs:
     """Resolve file and url sources of each data section into FileRecords before run registration.
 
@@ -51,6 +63,9 @@ def resolve_inputs(
     cache under ``bounds``. The DEM goes through its own resolver, whose refusals
     reach the caller. *locked* is the lockfile of a frozen run: a file or url source
     the lockfile does not pin is refused, and ``None`` is a run that is not frozen.
+    *families* are the families the run loads: a url source of another section is not
+    downloaded, unless the section is one of :data:`READ_OUTSIDE_THE_LOADER`. ``None``
+    resolves every section.
     """
     from hydromodpy.data.ingest.custom_points import location_files_beside
     from hydromodpy.data.variables.dem.resolver import resolve_dem
@@ -94,6 +109,8 @@ def resolve_inputs(
                         records_by_section.setdefault(var_name, []).extend(fetch_res.files)
 
                 elif source_kind == "url":
+                    if not _is_read(var_name, families):
+                        continue
                     url_val = getattr(src, "url", None)
                     if url_val:
                         sha256_val = getattr(src, "sha256", None)

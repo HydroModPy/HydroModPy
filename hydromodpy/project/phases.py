@@ -88,10 +88,8 @@ def configure(
     from hydromodpy.core.state.run_state import WorkflowContext
     from hydromodpy.model.domain.spatial_support import (
         build_default_spatial_support_provider_registry,
-        collect_requested_support_ids,
-        resolve_support_configs,
     )
-    from hydromodpy.workflow.steps.data import log_data_plan, plan_of_the_data
+    from hydromodpy.workflow.steps.data import log_data_plan, plan_of_the_data, supports_of
 
     raw_toml = _read_config(project, config, base=base, document=document, source=source)
     refuse_a_sealed_run_as_project(project._cfg.workspace.project_root)
@@ -102,11 +100,7 @@ def configure(
     project._cfg.geographic = river_network_for_the_mesh(project._cfg)
 
     project._spatial_support_registry = build_default_spatial_support_provider_registry()
-    project._requested_support_ids = collect_requested_support_ids(project._cfg.flow)
-    project._requested_domain_supports = resolve_support_configs(
-        project._cfg.domain,
-        project._requested_support_ids,
-    )
+    project._requested_support_ids, project._requested_domain_supports = supports_of(project._cfg)
 
     data_plan = plan_of_the_data(
         project._cfg,
@@ -153,30 +147,29 @@ def config_of_the_run(
     sections that infer a data family are read with the changes of the run. The changes
     are applied on the types the project declares, without the inferred ones. A run
     whose changes leave the data alone keeps the ``data`` section of the project itself.
+    The river network is switched on when the changed mesh needs it.
     """
-    from hydromodpy.model.domain.spatial_support import (
-        collect_requested_support_ids,
-        resolve_support_configs,
-    )
-    from hydromodpy.workflow.steps.data import plan_of_the_data
+    from hydromodpy.catchment.algorithms.river_network_config import river_network_for_the_mesh
+    from hydromodpy.workflow.steps.data import plan_of_the_data, supports_of
 
     cfg, planned = project._cfg, project._data_plan
     if not changes:
         return cfg, planned
     declared = cfg.data.model_copy(update={"types": list(planned.explicit_types)})
     cfg_run = cfg.model_copy(update={"data": declared}).with_changes(changes)
-    support_ids = collect_requested_support_ids(cfg_run.flow)
+    support_ids, supports = supports_of(cfg_run)
     plan = plan_of_the_data(
         cfg_run,
         requested_support_ids=support_ids,
-        requested_domain_supports=resolve_support_configs(cfg_run.domain, support_ids),
+        requested_domain_supports=supports,
         raw_toml=None,
     )
     if cfg_run.data is declared and plan.types == planned.types:
         data = cfg.data
     else:
         data = cfg_run.data.with_resolved_types(plan.types)
-    return cfg_run.model_copy(update={"data": data}), plan
+    geographic = river_network_for_the_mesh(cfg_run)
+    return cfg_run.model_copy(update={"data": data, "geographic": geographic}), plan
 
 
 def put_time_grids(setup: SetupContext, cfg: HydroModPyConfig) -> None:

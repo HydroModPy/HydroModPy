@@ -69,13 +69,14 @@ from hydromodpy.cli.exit_codes import (
 from hydromodpy.cli.output import emit
 from hydromodpy.cli.profiling import profile_arg_from_toml, profile_run, resolve_profile_output
 from hydromodpy.cli.refs import base_named_by_w
+from hydromodpy.config.set_units import merged_with_set
 from hydromodpy.core.exceptions import ConfigError, HydroModPyError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.pipeline_steps import STEP_NAMES
 from hydromodpy.core.state.layout import runs_dir_for
 from hydromodpy.core.state.portable import display_path
 from hydromodpy.core.state.result_dirs import refuse_a_sealed_run_as_project, resolve_project_root
-from hydromodpy.core.toml_io.overrides import env_set_names, set_overrides, with_changes
+from hydromodpy.core.toml_io.overrides import env_set_names, set_overrides
 
 if TYPE_CHECKING:
     from hydromodpy.project.request import RunOutcome, RunRequest
@@ -357,7 +358,7 @@ def _print_the_banner_early(
             read_toml_chain(path, root=None)
             for path in (config_path, *(getattr(args, "overlay", None) or ()))
         ]
-        raw_toml = with_changes(merge_toml_layers(chains, root=None), changes)
+        raw_toml = merged_with_set(merge_toml_layers(chains, root=None), changes)
     except (OSError, ValueError, ConfigError):
         return
     if apply_verbosity(args, raw_toml) != "quiet":
@@ -515,7 +516,7 @@ def _run_request(
     from hydromodpy.project.request import base_of, workflow_of
     from hydromodpy.workflow.dispatch import WorkflowError
 
-    raw_toml = with_changes(request.config, request.set)
+    raw_toml = merged_with_set(request.config, request.set)
     dry_run = bool(getattr(args, "dry_run", False))
 
     # Before the first line is printed: the banner and every step below obey

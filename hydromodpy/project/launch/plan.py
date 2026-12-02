@@ -44,7 +44,7 @@ from pydantic.fields import FieldInfo
 from hydromodpy.calibration.optim.design import DesignParameter, design_points
 from hydromodpy.config.config_migration import migrate_layers, migrate_merged_doc
 from hydromodpy.config.hydromodpy_config import ROOT_CONFIG, HydroModPyConfig
-from hydromodpy.config.set_units import keep_the_units
+from hydromodpy.config.set_units import merged_keeping_units
 from hydromodpy.config.sites import (
     RECIPE_NAME_PATTERN,
     RecipeSpec,
@@ -1259,23 +1259,17 @@ def _case(
     except CellError as exc:
         return refuse(exc.detail, exc.origin, exc.target)
     try:
-        before = merge_toml_payloads(
-            {},
-            base_chain=[recipe.base],
-            overlays=[payload, site.override, recipe.own, recipe.set, row_payload],
-        )
-        # Copied: the layers are shared by every case, and the units are written in this one.
-        doc = copy.deepcopy(merge_toml_payloads(before, cli_overrides=cli, env_overrides=envp))
+        # The files of a case replace a value whole. The cells, the set of a recipe and --set
+        # give values, so a plain number takes the unit of the text it replaces.
+        doc = merge_toml_payloads({}, base_chain=[recipe.base])
+        doc = merged_keeping_units(doc, payload)
+        doc = merge_toml_payloads(doc, overlays=[site.override, recipe.own])
+        for values in (recipe.set, row_payload, cli, envp):
+            doc = merged_keeping_units(doc, values)
         migrate_merged_doc(doc)
     except ValueError as exc:
         return refuse(str(exc), recipe.file.name)
     doc.pop("sites", None)
-    if cli or envp:
-        try:
-            before = copy.deepcopy({key: before[key] for key in before if key != "sites"})
-            keep_the_units(before, doc, layers, base=root)
-        except (ConfigError, ValueError) as exc:
-            return refuse(str(exc), recipe.file.name)
     try:
         lookup(doc, _SIM_PATH)
     except KeyError:

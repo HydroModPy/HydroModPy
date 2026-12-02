@@ -1438,7 +1438,7 @@ id = "set_of_a_sites_project_lost_the_unit_of_the_file"
 since = "2.0.2"
 versions = ">=2.0.0a1,<=2.0.1"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
-text = "In a [sites] project, --set and HMP_SET_* read a plain number in the SI unit when the files of the case write the value and its unit in one text. With K written \"8.64 m/day\", --set flow.param.K.field.value=2 gave 2 m/s in every case and now gives 2 m/day, so K was 86400 times too large. A file that writes the unit in its own key, a value in the SI unit, and a plan without --set do not change."
+text = "In a [sites] project, a bound cell, the set of a recipe, --set and HMP_SET_* read a plain number in the SI unit when the files of the case write the value and its unit in one text. With K written \"8.64 m/day\", a cell or a set of 2 gave 2 m/s and now gives 2 m/day, so K was 86400 times too large. It holds for the value of a flow parameter and for simulation.time.step_value. A file of a site or of a recipe still replaces the value with its unit. A file that writes the unit in its own key, a value in the SI unit and a plan without such a number do not change."
 
 [[bug]]
 id = "catchment_polygon_relabelled_not_reprojected"
@@ -1447,9 +1447,30 @@ versions = ">=2.0.0a1,<=2.0.1"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
 text = "With geographic.catchment kind from_polyg_shp, a polygon in another CRS than the project had its CRS label replaced and its coordinates kept. A GeoJSON in degrees was read as meters, and a domain of 2.4 billion cells stopped the run in Whitebox. The polygon is now reprojected to the CRS of the project. A polygon already in that CRS, or without a CRS, does not change."
 
+[[bug]]
+id = "changes_of_a_load_lost_the_unit_of_the_file"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.1"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "load(file, changes=...) in Python, hmp check --set and Lab.set on a draft read a plain number in the SI unit when the file writes the value and its unit in one text. With K written \"8.64 m/day\", a change of 2 gave 2 m/s and now gives 2 m/day. A file that writes the unit in its own key and a value in the SI unit do not change."
+
+[[bug]]
+id = "set_of_a_project_kept_the_network_of_the_file"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.1"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "Project.simulate(set=...) and Lab.set built the river network and the spatial supports of the file, whatever the change made of the mesh or of a flow parameter. They are now those of the changed configuration. A run without changes does not change."
+
 [[recipe]]
 id = "set_of_a_run_merges_its_tables"
 since = "2.0.2"
 effect = "numbers"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
 text = "A table given by --set, or by set= in Python, merges with the table of the file key by key, as an overlay does and as hmp check already read it. hmp run and Lab.set replaced the whole table, so a key the change did not write fell back to its default: a recharge of factor 2 changed with --set 'flow.sinks_sources.recharge={values=[0.8]}' ran with a factor of 1 and now keeps 2. Write <key>__delete = true to drop a table first. A change of one value does not change."
+
+[[recipe]]
+id = "url_of_an_unread_section_is_not_fetched"
+since = "2.0.2"
+effect = "identity"
+quantities = []
+text = "A url source of a [data] section the run does not load is no longer downloaded, so its file no longer enters the request id. A run whose file declares one takes the next version of its name once. The sections the geographic, the domain and the mesh read by themselves are still fetched."

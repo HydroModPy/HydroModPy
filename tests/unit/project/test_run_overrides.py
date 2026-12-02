@@ -183,15 +183,11 @@ def test_a_file_that_is_valid_only_with_its_set_loads(tmp_path: Path) -> None:
     assert cfg.flow.param["K"].field.value == pytest.approx(3e-5)
 
 
-def test_a_number_keeps_the_unit_of_the_file_or_is_refused(tmp_path: Path) -> None:
-    field = load_with_set(_file(tmp_path, IN_M_PER_DAY), None, {K_PATH: 2.0}).flow.param["K"].field
-    assert (field.value, field.unit) == (2.0, "m/day")
-
-    broken = _file(tmp_path, IN_M_PER_DAY, ODD)
-    with pytest.raises(ConfigError, match="a number and no unit, and the file writes '8.64 m/day'"):
-        load_with_set(broken, None, {**NO_ODD, K_PATH: 2.0})
-    with pytest.raises(ConfigError, match="a number and no unit"):
-        load_with_set(broken, None, {**NO_ODD, "flow": {"param": {"K": {"field": {"value": 2}}}}})
+def test_a_number_keeps_the_unit_of_the_file(tmp_path: Path) -> None:
+    for edits, more in (((IN_M_PER_DAY,), {}), ((IN_M_PER_DAY, ODD), NO_ODD)):
+        cfg = load_with_set(_file(tmp_path, *edits), None, {**more, K_PATH: 2.0})
+        field = cfg.flow.param["K"].field
+        assert (field.value, field.unit) == (2.0, "m/day")
 
 
 def test_a_short_name_needs_a_file_that_is_valid_alone(tmp_path: Path) -> None:

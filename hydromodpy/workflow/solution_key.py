@@ -119,6 +119,7 @@ def planned_request_id(
     this id (:func:`planned_solution_key`), never the id itself.
     """
     from hydromodpy.data.loading.inputs import resolve_inputs
+    from hydromodpy.workflow.steps.data import families_of
 
     keeps_search = getattr(cfg, SEARCH_SECTION, None) is not None if search is None else search
     try:
@@ -126,6 +127,7 @@ def planned_request_id(
             cfg,
             bounds=Bounds(allowed_hosts=frozenset()),
             data_dir=data_dir if data_dir is not None else cfg.workspace.data_path,
+            families=families_of(cfg),
         )
     except (HydroModPyError, OSError) as exc:
         logger.debug("The request id of %s is not known offline: %s", cfg.simulation.name, exc)

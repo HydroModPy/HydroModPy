@@ -149,6 +149,25 @@ def plan_of_the_data(
     )
 
 
+def families_of(cfg: HydroModPyConfig) -> tuple[str, ...]:
+    """Return the data families a run of *cfg* loads, the inferred ones included."""
+    support_ids, supports = supports_of(cfg)
+    return plan_of_the_data(
+        cfg, requested_support_ids=support_ids, requested_domain_supports=supports, raw_toml=None
+    ).types
+
+
+def supports_of(cfg: HydroModPyConfig) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Return the spatial supports the flow parameters of *cfg* name, and their sections."""
+    from hydromodpy.model.domain.spatial_support import (
+        collect_requested_support_ids,
+        resolve_support_configs,
+    )
+
+    support_ids = collect_requested_support_ids(cfg.flow)
+    return support_ids, resolve_support_configs(cfg.domain, support_ids)
+
+
 def log_data_plan(data_plan: DataLoadPlan) -> None:
     """Log concise planner diagnostics when inferred types are present."""
     if not data_plan.inferred_types:

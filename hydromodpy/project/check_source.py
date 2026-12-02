@@ -183,6 +183,7 @@ def _read_as_loaded(
     it, and *changes* last, the order of ``hmp run``.
     """
     from hydromodpy.config.loading import changes_payload
+    from hydromodpy.config.set_units import keep_the_units
 
     chains: list[list[ChainFile]] = []
     told: list[Diagnostic] = []
@@ -193,7 +194,7 @@ def _read_as_loaded(
     if len(chains) == 1 and not changes:
         return merge_toml_chain(chains[0], root=None), told
     payload = changes_payload(changes) or None
-    return merge_toml_layers(chains, root=None, cli_overrides=payload), told
+    return merge_toml_layers(chains, root=None, cli_overrides=payload, keep=keep_the_units), told
 
 
 def _migrated_chain(written: Sequence[ChainFile]) -> tuple[list[ChainFile], list[Diagnostic]]:

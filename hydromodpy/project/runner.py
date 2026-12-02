@@ -590,6 +590,7 @@ class ProjectRunner:
             bounds=ctx.bounds,
             data_dir=Path(cfg_run.workspace.data_path),
             locked=ctx.setup.locked_inputs,
+            families=ctx.data_plan.types,
         )
         ctx.inputs = resolved
         request_id, key = self._identity_of(cfg_run, resolved, window_source, fetch=True)
@@ -667,6 +668,7 @@ class ProjectRunner:
                 bounds=replace(ctx.bounds, allowed_hosts=frozenset()),
                 data_dir=Path(cfg_run.workspace.data_path),
                 locked=ctx.setup.locked_inputs,
+                families=ctx.data_plan.types,
             )
         except (HydroModPyError, OSError):
             return None
@@ -843,7 +845,11 @@ class ProjectRunner:
         strict: bool,
     ) -> PipelineState:
         """Return the state the Pipeline starts from: the context of the project and this run."""
+        from hydromodpy.workflow.steps.data import supports_of
+
         project = self._project
+        declared = (project._requested_support_ids, project._requested_domain_supports)
+        support_ids, supports = declared if cfg_run is project._cfg else supports_of(cfg_run)
         return PipelineState(
             run_id=name,
             data={
@@ -857,8 +863,8 @@ class ProjectRunner:
                 # the next ones without a DEM to ingest; Project.close() owns it.
                 "keep_preprocessing": True,
                 "spatial_support_registry": project._spatial_support_registry,
-                "requested_spatial_support_ids": project._requested_support_ids,
-                "requested_domain_supports": project._requested_domain_supports,
+                "requested_spatial_support_ids": support_ids,
+                "requested_domain_supports": supports,
                 # This run is already named. ``step_setup`` derives a name from
                 # the config when nobody gives it one, which would rename a run
                 # the caller named differently.

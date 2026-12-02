@@ -185,6 +185,39 @@ def test_the_data_plan_of_a_run_follows_its_changes(tmp_path: Path) -> None:
         assert "precipitation" in plan.inferred_types
 
 
+def test_the_river_network_and_the_supports_of_a_run_follow_its_changes(tmp_path: Path) -> None:
+    from hydromodpy import Project
+    from hydromodpy.project.phases import config_of_the_run
+
+    text = PROJECT_TOML.replace('engine = "triangle"', 'engine = "regular"')
+    (tmp_path / "project.toml").write_text(text, encoding="utf-8")
+    meshed = {"mesh.engine": "triangle"}
+    zoned = {
+        "flow.param.K.field": {
+            "kind": "heterogeneous",
+            "field_spatial_id": "zones",
+            "values": {"a": 1e-5},
+        },
+        "flow.param.K.field.value__delete": True,
+        "domain.supports.zones": {"kind": "geology"},
+    }
+    with Project(tmp_path / "project.toml", no_display=True) as project:
+        assert project._cfg.geographic.river_network.enabled is False
+        assert project._requested_support_ids == ()
+
+        cfg_run, _ = config_of_the_run(project, meshed)
+        assert cfg_run.geographic.river_network.enabled is True
+
+        cfg_run, plan = config_of_the_run(project, zoned)
+        state = project._runner._initial_state(
+            "zoned", cfg_run, True, zoned, None, None, None, None, None, None, False
+        )
+        assert state.get("requested_spatial_support_ids") == ("zones",)
+        assert set(state.get("requested_domain_supports")) == {"zones"}
+        assert "geology" in plan.types
+        assert project._cfg.geographic.river_network.enabled is False
+
+
 _NO_RATE = {"flow.sinks_sources.recharge": {"units": "mm/day", "values": [0.0]}}
 
 
@@ -500,7 +533,11 @@ class _Claimed:
             mesh=None,
         )
         self.ctx = SimpleNamespace(
-            bounds=None, inputs=None, run_dir=None, setup=SimpleNamespace(locked_inputs=None)
+            bounds=None,
+            inputs=None,
+            run_dir=None,
+            setup=SimpleNamespace(locked_inputs=None),
+            data_plan=DataLoadPlan(),
         )
         self.project = SimpleNamespace(_ctx=self.ctx)
         self.runner = ProjectRunner(self.project)  # type: ignore[arg-type]

@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from hydromodpy.core.exceptions import ConfigError, IncompatibleCapabilitiesError
-from hydromodpy.core.toml_io.overrides import nested_changes
 from hydromodpy.core.toml_io.paths import strip_directive
 
 _NOT_A_TARGET: dict[str, str] = {"first_clim": "flow.sinks_sources.recharge.first_clim"}
@@ -59,31 +58,23 @@ def load_with_set(
 ) -> Any:
     """Return the configuration of *source* with the *overrides* of a run applied.
 
-    A document that is valid alone takes the changes on its configuration, so a number
-    is read in the unit the document declares. One that is valid only with its changes
-    is read together with them, as ``hmp check --set`` reads it. A plain number there
-    has no unit to keep, so it is refused over a text such as ``"8.64 m/day"``.
+    A document that is valid alone takes the changes on its configuration, where a name of
+    ``hmp config targets`` can stand for a path. One that is valid only with its changes is
+    read together with them, as ``hmp check --set`` reads it. A number is read in the unit
+    the document writes, both ways.
     """
-    from hydromodpy.config.hydromodpy_config import ROOT_CONFIG, HydroModPyConfig
-    from hydromodpy.config.loading import json_object, load, read_document
-    from hydromodpy.config.set_units import number_without_its_unit, numbers_over_texts
-    from hydromodpy.project.request import is_a_path
+    from hydromodpy.config.hydromodpy_config import HydroModPyConfig
+    from hydromodpy.config.loading import load
 
     try:
         declared = load(source, base, source_path=source_path)
-    except (ConfigError, IncompatibleCapabilitiesError) as alone:
+    except (ConfigError, IncompatibleCapabilitiesError):
         sections = HydroModPyConfig.model_fields
         if not overrides or not all(
             "." in name or strip_directive(name) in sections for name in overrides
         ):
             raise
-        cfg = load(source, base, changes=overrides, source_path=source_path)
-        document = read_document(source, root=ROOT_CONFIG) if is_a_path(source) else source
-        if isinstance(document, str):
-            document = json_object(document, where="The document")
-        for found in numbers_over_texts(document, nested_changes(overrides)):
-            raise number_without_its_unit(found, alone) from alone
-        return cfg
+        return load(source, base, changes=overrides, source_path=source_path)
     changes = override_changes(declared, overrides)
     return declared.with_changes(changes) if changes else declared
 

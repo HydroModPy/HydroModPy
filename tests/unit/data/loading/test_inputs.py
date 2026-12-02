@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from hydromodpy.core.runtime.bounds import Bounds
 from hydromodpy.data.contracts.file_record import FileRecord
@@ -78,3 +81,44 @@ def test_file_source_resolved(tmp_path: Path):
     assert len(rec.sha256) == 64
     assert rec.path == input_file
     assert rec.path.is_file()
+
+
+@pytest.mark.parametrize(
+    ("section", "families", "fetched"),
+    [
+        ("piezometry", None, True),
+        ("piezometry", ("dem", "piezometry"), True),
+        ("piezometry", ("dem",), False),
+        ("hydrography", ("dem",), True),
+    ],
+)
+def test_a_url_of_a_section_the_run_does_not_read_is_not_fetched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    families: tuple[str, ...] | None,
+    fetched: bool,
+) -> None:
+    asked: list[str] = []
+
+    class Recorder:
+        def __init__(self, *, url: str, **_: object) -> None:
+            self.url = url
+
+        def fetch(self, _request: object) -> SimpleNamespace:
+            asked.append(self.url)
+            return SimpleNamespace(files=())
+
+    monkeypatch.setattr("hydromodpy.data.loading.inputs.UrlSource", Recorder)
+    monkeypatch.setattr(
+        "hydromodpy.data.variables.dem.resolver.resolve_dem", lambda *_args, **_kwargs: None
+    )
+    source = SimpleNamespace(source="url", url="https://example.org/x", sha256=None, license=None)
+    cfg = SimpleNamespace(
+        workspace=SimpleNamespace(project_root=tmp_path),
+        data=SimpleNamespace(**{section: SimpleNamespace(sources=[source])}),
+    )
+
+    resolve_inputs(cfg, data_dir=tmp_path, families=families)
+
+    assert bool(asked) is fetched
