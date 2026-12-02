@@ -310,8 +310,7 @@ def run(
     if workflow == "calibration":
         refuse_a_calibration(file.name if file is not None else "This configuration")
     if dry_run:
-        document = held(source, base)
-        changes = set
+        document, changes = source, set
         if isinstance(document, RunRequest):
             document, changes = document.config, {**document.set, **(set or {})}
         return draft_of_a_file_or_config(

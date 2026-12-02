@@ -389,6 +389,7 @@ class ProjectRunner:
         replay_of: Path | None = None,
         strict: bool = False,
         launcher: SimulationRunner | None = None,
+        set_is_read: bool = False,
         **options: Any,
     ) -> RunOutcome | None:
         """Run one attempt of the case through the workflow Pipeline.
@@ -414,6 +415,8 @@ class ProjectRunner:
         pinned from its ``inputs.json``, and ``strict`` refuses a value that did not
         reproduce it, at the seal. ``launcher`` replaces the one of the run-solver step: the
         lab hands its solve over this way, as a promotion hands the solve of its trial.
+        ``set_is_read`` says the project was opened with the ``set`` of the request applied:
+        the lineage of the run records the changes, and nothing is applied again.
 
         A frozen request reads the lockfile once, before the claim, and the inputs it
         holds travel on the setup context to the data step: the run never changes a
@@ -457,7 +460,7 @@ class ProjectRunner:
         persisted = bool(project._cfg.simulation.results.persistence.save_catalog)
         claims = not head_only and persisted
 
-        cfg_run = self._load_run_context(name, changes)
+        cfg_run = self._load_run_context(name, {} if set_is_read else changes)
         model_phase_ready = not head_only and self._is_model_phase_ready(cfg_run)
         # The lineage belongs to one run: a later point of a sweep starts without it.
         project._ctx.lineage = None

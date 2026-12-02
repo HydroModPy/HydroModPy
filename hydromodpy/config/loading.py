@@ -250,7 +250,10 @@ def _migrated(
     if payload:
         layers.append((SET_SOURCE, payload))
     root.migrate_layers(layers)
-    merged = merge_toml_payloads(document, cli_overrides=payload or None)
+    try:
+        merged = merge_toml_payloads(document, cli_overrides=payload or None)
+    except ValueError as exc:
+        raise ConfigError(f"--set: {exc}") from exc
     root.migrate_merged(merged, layers)
     return merged
 

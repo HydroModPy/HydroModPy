@@ -222,14 +222,13 @@ def _expected_request_id(
 
     The ``set`` of the request applies, as it does to the window when it runs.
     """
-    from hydromodpy.config.loading import load
     from hydromodpy.data.loading.inputs import resolve_inputs
-    from hydromodpy.project.dispatch.workflow import _changed
+    from hydromodpy.project.run_overrides import load_with_set
     from hydromodpy.workflow.solution_key import request_id_of
     from hydromodpy.workflow.steps.prepare_solver.restart import source_state_digests
 
     document = window_document(request.config, index)
-    cfg_at = _changed(load(document, base, source_path=_source_file(request, base)), request.set)
+    cfg_at = load_with_set(document, base, request.set, source_path=_source_file(request, base))
     resolved = resolve_inputs(
         cfg_at, bounds=environment.bounds, data_dir=Path(cfg_at.workspace.data_path)
     )

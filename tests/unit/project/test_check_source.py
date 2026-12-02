@@ -191,10 +191,9 @@ OUTLET_TO_POLYGON = {
 
 @pytest.mark.parametrize("dropped", [None, "geographic.catchment.x_outlet__delete"])
 def test_check_and_run_read_a_deletion_of_set_alike(tmp_path: Path, dropped: str | None) -> None:
-    from hydromodpy.config.loading import load
     from hydromodpy.core.exceptions import ConfigValidationError
-    from hydromodpy.project.dispatch.workflow import _changed
     from hydromodpy.project.request import changed_document, request_of
+    from hydromodpy.project.run_overrides import load_with_set
     from tests.unit.project._helpers import PROJECT_TOML
 
     path = _write(tmp_path, PROJECT_TOML)
@@ -206,10 +205,10 @@ def test_check_and_run_read_a_deletion_of_set_alike(tmp_path: Path, dropped: str
     if dropped is not None:
         assert errors
         with pytest.raises(ConfigValidationError, match="x_outlet"):
-            _changed(load(path), changes)
+            load_with_set(path, None, changes)
         return
     assert errors == []
-    assert _changed(load(path), changes).geographic.catchment.kind == "from_polyg_shp"
+    assert load_with_set(path, None, changes).geographic.catchment.kind == "from_polyg_shp"
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import hydromodpy.project.facade as facade
+import hydromodpy.project.run_overrides as run_overrides
 from hydromodpy.core.exceptions import CalibrationError, ConfigError
 from hydromodpy.core.state.scratch import active_run_scratch
 from hydromodpy.project.dispatch import workflow as wf
@@ -791,6 +792,7 @@ def test_overview_drafts_one_case(
     seen = _draft_collaborators(monkeypatch, is_sites=False)
     monkeypatch.setattr(display_overview, "overview_name", lambda site, name: f"{site}/{name}")
     cfg = SimpleNamespace(site=SimpleNamespace(name="alpha"), overview=SimpleNamespace(name="ov"))
+    monkeypatch.setattr(run_overrides, "load_with_set", lambda source, base, changes: source)
     assert wf.draft_of_a_file_or_config(cfg, workflow="overview") == "ONE"
     _kind, got_cfg, kwargs = seen[0]
     assert got_cfg is cfg
@@ -889,14 +891,18 @@ def test_simulation_drafts_by_dry_run(
 
     monkeypatch.setattr(facade, "Project", _Dry)
     cfg = SimpleNamespace()
+    asked: list[Any] = []
+    monkeypatch.setattr(
+        run_overrides, "load_with_set", lambda *given: asked.append(given) or "changed"
+    )
     draft = wf.draft_of_a_file_or_config(
         cfg, workflow="simulation", set_changes={"a": 1}, name="n", from_step="extract"
     )
+    assert asked == [(cfg, None, {"a": 1})]
     assert _Dry.instances[-1].args["base"] is None
     assert draft == "DRY"
     assert seen == {
         "dry_run": True,
-        "set": {"a": 1},
         "name": "n",
         "resume": None,
         "from_step": "extract",
