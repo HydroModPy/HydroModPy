@@ -65,7 +65,8 @@ def load_with_set(
     has no unit to keep, so it is refused over a text such as ``"8.64 m/day"``.
     """
     from hydromodpy.config.hydromodpy_config import ROOT_CONFIG, HydroModPyConfig
-    from hydromodpy.config.loading import load, read_document
+    from hydromodpy.config.loading import json_object, load, read_document
+    from hydromodpy.config.set_units import number_without_its_unit, numbers_over_texts
     from hydromodpy.project.request import is_a_path
 
     try:
@@ -78,37 +79,13 @@ def load_with_set(
             raise
         cfg = load(source, base, changes=overrides, source_path=source_path)
         document = read_document(source, root=ROOT_CONFIG) if is_a_path(source) else source
-        _refuse_a_number_without_its_unit(document, overrides, alone)
+        if isinstance(document, str):
+            document = json_object(document, where="The document")
+        for found in numbers_over_texts(document, nested_changes(overrides)):
+            raise number_without_its_unit(found, alone) from alone
         return cfg
     changes = override_changes(declared, overrides)
     return declared.with_changes(changes) if changes else declared
-
-
-def _refuse_a_number_without_its_unit(
-    document: Any, overrides: Mapping[str, Any], alone: Exception
-) -> None:
-    """Refuse a plain number of *overrides* over a text of *document*, which may hold a unit."""
-    from hydromodpy.config.loading import json_object
-
-    document = (
-        json_object(document, where="The document") if isinstance(document, str) else document
-    )
-
-    def walk(written: Any, changes: Mapping[str, Any], path: tuple[str, ...]) -> None:
-        for key, value in changes.items():
-            held = written.get(key) if isinstance(written, Mapping) else None
-            if isinstance(value, Mapping):
-                walk(held, value, (*path, key))
-            elif isinstance(value, int | float) and not isinstance(value, bool):
-                if isinstance(held, str):
-                    raise ConfigError(
-                        f"--set {'.'.join((*path, key))}={value} gives a number and no unit, and "
-                        f"the file writes {held!r}. The unit of the file cannot be kept here, "
-                        "because the file is not valid without --set. Write the unit in the "
-                        f"value, or correct the file. Without --set it says: {alone}"
-                    ) from alone
-
-    walk(document, nested_changes(overrides), ())
 
 
 def _unknown_override(config: Any, name: str, targets: Mapping[str, Any]) -> str:

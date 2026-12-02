@@ -442,6 +442,59 @@ def test_precedence_of_layers(tmp_path: Path) -> None:
     assert [_k(case) for case in forced.cases] == pytest.approx([4e-5] * len(forced.cases))
 
 
+def _k_in_m_per_day(tmp_path: Path, *edits: tuple[str, str]) -> Path:
+    project = write_sites_project(tmp_path, k_column=False)
+    path = project / "project.toml"
+    text = path.read_text(encoding="utf-8")
+    k2e_5 = 'k2e_5 = { file = "project.toml", set = { "flow.param.K.field.value" = 2e-5 } }\n'
+    edits = (('unit = "m/s"\nvalue = 5e-5', 'value = "8.64 m/day"'), (k2e_5, ""), *edits)
+    for old, new in edits:
+        assert old in text
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+    return project
+
+
+def _field(**keys: object) -> dict:
+    return {"flow": {"param": {"K": {"field": keys}}}}
+
+
+@pytest.mark.parametrize(
+    ("given", "env", "expected"),
+    [
+        (_field(value=2.0), {}, (2.0, "m/day")),
+        ({}, {"HMP_SET_flow__param__K__field__value": "2.0"}, (2.0, "m/day")),
+        (_field(value="3 m/h"), {}, (3.0, "m/h")),
+        (_field(value=2.0, unit="m/s"), {}, (2.0, "m/s")),
+        (_field(value=2.0, unit__delete=True), {}, (2.0, None)),
+        ({}, {}, (8.64, "m/day")),
+    ],
+    ids=["set", "env", "text", "unit given", "unit deleted", "no set"],
+)
+def test_a_number_of_set_keeps_the_unit_of_the_project(
+    tmp_path: Path, given: dict, env: dict, expected: tuple
+) -> None:
+    project = _k_in_m_per_day(tmp_path)
+    draft = expand_plan(project, project / "project.toml", set_overrides=given, env=env)
+
+    assert not draft.errors, group_issues(draft.errors)
+    assert len(draft.cases) == 2
+    for case in draft.cases:
+        field = HydroModPyConfig.from_dict(case.document, base_dir=project).flow.param["K"].field
+        assert (field.value, field.unit) == expected
+
+
+def test_a_number_of_set_is_refused_when_the_unit_is_not_known(tmp_path: Path) -> None:
+    project = _k_in_m_per_day(tmp_path, ("[flow.bc.drainage]\n", "[flow.bc.drainage]\nodd = 1\n"))
+    given = _field(value=2.0)
+    given["flow"]["bc"] = {"drainage": {"odd__delete": True}}
+
+    draft = expand_plan(project, project / "project.toml", set_overrides=given, env={})
+
+    assert any("gives a number and no unit" in line for line in group_issues(draft.errors))
+    assert draft.cases == ()
+
+
 MASKED_CROSSINGS = (
     '[data.crossings]\nmask_path = "inputs/mask.shp"\n[[data.crossings.sources]]\nsource = "roe"\n'
 )

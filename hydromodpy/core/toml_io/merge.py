@@ -54,9 +54,9 @@ from typing import Any
 from hydromodpy.core.exceptions import ConfigError
 
 _APPEND_SUFFIX = "__append"
-_DELETE_SUFFIX = "__delete"
+DELETE_SUFFIX = "__delete"
 _MERGE_SUFFIX = "__merge"
-DIRECTIVE_SUFFIXES = (_APPEND_SUFFIX, _DELETE_SUFFIX, _MERGE_SUFFIX)
+DIRECTIVE_SUFFIXES = (_APPEND_SUFFIX, DELETE_SUFFIX, _MERGE_SUFFIX)
 
 IDENTITY_KEYS = ("id", "name", "source")
 """The keys that tell one table of a list from another, in the order ``__merge`` tries them.
@@ -91,8 +91,8 @@ def _split_directive_keys(
                     f"merge directive {key!r} requires a list value, got {type(value).__name__}"
                 )
             append[target] = list(value)
-        elif key.endswith(_DELETE_SUFFIX):
-            target = key[: -len(_DELETE_SUFFIX)]
+        elif key.endswith(DELETE_SUFFIX):
+            target = key[: -len(DELETE_SUFFIX)]
             if not target:
                 raise ValueError(f"empty target key for delete directive {key!r}")
             if value is not True:
