@@ -76,18 +76,20 @@ jobs:
       # `-m "not slow"`, so this weekly job is the only place the `slow` unit
       # tests execute. This job does not set HMP_REQUIRE_WINDOWS: a Windows
       # proof fails once a week, in the windows-server job that names it.
-      # On windows-latest one test hangs at 99 % and the pytest-timeout thread
-      # never fires, so the GIL is likely held. faulthandler dumps from C.
+      # On windows-latest the session stops at 99 % and no cause is known. The
+      # stacks are dumped at 50 s, before pytest-timeout ends the worker at 60 s,
+      # and -v names each test that ended. The step limit leaves the log readable.
       # macos-latest has 7 GB for 3 workers, and the architecture and tools
-      # tests alone reach 2.8 GB in one process. Three workers swap past the
-      # 60 s unit timeout, so macOS runs two.
+      # tests alone reach 2.8 GB in one process. Three workers met random 60 s
+      # timeouts, likely from swapping, and two met none.
       - name: Run unit tests (parallel, without whitebox backend)
+        timeout-minutes: 50
         shell: bash
         run: |
           python -m pytest tests/unit/ tests/processes/ \
-            -m "not whitebox" -o faulthandler_timeout=600 \
+            -m "not whitebox" ${{ runner.os == 'Windows' && '-v -o faulthandler_timeout=50' || '-q' }} \
             -n ${{ runner.os == 'macOS' && '2' || 'auto' }} \
-            --dist loadgroup -q --basetemp "$RUNNER_TEMP/p"
+            --dist loadgroup --basetemp "$RUNNER_TEMP/p"
 
       - name: Run whitebox backend tests (serial)
         shell: bash
