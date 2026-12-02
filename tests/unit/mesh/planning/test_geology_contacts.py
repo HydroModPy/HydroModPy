@@ -120,6 +120,35 @@ def test_map_reprojected(tmp_path) -> None:
         assert got.hausdorff_distance(want) < 1.0e-3
 
 
+@pytest.mark.parametrize("offset", [1.0e-9, -1.0e-9], ids=["above the edge", "below the edge"])
+def test_a_t_corner_off_the_edge_keeps_its_contacts(offset: float) -> None:
+    # A reprojection puts the T corner of b and c a few ulps off the edge of a,
+    # as it does on macOS arm64. The exact boundaries then meet in a point.
+    corner = (100.0, 100.0 + offset)
+    zones = [
+        ("3", box(0.0, 0.0, 200.0, 100.0)),
+        ("1", Polygon([(0.0, 100.0), corner, (100.0, 200.0), (0.0, 200.0)])),
+        ("2", Polygon([corner, (200.0, 100.0), (200.0, 200.0), (100.0, 200.0)])),
+    ]
+    frame = gpd.GeoDataFrame(
+        {"zone_key": [key for key, _ in zones]},
+        geometry=[polygon for _, polygon in zones],
+        crs="EPSG:2154",
+    )
+    contacts = geology_lines(
+        {"source": {"path": "geology.gpkg", "kind": "vector"}},
+        config_path=None,
+        crs_wkt=_L93,
+        read_vector=_serving(frame),
+    )
+    expected = contact_lines((key, polygon) for key, (_, polygon) in zip("312", _T_MAP))
+    assert len(contacts.lines) == 3
+    assert contacts.zone_left == expected.zone_left
+    assert contacts.zone_right == expected.zone_right
+    for got, want in zip(contacts.lines, expected.lines, strict=True):
+        assert got.hausdorff_distance(want) < 1.0e-3
+
+
 _BOUNDS = (0.0, 0.0, 200.0, 100.0)
 
 

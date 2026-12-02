@@ -42,6 +42,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
 - On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
 
+### Numbers
+
+- Under mesh.families.geology = "face", the contacts of a vector geology map were the exact intersections of the zone boundaries. Where a corner of two zones sat inside the edge of a third, a reprojection moved it about 1e-9 m off that edge, and the two contacts along the edge became points and were dropped without a message. On a T of three zones reprojected to WGS84 and back, macOS arm64 kept 1 contact of 3. The contacts of a vector map are now noded on a grid of 1 mm, so each vertex moves by 0.5 mm at most and the mesh keeps every contact. The bands and rings of an analytical support do not change.
+
 ## [v2.0.1] - 2026-12-01
 
 ### Added

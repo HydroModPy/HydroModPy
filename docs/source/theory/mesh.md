@@ -66,7 +66,10 @@ line separates. MODFLOW-NWT reads this grid as a DIS grid.
 ### Cleaning the lines
 
 Rivers, lake shores and geology contacts come from different sources, so they often miss each
-other by a few meters or carry tiny holes and repeated vertices. Before it computes any size,
+other by a few meters or carry tiny holes and repeated vertices. The contacts of a vector
+geology map are first noded on a grid of one millimeter, because a reprojection moves a T
+corner a few nanometers off the edge it sits on, and the two zones then share only a point.
+Before it computes any size,
 the planner cleans the domain and the families of {toml}`mesh.families`, at a tolerance of a
 tenth of a DEM pixel. It leaves a triangulation read from a file as it is. It drops the holes
 smaller than the square of the local cell size, and an island counts as a hole of its lake. It
