@@ -26,10 +26,11 @@ from hydromodpy.core.exceptions import ExportError
 from hydromodpy.results import field_registry
 from hydromodpy.results.catalog.facade import Catalog
 from hydromodpy.results.catalog.indexer import rebuild_index
+from hydromodpy.results.exporters import request as request_module
 from hydromodpy.results.exporters.export_spec import ExportRequest
 from hydromodpy.results.exporters.geotiff import _resampling_for
 from hydromodpy.results.exporters.netcdf import export_netcdf
-from hydromodpy.results.exporters.request import export_run
+from hydromodpy.results.exporters.request import export_data_requests, export_run
 from hydromodpy.results.storage.run_store import RunStore
 from hydromodpy.results.storage.sealing import seal_completed
 from tests._helpers.run_stores import open_run_store
@@ -61,12 +62,19 @@ class _Run:
         return self._store
 
     def export(self, sid: str, request: ExportRequest) -> list[Path]:
+        with self._catalog() as catalog:
+            return export_run(catalog, sid, request)
+
+    def export_all(self, sid: str, requests: list[ExportRequest]) -> list[Path]:
+        with self._catalog() as catalog:
+            return export_data_requests(catalog, sid, requests)
+
+    def _catalog(self) -> Catalog:
         if self._store is not None:
             seal_completed(self._store)
             rebuild_index(self.project)
             self._store = None
-        with Catalog(self.project) as catalog:
-            return export_run(catalog, sid, request)
+        return Catalog(self.project)
 
 
 def _export(run: _Run, sid: str, **request: Any) -> Path:
@@ -410,6 +418,25 @@ def test_vector_keeps_the_native_geometries(catalog_on_lambert93):
     gdf = gpd.read_file(str(out))
     assert gdf.crs.to_epsg() == 2154
     assert gdf.total_bounds == pytest.approx(bounds)
+
+
+def test_the_requests_of_a_run_read_its_native_pixel_once(catalog_on_lambert93, monkeypatch):
+    # The native pixel scans the whole mesh: four GeoTIFF of a run must not scan it four times.
+    catalog, sid, exports, _bounds = catalog_on_lambert93
+    scans = []
+    scan = request_module.mesh_quality_values
+    monkeypatch.setattr(
+        request_module, "mesh_quality_values", lambda *a: scans.append(1) or scan(*a)
+    )
+    requests = [
+        ExportRequest(variable=name, time=0, file=f"{name}.tif")
+        for name in ("head", "seepage_mask")
+    ]
+
+    written = catalog.export_all(sid, requests)
+
+    assert [path.name for path in written] == ["head.tif", "seepage_mask.tif"]
+    assert scans == [1]
 
 
 def test_resampling_splits_masks_from_continuous_fields():

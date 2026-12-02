@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,7 +59,8 @@ class ExportTarget:
 
     ``run_dir`` is the run directory; every file lands under its
     ``exports/``. ``identity`` is the block each file carries. The three
-    callables are read once, on the first file that needs them.
+    callables are read once per target, on the first file that needs them,
+    so the requests of a run that share a target share their reads.
     """
 
     run_dir: Path
@@ -93,9 +95,9 @@ class ExportTarget:
         return cls(
             run_dir=Path(run_dir),
             identity=identity,
-            model_crs=model_crs,
-            default_resolution=default_resolution,
-            global_attrs=global_attrs,
+            model_crs=cache(model_crs),
+            default_resolution=cache(default_resolution),
+            global_attrs=cache(global_attrs),
         )
 
     @property
