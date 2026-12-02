@@ -18,14 +18,6 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
-### Changed
-
-- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
-
-### Fixed
-
-- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
-
 ## [v2.0.2] - 2026-12-02
 
 ### Added
@@ -35,11 +27,13 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Changed
 
 - A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
+- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
 
 ### Fixed
 
 - The trial progress bar of a calibration names the phase it runs, so the phases of one session can be told apart.
 - A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
+- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
 
 ## [v2.0.1] - 2026-12-01
 
