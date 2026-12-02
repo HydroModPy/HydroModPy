@@ -22,6 +22,7 @@ from hydromodpy.core.state.layout import (
     PROJECT_MARKER_FILENAME,
     RUN_INTERNAL_CHECKPOINTS_DIRNAME,
 )
+from hydromodpy.data.loading.plan import DataLoadPlan
 from hydromodpy.project.launch.plan import PlanDraft
 from hydromodpy.project.run_overrides import override_changes
 from hydromodpy.project.runner import ProjectRunner
@@ -63,6 +64,7 @@ class _StubProject:
         self._config_path = root / "project.toml"
         # A real configuration: the runner copies it with the overrides folded in.
         self._cfg = _declared_config(root)
+        self._data_plan = DataLoadPlan(explicit_types=tuple(self._cfg.data.types))
         # The ready check reads all three fields, and the configuration that built them.
         self._ctx = SimpleNamespace(
             cfg=self._cfg,
@@ -148,6 +150,42 @@ def test_model_phase_is_reused_only_by_a_run_that_reads_it_alike(
     # A plain run after a changed one reads the declared configuration again.
     project._ctx.cfg = cfg_run
     assert _dry_run(project).steps == rebuilt
+
+
+IMPOSED = {
+    "data.types": [],
+    "flow.sinks_sources.recharge": {"units": "mm/day", "values": [0.8]},
+}
+
+
+def test_the_data_plan_of_a_run_follows_its_changes(tmp_path: Path) -> None:
+    from hydromodpy import Project
+    from hydromodpy.project.phases import config_of_the_run
+
+    with Project(SYNTHETIC_PROJECT, base=tmp_path, no_display=True) as project:
+        load = project._runner._load_run_context
+        declared = project._cfg.data
+        assert project._ctx.data_plan.types == ("recharge",)
+
+        cfg_run = load("imposed", IMPOSED)
+        assert project._ctx.data_plan.types == ()
+        assert cfg_run.data.types == []
+        assert [source.source for source in cfg_run.data.recharge.sources] == ["synthetic"]
+        assert cfg_run.flow.sinks_sources.recharge.values == [0.8]
+
+        # A run whose changes leave the data alone reads the section of the project itself,
+        # so its identity does not move, and the next plain run loads the series again.
+        assert load("other", {"flow.param.K.field.value": 2e-5}).data is declared
+        assert project._ctx.data_plan.types == ("recharge",)
+        assert load("plain", {}) is project._cfg
+
+        # A family a section infers comes and goes with that section.
+        formula = {"data.recharge": {"formula": "turc", "sources__delete": True}}
+        _, plan = config_of_the_run(project, {**IMPOSED, **formula, **_NO_RATE})
+        assert "precipitation" in plan.inferred_types
+
+
+_NO_RATE = {"flow.sinks_sources.recharge": {"units": "mm/day", "values": [0.0]}}
 
 
 @pytest.mark.parametrize(

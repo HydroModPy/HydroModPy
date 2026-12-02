@@ -348,6 +348,7 @@ class ProjectRunner:
         """
         from hydromodpy.project.dispatch.workflow import completed_identical_run
         from hydromodpy.project.launch.plan import single_case_draft
+        from hydromodpy.project.phases import config_of_the_run
         from hydromodpy.workflow.solution_key import planned_solution_key
         from hydromodpy.workflow.steps.sequence import standard_steps
 
@@ -356,7 +357,7 @@ class ProjectRunner:
         from_idx, until_idx, head_only = step_window(all_steps, from_step, until_step, resume)
         first_model_step = model_phase_index(all_steps)
         changes = override_changes(project._cfg, set or {})
-        cfg_run = project._cfg.with_changes(changes) if changes else project._cfg
+        cfg_run, _ = config_of_the_run(project, changes)
         if changes and project._environment is not None:
             # A change of the run can name a file the declared document did not.
             project._environment.require_document(cfg_run, project_root=project.root)
@@ -702,13 +703,13 @@ class ProjectRunner:
         otherwise, what the first step that reads a moved section built is dropped,
         with what the later steps of the phase built, and the run builds it again.
         """
-        from hydromodpy.project.phases import put_time_grids
-        from hydromodpy.workflow.steps.data import rebind_flow_if_stale
+        from hydromodpy.project.phases import config_of_the_run, put_time_grids
+        from hydromodpy.workflow.steps.data import log_data_plan, rebind_flow_if_stale
         from hydromodpy.workflow.steps.planning import step_build_plan
         from hydromodpy.workflow.steps.setup import rebuild_domain_if_stale
 
         project = self._project
-        cfg_run = project._cfg.with_changes(changes) if changes else project._cfg
+        cfg_run, data_plan = config_of_the_run(project, changes)
         if changes and project._environment is not None:
             # A change of the run can name a file the declared document did not.
             project._environment.require_document(cfg_run, project_root=project.root)
@@ -718,6 +719,9 @@ class ProjectRunner:
         if cfg_run.simulation.time != project._ctx.cfg.simulation.time:
             put_time_grids(project._ctx.setup, cfg_run)
         project._ctx.cfg = cfg_run
+        if data_plan.types != project._ctx.data_plan.types:
+            log_data_plan(data_plan)
+        project._ctx.data_plan = data_plan
         # Here and not in the validate step: the prefix of a calibration and its
         # trials run that step too, and a session says it once, at its preflight.
         log_experimental_keys(cfg_run)

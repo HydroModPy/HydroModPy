@@ -53,7 +53,6 @@ from hydromodpy.cli.conventions import (
     format_parser,
     profile_parser,
     verbosity_parser,
-    with_changes,
     workspace_parser,
 )
 from hydromodpy.cli.exit_codes import (
@@ -76,7 +75,7 @@ from hydromodpy.core.pipeline_steps import STEP_NAMES
 from hydromodpy.core.state.layout import runs_dir_for
 from hydromodpy.core.state.portable import display_path
 from hydromodpy.core.state.result_dirs import refuse_a_sealed_run_as_project, resolve_project_root
-from hydromodpy.core.toml_io.overrides import env_set_names, set_overrides
+from hydromodpy.core.toml_io.overrides import env_set_names, set_overrides, with_changes
 
 if TYPE_CHECKING:
     from hydromodpy.project.request import RunOutcome, RunRequest

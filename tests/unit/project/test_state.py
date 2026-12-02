@@ -43,6 +43,7 @@ def test_project_state_mapping_covers_all_known_attrs() -> None:
         "_requested_support_ids",
         "_requested_domain_supports",
         "_ctx",
+        "_data_plan",
         "_store",
         "_project_name",
         "_run_counter",

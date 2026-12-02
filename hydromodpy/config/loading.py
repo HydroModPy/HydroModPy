@@ -45,8 +45,7 @@ from hydromodpy.core.toml_io.loader import (
     read_toml_chain,
 )
 from hydromodpy.core.toml_io.merge import merge_toml_payloads
-from hydromodpy.core.toml_io.overrides import SET_SOURCE
-from hydromodpy.core.toml_io.paths import assign
+from hydromodpy.core.toml_io.overrides import SET_SOURCE, nested_changes
 
 MEMORY_NEEDS_BASE = (
     "A configuration read from memory needs base=, the folder its relative paths are read from."
@@ -169,13 +168,10 @@ def json_object(text: str | bytes, *, where: str) -> dict[str, Any]:
 
 def changes_payload(changes: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return *changes*, a mapping of dotted paths to values, as nested tables."""
-    payload: dict[str, Any] = {}
-    for dotted, value in (changes or {}).items():
-        try:
-            assign(payload, dotted, value)
-        except ValueError as exc:
-            raise ConfigError(f"--set {dotted}: {exc}") from exc
-    return payload
+    try:
+        return nested_changes(changes or {})
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def refuse_base_config(document: Mapping[str, Any]) -> None:

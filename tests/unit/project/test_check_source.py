@@ -180,6 +180,38 @@ def test_overlay_and_set_are_checked_with_the_file(tmp_path: Path) -> None:
     assert _at(broken, "flow.flow_regime") == ["error"]
 
 
+OUTLET_TO_POLYGON = {
+    "geographic.catchment.x_outlet__delete": True,
+    "geographic.catchment.y_outlet__delete": True,
+    "geographic.catchment.snap_dist__delete": True,
+    "geographic.catchment.kind": "from_polyg_shp",
+    "geographic.catchment.polyg_shp_path": "inputs/contour.gpkg",
+}
+
+
+@pytest.mark.parametrize("dropped", [None, "geographic.catchment.x_outlet__delete"])
+def test_check_and_run_read_a_deletion_of_set_alike(tmp_path: Path, dropped: str | None) -> None:
+    from hydromodpy.config.loading import load
+    from hydromodpy.core.exceptions import ConfigValidationError
+    from hydromodpy.project.dispatch.workflow import _changed
+    from hydromodpy.project.request import changed_document, request_of
+    from tests.unit.project._helpers import PROJECT_TOML
+
+    path = _write(tmp_path, PROJECT_TOML)
+    changes = {key: value for key, value in OUTLET_TO_POLYGON.items() if key != dropped}
+    errors = [item.path for item in check(path, set=changes) if item.severity == "error"]
+    document = changed_document(request_of(path, set=changes))["geographic"]["catchment"]
+
+    assert not any(key.endswith("__delete") for key in document)
+    if dropped is not None:
+        assert errors
+        with pytest.raises(ConfigValidationError, match="x_outlet"):
+            _changed(load(path), changes)
+        return
+    assert errors == []
+    assert _changed(load(path), changes).geographic.catchment.kind == "from_polyg_shp"
+
+
 @pytest.mark.parametrize(
     "layers", [{"overlays": ["x.toml"]}, {"set": {"flow.flow_regime": "steady"}}]
 )

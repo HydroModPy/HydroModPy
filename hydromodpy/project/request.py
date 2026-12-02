@@ -52,7 +52,7 @@ from hydromodpy.core.state.layout import runs_dir_for, sessions_dir_for
 from hydromodpy.core.state.names import check_name
 from hydromodpy.core.state.result_dirs import resolve_project_root
 from hydromodpy.core.toml_io.loader import config_base_dir
-from hydromodpy.core.toml_io.paths import assign
+from hydromodpy.core.toml_io.overrides import with_changes
 from hydromodpy.results.outcome import DEFAULT_STALE_AFTER_S, effective_status, read_outcome
 from hydromodpy.results.publication import PublishedLine, deliveries_of
 from hydromodpy.results.session.descriptor import read_session
@@ -593,10 +593,10 @@ def _refuse_combinations(request: RunRequest) -> None:
 
 def changed_document(request: RunRequest) -> dict[str, Any]:
     """Return the document of *request* with its ``set`` applied, the request left as it is."""
-    changed = copy.deepcopy(dict(request.config))
-    for dotted, value in request.set.items():
-        assign(changed, dotted, value)
-    return changed
+    try:
+        return with_changes(request.config, request.set)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def _document_of(cfg: HydroModPyConfig) -> dict[str, Any]:

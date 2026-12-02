@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         ResolvedSimulationTimeGrid,
         ResolvedSteadySimulationTimeGrid,
     )
+    from hydromodpy.data.loading.plan import DataLoadPlan
     from hydromodpy.project.environment import Environment
     from hydromodpy.results.catalog.facade import Catalog
     from hydromodpy.results.run.view import Run
@@ -54,6 +55,8 @@ class ProjectState:
     requested_support_ids: tuple[str, ...] = ()
     requested_domain_supports: dict[str, Any] = field(default_factory=dict)
     ctx: WorkflowContext | None = None
+    data_plan: DataLoadPlan | None = None
+    """Data plan of the declared configuration. A run with changes makes its own."""
     store: Catalog | None = None
     project_name: str | None = None
     run_counter: int = 0
@@ -77,6 +80,7 @@ PROJECT_ATTR_TO_STATE_FIELD: dict[str, str] = {
     "_requested_support_ids": "requested_support_ids",
     "_requested_domain_supports": "requested_domain_supports",
     "_ctx": "ctx",
+    "_data_plan": "data_plan",
     "_store": "store",
     "_project_name": "project_name",
     "_run_counter": "run_counter",
@@ -96,6 +100,7 @@ CONFIGURED_STATE_FIELDS: frozenset[str] = frozenset(
     {
         "cfg",
         "ctx",
+        "data_plan",
         "solver",
         "time_grid",
         "spatial_support_registry",

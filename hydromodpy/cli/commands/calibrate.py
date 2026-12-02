@@ -22,7 +22,6 @@ from hydromodpy.cli.conventions import (
     format_parser,
     profile_parser,
     verbosity_parser,
-    with_changes,
     workspace_parser,
 )
 from hydromodpy.cli.environment import add_environment_arguments, environment_from_args
@@ -38,6 +37,7 @@ from hydromodpy.cli.output import emit
 from hydromodpy.cli.profiling import profile_output_of, profile_run
 from hydromodpy.cli.refs import base_named_by_w, toml_target
 from hydromodpy.core.exceptions import CalibrationError, ConfigError
+from hydromodpy.core.toml_io.overrides import with_changes
 
 NAME: str = "calibrate"
 HELP: str = "Run a calibration from a TOML config"
@@ -330,7 +330,10 @@ def _run_named(
     document = _read(args, target)
     case = getattr(args, "case", None)
     varied = bool(getattr(args, "overlay", None) or changes or case)
-    merged = with_changes(document, changes)
+    try:
+        merged = with_changes(document, changes)
+    except ValueError as exc:
+        refuse(f"Invalid override: {exc}", EXIT_CONFIG, cause=exc)
     source: Any = target
     if varied and _reads_only(args) and not getattr(args, "dry_run", False):
         source = _section_of(target, merged)

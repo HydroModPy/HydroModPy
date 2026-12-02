@@ -85,6 +85,50 @@ def test_a_number_is_read_in_the_unit_the_file_declares(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("changes", "name", "expected"),
+    [
+        ({"domain.depth_model.thickness": 20.0}, "thickness", 20.0),
+        ({"domain.depth_model": {"thickness": 20.0}}, "thickness", 20.0),
+        (
+            {
+                "domain.depth_model.thickness__delete": True,
+                "domain.depth_model.kind": "flat_substratum",
+                "domain.depth_model.substratum_elevation": 10.0,
+            },
+            "substratum_elevation",
+            10.0,
+        ),
+        (
+            {
+                "domain.depth_model__delete": True,
+                "domain.depth_model": {"kind": "flat_substratum", "substratum_elevation": 10.0},
+            },
+            "substratum_elevation",
+            10.0,
+        ),
+    ],
+    ids=["value", "table", "deleted key", "deleted table"],
+)
+def test_a_change_merges_as_an_overlay_does(
+    tmp_path: Path, changes: dict, name: str, expected: float
+) -> None:
+    assert getattr(_config(tmp_path).with_changes(changes).domain.depth_model, name) == expected
+
+
+def test_a_section_takes_a_directive(tmp_path: Path) -> None:
+    changes = override_changes(_config(tmp_path), {"export__append": [], "mesh__delete": True})
+    changed = _config(tmp_path).with_changes(changes)
+
+    assert changed.mesh is None
+    assert list(changed.export) == []
+
+
+def test_a_directive_the_merge_cannot_apply_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="literal boolean true"):
+        _config(tmp_path).with_changes({"domain.depth_model.thickness__delete": False})
+
+
+@pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({K_PATH: -1.0}, "K"),

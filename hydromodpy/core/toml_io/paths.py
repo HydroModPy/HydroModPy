@@ -374,7 +374,8 @@ def _field_of(model: type[BaseModel], name: str) -> FieldInfo | None:
     return None
 
 
-def _strip_directive(name: str) -> str:
+def strip_directive(name: str) -> str:
+    """Return the key a merge directive names, or *name* when it is a plain key."""
     for suffix in DIRECTIVE_SUFFIXES:
         if name.endswith(suffix) and len(name) > len(suffix):
             return name[: -len(suffix)]
@@ -398,7 +399,7 @@ def resolve_field(model: type[BaseModel], path: DottedPath | str) -> FieldInfo:
     parts = parsed.parts
     index = 0
     while True:
-        name = parts[index] if index < len(parts) - 1 else _strip_directive(parts[index])
+        name = parts[index] if index < len(parts) - 1 else strip_directive(parts[index])
         prefix = str(DottedPath(parts[:index]))
         info = next(
             (found for cls in candidates if (found := _field_of(cls, name)) is not None),
@@ -420,7 +421,7 @@ def resolve_field(model: type[BaseModel], path: DottedPath | str) -> FieldInfo:
                 "whole list, or merge a list of tables with the __merge directive."
             )
         nested = [member for member in members if is_model(member)]
-        following = _strip_directive(parts[index]) if index == len(parts) - 1 else parts[index]
+        following = strip_directive(parts[index]) if index == len(parts) - 1 else parts[index]
         if any(_field_of(cls, following) is not None for cls in nested):
             candidates = nested
             continue

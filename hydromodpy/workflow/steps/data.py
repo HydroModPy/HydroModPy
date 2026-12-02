@@ -7,10 +7,11 @@ A way to bind loaded data is a function of this module that calls the binder of
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping, Sequence
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pandas as pd
 
@@ -97,6 +98,7 @@ from hydromodpy.workflow.steps.data_description import (
 )
 
 if TYPE_CHECKING:
+    from hydromodpy.config.hydromodpy_config import HydroModPyConfig
     from hydromodpy.core.state.run_state import WorkflowContext
     from hydromodpy.data.loading.plan import DataLoadPlan
 
@@ -122,6 +124,29 @@ def _build_data_runtime_loader(*args, **kwargs):
 # ---------------------------------------------------------------------------
 # Data plan logging
 # ---------------------------------------------------------------------------
+
+
+def plan_of_the_data(
+    cfg: HydroModPyConfig,
+    *,
+    requested_support_ids: Sequence[str],
+    requested_domain_supports: Mapping[str, object],
+    raw_toml: Mapping[str, Any] | None,
+) -> DataLoadPlan:
+    """Return the data families *cfg* loads: those of ``data.types``, then the inferred ones."""
+    from hydromodpy.config.data_reads import families_read_by
+    from hydromodpy.data.loading.planner import DataPlanner
+    from hydromodpy.model.domain.spatial_support import support_provider_names
+
+    return DataPlanner().build(
+        cfg.data,
+        domain_zone_ids=cfg.domain.zone_ids,
+        domain_support_provider_names=support_provider_names(dict(requested_domain_supports)),
+        requested_spatial_support_ids=requested_support_ids,
+        raw_toml=raw_toml,
+        flow_active_bc=cfg.flow.active_bc,
+        families_read_by=families_read_by(cfg),
+    )
 
 
 def log_data_plan(data_plan: DataLoadPlan) -> None:

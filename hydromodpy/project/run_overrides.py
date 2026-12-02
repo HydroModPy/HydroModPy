@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from hydromodpy.core.exceptions import ConfigError
+from hydromodpy.core.toml_io.paths import strip_directive
 
 _NOT_A_TARGET: dict[str, str] = {"first_clim": "flow.sinks_sources.recharge.first_clim"}
 """Keywords that are no value a search moves: a rule that takes a word or a number."""
@@ -39,7 +40,7 @@ def override_changes(config: Any, overrides: Mapping[str, Any]) -> dict[str, Any
             changes[_NOT_A_TARGET[name]] = value
         elif name in targets:
             changes[targets[name].path] = value
-        elif name in type(config).model_fields:
+        elif strip_directive(name) in type(config).model_fields:
             changes[name] = value
         else:
             raise ConfigError(_unknown_override(config, name, targets))

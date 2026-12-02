@@ -27,9 +27,12 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A bisection that stops because no trial solved, or because one end of its bracket did not, names the bound and the reason of the failure, where it pointed at a missing `J_signed` component or printed the same point twice.
 - A GeoTIFF of a field on a regular grid whose cells are its pixels is written by placing each cell value at its row and column, without one polygon per cell. The file is the same, and the 325,000 cells of a 25 m grid take 0.3 s where they took 16 s.
 - The export requests of a run read the native pixel of its mesh once, where each GeoTIFF request scanned the whole mesh again, 0.85 s each on 325,000 cells.
+- `--set` merges as an overlay in every verb, as the parameter grammar says. `hmp run` and `Lab.set` replaced a whole table, so the keys the change did not write were lost.
 
 ### Fixed
 
+- `hmp run --set data.types=[...]` loads the families it names. The run kept those of the file, so a fixed recharge rate given by `--set` was replaced by the loaded series without a message.
+- `hmp run` takes `--set <key>__delete=true`, `__append` and `__merge`, as `hmp check` and an overlay file do. It refused the key with `HMPY.E100` or `HMPY.E101`, and `hmp check` answered OK.
 - A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
 
 ## [v2.0.2] - 2026-12-02
@@ -54,6 +57,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Numbers
 
 - Under mesh.families.geology = "face", the contacts of a vector geology map were the exact intersections of the zone boundaries. Where a corner of two zones sat inside the edge of a third, a reprojection moved it about 1e-9 m off that edge, and the two contacts along the edge became points and were dropped without a message. On a T of three zones reprojected to WGS84 and back, macOS arm64 kept 1 contact of 3. The contacts of a vector map are now noded on a grid of 1 mm, so each vertex moves by 0.71 mm at most and the T keeps its three contacts. The bands and rings of an analytical support do not change.
+- A run with --set, or simulate(set=...), loaded the data families of the file, whatever the change made of data.types or of a section that infers a family. A file that loads a SIM2 recharge, run with data.types without recharge and a recharge of 0.8 mm/day, ran with the SIM2 mean of 1.155 mm/day and said nothing. The families are now read from the configuration of the run, so the rate is 0.8 mm/day. A run without --set, or whose changes leave the data families alone, does not change.
+- A table given by --set, or by set= in Python, merges with the table of the file key by key, as an overlay does and as hmp check already read it. hmp run and Lab.set replaced the whole table, so a key the change did not write fell back to its default: a recharge of factor 2 changed with --set 'flow.sinks_sources.recharge={values=[0.8]}' ran with a factor of 1 and now keeps 2. Write <key>__delete = true to drop a table first. A change of one value does not change.
 
 ## [v2.0.1] - 2026-12-01
 

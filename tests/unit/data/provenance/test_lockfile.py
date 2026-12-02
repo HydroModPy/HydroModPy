@@ -321,6 +321,7 @@ def test_runner_hands_lock_to_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     ctx.cfg = unpersisted
     project = SimpleNamespace(
         _ctx=ctx,
+        _data_plan=ctx.data_plan,
         _cfg=unpersisted,
         _config_path=config_path,
         _ensure_model_built=lambda: None,

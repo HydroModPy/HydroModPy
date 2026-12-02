@@ -1418,3 +1418,17 @@ since = "2.0.2"
 versions = ">=2.0.0a1,<=2.0.1"
 quantities = ["mesh@triangle", "mesh@voronoi", "heads@modflow6", "fluxes@modflow6", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
 text = "Under mesh.families.geology = \"face\", the contacts of a vector geology map were the exact intersections of the zone boundaries. Where a corner of two zones sat inside the edge of a third, a reprojection moved it about 1e-9 m off that edge, and the two contacts along the edge became points and were dropped without a message. On a T of three zones reprojected to WGS84 and back, macOS arm64 kept 1 contact of 3. The contacts of a vector map are now noded on a grid of 1 mm, so each vertex moves by 0.71 mm at most and the T keeps its three contacts. The bands and rings of an analytical support do not change."
+
+[[bug]]
+id = "set_of_a_run_left_the_data_plan_of_the_file"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.1"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "A run with --set, or simulate(set=...), loaded the data families of the file, whatever the change made of data.types or of a section that infers a family. A file that loads a SIM2 recharge, run with data.types without recharge and a recharge of 0.8 mm/day, ran with the SIM2 mean of 1.155 mm/day and said nothing. The families are now read from the configuration of the run, so the rate is 0.8 mm/day. A run without --set, or whose changes leave the data families alone, does not change."
+
+[[recipe]]
+id = "set_of_a_run_merges_its_tables"
+since = "2.0.2"
+effect = "numbers"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "A table given by --set, or by set= in Python, merges with the table of the file key by key, as an overlay does and as hmp check already read it. hmp run and Lab.set replaced the whole table, so a key the change did not write fell back to its default: a recharge of factor 2 changed with --set 'flow.sinks_sources.recharge={values=[0.8]}' ran with a factor of 1 and now keeps 2. Write <key>__delete = true to drop a table first. A change of one value does not change."

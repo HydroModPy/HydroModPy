@@ -4,17 +4,19 @@
 ``HMP_SET_<key>`` variables both name a key of the document by a dotted path
 (:mod:`hydromodpy.core.toml_io.paths`) and give its value as TOML text. This
 module turns them into payloads :func:`hydromodpy.core.toml_io.merge.merge_toml_payloads`
-applies last. The plan of a ``[sites]`` project renders them into each case,
+applies last, so they merge as an overlay does (:func:`with_changes`). The plan of a ``[sites]`` project renders them into each case,
 and a worker launched by the plan refuses them: the hash of the plan is the
 hash of the case.
 """
 
 from __future__ import annotations
 
+import copy
 import tomllib
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from hydromodpy.core.toml_io.merge import merge_toml_payloads
 from hydromodpy.core.toml_io.paths import assign, parse
 
 ENV_SET_PREFIX = "HMP_SET_"
@@ -53,6 +55,28 @@ def set_overrides(items: Iterable[str]) -> dict[str, Any]:
     return payload
 
 
+def nested_changes(changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Return *changes*, a mapping of dotted paths to values, as nested tables."""
+    payload: dict[str, Any] = {}
+    for dotted, value in changes.items():
+        try:
+            assign(payload, dotted, value)
+        except ValueError as exc:
+            raise ValueError(f"--set {dotted}: {exc}") from exc
+    return payload
+
+
+def with_changes(document: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a copy of *document* with *changes* merged on it as an overlay is.
+
+    *changes* maps dotted paths to values, the grammar of ``--set``. A table merges
+    key by key, and ``__append``, ``__delete`` and ``__merge`` work as in a file.
+    """
+    return merge_toml_payloads(
+        copy.deepcopy(dict(document)), cli_overrides=copy.deepcopy(nested_changes(changes))
+    )
+
+
 def env_set_names(env: Mapping[str, str]) -> list[str]:
     """Return the names of the ``HMP_SET_*`` variables *env* holds, sorted."""
     return sorted(name for name in env if name.startswith(ENV_SET_PREFIX))
@@ -79,6 +103,8 @@ __all__ = [
     "SET_SOURCE",
     "env_overrides",
     "env_set_names",
+    "nested_changes",
     "parse_override_value",
     "set_overrides",
+    "with_changes",
 ]
