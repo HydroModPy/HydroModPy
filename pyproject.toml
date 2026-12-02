@@ -108,12 +108,12 @@ viz = [
 ]
 # pystac checks a STAC item of the annex view, so it serves only a checkout.
 fair = ["pystac>=1.10,<2"]
-sftp = ["paramiko>=3.4,<5"]
+sftp = ["paramiko>=3.4,<6"]
 # Every functional extra. The test, docs, ide and dev extras are for contributors.
 all = ["hydromodpy[calibration,mesh,mf6api,viz,fair,metrics,sftp]"]
 test = [
     # pytest 9.2 failed the CI when it came out, on 2026-11-05.
-    "pytest<9.2",
+    "pytest<9.3",
     "pytest-xdist",
     "pytest-timeout",
     "pytest-cov",
@@ -132,7 +132,7 @@ docs = [
     "sphinx>=9.0,<9.1",
     "myst-parser>=5.1,<6",
     "sphinx-autobuild",
-    "pydata-sphinx-theme==0.23.0",
+    "pydata-sphinx-theme==0.24.0",
     "sphinx-design>=0.7",
     "sphinx-copybutton",
     "sphinxcontrib-bibtex",
