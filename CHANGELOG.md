@@ -18,6 +18,14 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
+### Changed
+
+- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
+
+### Fixed
+
+- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
+
 ## [v2.0.2] - 2026-12-02
 
 ### Added

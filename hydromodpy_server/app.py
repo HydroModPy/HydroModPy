@@ -138,10 +138,10 @@ class Settings:
                 return found.said
             # The process is read before the pipe: once it is gone, what it said is in the pipe.
             alive = found.process.is_alive()
-            if found.pipe.poll():
+            if _ready(found.pipe):
                 try:
                     state, payload = found.pipe.recv()
-                except EOFError:
+                except (EOFError, BrokenPipeError):
                     found.process.join(1)
                     found.said = {"state": "died", "exitcode": found.process.exitcode}
                 else:
@@ -234,6 +234,18 @@ def _sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _ready(pipe: Any) -> bool:
+    """Say whether the pipe of a job holds a message or was closed by the child.
+
+    On Windows a pipe whose other end is closed raises on ``poll``, where Linux
+    and macOS say it is ready and ``recv`` raises ``EOFError``.
+    """
+    try:
+        return pipe.poll()
+    except BrokenPipeError:
+        return True
+
+
 def jsonable(value: Any, root: Path | None = None) -> Any:
     """Return *value* as JSON data, or raise ``TypeError`` for a type that does not cross.
 
@@ -271,7 +283,9 @@ def _is_below(text: str, root: Path | None) -> bool:
     if root is None:
         return False
     prefix = root.as_posix()
-    return text == prefix or text.startswith(prefix.rstrip("/") + "/")
+    # On Windows the text may carry backslashes, which as_posix turns into slashes.
+    posix = Path(text).as_posix()
+    return posix == prefix or posix.startswith(prefix.rstrip("/") + "/")
 
 
 def _relative(path: Path, root: Path | None) -> str:

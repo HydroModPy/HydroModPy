@@ -7,10 +7,10 @@ import importlib
 import io
 import logging
 import multiprocessing
+import re
 
 import pytest
 from rich.console import Console
-from rich.text import Text
 
 from hydromodpy.core.console import progress as core_progress
 from hydromodpy.core.logging import get_logger
@@ -114,12 +114,16 @@ def test_nested_phase_status_task(live_console):
     assert "Outer" in output
 
 
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def _handled(message: str, level: int = logging.INFO, **extra) -> str:
     handler = core_progress.ConsoleLogHandler()
     record = logging.LogRecord("hydromodpy.x", level, __file__, 1, message, None, None)
     record.__dict__.update(extra)
     handler.emit(record)
-    return Text.from_ansi(core_progress.console.file.getvalue()).plain
+    # Text.from_ansi drops the last newline before rich 15, so the codes go by pattern.
+    return _ANSI.sub("", core_progress.console.file.getvalue())
 
 
 @pytest.mark.parametrize(

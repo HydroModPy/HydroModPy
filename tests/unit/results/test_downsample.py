@@ -114,3 +114,19 @@ def test_lttb_keeps_a_numeric_index(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not isinstance(out.index, pd.DatetimeIndex)
     assert out.index[0] == 0.0
     assert out.index[-1] == 398.0
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        pd.date_range("2020-01-01", periods=20_000, freq="15min", tz="Europe/Paris"),
+        pd.date_range("2020-01-01", periods=20_000, freq="15min").as_unit("s"),
+    ],
+    ids=["a time zone", "seconds"],
+)
+def test_lttb_keeps_the_dates_of_any_index(index: pd.DatetimeIndex) -> None:
+    series = pd.Series(np.sin(np.arange(len(index)) / 50.0), index=index)
+    out = tsd.lttb_downsample(series, n_out=500)
+    assert out.index.isin(series.index).all()
+    assert out.index[0] == series.index[0]
+    assert out.index[-1] == series.index[-1]

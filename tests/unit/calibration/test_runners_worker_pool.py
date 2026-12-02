@@ -329,6 +329,7 @@ pool.evaluate(module.TrialRequest(trial_id=1, values={"cost": module.HANG}))
 """
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the parent pid in /proc")
 def test_workers_die_with_parent(tmp_path: Path) -> None:
     argv = [json.dumps(sys.path), __name__, str(tmp_path)]
     parent = subprocess.Popen([sys.executable, "-c", _PARENT_OF_A_HANGING_POOL, *argv])

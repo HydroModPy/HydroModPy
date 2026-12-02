@@ -249,6 +249,8 @@ MESHES = {
 
 @functools.cache
 def _mesh(engine: str) -> PlanarCellMesh:
+    if engine == "triangle":
+        pytest.importorskip("gmsh")
     inputs = planning_inputs(
         grid_over(DOMAIN, 10.0, crs_wkt=LAMBERT93_WKT),
         domain=DOMAIN,

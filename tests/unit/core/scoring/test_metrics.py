@@ -290,6 +290,8 @@ def test_perfect_simulation(observed: list[float]) -> None:
     assert mae(obs, obs) == 0.0
     assert bias(obs, obs) == 0.0
     assert correlation(obs, obs) == pytest.approx(1.0, rel=1e-12)
+    # KGE is NaN by contract when the observations sum to zero (beta divides by it).
+    assume(float(np.sum(obs)) != 0.0)
     decomposition = kge(obs, obs)
     assert decomposition["kge"] == pytest.approx(1.0, rel=1e-12)
     assert decomposition["alpha"] == pytest.approx(1.0, rel=1e-12)

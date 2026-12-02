@@ -40,7 +40,8 @@ jobs:
       # The test scratch in the job's own temp folder: on windows-latest the
       # user temp folder plus the pytest session nesting take 80 characters,
       # and mf6.exe opens no path over 259. The product and the validation
-      # runtime still check every path a run writes.
+      # runtime still check every path a run writes. The unit steps also take
+      # a short --basetemp, since a project folder takes 99 characters at most.
       - name: Put the test scratch in the runner temp folder
         shell: bash
         run: echo "HMP_TEST_SCRATCH_ROOT=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -80,11 +81,11 @@ jobs:
         run: |
           python -m pytest tests/unit/ tests/processes/ \
             -m "not whitebox" \
-            -n auto --dist loadgroup -q
+            -n auto --dist loadgroup -q --basetemp "$RUNNER_TEMP/p"
 
       - name: Run whitebox backend tests (serial)
         shell: bash
-        run: python -m pytest tests/unit/ tests/processes/ -m whitebox -q
+        run: python -m pytest tests/unit/ tests/processes/ -m whitebox -q --basetemp "$RUNNER_TEMP/p"
 
       - name: Run fast regression
         shell: bash
@@ -197,10 +198,13 @@ jobs:
   # direct dependency at its lower bound, uncapped drops every upper bound and
   # takes the newest release. Both run the tiers that read stored files, which is
   # where a dependency major showed up first (pandas 3 on the session read-back).
+  # The uncapped end stays red while pandas 3 and DuckDB 2 break the stored-session
+  # read-back, the two caps of pyproject.toml. Its red is a report, not a gate.
   dependency-bounds:
     name: Weekly / dependencies ${{ matrix.bounds }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.bounds == 'uncapped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,10 +398,12 @@ jobs:
           pip install -e ".[test,calibration]"
 
       - name: Install solver binaries
-        run: python -m hydromodpy install-binaries --subset mf6,mfnwt --quiet
+        run: python -m hydromodpy install-binaries --subset mf6,libmf6,mfnwt --quiet
 
+      # A short pytest base folder: on Windows a project folder takes 99 characters
+      # at most, and the default one nests five levels under the runner temp folder.
       - name: Run every Windows proof
-        run: python -m pytest -m windows tests/ -q
+        run: python -m pytest -m windows tests/ -q --basetemp "$RUNNER_TEMP/p"
 
       - name: Run the server and two-process tests
         env:
@@ -407,4 +413,4 @@ jobs:
             tests/scenarios/test_a_run_over_http.py \
             tests/scenarios/test_two_runs_in_two_processes.py \
             tests/unit/architecture/test_two_runs_in_two_threads.py \
-            -q
+            -q --basetemp "$RUNNER_TEMP/p"

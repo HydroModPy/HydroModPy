@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.scenarios.factory import island_files, write_project
-from tests.scenarios.launcher import link_binaries
+from tests.scenarios.launcher import MF6_FILES, link_binaries
 
 SCHEMA = "hydromodpy.request.v1"
 PROJECT = "/v1/acme/island"
@@ -57,7 +57,7 @@ def _job_ends(url: str, job: str, seconds: float = 240) -> dict[str, Any]:
 def test_a_run_over_http(
     tmp_path: Path, scenario_env: dict[str, str], scenario_cache: Path
 ) -> None:
-    link_binaries(scenario_cache, ("mf6", "libmf6.so"))
+    link_binaries(scenario_cache, MF6_FILES)
     root = tmp_path / "root"
     files = island_files("calage")
     project = write_project(root / "acme" / "projects" / "island", files)

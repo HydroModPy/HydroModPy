@@ -22,7 +22,7 @@ from hydromodpy.core.exceptions import (
 from hydromodpy.core.state.scratch import scratch_root_for
 from hydromodpy.results.run.contracts import Mesh as RunMesh
 from tests.scenarios.factory import LAKE_WELL, TRANSIENT, write_project
-from tests.scenarios.launcher import isolated_env, link_binaries
+from tests.scenarios.launcher import MF6_FILES, isolated_env, link_binaries
 
 pytestmark = [
     pytest.mark.mf6,
@@ -46,7 +46,7 @@ def island(tmp_path_factory: pytest.TempPathFactory):
     write_project(
         root / "project", {"island.toml": text.replace("@TRANSPORT_PROCESS@", "") + LAKE_WELL}
     )
-    link_binaries(root / "cache", ("mf6", "libmf6.so"))
+    link_binaries(root / "cache", MF6_FILES)
     env = isolated_env(root / "home", root / "cache", root / "state", root / "tmp")
     with pytest.MonkeyPatch.context() as patch:
         for key in ("HOME", "HMP_CACHE_HOME", "HMP_STATE_HOME", "HMP_NO_PROGRESS", "TZ"):

@@ -22,12 +22,17 @@ import platformdirs
 import pytest
 
 from hydromodpy.core.io.filesystem import link_or_copy
+from hydromodpy.solver.modflow_common.binaries import exe_filename
 from tests.scenarios.factory import write_project
 
 TIMEOUT_CODE = 124
 MANIFEST = ".manifest.json"
 _DROPPED_PREFIXES = ("HMP_", "XDG_")
 _DROPPED_NAMES = ("PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "MPLCONFIGDIR")
+
+
+# The MODFLOW 6 program and library under their names on this system.
+MF6_FILES = tuple(exe_filename(name) for name in ("mf6", "libmf6"))
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,7 @@ class Scenario:
     argv: tuple[str, ...] = ()
     python: str = ""
     cwd: str = "."
-    needs: tuple[str, ...] = ("mf6", "libmf6.so")
+    needs: tuple[str, ...] = MF6_FILES
     expected_s: float = 10.0
     timeout_s: float = 600.0
 

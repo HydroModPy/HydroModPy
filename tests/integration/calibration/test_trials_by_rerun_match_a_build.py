@@ -29,7 +29,7 @@ from hydromodpy.results.session.journal import read_trials
 from hydromodpy.results.session.trial_series import read_trial_series
 from hydromodpy.solver.modflow6.adapter import Modflow6FlowAdapter
 from tests.scenarios.factory import island_files, write_project
-from tests.scenarios.launcher import isolated_env, link_binaries
+from tests.scenarios.launcher import MF6_FILES, isolated_env, link_binaries
 
 pytestmark = [
     pytest.mark.integration,
@@ -38,7 +38,7 @@ pytestmark = [
     pytest.mark.allow_subprocess,
 ]
 
-NEEDS = ("mf6", "libmf6.so")
+NEEDS = MF6_FILES
 
 IDENTITY_COLUMNS = frozenset(
     {
