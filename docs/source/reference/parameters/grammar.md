@@ -120,7 +120,7 @@ HMP_SET_simulation__name=my_run hmp run run.toml
 
 A `--set` value is read as TOML when it can be, and as a plain string otherwise: `200` is
 a number and `my_run` is a string. A `--set` value may be a table, and its key may end with one
-of the three suffixes of the next section: `--set data.recharge__delete=true`. `hmp run` reads a
+of the three suffixes of the next section: `--set data.recharge__delete=true`. `hmp run` and `hmp calibrate` read a
 plain number in the unit the file writes. When the file is valid only with its `--set`, that unit
 is not known, so write it: `--set flow.param.K.field.value="2 m/day"`. In an environment variable name, two underscores stand
 for a dot and the case is the case of the key: `HMP_SET_flow__param__K__field__value=3e-5`

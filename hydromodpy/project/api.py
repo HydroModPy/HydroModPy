@@ -39,7 +39,6 @@ from hydromodpy.project.launch.plan import PlanDraft
 from hydromodpy.project.request import (
     RunOutcome,
     RunRequest,
-    changed_document,
     held,
     is_a_path,
     refuse_a_calibration,
@@ -538,10 +537,12 @@ def calibrate(
     """
     from hydromodpy.core.exceptions import CalibrationError
     from hydromodpy.project.dispatch.workflow import no_such_phase
+    from hydromodpy.project.run_overrides import load_with_set
 
     if isinstance(source, RunRequest):
         # A request is read as the document it carries, with what it asks for.
-        request, source = source, changed_document(source)
+        request = source
+        source = load_with_set(request.config, base, request.set)
         phase = request.phase if phase is None else phase
         case = request.name if case is None else case
         dry_run = dry_run or request.dry_run

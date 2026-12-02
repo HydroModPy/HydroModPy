@@ -1426,6 +1426,13 @@ versions = ">=2.0.0a1,<=2.0.1"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
 text = "A run with --set, or simulate(set=...), loaded the data families of the file, whatever the change made of data.types or of a section that infers a family. A file that loads a SIM2 recharge, run with data.types without recharge and a recharge of 0.8 mm/day, ran with the SIM2 mean of 1.155 mm/day and said nothing. The families are now read from the configuration of the run, so the rate is 0.8 mm/day. A run without --set, or whose changes leave the data families alone, does not change."
 
+[[bug]]
+id = "set_of_a_calibration_lost_the_unit_of_the_file"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.1"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "hmp calibrate --set, and hmp.calibrate of a request with set, read a plain number in the SI unit when the file writes the value and its unit in one text. With K written \"8.64 m/day\", --set flow.param.K.field.value=2 gave 2 m/s and now gives 2 m/day, as hmp run does, so K was 86400 times too large. A file that writes the unit in its own key, a value in the SI unit, and a calibration without --set do not change."
+
 [[recipe]]
 id = "set_of_a_run_merges_its_tables"
 since = "2.0.2"

@@ -368,14 +368,14 @@ def _held_in_memory(
     target: Path, document: Mapping[str, Any], *, base: Path | None, changes: Mapping[str, Any]
 ) -> Any:
     """Return the configuration of ``document`` and ``changes``, validated against its base."""
-    from hydromodpy.config.loading import load
     from hydromodpy.project.request import base_of
+    from hydromodpy.project.run_overrides import load_with_set
 
     try:
-        return load(
+        return load_with_set(
             document,
             base if base is not None else base_of(target),
-            changes=changes,
+            changes,
             source_path=target,
         )
     except ConfigError as exc:

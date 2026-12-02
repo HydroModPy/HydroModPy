@@ -330,19 +330,21 @@ def test_calibrate_reads_a_request_as_its_document(
 ) -> None:
     seen: dict = {}
 
-    def held(source, base):
-        seen["source"] = source
+    def loaded(source, base, changes):
+        seen["changes"] = changes
         return "config"
 
     def plan(target, **kwargs):
         seen["target"] = target
         return SimpleNamespace(phases=[{"name": "steady_k"}])
 
-    monkeypatch.setattr(api, "held", held)
+    monkeypatch.setattr("hydromodpy.project.run_overrides.load_with_set", loaded)
+    monkeypatch.setattr(api, "held", lambda source, base: source)
+    monkeypatch.setattr(api, "is_a_path", lambda source: False)
     monkeypatch.setattr("hydromodpy.project.calibrate.calibration_plan", plan)
     document = {"workflow": {"mode": "calibration"}, "simulation": {"name": "a"}}
     request = request_of(document, set={"simulation.name": "b"}, phase="steady_k", dry_run=True)
 
     assert api.calibrate(request, base=tmp_path).phases == [{"name": "steady_k"}]
-    assert seen["source"]["simulation"] == {"name": "b"}
+    assert seen["changes"] == {"simulation.name": "b"}
     assert seen["target"] == "config"

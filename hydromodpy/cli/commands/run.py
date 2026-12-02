@@ -780,12 +780,12 @@ def _held_in_memory(request: RunRequest) -> bool:
 
 def _config_of(request: RunRequest, config_path: Path, run_base: Path) -> Any:
     """Return the configuration *request* asks for, validated against its base."""
-    from hydromodpy.config.loading import load
+    from hydromodpy.project.run_overrides import load_with_set
 
-    return load(
+    return load_with_set(
         request.config,
         run_base,
-        changes=request.set,
+        request.set,
         source_path=config_path if config_path.suffix == ".toml" else None,
     )
 
@@ -1031,13 +1031,13 @@ def _check_single_site(
     """
     if "site" not in raw_toml:
         return
-    from hydromodpy.config.loading import load
     from hydromodpy.data.sites.single_site import resolve_single_site
+    from hydromodpy.project.run_overrides import load_with_set
 
-    cfg = load(
+    cfg = load_with_set(
         request.config,
         base,
-        changes=request.set,
+        request.set,
         source_path=config_path if config_path.suffix == ".toml" else None,
     )
     workspace_root = getattr(cfg.workspace, "root", None)

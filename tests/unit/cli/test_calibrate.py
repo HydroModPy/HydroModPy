@@ -408,3 +408,55 @@ def test_a_malformed_override_is_a_config_error(tmp_path: Path) -> None:
     assert result.exit_code == EXIT_CONFIG
     assert "Invalid override" in result.stderr
     assert leftovers(tmp_path) == []
+
+
+def _with_k_in_m_per_day(tmp_path: Path) -> Path:
+    text = FULL_CALIBRATION.replace('unit = "m/s"\nvalue = 5e-5', 'value = "8.64 m/day"')
+    assert "8.64 m/day" in text
+    return write_file(tmp_path, text, name="cal.toml")
+
+
+SET_K = {"flow.param.K.field.value": 2.0}
+
+
+def _k(cfg) -> tuple[float, str | None]:  # noqa: ANN001
+    field = cfg.flow.param["K"].field
+    return field.value, field.unit
+
+
+def test_a_number_of_set_keeps_the_unit_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict = {}
+
+    def calibrate(source, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        seen["source"] = source
+        raise CalibrationError("stopped here")
+
+    monkeypatch.setattr("hydromodpy.project.api.calibrate", calibrate)
+    config = _with_k_in_m_per_day(tmp_path)
+    CliRunner().invoke(["calibrate", str(config), "--set", "flow.param.K.field.value=2.0"])
+
+    assert _k(seen["source"]) == (2.0, "m/day")
+
+
+def test_a_request_and_a_dry_run_keep_the_unit_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hydromodpy.cli.commands.run import _config_of
+    from hydromodpy.project import api
+    from hydromodpy.project.request import request_of
+
+    seen: list = []
+
+    def plan(target, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        seen.append(target)
+        return SimpleNamespace(phases=[])
+
+    monkeypatch.setattr("hydromodpy.project.calibrate.calibration_plan", plan)
+    config = _with_k_in_m_per_day(tmp_path)
+    request = request_of(config, set=SET_K, dry_run=True)
+    api.calibrate(request, base=tmp_path)
+
+    assert _k(seen[0]) == (2.0, "m/day")
+    assert _k(_config_of(request, config, tmp_path)) == (2.0, "m/day")
