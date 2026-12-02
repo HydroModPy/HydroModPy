@@ -26,6 +26,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 - A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
 
+### Fixed
+
+- A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
+
 ## [v2.0.1] - 2026-12-01
 
 ### Added

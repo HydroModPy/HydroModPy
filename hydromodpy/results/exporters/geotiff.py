@@ -140,6 +140,8 @@ def export_geotiff(
     data = one_layer(data, variable, layer, "GeoTIFF")
 
     dtype = "float32" if np.asarray(data).dtype == np.float32 else "float64"
+    # An inactive or dry cell holds NaN, which a GIS reads as a value: it is the nodata.
+    data = np.where(np.isfinite(data), data, nodata)
     shapes = []
     for i, face in enumerate(connectivity):
         node_ids = face[face >= 0]

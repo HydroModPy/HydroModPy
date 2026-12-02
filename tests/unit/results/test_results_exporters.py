@@ -164,6 +164,23 @@ def test_a_geotiff_holds_its_nodata_value(catalog_with_data):
         assert src.nodata == -1.0
 
 
+def test_a_geotiff_writes_a_cell_without_value_as_its_nodata(catalog_with_data):
+    # An inactive cell holds NaN in the store; the raster declares -1 and must hold it.
+    catalog, sid, exports = catalog_with_data
+    head = np.full((2, 6), 7.0)
+    head[0, 0] = np.nan
+    catalog.write_field(sid, "head", 0, head)
+    out = exports / "inactive.tif"
+    _export(catalog, sid, variable="head", file=out, time=0, layer=0, nodata=-1.0)
+
+    with rasterio.open(str(out)) as src:
+        band = src.read(1)
+        (inside_cell_0,) = next(src.sample([(0.5, 0.25)]))
+    assert not np.isnan(band).any()
+    assert inside_cell_0 == -1.0
+    assert set(np.unique(band)) == {-1.0, 7.0}
+
+
 def test_a_geotiff_resolution_left_out_follows_the_mesh(catalog_with_data):
     catalog, sid, exports = catalog_with_data
     out = exports / "auto.tif"
