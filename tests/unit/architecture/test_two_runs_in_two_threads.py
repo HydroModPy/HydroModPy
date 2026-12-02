@@ -157,7 +157,9 @@ report = {{
     "fonts_gained": sorted(set(after["fonts"]) - set(before["fonts"])),
     "writers": sorted(set(WRITERS)),
     "runs": sorted(
-        str(path.relative_to(ROOT)) for name in NAMES for path in (ROOT / name / "runs").iterdir()
+        path.relative_to(ROOT).as_posix()
+        for name in NAMES
+        for path in (ROOT / name / "runs").iterdir()
     ),
     "logs": {{name: (ROOT / name / "runs" / name / "logs" / "run.log").read_text() for name in NAMES}},
     "twins": {{
