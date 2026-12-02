@@ -118,7 +118,6 @@ def export_geotiff(
     """
     from rasterio.features import rasterize
     from rasterio.transform import from_bounds
-    from shapely.geometry import Polygon
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -142,23 +141,19 @@ def export_geotiff(
     dtype = "float32" if np.asarray(data).dtype == np.float32 else "float64"
     # An inactive or dry cell holds NaN, which a GIS reads as a value: it is the nodata.
     data = np.where(np.isfinite(data), data, nodata)
-    shapes = []
-    for i, face in enumerate(connectivity):
-        node_ids = face[face >= 0]
-        coords = vertices[node_ids, :2]
-        if len(coords) < 3:
-            continue
-        poly = Polygon(coords)
-        if poly.is_valid and not poly.is_empty:
-            shapes.append((poly, float(data[i])))
-
-    if not shapes:
+    boxes = _rectangles(vertices[:, :2], connectivity)
+    shapes = None if boxes is not None else _cell_shapes(vertices, connectivity, data)
+    if shapes == []:
         raise ValueError("No valid polygons to rasterize")
     # A resolution in units of another CRS cannot size the pixels of the mesh CRS.
     reprojected = source_crs is not None and not _same_crs(crs, source_crs)
     pixel = native_resolution if reprojected or resolution is None else resolution
     if pixel is None:
-        pixel = float(np.sqrt(np.mean([poly.area for poly, _ in shapes])))
+        if boxes is not None:
+            x0, x1, y0, y1 = boxes
+            pixel = float(np.sqrt(np.mean((x1 - x0) * (y1 - y0))))
+        else:
+            pixel = float(np.sqrt(np.mean([poly.area for poly, _ in shapes])))
 
     xmin = float(vertices[:, 0].min())
     ymin = float(vertices[:, 1].min())
@@ -169,13 +164,21 @@ def export_geotiff(
     height = max(1, int(np.ceil((ymax - ymin) / pixel)))
     transform = from_bounds(xmin, ymin, xmax, ymax, width, height)
 
-    raster = rasterize(
-        shapes,
-        out_shape=(height, width),
-        transform=transform,
-        fill=nodata,
-        dtype=dtype,
-    )
+    cells = None if boxes is None else _pixel_of_cells(boxes, transform, (height, width))
+    if cells is not None:
+        # Each pixel centre lies inside one cell: the burn of the polygons, without them.
+        raster = np.full((height, width), nodata, dtype=dtype)
+        raster[cells] = data
+    else:
+        if shapes is None:
+            shapes = _cell_shapes(vertices, connectivity, data)
+        raster = rasterize(
+            shapes,
+            out_shape=(height, width),
+            transform=transform,
+            fill=nodata,
+            dtype=dtype,
+        )
 
     if source_crs is None:
         # No grid mapping in the store: the caller's CRS is the only statement
@@ -271,6 +274,87 @@ def export_geographic_raster(
     _write_cog(output_path, raster, transform=transform, crs=target_crs, nodata=nodata, tags=tags)
     logger.info("Exported COG GeoTIFF: %s (%dx%d)", output_path, raster.shape[1], raster.shape[0])
     return output_path
+
+
+def _cell_shapes(
+    vertices: np.ndarray, connectivity: np.ndarray, data: np.ndarray
+) -> list[tuple[Any, float]]:
+    """Return the valid polygon of each cell with its value, in cell order."""
+    from shapely.geometry import Polygon
+
+    shapes = []
+    for i, face in enumerate(connectivity):
+        node_ids = face[face >= 0]
+        coords = vertices[node_ids, :2]
+        if len(coords) < 3:
+            continue
+        poly = Polygon(coords)
+        if poly.is_valid and not poly.is_empty:
+            shapes.append((poly, float(data[i])))
+    return shapes
+
+
+def _rectangles(
+    vertices: np.ndarray, connectivity: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Return the x and y bounds of each cell when every cell is an axis-aligned rectangle.
+
+    A cell qualifies when it has four nodes, in ring order, on the four corners
+    of its bounding box. Anything else returns None.
+    """
+    if connectivity.ndim != 2 or connectivity.shape[0] == 0 or connectivity.shape[1] < 4:
+        return None
+    if (connectivity[:, 4:] >= 0).any() or (connectivity[:, :4] < 0).any():
+        return None
+    corners = vertices[connectivity[:, :4]]
+    x, y = corners[..., 0], corners[..., 1]
+    x0, x1 = x.min(axis=1), x.max(axis=1)
+    y0, y1 = y.min(axis=1), y.max(axis=1)
+    if not ((x1 > x0) & (y1 > y0)).all():
+        return None
+    on_x0, on_x1 = x == x0[:, None], x == x1[:, None]
+    on_y0, on_y1 = y == y0[:, None], y == y1[:, None]
+    if not ((on_x0 | on_x1) & (on_y0 | on_y1)).all():
+        return None
+    code = on_x1.astype(np.int8) * 2 + on_y1.astype(np.int8)
+    if not (np.sort(code, axis=1) == np.arange(4)).all():
+        return None
+    # A ring walks the box edge by edge: two consecutive corners differ in one coordinate.
+    step = code ^ np.roll(code, -1, axis=1)
+    if not ((step == 1) | (step == 2)).all():
+        return None
+    return x0, x1, y0, y1
+
+
+def _pixel_of_cells(
+    boxes: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    transform: Any,
+    shape: tuple[int, int],
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Return the row and column of each cell when the cells are the pixels of ``transform``.
+
+    Every cell must span one pixel, sit on the pixel lattice and own its pixel
+    alone. Then the pixel centre lies inside its cell only, as the polygon burn
+    reads it. Anything else returns None.
+    """
+    x0, x1, y0, y1 = boxes
+    px, py = transform.a, -transform.e
+    tol = 1e-6 * min(px, py)
+    if not (np.abs((x1 - x0) - px) <= tol).all() or not (np.abs((y1 - y0) - py) <= tol).all():
+        return None
+    cols = np.rint((x0 - transform.c) / px).astype(np.int64)
+    rows = np.rint((transform.f - y1) / py).astype(np.int64)
+    if not (np.abs(x0 - (transform.c + cols * px)) <= tol).all():
+        return None
+    if not (np.abs(y1 - (transform.f - rows * py)) <= tol).all():
+        return None
+    height, width = shape
+    if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
+        return None
+    flat = rows * width + cols
+    if np.bincount(flat, minlength=height * width).max() > 1:
+        return None
+    return rows, cols
 
 
 def _same_crs(one: str, other: str) -> bool:

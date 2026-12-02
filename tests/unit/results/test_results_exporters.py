@@ -421,3 +421,53 @@ def test_resampling_splits_masks_from_continuous_fields():
     porosity = field_registry.get("porosity")
     assert _resampling_for(porosity, np.array([0.1, 0.25])) is Resampling.bilinear
     assert _resampling_for(head, np.array([np.nan, np.nan])) is Resampling.nearest
+
+
+def test_a_regular_grid_is_placed_by_index_as_the_polygons_burn_it(tmp_path, monkeypatch):
+    # A 4 x 3 grid of 25 m cells without its north-east corner, one dry cell and one
+    # ring walked clockwise: the fast path must write the raster the polygons gave.
+    project = tmp_path / "workspace"
+    nx, ny, step, x0, y0 = 4, 3, 25.0, 385000.0, 6814000.0
+    cells = [(i, j) for j in range(ny) for i in range(nx) if (i, j) != (nx - 1, ny - 1)]
+    store = open_run_store(
+        project,
+        "grid",
+        n_cells=len(cells),
+        n_layers=1,
+        n_timesteps=1,
+        crs_epsg=2154,
+        crs_wkt="EPSG:2154",
+    )
+    sid = store.sim_id
+    verts = np.array([[x0 + i * step, y0 + j * step] for j in range(ny + 1) for i in range(nx + 1)])
+    conn = np.array([[j * 5 + i, j * 5 + i + 1, j * 5 + i + 6, j * 5 + i + 5] for i, j in cells])
+    conn[4] = conn[4, ::-1]
+    store.write_mesh(sid, verts, conn.astype("int32"), np.array([50.0, 0.0]))
+    store.write_time(sid, np.array([0], dtype="int64"))
+    store.write_crs(sid, crs_wkt="EPSG:2154", epsg_code=2154)
+    head = np.arange(len(cells), dtype=float)[None, :] + 10.0
+    head[0, 6] = np.nan
+    store.write_field(sid, "head", 0, head, n_timesteps=1)
+    run = _Run(project, store)
+
+    import rasterio.features
+
+    burns = []
+    burn = rasterio.features.rasterize
+    monkeypatch.setattr(
+        rasterio.features, "rasterize", lambda *a, **k: burns.append(1) or burn(*a, **k)
+    )
+    fast = _export(run, sid, variable="head", file=run.exports / "fast.tif", time=0, nodata=-1.0)
+    assert burns == []
+    monkeypatch.setattr("hydromodpy.results.exporters.geotiff._pixel_of_cells", lambda *a: None)
+    slow = _export(run, sid, variable="head", file=run.exports / "slow.tif", time=0, nodata=-1.0)
+    assert burns == [1]
+
+    with rasterio.open(str(fast)) as a, rasterio.open(str(slow)) as b:
+        assert a.shape == b.shape == (ny, nx)
+        assert a.transform == b.transform
+        assert a.crs == b.crs
+        assert a.nodata == b.nodata == -1.0
+        np.testing.assert_array_equal(a.read(1), b.read(1))
+        assert a.read(1)[0, nx - 1] == -1.0
+        assert (a.read(1) == -1.0).sum() == 2
