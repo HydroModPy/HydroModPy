@@ -109,7 +109,7 @@ def run_boussinesq_hantush_recharge_mound_case(
                 }
             },
             "bc": {
-                side: {"value": initial_head_m}
+                side: {"enabled": True, "value": initial_head_m}
                 for side in ("west_side", "east_side", "north_side", "south_side")
             },
         },
