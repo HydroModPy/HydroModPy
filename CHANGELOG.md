@@ -28,6 +28,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A GeoTIFF of a field on a regular grid whose cells are its pixels is written by placing each cell value at its row and column, without one polygon per cell. The file is the same, and the 325,000 cells of a 25 m grid take 0.3 s where they took 16 s.
 - The export requests of a run read the native pixel of its mesh once, where each GeoTIFF request scanned the whole mesh again, 0.85 s each on 325,000 cells.
 
+### Fixed
+
+- A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
+
 ## [v2.0.2] - 2026-12-02
 
 ### Added

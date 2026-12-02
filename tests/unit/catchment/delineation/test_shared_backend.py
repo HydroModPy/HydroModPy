@@ -81,6 +81,18 @@ def test_requirement_carries_the_pin():
     assert whitebox_requirement().startswith("whitebox-workflows==")
 
 
+@pytest.mark.parametrize("declared", [None, ["numpy>=2"], importlib.metadata.PackageNotFoundError("hydromodpy")],
+    ids=["no requirement", "no pin of Whitebox", "no metadata"])  # fmt: skip
+def test_requirement_without_a_pin_is_the_bare_name(monkeypatch, declared):
+    def requires(name):
+        if isinstance(declared, Exception):
+            raise declared
+        return declared
+
+    monkeypatch.setattr(delineation, "requires", requires)
+    assert whitebox_requirement() == delineation.WHITEBOX_DISTRIBUTION
+
+
 def test_engine_without_the_wheel_names_the_command(monkeypatch):
     real_version = importlib.metadata.version
 
