@@ -282,6 +282,17 @@ class ModflowConfig(HydroModelBase):
             "session. None keeps the built-in default (14400 s)."
         ),
     )
+    solve_time_limit_s: Annotated[PositiveFloat | None, Profile.EXPERT] = Field(
+        default=None,
+        description=(
+            "Wall-clock budget (seconds) of each MODFLOW-NWT process this backend starts: "
+            "the solve of a run or of a calibration trial, and the auxiliary steady solve. "
+            "Past it the process is killed and the solve fails with HMPY.E402. None sets no "
+            "limit. It caps one process, not a trial, whose model build and scoring take "
+            "two to three times the solve; the workers of a parallel calibration keep their "
+            "own cap, wall_clock_limit_s."
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_the_zonal_top_reads_no_channel_tree(self) -> ModflowConfig:

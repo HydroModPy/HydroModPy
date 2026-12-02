@@ -197,7 +197,7 @@ def test_executable_ignores_stop_flag(tmp_path: Path, monkeypatch: pytest.Monkey
     # The child process writes its files until it ends: no exception is raised under it.
     solved: list[int] = []
 
-    def simulate(sim, nper):
+    def simulate(sim, nper, **kwargs):
         solved.append(nper)
         return True, None
 

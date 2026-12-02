@@ -981,6 +981,8 @@ NEW_FIELDS: dict[str, tuple[Any, str]] = {
     ),
     "sites.design": (_UNSET, "unset, the plan holds the recipes it is written with"),
     "sites.summary.window": ([], "no window, the collect writes no scores table"),
+    "solver.modflow6.runtime.solve_time_limit_s": (_UNSET, "unset, no solve is stopped"),
+    "solver.modflow_nwt.solve_time_limit_s": (_UNSET, "unset, no solve is stopped"),
 }
 
 

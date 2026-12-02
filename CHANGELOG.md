@@ -18,8 +18,13 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
+### Added
+
+- `solver.modflow6.runtime.solve_time_limit_s` and `solver.modflow_nwt.solve_time_limit_s` bound each MODFLOW process in seconds: the solve of a run, of a calibration trial, and the auxiliary steady and spin-up solves. Past the limit the process is killed and the solve fails with `HMPY.E402`, exit code 15. MODFLOW 6 refuses it with `mf6_runner = "api"`, which cannot be killed. Unset, nothing is stopped, as before.
+
 ### Changed
 
+- A bisection that stops because no trial solved, or because one end of its bracket did not, names the bound and the reason of the failure, where it pointed at a missing `J_signed` component or printed the same point twice.
 - A GeoTIFF of a field on a regular grid whose cells are its pixels is written by placing each cell value at its row and column, without one polygon per cell. The file is the same, and the 325,000 cells of a 25 m grid take 0.3 s where they took 16 s.
 - The export requests of a run read the native pixel of its mesh once, where each GeoTIFF request scanned the whole mesh again, 0.85 s each on 325,000 cells.
 

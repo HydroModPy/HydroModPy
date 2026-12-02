@@ -375,13 +375,38 @@ class BisectionAdapter:
         """Raise naming both ends, never returning the better of the two."""
         pairs = self._evaluated(target.component) if target is not None else []
         if not pairs:
+            failed = [r for r in self._history if r.status != "completed"]
+            if failed:
+                # A solve stopped by its time limit, or one that diverged, says why here.
+                last = failed[-1]
+                reason = last.metadata.get("error") or last.status
+                raise OptimizerError(
+                    f"the bisection adapter has no usable residual: {len(failed)} of "
+                    f"{len(self._history)} evaluation(s) failed or were infeasible, the last "
+                    f"one at {self._parameter.name} = {self._physical_of(last.trial_id):.4g}: "
+                    f"{reason}"
+                )
             raise OptimizerError(
-                "the bisection adapter has no usable residual: every evaluation failed or "
-                f"was infeasible. Check that the outputs publish a {self._signed_component!r} "
-                "component."
+                "the bisection adapter has no usable residual: no evaluation published "
+                f"a {self._signed_component!r} component. Check that the outputs publish it."
             )
         (xl, rl), (xh, rh) = pairs[0], pairs[-1]
         name, p = self._parameter.name, self._parameter
+        failed = [
+            r for r in self._history if r.status != "completed" and r.trial_id in self._points
+        ]
+        if failed and len(pairs) == 1:
+            # One end solved, the other did not: there is no bracket, whatever the sign.
+            last = failed[-1]
+            side = "upper" if self._points[last.trial_id] > xl else "lower"
+            reason = last.metadata.get("error") or last.status
+            raise OptimizerError(
+                f"the {side} end of the bracket, {name} = {self._physical_of(last.trial_id):.4g}, "
+                f"did not solve, so there is no bracket to bisect. The other end, {name} = "
+                f"{p.to_physical(xl):.4g}, gives {target.component} = {rl:+.4g}. Move the "
+                f"{side} bound of {name} inward, or raise the solve time limit when it stopped "
+                f"the solve. The {side} end: {reason}"
+            )
         unsolved = ", ".join(
             f"{name} = {self._physical_of(r.trial_id):.4g} ({r.status})"
             for r in self._history

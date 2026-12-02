@@ -39,7 +39,9 @@ declares ``category`` ``lumped``. It may declare ``native_step``, a pandas frequ
 alias, and a native step finer than a transient period is refused when the file is read.
 ``Model.native_recharge`` carries the series of a spatialized source at the step of the
 source. The options of a backend may carry ``wall_clock_limit_s``, which bounds one
-calibration trial, and ``runner``, which names the way the backend solves.
+trial in a worker of a parallel calibration, and ``runner``, which names the way the
+backend solves. The two MODFLOW backends also take ``solve_time_limit_s``, which bounds
+each solver process they start, in a run or a trial, serial or parallel.
 
 ``face_flow`` is the flux across each connection of two cells, in m3/s, positive from
 the smaller flat index to the larger, at every stored step. A flow that declares it

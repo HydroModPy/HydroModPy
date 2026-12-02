@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from hydromodpy.core.config_kit.base import HydroModelBase
 from hydromodpy.core.config_kit.calibrable import Calibrable
@@ -85,6 +85,19 @@ class Modflow6RuntimeConfig(HydroModelBase):
             "Wall-clock budget (seconds) of one trial of a parallel calibration, whichever "
             "runner solves it; its worker is killed past it so one stuck trial cannot wedge "
             "the session. None keeps the built-in default (14400 s)."
+        ),
+    )
+    solve_time_limit_s: Annotated[PositiveFloat | None, Profile.EXPERT] = Field(
+        default=None,
+        description=(
+            "Wall-clock budget (seconds) of each MODFLOW 6 process this backend starts: the "
+            "solve of a run or of a calibration trial, and each auxiliary steady or spin-up "
+            "solve. Past it the process is killed and the solve fails with HMPY.E402. None "
+            "sets no limit. It caps one process, not a trial, whose model build and scoring "
+            "take two to three times the solve; the workers of a parallel calibration keep "
+            "their own cap, mf6_api_timeout_s. The subprocess runner only: libmf6 runs "
+            "inside the HydroModPy process and cannot be killed, so mf6_runner = 'api' "
+            "refuses it."
         ),
     )
     mf6_ims_complexity: Annotated[Literal["SIMPLE", "MODERATE", "COMPLEX"], Profile.EXPERT] = Field(
@@ -256,6 +269,17 @@ class Modflow6RuntimeConfig(HydroModelBase):
         default=0.1,
         description="MF6 NPF WETDRY threshold used when rewetting is active.",
     )
+
+    @model_validator(mode="after")
+    def _refuse_a_time_limit_the_api_runner_cannot_hold(self) -> Modflow6RuntimeConfig:
+        """Refuse a solve time limit with the in-process runner, which cannot be killed."""
+        if self.solve_time_limit_s is not None and self.mf6_runner == "api":
+            raise ValueError(
+                "solve_time_limit_s needs mf6_runner = 'subprocess': with 'api', libmf6 runs "
+                "inside the HydroModPy process and a stuck solve cannot be killed. Drop one "
+                "of the two keys."
+            )
+        return self
 
 
 class Modflow6ProcessSpecificConfig(HydroModelBase):

@@ -533,11 +533,13 @@ class ModflowNwt:
         if options.run_model:
             solve_start = time.perf_counter()
             try:
+                limit = getattr(getattr(self, "modflow_config", None), "solve_time_limit_s", None)
                 success_model, _ = run_model_with_progress(
                     self.mf.exe_name,
                     self.mf.namefile,
                     self.mf.model_ws,
                     int(self.nper),
+                    time_limit_s=None if limit is None else float(limit),
                 )
             finally:
                 self.last_flow_solve_time_seconds = time.perf_counter() - solve_start

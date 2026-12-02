@@ -11,6 +11,7 @@ import io
 import os
 import re
 import subprocess
+import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 from hydromodpy.core.console import progress
 from hydromodpy.core.console.progress import TaskHandle
+from hydromodpy.core.exceptions import SolverTimeoutError
 from hydromodpy.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -61,18 +63,22 @@ def run_model_with_progress(
     model_ws: str | os.PathLike[str],
     nper: int,
     description: str = "Solving stress periods",
+    time_limit_s: float | None = None,
 ) -> tuple[bool, list[str]]:
-    """Run a MODFLOW executable with a stress-period progress bar."""
-    import flopy.mbase
+    """Run a MODFLOW executable on *namefile* with a stress-period progress bar.
 
+    The command is the one ``flopy.mbase.run_model`` builds, the executable then
+    the name file, started in *model_ws*. It runs through :func:`run_executable`
+    so that *time_limit_s* can stop it.
+    """
+    from flopy.mbase import resolve_exe
+
+    command = [str(resolve_exe(exe_name))]
+    if namefile is not None:
+        command.append(str(namefile))
     with progress.task(description, total=int(nper)) as handle:
-        return flopy.mbase.run_model(
-            exe_name,
-            namefile,
-            model_ws=model_ws,
-            silent=False,
-            report=True,
-            custom_print=make_solving_line_callback(handle, nper),
+        return run_executable(
+            command, model_ws, make_solving_line_callback(handle, nper), time_limit_s=time_limit_s
         )
 
 
@@ -84,6 +90,7 @@ def run_simulation_with_progress(
     sim: Any,
     nper: int,
     description: str = "Solving stress periods",
+    time_limit_s: float | None = None,
 ) -> tuple[bool, list[str]]:
     """Run a flopy MF6 simulation with a stress-period progress bar.
 
@@ -97,6 +104,7 @@ def run_simulation_with_progress(
     garbles an observation CSV under MODFLOW 6.6, which is why HydroModPy
     writes its observations in binary, and a model that still writes one runs
     without the buffer. A value the user set wins.
+    *time_limit_s* bounds the process, as in :func:`run_executable`.
     """
     from flopy.mbase import resolve_exe
 
@@ -106,7 +114,13 @@ def run_simulation_with_progress(
     workspace = sim.simulation_data.mfpath.get_sim_path()
     command = [str(resolve_exe(sim.exe_name))]
     with progress.task(description, total=int(nper)) as handle:
-        return run_executable(command, workspace, make_solving_line_callback(handle, nper), env)
+        return run_executable(
+            command,
+            workspace,
+            make_solving_line_callback(handle, nper),
+            env,
+            time_limit_s=time_limit_s,
+        )
 
 
 def writes_text_observations(sim: Any) -> bool:
@@ -136,24 +150,54 @@ def run_executable(
     cwd: str | os.PathLike[str],
     on_line: Callable[[str], None],
     env: dict[str, str] | None = None,
+    time_limit_s: float | None = None,
 ) -> tuple[bool, list[str]]:
     """Run a MODFLOW executable, hand each line of its output to *on_line*.
 
     The same loop as ``flopy.mbase.run_model``, with the environment of the
     process as an argument. Success is the ``normal termination`` line.
+
+    With *time_limit_s*, a timer kills the process once it has run that many
+    seconds, and the call raises :class:`SolverTimeoutError` (HMPY.E402). A
+    solve stuck in its iterations writes nothing for minutes, so the limit
+    cannot wait for the next line of output.
     """
     lines: list[str] = []
     success = False
     process = subprocess.Popen(
         command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
+    expired = threading.Event()
+
+    def stop() -> None:
+        expired.set()
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass  # The process ended on its own between the timer and the kill.
+
+    timer = None
+    if time_limit_s is not None:
+        timer = threading.Timer(float(time_limit_s), stop)
+        timer.daemon = True
+        timer.start()
     assert process.stdout is not None
-    for raw in process.stdout:
-        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-        success = success or "normal termination" in line.lower()
-        on_line(line)
-        lines.append(line)
-    process.wait()
+    try:
+        for raw in process.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            success = success or "normal termination" in line.lower()
+            on_line(line)
+            lines.append(line)
+        process.wait()
+    finally:
+        if timer is not None:
+            timer.cancel()
+    if expired.is_set() and not success:
+        raise SolverTimeoutError(
+            f"{Path(command[0]).name} ran past its time limit of {float(time_limit_s):g} s "
+            f"in {cwd} and was killed. Raise solve_time_limit_s in the options of the "
+            "solver, or leave it unset for no limit."
+        )
     return success, lines
 
 
