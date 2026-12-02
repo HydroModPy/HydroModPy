@@ -4,7 +4,9 @@ Downstream solvers (MODFLOW 6, MODFLOW-NWT, MODPATH, MT3D-USGS) ask for
 an executable by its canonical name (``"mf6"``, ``"mfnwt"``, ``"mp6"``,
 ``"mp7"``, ``"mt3dusgs"``). This module locates the file in ``bin_path``
 and, when ``bin_path`` is the HydroModPy-managed cache, installs it from the
-pinned release if missing.
+pinned release if missing. A conda build of HydroModPy takes ``mf6`` and
+``libmf6`` from the conda-forge ``modflow6`` package of its environment first,
+and the other solvers from the managed cache.
 
 Layout
 ------
@@ -157,9 +159,38 @@ def is_managed_cache(bin_path: str | os.PathLike[str]) -> bool:
         return False
 
 
+def conda_package_binary(solver: str) -> Path | None:
+    """Return ``solver`` from the conda environment of a conda build of HydroModPy, or ``None``.
+
+    The conda package depends on the conda-forge ``modflow6`` package, which puts
+    ``mf6`` in ``bin/`` and ``libmf6`` in ``lib/`` (both in ``Library/bin/`` on
+    Windows). The environment is read only when its ``conda-meta`` lists HydroModPy
+    itself, so a pip install in an environment that also holds ``modflow6`` keeps the
+    binaries of the managed cache.
+    """
+    prefix = Path(sys.prefix)
+    if not any((prefix / "conda-meta").glob("hydromodpy-[0-9]*.json")):
+        return None
+    if _platform_key() == "win":
+        folder = prefix / "Library" / "bin"
+    else:
+        folder = prefix / ("lib" if solver == "libmf6" else "bin")
+    candidate = folder / exe_filename(solver)
+    return candidate if candidate.is_file() else None
+
+
 def locate_solver_binary(bin_path: str | os.PathLike[str], solver: str) -> Path | None:
-    """Return the exe path under ``bin_path`` or ``None`` if missing."""
+    """Return the exe path for ``bin_path`` or ``None`` if missing.
+
+    When ``bin_path`` is the managed cache, the conda environment of a conda build of
+    HydroModPy is read first (:func:`conda_package_binary`). A folder named by
+    ``HMP_BIN`` is read alone.
+    """
     bin_dir = Path(bin_path).expanduser()
+    if is_managed_cache(bin_dir):
+        packaged = conda_package_binary(solver)
+        if packaged is not None:
+            return packaged
     candidate = bin_dir / exe_filename(solver)
     return candidate if candidate.is_file() else None
 

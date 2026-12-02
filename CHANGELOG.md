@@ -23,10 +23,12 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Added
 
 - `python -m tools.dev regen` writes again every committed file that the code generates and a gate compares: the surface snapshots, the two JSON Schemas of the documentation, the `Numbers` block of the changelog and the layer-matrix page. `--check` lists the stale ones in about three seconds and writes nothing. The gates of these files now name this command, and the gate of `NEW_FIELDS` names the field that lacks its line.
+- A HydroModPy installed from its conda-forge package runs the `mf6` and `libmf6` of the conda-forge `modflow6` package of its environment, and downloads only the other solvers. `HMP_BIN` still wins, and a pip install keeps the managed cache, even inside a conda environment.
 
 ### Changed
 
 - A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
+- A missing `whitebox-workflows` wheel is refused with a `TerrainError`, exit code 15, that gives the `pip install` command, from the default terrain engine and from the hydrography rasters. `hmp doctor` gives the same command. The hydrography step raised a bare `ImportError`, and the engine lookup quoted a `PackageNotFoundError`.
 - The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
 
 ### Fixed

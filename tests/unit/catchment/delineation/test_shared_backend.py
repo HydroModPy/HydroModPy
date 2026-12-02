@@ -1,12 +1,14 @@
 """The one Whitebox facade of the process, shared by every caller.
 
 The package builds a single backend on first use and keeps it until the cache is
-cleared. It must not load the native library at import, since Whitebox is an optional extra.
+cleared. It must not load the native library at import, and a missing wheel is refused
+with the pip command that adds it.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import subprocess
 import sys
 from pathlib import Path
@@ -20,8 +22,10 @@ from hydromodpy.catchment.delineation import (
     clear_whitebox_backend_cache,
     get_whitebox_backend,
     resolve_delineation_backend,
+    whitebox_requirement,
 )
 from hydromodpy.catchment.delineation.whitebox_workflows_backend import WhiteboxWorkflowsBackend
+from hydromodpy.core.exceptions import TerrainError
 
 # The whitebox_workflows native binding is not safe under pytest-xdist fork distribution.
 pytestmark = pytest.mark.xdist_group(name="whitebox_backend")
@@ -69,8 +73,26 @@ def test_backend_capability(backend, methods, expected):
 def test_missing_dependency_is_named(monkeypatch):
     module = "hydromodpy.catchment.delineation.whitebox_workflows_backend"
     monkeypatch.setitem(sys.modules, module, None)
-    with pytest.raises(ImportError, match="'whitebox_workflows' is not available"):
+    with pytest.raises(TerrainError, match=r'pip install "whitebox-workflows==\d'):
         get_whitebox_backend()
+
+
+def test_requirement_carries_the_pin():
+    assert whitebox_requirement().startswith("whitebox-workflows==")
+
+
+def test_engine_without_the_wheel_names_the_command(monkeypatch):
+    real_version = importlib.metadata.version
+
+    def version(name):
+        if name == delineation.WHITEBOX_DISTRIBUTION:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return real_version(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    monkeypatch.delitem(sys.modules, "hydromodpy.catchment.terrain.whitebox_engine", raising=False)
+    with pytest.raises(ImportError, match="pip install"):
+        importlib.import_module("hydromodpy.catchment.terrain.whitebox_engine")
 
 
 @pytest.mark.allow_subprocess

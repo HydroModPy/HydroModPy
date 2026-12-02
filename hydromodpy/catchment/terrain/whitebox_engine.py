@@ -6,7 +6,7 @@ from the DEM before and after so a user sees what was dug. The import of
 ``whitebox_workflows`` stays where it always was, one file deep in
 ``catchment/delineation/whitebox_workflows_backend/raster.py``.
 
-``WhiteboxTerrainEngine.__init__`` imports ``catchment.delineation`` only when it is
+``WhiteboxTerrainEngine.__init__`` builds the Whitebox facade only when it is
 given no backend, so a third-party engine and the numpy engine never load Whitebox.
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any, ClassVar
@@ -61,6 +62,20 @@ from hydromodpy.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+
+def _whitebox_version() -> str:
+    """Return the version of the Whitebox wheel, or refuse with the pip command that adds it.
+
+    The registry quotes this refusal when it loads the default engine.
+    """
+    from hydromodpy.catchment.delineation import WHITEBOX_DISTRIBUTION, whitebox_missing_message
+
+    try:
+        return distribution_version(WHITEBOX_DISTRIBUTION)
+    except PackageNotFoundError as exc:
+        raise ImportError(whitebox_missing_message(exc).rstrip(".")) from exc
+
+
 _OUT_TYPE = {"cells": "cells", "m2": "catchment area"}  # the tool's name of each unit
 
 MOVE_THRESHOLD_M = 0.01
@@ -75,7 +90,7 @@ class WhiteboxTerrainEngine:
     """Terrain engine backed by the Whitebox Workflows sub-backends."""
 
     engine_id: ClassVar[str] = "whitebox_workflows"
-    engine_version: ClassVar[str] = distribution_version("whitebox-workflows")
+    engine_version: ClassVar[str] = _whitebox_version()
 
     def __init__(self, backend: Any = None) -> None:
         if backend is None:

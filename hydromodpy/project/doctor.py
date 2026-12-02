@@ -147,7 +147,12 @@ def build_report(machine: dict, workspace: Path | None, workspace_arg: str | Non
             version = getattr(mod, "__version__", "unknown")
             checks.append(check_row(f"opt:{dep}", "OK", f"{version}"))
         except ImportError:
-            checks.append(check_row(f"opt:{dep}", "WARN", "not installed", "optional"))
+            hint = "optional"
+            if dep == "whitebox_workflows":
+                from hydromodpy.catchment.delineation import whitebox_requirement
+
+                hint = f'pip install "{whitebox_requirement()}"'
+            checks.append(check_row(f"opt:{dep}", "WARN", "not installed", hint))
 
     try:
         import duckdb  # noqa: F401
