@@ -36,6 +36,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp run` takes a file that is valid only with its `--set`, as `hmp check` does. It refused the file before reading `--set`. A plain number over a value with a unit is refused in such a file, since the unit cannot be kept.
 - `hmp calibrate --set`, and `hmp.calibrate` of a request with `set`, read a plain number in the unit the file writes, as `hmp run` does. They lost the unit of a value such as `"8.64 m/day"`.
 - `--set` and `HMP_SET_*` on a `[sites]` project read a plain number in the unit the files of the case write, as they do on one file. They lost the unit of a value such as `"8.64 m/day"`.
+- A catchment polygon (`from_polyg_shp`) in another CRS than the project is reprojected. Its CRS label was replaced and its coordinates kept, so a GeoJSON in degrees stopped the run in Whitebox on a domain of billions of cells.
 - `hmp run --set simulation.name=my_run` names the run `my_run`. The run kept the name of the file.
 - A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
 

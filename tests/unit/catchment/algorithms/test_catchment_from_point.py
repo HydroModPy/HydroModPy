@@ -7,6 +7,7 @@ surface is tie-free, so the answers are exact for both engines.
 """
 
 import dataclasses
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,6 +174,36 @@ def test_given_polygon_copied(tmp_path) -> None:
         extract_catchment_from_polygon(
             polyg_shp_path=tmp_path / "gone.shp", output_shp_path=written
         )
+
+
+@pytest.mark.parametrize("suffix", [".geojson", ".gpkg", ".shp"])
+def test_given_polygon_in_another_crs_is_reprojected(tmp_path, suffix) -> None:
+    # Degrees relabelled as meters gave a domain of billions of cells.
+    square = gpd.GeoSeries([box(350000.0, 6790000.0, 351000.0, 6790500.0)], crs=LAMBERT)
+    source = write_features(
+        tmp_path / f"given{suffix}", list(square.to_crs("EPSG:4326")), crs="EPSG:4326"
+    )
+    written = extract_catchment_from_polygon(
+        polyg_shp_path=source, output_shp_path=tmp_path / "watershed.shp", crs_project=LAMBERT
+    )
+    copied = gpd.read_file(written)
+    assert copied.crs.to_epsg() == 2154
+    assert copied.total_bounds == pytest.approx(square.total_bounds, abs=0.05)
+
+
+def test_given_polygon_in_meters_labelled_as_degrees_keeps_its_coordinates(tmp_path) -> None:
+    source = tmp_path / "given.geojson"
+    ring = [[350000, 6790000], [351000, 6790000], [351000, 6790500], [350000, 6790000]]
+    feature = {
+        "type": "Feature",
+        "properties": {"id": 1},
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+    }
+    source.write_text(json.dumps({"type": "FeatureCollection", "features": [feature]}))
+    written = extract_catchment_from_polygon(
+        polyg_shp_path=source, output_shp_path=tmp_path / "watershed.shp", crs_project=LAMBERT
+    )
+    assert gpd.read_file(written).total_bounds == pytest.approx([350000, 6790000, 351000, 6790500])
 
 
 def test_surface_reads_the_dem(tmp_path) -> None:

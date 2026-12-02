@@ -1440,6 +1440,13 @@ versions = ">=2.0.0a1,<=2.0.1"
 quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
 text = "In a [sites] project, --set and HMP_SET_* read a plain number in the SI unit when the files of the case write the value and its unit in one text. With K written \"8.64 m/day\", --set flow.param.K.field.value=2 gave 2 m/s in every case and now gives 2 m/day, so K was 86400 times too large. A file that writes the unit in its own key, a value in the SI unit, and a plan without --set do not change."
 
+[[bug]]
+id = "catchment_polygon_relabelled_not_reprojected"
+since = "2.0.2"
+versions = ">=2.0.0a1,<=2.0.1"
+quantities = ["heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "heads@linear_reservoir", "fluxes@linear_reservoir", "metrics"]
+text = "With geographic.catchment kind from_polyg_shp, a polygon in another CRS than the project had its CRS label replaced and its coordinates kept. A GeoJSON in degrees was read as meters, and a domain of 2.4 billion cells stopped the run in Whitebox. The polygon is now reprojected to the CRS of the project. A polygon already in that CRS, or without a CRS, does not change."
+
 [[recipe]]
 id = "set_of_a_run_merges_its_tables"
 since = "2.0.2"

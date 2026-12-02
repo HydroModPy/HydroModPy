@@ -68,18 +68,37 @@ from hydromodpy.catchment.terrain.port import (
 )
 from hydromodpy.core.console import progress
 from hydromodpy.core.exceptions import TerrainProductError
-from hydromodpy.core.io.crs import ensure_crs
+from hydromodpy.core.io.crs import bounds_look_geographic, ensure_crs, same_crs
 from hydromodpy.core.logging import get_logger
 
+logger = get_logger(__name__)
 
-def write_shapefile_without_duplicate_columns(src_path: str | Path, dst_path: str | Path) -> None:
-    """Read a shapefile and write it back after dropping duplicate column names."""
+
+def write_shapefile_without_duplicate_columns(
+    src_path: str | Path, dst_path: str | Path, crs_project: str | None = None
+) -> None:
+    """Read a vector file and write it in *crs_project*, without duplicate column names.
+
+    A file that declares no CRS is taken to be in *crs_project*. So is a file
+    that declares degrees and holds coordinates that cannot be degrees: a GeoJSON
+    written in meters without its CRS reads as WGS84.
+    """
     gdf = gpd.read_file(src_path)
     gdf = gdf.loc[:, ~gdf.columns.duplicated()]
+    if crs_project is not None and gdf.crs is not None:
+        if gdf.crs.is_geographic and not bounds_look_geographic(gdf):
+            logger.warning(
+                "%s declares %s, in degrees, but its coordinates are not degrees: they are "
+                "read in %s, the CRS of the project.",
+                src_path,
+                gdf.crs.to_string(),
+                crs_project,
+            )
+            gdf = gdf.set_crs(crs_project, allow_override=True)
+        elif not same_crs(gdf.crs.to_string(), crs_project):
+            gdf = gdf.to_crs(crs_project)
     gdf.to_file(dst_path)
 
-
-logger = get_logger(__name__)
 
 WATERSHED_TIF_NAME = "watershed.tif"
 WATERSHED_SHP_NAME = "watershed.shp"
@@ -262,7 +281,7 @@ def extract_catchment_from_polygon(
     output_shp_path: str | Path,
     crs_project: str | None = None,
 ) -> str:
-    """Copy and sanitize one input catchment polygon shapefile.
+    """Copy one input catchment polygon into *crs_project*, as a sanitized shapefile.
 
     Parameters
     ----------
@@ -271,7 +290,7 @@ def extract_catchment_from_polygon(
     output_shp_path:
         Canonical destination path (usually ``watershed.shp``).
     crs_project:
-        Optional CRS override to enforce on output metadata.
+        CRS of the written polygon. A file in another CRS is reprojected.
 
     Returns
     -------
@@ -285,7 +304,7 @@ def extract_catchment_from_polygon(
     dst.parent.mkdir(parents=True, exist_ok=True)
 
     # Keep schema stable by dropping duplicate column names.
-    write_shapefile_without_duplicate_columns(src, dst)
+    write_shapefile_without_duplicate_columns(src, dst, crs_project)
 
     # Enforce output CRS metadata when requested by caller.
     ensure_crs(dst, crs_project)
