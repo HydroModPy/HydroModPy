@@ -13,7 +13,8 @@ systematic and shows up immediately, while a ratio would only fire once most of
 the budget had already been spent.
 
 A trial whose candidate puts a parameter the search moves outside its physical
-range is infeasible. Its error text starts with :data:`INFEASIBLE_PREFIX`, the
+range is infeasible, and so is one whose simulated stream network is empty where
+the cost needs one. Its error text starts with :data:`INFEASIBLE_PREFIX`, the
 optimizer gets the failed cost, and the streak leaves it out: the refusal says
 something about that point, not about the configuration, so it neither counts
 nor clears the streak. A search that has scored no point at all after
@@ -36,7 +37,7 @@ DEFAULT_CONSECUTIVE_FAILURE_LIMIT = 5
 DEFAULT_INFEASIBLE_LIMIT = 50
 
 INFEASIBLE_PREFIX = "infeasible"
-"""How the error text of a trial out of physical bounds starts."""
+"""How the error text of a trial whose candidate cannot be scored starts."""
 
 
 class EveryTrialFailedError(CalibrationError):
@@ -83,8 +84,8 @@ class ConsecutiveFailureWatch:
             raise EveryTrialFailedError(
                 f"{self._infeasible} calibration trials were infeasible and none has been "
                 f"scored yet, the last one with: {error}. The bounds the search walks "
-                "between, or the values they scale, leave the physical range of a "
-                "parameter at every point tried: narrow them."
+                "between, or the values they scale, give a point that cannot be scored "
+                "at every point tried: move or narrow them."
             )
 
 

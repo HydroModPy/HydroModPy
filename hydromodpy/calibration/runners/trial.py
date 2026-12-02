@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
+from hydromodpy.calibration.optim.objective import undefined_by_empty_network
 from hydromodpy.calibration.optim.parameters import set_by_path
 from hydromodpy.calibration.runners.failure_watch import INFEASIBLE_PREFIX
 from hydromodpy.calibration.runners.kept_solves import (
@@ -893,13 +894,19 @@ def _play_trial(
             )
 
         if not math.isfinite(float(primary)):
+            empty = undefined_by_empty_network(metrics)
             return TrialResult(
                 values=dict(values),
                 metrics=dict(metrics),
                 primary_metric=float("nan"),
                 status="failed",
                 duration_s=time.monotonic() - t0,
-                error="metric_fn returned a non-finite objective",
+                error=(
+                    f"{INFEASIBLE_PREFIX}: the simulated stream network is empty, so block(s) "
+                    f"{', '.join(empty)} have no cost"
+                    if empty
+                    else "metric_fn returned a non-finite objective"
+                ),
             )
 
         # A run whose water balance does not close routed water that came from

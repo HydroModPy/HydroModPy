@@ -315,6 +315,28 @@ def test_default_metric_fails(tmp_path: Path) -> None:
     assert result.error == "metric_fn returned a non-finite objective"
 
 
+UNDEFINED_OBJECTIVES = [
+    pytest.param(
+        {"net.empty_network": 1.0}, "infeasible: the simulated stream network", id="empty"
+    ),
+    pytest.param({}, "metric_fn returned a non-finite objective", id="other cause"),
+]
+
+
+@needs_pipeline
+@pytest.mark.parametrize(("components", "error_start"), UNDEFINED_OBJECTIVES)
+def test_undefined_objective(tmp_path: Path, components, error_start) -> None:
+    trial_ctx, _ = counting_steps_context(tmp_path, earliest=6)
+
+    def metric(ctx, *, objective, variable):
+        return float("inf"), {"net.raw_cost": float("inf"), **components}
+
+    result = run_trial_light(trial_ctx, {"K": 1.0}, metric_fn=metric)
+
+    assert result.status == "failed"
+    assert (result.error or "").startswith(error_start)
+
+
 @needs_pipeline
 def test_custom_metric_is_used(tmp_path: Path) -> None:
     trial_ctx, _ = counting_steps_context(tmp_path, earliest=6)

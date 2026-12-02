@@ -76,6 +76,11 @@ def distance_gap(simulated: Sequence[float] | Any) -> float:
     return float(sum(abs(d_so - d_os) for d_so, d_os in distance_pairs(simulated)))
 
 
+def has_empty_network(simulated: Sequence[float] | Any) -> bool:
+    """Return whether one bound of the pairs has no simulated network."""
+    return any(d_so < 0.0 for d_so, _ in distance_pairs(simulated))
+
+
 def distance_mean(simulated: Sequence[float] | Any) -> float:
     """``(D_so + D_os) / 2``, Eq. 2. A diagnostic, and a cost only outside.
 
@@ -91,7 +96,7 @@ def distance_mean(simulated: Sequence[float] | Any) -> float:
     empty network below every real one.
     """
     pairs = distance_pairs(simulated)
-    if any(d_so < 0.0 for d_so, _ in pairs):
+    if has_empty_network(simulated):
         return float("nan")
     return float(sum(0.5 * (d_so + d_os) for d_so, d_os in pairs))
 
@@ -161,4 +166,5 @@ __all__ = [
     "distance_mean",
     "distance_pair",
     "distance_pairs",
+    "has_empty_network",
 ]

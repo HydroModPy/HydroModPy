@@ -41,6 +41,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A catchment polygon (`from_polyg_shp`) in another CRS than the project is reprojected. Its CRS label was replaced and its coordinates kept, so a GeoJSON in degrees stopped the run in Whitebox on a domain of billions of cells.
 - `hmp run --set simulation.name=my_run` names the run `my_run`. The run kept the name of the file.
 - A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
+- A calibration whose only lost trials are infeasible closes `completed`, exit code 0, and its site enters `summary/by_site.csv` of a `[sites]` project. It closed `partial`, exit code 21. A trial whose simulated stream network is empty under `distance_mean` is now infeasible, where it was crashed.
 
 ## [v2.0.2] - 2026-12-02
 

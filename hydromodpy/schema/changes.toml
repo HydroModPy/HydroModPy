@@ -1474,3 +1474,10 @@ since = "2.0.2"
 effect = "identity"
 quantities = []
 text = "A url source of a [data] section the run does not load is no longer downloaded, so its file no longer enters the request id. A run whose file declares one takes the next version of its name once. The sections the geographic, the domain and the mesh read by themselves are still fetched."
+
+[[recipe]]
+id = "infeasible_trials_leave_a_session_complete"
+since = "2.0.2"
+effect = "label"
+quantities = []
+text = "A trial whose simulated stream network is empty has no distance_mean cost. It is now infeasible, where it was crashed. Infeasible trials, those out of the physical range of a parameter included, no longer close a session partial: a search that scored a point and settled is completed, hmp calibrate returns 0 and a [sites] project lists the site in summary/by_site.csv. An infeasible trial is left out of the count of five failures in a row that stops a search. The costs and the best trial of a search that ran to its end do not change."
