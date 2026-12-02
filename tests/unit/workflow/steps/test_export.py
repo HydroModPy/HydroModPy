@@ -470,6 +470,9 @@ def test_scratch_cleanup_failure_is_raised(monkeypatch, tmp_path: Path) -> None:
     def fail_rmtree(_path: Path) -> None:
         raise OSError("locked")
 
+    # One short retry, so the test spends no time in the real delays.
+    monkeypatch.setattr(scratch_module, "_SCRATCH_CLEANUP_RETRY_DELAYS", (0.01,))
+    monkeypatch.setattr(scratch_module, "release_cleanup_handles", lambda: None)
     monkeypatch.setattr(scratch_module.shutil, "rmtree", fail_rmtree)
 
     with pytest.raises(ExportError, match="Could not remove solver scratch directory"):

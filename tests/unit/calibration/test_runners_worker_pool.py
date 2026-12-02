@@ -155,6 +155,18 @@ def _ask(pool: TrialWorkerPool, trial_id: int, cost: float) -> TrialOutcome:
     return pool.evaluate(TrialRequest(trial_id=trial_id, values={"cost": cost}))
 
 
+def _interrupt_this_process() -> None:
+    """Send SIGINT to the main thread, from any thread.
+
+    ``os.kill`` ends the process on Windows. On POSIX ``raise_signal`` reaches the
+    calling thread only, and does not wake the main thread from its wait.
+    """
+    if os.name == "nt":
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 def _alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
@@ -254,7 +266,7 @@ def test_dead_worker_and_stop(tmp_path: Path) -> None:
         dead = _ask(pool, 2, DIE)
         after = _ask(pool, 3, 0.25)
         # Reaches this thread while it waits, as a Ctrl-C does.
-        threading.Timer(1.0, os.kill, [os.getpid(), signal.SIGINT]).start()
+        threading.Timer(1.0, _interrupt_this_process).start()
         with pytest.raises(KeyboardInterrupt):
             _ask(pool, 4, HANG)
 
