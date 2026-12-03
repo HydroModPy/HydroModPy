@@ -55,11 +55,15 @@ from hydromodpy.core.logging import get_logger
 logger = get_logger(__name__)
 
 
-def preflight_calibration(config: Any, *, source: str | Path) -> list[Diagnostic]:
+def preflight_calibration(
+    config: Any, *, source: str | Path, document: Mapping[str, Any] | None = None
+) -> list[Diagnostic]:
     """Return everything wrong with a loaded calibration, before it runs.
 
     ``config`` is the resolved project configuration and ``source`` the file it
     came from, which is what a relative geometry path is anchored against.
+    ``document`` is the raw document of a calibration held in memory, read in place
+    of ``source``.
     Loading is the caller's, because a configuration is assembled a layer above
     this one; a file that will not load has nothing here to check.
     """
@@ -77,13 +81,13 @@ def preflight_calibration(config: Any, *, source: str | Path) -> list[Diagnostic
 
     where_from = Path(source).expanduser().resolve()
     findings: list[Diagnostic] = []
-    searched, unwritable = _search_configs(config, calibration, where_from)
+    searched, unwritable = _search_configs(config, calibration, where_from, document)
     findings.extend(unwritable)
     findings.extend(_check_parameters(config, calibration))
     findings.extend(_check_outputs(calibration, where_from, config))
     findings.extend(_check_blocks(calibration))
     findings.extend(_check_phases(calibration))
-    findings.extend(_check_the_regimes(calibration, config, where_from))
+    findings.extend(_check_the_regimes(calibration, where_from, document))
     findings.extend(_check_engines(calibration))
     findings.extend(_check_the_precision_can_be_honoured(calibration))
     findings.extend(_check_the_budgets(calibration))
@@ -96,7 +100,7 @@ def preflight_calibration(config: Any, *, source: str | Path) -> list[Diagnostic
     findings.extend(check_the_extent_durations_fit_the_timestep(calibration, searched))
     findings.extend(check_a_network_estimator_names_its_network_output(calibration))
     findings.extend(
-        check_the_scoring_windows_hold_what_they_score(calibration, searched, where_from)
+        check_the_scoring_windows_hold_what_they_score(calibration, searched, where_from, document)
     )
     findings.extend(_check_the_observed_stations_are_loaded(calibration, config))
     return findings
@@ -111,12 +115,18 @@ def preflight_launch(
     the copy ``--set``, ``--overlay`` and ``HMP_SET_*`` were written into. It
     is loaded the way the run loads it, protocol expanded and project defaults
     written, and every search is checked with the overrides of its phase.
-    ``config`` is that project configuration when the caller holds it already,
-    and ``calibration`` the section a Python launch runs in place of the
-    file's. A file that does not load as a project is left to the run, which
-    says why with its own context. See :func:`refuse_what_the_preflight_refuses`.
+    ``config`` is that project configuration when the caller holds it already:
+    it is then what runs, the phases read their regime from it, and ``config_path``
+    only anchors the relative paths. ``calibration`` is the section a Python launch
+    runs in place of the file's. A file that does not load as a project is left to
+    the run, which says why with its own context. See
+    :func:`refuse_what_the_preflight_refuses`.
     """
     path = Path(config_path).expanduser().resolve()
+    document: Mapping[str, Any] | None = None
+    if hasattr(config, "model_dump"):
+        # Dumped as ``Project.calibrate`` writes it for the staged runner.
+        document = config.model_dump(mode="json", exclude_none=True, exclude_unset=True)
     if not hasattr(config, "model_copy"):
         # No configuration held, or one that is not a validated model: the
         # file is the configuration.
@@ -131,10 +141,12 @@ def preflight_launch(
     if calibration is not None:
         # A copy: the checks anchor geometry paths, and the run anchors its own.
         config = config.model_copy(update={"calibration": calibration.model_copy(deep=True)})
-    return refuse_what_the_preflight_refuses(config, source=path)
+    return refuse_what_the_preflight_refuses(config, source=path, document=document)
 
 
-def refuse_what_the_preflight_refuses(config: Any, *, source: str | Path) -> list[Diagnostic]:
+def refuse_what_the_preflight_refuses(
+    config: Any, *, source: str | Path, document: Mapping[str, Any] | None = None
+) -> list[Diagnostic]:
     """Run the preflight at a launch: raise on its errors, log its warnings once.
 
     The experimental keys of the file are logged here too, once for the session,
@@ -148,7 +160,7 @@ def refuse_what_the_preflight_refuses(config: Any, *, source: str | Path) -> lis
     """
     from hydromodpy.core.exceptions import ConfigError
 
-    findings = preflight_calibration(config, source=source)
+    findings = preflight_calibration(config, source=source, document=document)
     errors = [item for item in findings if item.severity == "error"]
     if errors:
         lines = "\n".join(f"  {item.path}: {item.detail}" for item in errors)
@@ -172,7 +184,7 @@ def refuse_what_the_preflight_refuses(config: Any, *, source: str | Path) -> lis
 
 
 def _search_configs(
-    config: Any, calibration: Any, source: Path
+    config: Any, calibration: Any, source: Path, held: Mapping[str, Any] | None = None
 ) -> tuple[dict[str | None, Any], list[Diagnostic]]:
     """Return the project configuration each search runs, keyed by phase name.
 
@@ -192,7 +204,7 @@ def _search_configs(
     document: Mapping[str, Any] = {}
     if any(getattr(phase, "regime", None) is not None for phase in phases):
         try:
-            document = raw_document(config, source)
+            document = raw_document(source, held)
         except (OSError, ValueError):
             # The regime check reports the file it cannot read.
             document = {}
@@ -520,7 +532,9 @@ def _check_phases(calibration: Any) -> list[Diagnostic]:
     return findings
 
 
-def _check_the_regimes(calibration: Any, config: Any, source: Path) -> list[Diagnostic]:
+def _check_the_regimes(
+    calibration: Any, source: Path, held: Mapping[str, Any] | None = None
+) -> list[Diagnostic]:
     """Write every phase's regime the way the run will, and report what cannot be.
 
     A steady phase reads its window from ``steady_window`` or from
@@ -536,7 +550,7 @@ def _check_the_regimes(calibration: Any, config: Any, source: Path) -> list[Diag
     from hydromodpy.calibration.runners.phase_regime import regime_overrides
 
     try:
-        document = raw_document(config, source)
+        document = raw_document(source, held)
     except (OSError, ValueError) as exc:
         return [
             finding(

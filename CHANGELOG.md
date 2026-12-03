@@ -38,6 +38,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A plain number keeps the unit the file writes in a text such as `"8.64 m/day"` or `"1 month"`, wherever it is given as a value: `--set`, `HMP_SET_*`, a bound cell or the `set` of a recipe in a `[sites]` project, `load(file, changes=...)`, `Lab.set` and `hmp check --set`.
 - `Project.simulate(set=...)` and `Lab.set` build the river network and the spatial supports their changes ask for.
 - A url source of a `[data]` section the run does not load is not downloaded.
+- `hmp.calibrate` of a document, and `POST .../calibrate` of the server, check the phases on the dates of that document. They read the `project.toml` of the folder when one stood there, so a calibration was refused for dates it declares.
 - A catchment polygon (`from_polyg_shp`) in another CRS than the project is reprojected. Its CRS label was replaced and its coordinates kept, so a GeoJSON in degrees stopped the run in Whitebox on a domain of billions of cells.
 - `hmp run --set simulation.name=my_run` names the run `my_run`. The run kept the name of the file.
 - A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
