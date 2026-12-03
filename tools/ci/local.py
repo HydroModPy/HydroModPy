@@ -206,7 +206,7 @@ def _why_not(head: str) -> str:
     first = " ".join(head.split()[:3])
     if re.match(r"(python -m )?(pip|uv)\b", head):
         return f"installs packages, the environment is already built ({first})"
-    if re.match(r"(sudo|apt|apt-get)\b", head):
+    if re.match(r"(sudo|apt|apt-get)\b", head) or "apt_install.sh" in head:
         return f"installs system packages ({first})"
     if "install-binaries" in head:
         return "installs solver binaries, they are linked from the cache"

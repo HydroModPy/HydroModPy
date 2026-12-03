@@ -212,3 +212,58 @@ def test_python_stack_of_a_missing_wrapper(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "modflowapi", None)
     stack = binaries.solver_python_stack()
     assert stack.startswith("modflowapi (absent), xmipy")
+
+
+CONDA_LAYOUT = [
+    pytest.param("linux", "mf6", "bin", id="linux exe"),
+    pytest.param("linux", "libmf6", "lib", id="linux library"),
+    pytest.param("win32", "mf6", "Library/bin", id="windows exe"),
+    pytest.param("win32", "libmf6", "Library/bin", id="windows library"),
+]
+
+
+def _conda_env(root: Path, *, holds_hydromodpy: bool) -> Path:
+    (root / "conda-meta").mkdir(parents=True)
+    (root / "conda-meta" / "modflow6-6.6.3-h0_0.json").write_text("{}")
+    if holds_hydromodpy:
+        (root / "conda-meta" / "hydromodpy-2.0.2-pyh0_0.json").write_text("{}")
+    return root
+
+
+@pytest.mark.parametrize(("system", "solver", "folder"), CONDA_LAYOUT)
+def test_conda_build_reads_its_env_first(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system, solver, folder
+) -> None:
+    monkeypatch.setattr(binaries.sys, "platform", system)
+    prefix = _conda_env(tmp_path / "env", holds_hydromodpy=True)
+    packaged = prefix / folder / binaries.exe_filename(solver)
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text("the conda-forge build")
+    monkeypatch.setattr(binaries.sys, "prefix", str(prefix))
+    (cache / "bin").mkdir(parents=True)
+    (cache / "bin" / binaries.exe_filename(solver)).write_text("the release build")
+
+    assert binaries.locate_solver_binary(cache / "bin", solver) == packaged
+
+
+def test_pip_install_in_a_conda_env_keeps_the_cache(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix = _conda_env(tmp_path / "env", holds_hydromodpy=False)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / binaries.exe_filename("mf6")).write_text("the conda-forge build")
+    monkeypatch.setattr(binaries.sys, "prefix", str(prefix))
+
+    assert binaries.conda_package_binary("mf6") is None
+    assert binaries.locate_solver_binary(cache / "bin", "mf6") is None
+
+
+def test_hmp_bin_ignores_the_conda_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prefix = _conda_env(tmp_path / "env", holds_hydromodpy=True)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / binaries.exe_filename("mf6")).write_text("the conda-forge build")
+    monkeypatch.setattr(binaries.sys, "prefix", str(prefix))
+    folder = tmp_path / "shared_bin"
+    folder.mkdir()
+
+    assert binaries.locate_solver_binary(folder, "mf6") is None

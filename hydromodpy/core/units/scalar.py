@@ -15,10 +15,6 @@ def canonical_unit_token(unit: str) -> str:
     return "".join(str(unit).strip().lower().split())
 
 
-# Keep underscore alias for internal callers.
-_canonical_unit_token = canonical_unit_token
-
-
 def parse_scalar_and_unit(
     value: object,
     *,
@@ -69,7 +65,7 @@ def parse_scalar_and_unit(
     resolved_unit = unit_from_field or default_unit_token
     if inline_unit is not None:
         if unit_from_field is not None:
-            if _canonical_unit_token(inline_unit) != _canonical_unit_token(unit_from_field):
+            if canonical_unit_token(inline_unit) != canonical_unit_token(unit_from_field):
                 raise ValueError(
                     f"{location} mixes conflicting units: '{inline_unit}' and '{unit_from_field}'."
                 )

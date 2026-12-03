@@ -2,19 +2,25 @@
 
 A ``Solving: Stress period`` line moves the bar to that period of ``nper``. Any other line goes to
 the debug log, and the ``writing ...`` lines of the input writer name the file being written.
+A time limit kills the process and raises HMPY.E402.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
+import time
 
 import pytest
 
+from hydromodpy.core.exceptions import SolverTimeoutError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.solver.modflow_common.progress import (
     SOLVING_LINE_RE,
     WRITING_LINE_RE,
     make_solving_line_callback,
+    run_executable,
+    run_model_with_progress,
     stdout_to_debug_log,
 )
 
@@ -158,3 +164,51 @@ def test_stdout_to_debug_log_forwards_lines(log_records) -> None:
     ]
     messages = [record.getMessage() for record in log_records]
     assert messages == seen
+
+
+def _python(code: str) -> list[str]:
+    """A command that runs *code* in a fresh interpreter, standing for a MODFLOW executable."""
+    return [sys.executable, "-c", code]
+
+
+@pytest.mark.allow_subprocess
+def test_a_process_past_its_time_limit_is_killed_with_e402(tmp_path) -> None:
+    # A stuck solve prints nothing, so the limit cannot wait for a line of output.
+    started = time.monotonic()
+    with pytest.raises(SolverTimeoutError) as raised:
+        run_executable(
+            _python("import time; time.sleep(60)"), tmp_path, lambda line: None, time_limit_s=0.5
+        )
+    assert time.monotonic() - started < 10
+    assert raised.value.code == "HMPY.E402"
+    assert "solve_time_limit_s" in str(raised.value)
+
+
+@pytest.mark.allow_subprocess
+def test_a_process_within_its_time_limit_runs_as_without_one(tmp_path) -> None:
+    command = _python("print('Normal termination of simulation')")
+    assert run_executable(command, tmp_path, lambda line: None, time_limit_s=30) == (
+        True,
+        ["Normal termination of simulation"],
+    )
+    assert run_executable(command, tmp_path, lambda line: None) == (
+        True,
+        ["Normal termination of simulation"],
+    )
+
+
+@pytest.mark.allow_subprocess
+def test_a_model_run_starts_the_executable_on_its_name_file(tmp_path) -> None:
+    # NWT runs through run_executable, with the command flopy's run_model builds.
+    script = tmp_path / "fake_nwt.py"
+    script.write_text("import sys\nprint('name file', sys.argv[1])\nprint('Normal termination')\n")
+    script.chmod(0o755)
+    launcher = tmp_path / ("fake_nwt.bat" if sys.platform == "win32" else "fake_nwt")
+    if sys.platform == "win32":
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        launcher.chmod(0o755)
+    success, lines = run_model_with_progress(launcher, "model.nam", tmp_path, nper=1)
+    assert success
+    assert lines[0] == "name file model.nam"

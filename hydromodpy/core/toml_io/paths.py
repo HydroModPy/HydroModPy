@@ -22,6 +22,7 @@ from __future__ import annotations
 import difflib
 import os
 import re
+import tomllib
 from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -232,7 +233,6 @@ def portable_declared_path(
 
 # Dotted key paths ------------------------------------------------------------
 
-_BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PLAIN_PART_RE = re.compile(r"[A-Za-z0-9_]+")
 _NEIGHBOUR_COUNT = 5
 
@@ -260,65 +260,38 @@ def _render_part(part: str) -> str:
     return f'"{escaped}"'
 
 
-def _read_quoted(text: str, start: int) -> tuple[str, int]:
-    """Read the quoted part opening at *start*; return it and the index after it."""
-    quote = text[start]
-    out: list[str] = []
-    index = start + 1
-    while index < len(text):
-        char = text[index]
-        if char == quote:
-            return "".join(out), index + 1
-        if quote == '"' and char == "\\":
-            if index + 1 >= len(text) or text[index + 1] not in {'"', "\\"}:
-                raise ValueError(f'{text!r}: only \\" and \\\\ are escapes in a quoted key')
-            out.append(text[index + 1])
-            index += 2
-            continue
-        out.append(char)
-        index += 1
-    raise ValueError(f"{text!r}: quoted key opened at {start} is never closed")
+_QUOTED_KEY_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')
 
 
 def parse(text: str) -> DottedPath:
-    """Parse a dotted key path; refuse indices, empty parts and stray characters."""
+    """Parse a dotted key path with the TOML key grammar; refuse indices and empty parts.
+
+    The path is read by :mod:`tomllib` as the header of a table, so its quoting
+    and escapes are those of TOML.
+    """
     source = str(text)
-    if "[" in source or "]" in source:
-        # Brackets are allowed inside a quoted key only.
-        unquoted = re.sub(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', "", source)
-        if "[" in unquoted or "]" in unquoted:
-            raise ValueError(
-                f"{source!r}: a key path takes no index. Set the whole list, or merge a "
-                "list of tables with the __merge directive."
-            )
+    unquoted = _QUOTED_KEY_RE.sub("", source)
+    if "[" in unquoted or "]" in unquoted:
+        raise ValueError(
+            f"{source!r}: a key path takes no index. Set the whole list, or merge a "
+            "list of tables with the __merge directive."
+        )
+    if any(char in unquoted for char in "=#\r\n"):
+        raise ValueError(f"{source!r}: a key path holds keys and dots only")
+    try:
+        node: Any = tomllib.loads(f"[{source}]")
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(
+            f"{source!r}: not a dotted key path ({exc}); quote a key that holds "
+            "anything but letters, digits, '_' and '-'"
+        ) from None
     parts: list[str] = []
-    index = 0
-    length = len(source)
-    while True:
-        while index < length and source[index] in " \t":
-            index += 1
-        if index >= length:
-            raise ValueError(f"{source!r}: empty part in a key path")
-        if source[index] in {'"', "'"}:
-            part, index = _read_quoted(source, index)
-        else:
-            match = _BARE_KEY_RE.match(source, index)
-            if match is None:
-                raise ValueError(
-                    f"{source!r}: unexpected {source[index]!r} at {index}; quote a key "
-                    "that holds anything but letters, digits, '_' and '-'"
-                )
-            part, index = match.group(0), match.end()
-        if not part:
-            raise ValueError(f"{source!r}: empty part in a key path")
+    while node:
+        ((part, node),) = node.items()
         parts.append(part)
-        while index < length and source[index] in " \t":
-            index += 1
-        if index >= length:
-            return DottedPath(tuple(parts))
-        if source[index] != ".":
-            raise ValueError(f"{source!r}: expected '.' at {index}, found {source[index]!r}")
-        index += 1
+    if not parts or "" in parts:
+        raise ValueError(f"{source!r}: empty part in a key path")
+    return DottedPath(tuple(parts))
 
 
 def _as_path(path: DottedPath | str) -> DottedPath:
@@ -401,7 +374,8 @@ def _field_of(model: type[BaseModel], name: str) -> FieldInfo | None:
     return None
 
 
-def _strip_directive(name: str) -> str:
+def strip_directive(name: str) -> str:
+    """Return the key a merge directive names, or *name* when it is a plain key."""
     for suffix in DIRECTIVE_SUFFIXES:
         if name.endswith(suffix) and len(name) > len(suffix):
             return name[: -len(suffix)]
@@ -425,7 +399,7 @@ def resolve_field(model: type[BaseModel], path: DottedPath | str) -> FieldInfo:
     parts = parsed.parts
     index = 0
     while True:
-        name = parts[index] if index < len(parts) - 1 else _strip_directive(parts[index])
+        name = parts[index] if index < len(parts) - 1 else strip_directive(parts[index])
         prefix = str(DottedPath(parts[:index]))
         info = next(
             (found for cls in candidates if (found := _field_of(cls, name)) is not None),
@@ -447,7 +421,7 @@ def resolve_field(model: type[BaseModel], path: DottedPath | str) -> FieldInfo:
                 "whole list, or merge a list of tables with the __merge directive."
             )
         nested = [member for member in members if is_model(member)]
-        following = _strip_directive(parts[index]) if index == len(parts) - 1 else parts[index]
+        following = strip_directive(parts[index]) if index == len(parts) - 1 else parts[index]
         if any(_field_of(cls, following) is not None for cls in nested):
             candidates = nested
             continue

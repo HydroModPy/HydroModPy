@@ -46,7 +46,7 @@ What to do, by failing test
    :doc:`../generated/layers`.
 
 ``test_layers.py``, the generated matrix page
-   The committed fragment is stale against the YAML. Run ``python -m tools.doc_contracts``
+   The committed fragment is stale against the YAML. Run ``python -m tools.dev regen``
    and commit the result.
 
 ``test_package_layouts.py``
@@ -106,4 +106,4 @@ When the contract is what is wrong
 
 Sometimes the code is right and the contract is old. The contract files are
 ``layer_matrix.yaml`` and the ``*_layout.yaml`` files. Change them in a pull request of their
-own that says why, then run ``python -m tools.doc_contracts``. Never add an edge silently.
+own that says why, then run ``python -m tools.dev regen``. Never add an edge silently.

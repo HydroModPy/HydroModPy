@@ -41,6 +41,7 @@ from hydromodpy.calibration.optim.objective import (
     cost_block_fractions,
     mean_cost_block_fractions,
     non_finite_diagnosis,
+    undefined_by_empty_network,
 )
 from hydromodpy.calibration.optim.optimizer import EngineTraits, EvaluationResult, ParamSuggestion
 from hydromodpy.calibration.optim.parameters import CalibParameter
@@ -217,6 +218,40 @@ CRITERION_BLOCKS = [
 @pytest.mark.parametrize(("metric", "pair", "total"), CRITERION_BLOCKS)
 def test_criterion_block_needs_no_observed_vector(metric, pair, total):
     assert net_block(metric=metric).evaluate({"net": pair}).total == pytest.approx(total)
+
+
+# An empty simulated network has a negative D_so.
+EMPTY_NETWORKS = [
+    pytest.param("distance_mean", [-900.0, 100.0], math.inf, id="mean of an empty network"),
+    pytest.param("distance_mean", [5.0, 6.0, -900.0, 100.0], math.inf, id="one empty bound"),
+    pytest.param("distance_gap", [-900.0, 100.0], 1000.0, id="gap of an empty network"),
+]
+
+
+@pytest.mark.parametrize(("metric", "pair", "total"), EMPTY_NETWORKS)
+def test_empty_network_named(metric, pair, total, caplog):
+    value = net_block(metric=metric).evaluate({"net": pair})
+
+    assert value.total == pytest.approx(total)
+    blocks = undefined_by_empty_network(value.components)
+    assert len(blocks) == (1 if math.isinf(total) else 0)
+    assert "is undefined on this trial" not in caplog.text
+
+
+EMPTY = {"net.raw_cost": math.inf, "net.empty_network": 1.0}
+UNDEFINED_BLOCKS = [
+    pytest.param(EMPTY, ["net"], id="empty network alone"),
+    pytest.param({**EMPTY, "q.raw_cost": 0.4}, ["net"], id="beside a scored block"),
+    pytest.param({**EMPTY, "q.raw_cost": math.inf}, [], id="beside another undefined block"),
+    pytest.param({**EMPTY, "q.missing": 1.0}, [], id="beside a missing output"),
+    pytest.param({"q.raw_cost": math.inf}, [], id="another undefined block"),
+    pytest.param({}, [], id="no component"),
+]
+
+
+@pytest.mark.parametrize(("components", "blocks"), UNDEFINED_BLOCKS)
+def test_undefined_by_empty_network(components, blocks):
+    assert undefined_by_empty_network(components) == blocks
 
 
 CRITERION_FROM_CONFIG = [

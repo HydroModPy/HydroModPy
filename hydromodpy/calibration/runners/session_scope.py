@@ -189,14 +189,16 @@ def search_status(session: CalibrationSession) -> SessionStatus:
     its plan exhausted, or the budget of a search with no rule of its own
     spent); ``partial`` when trials ran but some failed, the budget ended
     before a rule the engine has, or a root closed outside the declared bounds;
-    ``failed`` when nothing completed.
+    ``failed`` when nothing completed. An infeasible trial is no failure: it
+    says its point cannot be scored, and the search goes on without it.
     """
     n_total = len(session.history)
     n_ok = sum(1 for item in session.history if item.status in ("completed", "cached"))
     if n_total == 0 or n_ok == 0:
         return "failed"
+    n_infeasible = sum(1 for item in session.history if item.status == "infeasible")
     if (
-        n_ok < n_total
+        n_ok + n_infeasible < n_total
         or not session.settled
         or "root_outside_bounds" in (root_search_record(session) or {})
     ):
@@ -284,7 +286,9 @@ def promote_and_close(
         error = _why_partial(persistence, report, stop_note)
     elif final_status == "failed":
         failed = _failed_trials(persistence)
-        error = f"no trial completed; {failed}" if failed else "no trial completed"
+        infeasible = sum(1 for line in persistence.trials() if line.status == "infeasible")
+        reasons = [failed, f"{infeasible} trial(s) infeasible" if infeasible else None]
+        error = "; ".join(["no trial completed", *filter(None, reasons)])
     persistence.refresh_phase_best(phase)
     pointer, scored = answered_best(persistence, report, phase)
     descriptor = persistence.finalize_session(
@@ -353,11 +357,7 @@ def _why_partial(
 
 def _failed_trials(persistence: CalibrationPersistence) -> str | None:
     """Name the trials of the session that failed or crashed, the first ten in full."""
-    failed = [
-        line.trial
-        for line in persistence.trials()
-        if line.status in ("failed", "crashed", "infeasible")
-    ]
+    failed = [line.trial for line in persistence.trials() if line.status in ("failed", "crashed")]
     if not failed:
         return None
     shown = ", ".join(str(number) for number in failed[:10])

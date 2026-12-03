@@ -27,6 +27,7 @@ relative paths as ``project.toml`` does.
 
 from __future__ import annotations
 
+import copy
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -268,12 +269,14 @@ def merge_toml_layers(
     root: RootConfig | None,
     cli_overrides: dict[str, Any] | None = None,
     env_overrides: dict[str, Any] | None = None,
+    keep: Callable[[Mapping[str, Any], dict[str, Any], Mapping[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Merge a file, its overlays, ``--set`` and ``HMP_SET_*``, each migrated on its own.
 
     *chains* holds the chain of the file then the chain of each overlay, as
     :func:`read_toml_chain` reads them with ``root=None``. The two payloads are
-    migrated in place.
+    migrated in place. *keep* is called with the document of the files, the merged one and
+    the changes of ``--set``, to write in the merged one what the files keep.
     """
     files = _with_overlays(chains)
     layers: list[tuple[Path | str, dict[str, Any]]] = [(item.path, item.own) for item in files]
@@ -284,11 +287,12 @@ def merge_toml_layers(
     # File by file: an overlay merged on nothing first would spend its directives.
     if root is not None:
         root.migrate_layers(layers)
-    merged = merge_toml_payloads(
-        _merged_files(files),
-        cli_overrides=cli_overrides,
-        env_overrides=env_overrides,
-    )
+    before = _merged_files(files)
+    merged = merge_toml_payloads(before, cli_overrides=cli_overrides)
+    if keep is not None and cli_overrides:
+        merged = copy.deepcopy(merged)
+        keep(before, merged, cli_overrides)
+    merged = merge_toml_payloads(merged, env_overrides=env_overrides)
     if root is not None:
         root.migrate_merged(merged, layers)
     return merged

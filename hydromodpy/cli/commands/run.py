@@ -53,7 +53,6 @@ from hydromodpy.cli.conventions import (
     format_parser,
     profile_parser,
     verbosity_parser,
-    with_changes,
     workspace_parser,
 )
 from hydromodpy.cli.exit_codes import (
@@ -70,6 +69,7 @@ from hydromodpy.cli.exit_codes import (
 from hydromodpy.cli.output import emit
 from hydromodpy.cli.profiling import profile_arg_from_toml, profile_run, resolve_profile_output
 from hydromodpy.cli.refs import base_named_by_w
+from hydromodpy.config.set_units import merged_with_set
 from hydromodpy.core.exceptions import ConfigError, HydroModPyError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.pipeline_steps import STEP_NAMES
@@ -358,7 +358,7 @@ def _print_the_banner_early(
             read_toml_chain(path, root=None)
             for path in (config_path, *(getattr(args, "overlay", None) or ()))
         ]
-        raw_toml = with_changes(merge_toml_layers(chains, root=None), changes)
+        raw_toml = merged_with_set(merge_toml_layers(chains, root=None), changes)
     except (OSError, ValueError, ConfigError):
         return
     if apply_verbosity(args, raw_toml) != "quiet":
@@ -516,7 +516,7 @@ def _run_request(
     from hydromodpy.project.request import base_of, workflow_of
     from hydromodpy.workflow.dispatch import WorkflowError
 
-    raw_toml = with_changes(request.config, request.set)
+    raw_toml = merged_with_set(request.config, request.set)
     dry_run = bool(getattr(args, "dry_run", False))
 
     # Before the first line is printed: the banner and every step below obey
@@ -781,12 +781,12 @@ def _held_in_memory(request: RunRequest) -> bool:
 
 def _config_of(request: RunRequest, config_path: Path, run_base: Path) -> Any:
     """Return the configuration *request* asks for, validated against its base."""
-    from hydromodpy.config.loading import load
+    from hydromodpy.project.run_overrides import load_with_set
 
-    return load(
+    return load_with_set(
         request.config,
         run_base,
-        changes=request.set,
+        request.set,
         source_path=config_path if config_path.suffix == ".toml" else None,
     )
 
@@ -1032,13 +1032,13 @@ def _check_single_site(
     """
     if "site" not in raw_toml:
         return
-    from hydromodpy.config.loading import load
     from hydromodpy.data.sites.single_site import resolve_single_site
+    from hydromodpy.project.run_overrides import load_with_set
 
-    cfg = load(
+    cfg = load_with_set(
         request.config,
         base,
-        changes=request.set,
+        request.set,
         source_path=config_path if config_path.suffix == ".toml" else None,
     )
     workspace_root = getattr(cfg.workspace, "root", None)

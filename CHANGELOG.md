@@ -18,6 +18,52 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
+## [v2.0.2] - 2026-12-03
+
+### Added
+
+- `python -m tools.dev regen` writes again every committed file that the code generates and a gate compares: the surface snapshots, the two JSON Schemas of the documentation, the `Numbers` block of the changelog and the layer-matrix page. `--check` lists the stale ones in about three seconds and writes nothing. The gates of these files now name this command, and the gate of `NEW_FIELDS` names the field that lacks its line.
+- A HydroModPy installed from its conda-forge package runs the `mf6` and `libmf6` of the conda-forge `modflow6` package of its environment, and downloads only the other solvers. `HMP_BIN` still wins, and a pip install keeps the managed cache, even inside a conda environment.
+- `solver.modflow6.runtime.solve_time_limit_s` and `solver.modflow_nwt.solve_time_limit_s` bound each MODFLOW process in seconds: the solve of a run, of a calibration trial, and the auxiliary steady and spin-up solves. Past the limit the process is killed and the solve fails with `HMPY.E402`, exit code 15. MODFLOW 6 refuses it with `mf6_runner = "api"`, which cannot be killed. Unset, nothing is stopped, as before.
+
+### Changed
+
+- A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
+- A missing `whitebox-workflows` wheel is refused with a `TerrainError`, exit code 15, that gives the `pip install` command, from the default terrain engine and from the hydrography rasters. `hmp doctor` gives the same command. The hydrography step raised a bare `ImportError`, and the engine lookup quoted a `PackageNotFoundError`.
+- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
+- A bisection that stops because no trial solved, or because one end of its bracket did not, names the bound and the reason of the failure, where it pointed at a missing `J_signed` component or printed the same point twice.
+- A GeoTIFF of a field on a regular grid whose cells are its pixels is written by placing each cell value at its row and column, without one polygon per cell. The file is the same, and the 325,000 cells of a 25 m grid take 0.3 s where they took 16 s.
+- The export requests of a run read the native pixel of its mesh once, where each GeoTIFF request scanned the whole mesh again, 0.85 s each on 325,000 cells.
+- `--set` merges as an overlay in every verb, as the parameter grammar says. `hmp run` and `Lab.set` replaced a whole table, so the keys the change did not write were lost.
+
+### Fixed
+
+- The trial progress bar of a calibration names the phase it runs, so the phases of one session can be told apart.
+- A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
+- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
+- `hmp run --set data.types=[...]` loads the families it names. The run kept those of the file, so a fixed recharge rate given by `--set` was replaced by the loaded series without a message.
+- `hmp run` takes `--set <key>__delete=true`, `__append` and `__merge`, as `hmp check` and an overlay file do. It refused the key with `HMPY.E100` or `HMPY.E101`, and `hmp check` answered OK.
+- `hmp run` takes a file that is valid only with its `--set`, as `hmp check` does. It refused the file before reading `--set`.
+- `hmp calibrate --set`, and `hmp.calibrate` of a request with `set`, read a plain number in the unit the file writes, as `hmp run` does. They lost the unit of a value such as `"8.64 m/day"`.
+- A plain number keeps the unit the file writes in a text such as `"8.64 m/day"` or `"1 month"`, wherever it is given as a value: `--set`, `HMP_SET_*`, a bound cell or the `set` of a recipe in a `[sites]` project, `load(file, changes=...)`, `Lab.set` and `hmp check --set`.
+- `Project.simulate(set=...)` and `Lab.set` build the river network and the spatial supports their changes ask for.
+- A url source of a `[data]` section the run does not load is not downloaded.
+- `hmp.calibrate` of a document, and `POST .../calibrate` of the server, check the phases on the dates of that document. They read the `project.toml` of the folder when one stood there, so a calibration was refused for dates it declares.
+- A catchment polygon (`from_polyg_shp`) in another CRS than the project is reprojected. Its CRS label was replaced and its coordinates kept, so a GeoJSON in degrees stopped the run in Whitebox on a domain of billions of cells.
+- `hmp run --set simulation.name=my_run` names the run `my_run`. The run kept the name of the file.
+- A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
+- A calibration whose only lost trials are infeasible closes `completed`, exit code 0, and its site enters `summary/by_site.csv` of a `[sites]` project. It closed `partial`, exit code 21. A trial whose simulated stream network is empty under `distance_mean` is now infeasible, where it was crashed.
+
+### Numbers
+
+- Under mesh.families.geology = "face", the contacts of a vector geology map were the exact intersections of the zone boundaries. Where a corner of two zones sat inside the edge of a third, a reprojection moved it about 1e-9 m off that edge, and the two contacts along the edge became points and were dropped without a message. On a T of three zones reprojected to WGS84 and back, macOS arm64 kept 1 contact of 3. The contacts of a vector map are now noded on a grid of 1 mm, so each vertex moves by 0.71 mm at most and the T keeps its three contacts. The bands and rings of an analytical support do not change.
+- A run with --set, or simulate(set=...), loaded the data families of the file, whatever the change made of data.types or of a section that infers a family. A file that loads a SIM2 recharge, run with data.types without recharge and a recharge of 0.8 mm/day, ran with the SIM2 mean of 1.155 mm/day and said nothing. The families are now read from the configuration of the run, so the rate is 0.8 mm/day. A run without --set, or whose changes leave the data families alone, does not change.
+- hmp calibrate --set, and hmp.calibrate of a request with set, read a plain number in the SI unit when the file writes the value and its unit in one text. With K written "8.64 m/day", --set flow.param.K.field.value=2 gave 2 m/s and now gives 2 m/day, as hmp run does, so K was 86400 times too large. A file that writes the unit in its own key, a value in the SI unit, and a calibration without --set do not change.
+- In a [sites] project, a bound cell, the set of a recipe, --set and HMP_SET_* read a plain number in the SI unit when the files of the case write the value and its unit in one text. With K written "8.64 m/day", a cell or a set of 2 gave 2 m/s and now gives 2 m/day, so K was 86400 times too large. It holds for the value of a flow parameter and for simulation.time.step_value. A file of a site or of a recipe still replaces the value with its unit. A file that writes the unit in its own key, a value in the SI unit and a plan without such a number do not change.
+- load(file, changes=...) in Python, hmp check --set and Lab.set on a draft read a plain number in the SI unit when the file writes the value and its unit in one text. With K written "8.64 m/day", a change of 2 gave 2 m/s and now gives 2 m/day. A file that writes the unit in its own key and a value in the SI unit do not change.
+- Project.simulate(set=...) and Lab.set built the river network and the spatial supports of the file, whatever the change made of the mesh or of a flow parameter. They are now those of the changed configuration. A run without changes does not change.
+- A table given by --set, or by set= in Python, merges with the table of the file key by key, as an overlay does and as hmp check already read it. hmp run and Lab.set replaced the whole table, so a key the change did not write fell back to its default: a recharge of factor 2 changed with --set 'flow.sinks_sources.recharge={values=[0.8]}' ran with a factor of 1 and now keeps 2. Write <key>__delete = true to drop a table first. A change of one value does not change.
+
 ## [v2.0.1] - 2026-12-01
 
 ### Added

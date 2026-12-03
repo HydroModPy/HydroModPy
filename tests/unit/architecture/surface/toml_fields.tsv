@@ -1836,6 +1836,7 @@ solver.modflow6.runtime.mf_verbose	bool	False	stable
 solver.modflow6.runtime.print_head	bool	False	stable
 solver.modflow6.runtime.save_saturation	bool	True	stable
 solver.modflow6.runtime.save_specific_discharge	bool	True	stable
+solver.modflow6.runtime.solve_time_limit_s	float | None	None	stable
 solver.modflow6.sgrid	table	<table>	stable
 solver.modflow6.sgrid.top_sampling	table	<table>	stable
 solver.modflow6.sgrid.top_sampling.channel_buffer_px	int	0	stable
@@ -1896,6 +1897,7 @@ solver.modflow_nwt.sgrid.top_sampling.min_pixels	int	3	stable
 solver.modflow_nwt.sgrid.top_sampling.min_thickness_m	float	0.1	stable
 solver.modflow_nwt.sgrid.top_sampling.mode	Literal['centroid', 'zonal']	'centroid'	stable
 solver.modflow_nwt.sgrid.top_sampling.spike_guard_tol_m	float	2.0	stable
+solver.modflow_nwt.solve_time_limit_s	float | None	None	stable
 solver.modflow_nwt.wall_clock_limit_s	float | None	None	stable
 solver.sink_fill	bool	False	stable
 spinup	table | None	None	stable

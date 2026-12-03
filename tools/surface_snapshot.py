@@ -58,7 +58,6 @@ CLI_SURFACE = "cli_tree.tsv"
 EXPERIMENTAL = "experimental"
 FIRST_STABLE = "2.0.0"
 """The first stable version. Before it, nothing is promised and no name needs an entry."""
-REGENERATE = "python -m tools.surface_snapshot"
 
 OBJECTS: tuple[tuple[str, str], ...] = (
     ("Project", "hydromodpy.project.facade:Project"),

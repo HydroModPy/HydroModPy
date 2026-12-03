@@ -71,7 +71,8 @@ if TYPE_CHECKING:
 # A non-converging solve can spin forever, which would wedge a whole search on one
 # trial. It only has to stop that: a daily solve takes ~15 min alone and several
 # times that at width 8. Override with ``wall_clock_limit_s`` on the options of the
-# backend that runs.
+# backend that runs. It caps the whole trial; ``solve_time_limit_s`` of a MODFLOW
+# backend caps its solver process, inside the trial, serial or parallel.
 DEFAULT_TRIAL_LIMIT_S = 14400.0
 
 

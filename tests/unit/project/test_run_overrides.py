@@ -16,7 +16,7 @@ from hydromodpy.catchment.preprocess.geographic_config import GeographicConfig
 from hydromodpy.config.hydromodpy_config import HydroModPyConfig
 from hydromodpy.core.exceptions import ConfigError, ConfigValidationError
 from hydromodpy.core.workspace.config import WorkspaceConfig
-from hydromodpy.project.run_overrides import override_changes
+from hydromodpy.project.run_overrides import load_with_set, override_changes
 
 K_PATH = "flow.param.K.field.value"
 
@@ -85,6 +85,50 @@ def test_a_number_is_read_in_the_unit_the_file_declares(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("changes", "name", "expected"),
+    [
+        ({"domain.depth_model.thickness": 20.0}, "thickness", 20.0),
+        ({"domain.depth_model": {"thickness": 20.0}}, "thickness", 20.0),
+        (
+            {
+                "domain.depth_model.thickness__delete": True,
+                "domain.depth_model.kind": "flat_substratum",
+                "domain.depth_model.substratum_elevation": 10.0,
+            },
+            "substratum_elevation",
+            10.0,
+        ),
+        (
+            {
+                "domain.depth_model__delete": True,
+                "domain.depth_model": {"kind": "flat_substratum", "substratum_elevation": 10.0},
+            },
+            "substratum_elevation",
+            10.0,
+        ),
+    ],
+    ids=["value", "table", "deleted key", "deleted table"],
+)
+def test_a_change_merges_as_an_overlay_does(
+    tmp_path: Path, changes: dict, name: str, expected: float
+) -> None:
+    assert getattr(_config(tmp_path).with_changes(changes).domain.depth_model, name) == expected
+
+
+def test_a_section_takes_a_directive(tmp_path: Path) -> None:
+    changes = override_changes(_config(tmp_path), {"export__append": [], "mesh__delete": True})
+    changed = _config(tmp_path).with_changes(changes)
+
+    assert changed.mesh is None
+    assert list(changed.export) == []
+
+
+def test_a_directive_the_merge_cannot_apply_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="literal boolean true"):
+        _config(tmp_path).with_changes({"domain.depth_model.thickness__delete": False})
+
+
+@pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({K_PATH: -1.0}, "K"),
@@ -109,3 +153,60 @@ def test_a_snapshot_takes_the_same_paths(tmp_path: Path) -> None:
 
     assert cfg.solver.drain_bed_thickness_m == pytest.approx(2.0)
     assert "solver" not in snapshot, "the snapshot of the caller is not touched"
+
+
+ODD = ("[domain.depth_model]", "[domain.depth_model]\nodd = 1")
+NO_ODD = {"domain.depth_model.odd__delete": True}
+IN_M_PER_DAY = ('value = "1e-5 m/s"', 'value = "8.64 m/day"')
+
+
+def _file(tmp_path: Path, *edits: tuple[str, str]) -> Path:
+    from tests.unit.project._helpers import PROJECT_TOML
+
+    text = PROJECT_TOML
+    for old, new in edits:
+        assert old in text
+        text = text.replace(old, new, 1)
+    path = tmp_path / "project.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_file_that_is_valid_only_with_its_set_loads(tmp_path: Path) -> None:
+    path = _file(tmp_path, ODD)
+
+    with pytest.raises(ConfigValidationError, match="odd"):
+        load_with_set(path, None, {K_PATH: "3e-5 m/s"})
+    cfg = load_with_set(path, None, {**NO_ODD, K_PATH: "3e-5 m/s", "simulation.name": "mine"})
+
+    assert cfg.simulation.name == "mine"
+    assert cfg.flow.param["K"].field.value == pytest.approx(3e-5)
+
+
+def test_a_number_keeps_the_unit_of_the_file(tmp_path: Path) -> None:
+    for edits, more in (((IN_M_PER_DAY,), {}), ((IN_M_PER_DAY, ODD), NO_ODD)):
+        cfg = load_with_set(_file(tmp_path, *edits), None, {**more, K_PATH: 2.0})
+        field = cfg.flow.param["K"].field
+        assert (field.value, field.unit) == (2.0, "m/day")
+
+
+def test_a_short_name_needs_a_file_that_is_valid_alone(tmp_path: Path) -> None:
+    assert load_with_set(_file(tmp_path), None, {"K": 2e-5}).flow.param["K"].field.value == 2e-5
+    with pytest.raises(ConfigValidationError, match="odd"):
+        load_with_set(_file(tmp_path, ODD), None, {**NO_ODD, "K": 2e-5})
+
+
+@pytest.mark.parametrize(
+    "changes", [{"K": 3e-5}, {"thickness": 20.0}, {"mesh.engine": "regular"}], ids=str
+)
+def test_a_run_of_a_file_asks_what_its_project_asks(tmp_path: Path, changes: dict) -> None:
+    from hydromodpy.config.loading import load
+    from hydromodpy.core.config_kit.written import written_as_a_file
+
+    path = _file(tmp_path)
+    declared = load(path)
+    of_the_project = declared.with_changes(override_changes(declared, changes))
+
+    assert written_as_a_file(load_with_set(path, None, changes)) == written_as_a_file(
+        of_the_project
+    )

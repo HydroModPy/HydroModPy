@@ -60,11 +60,8 @@ class ResolveStep:
         return self.run(prior_state)
 
     def run(self, state: PipelineState) -> PipelineState:
-        from hydromodpy.config.data_reads import families_read_by
         from hydromodpy.core.state.run_state import WorkflowContext
-        from hydromodpy.data.loading.planner import DataPlanner
-        from hydromodpy.model.domain.spatial_support import support_provider_names
-        from hydromodpy.workflow.steps.data import log_data_plan
+        from hydromodpy.workflow.steps.data import log_data_plan, plan_of_the_data
 
         ctx = state.get("ctx")
         bounds = state.get("bounds")
@@ -99,16 +96,11 @@ class ResolveStep:
             raw_toml = state.get("raw_toml") or ctx.raw_toml
 
         if ctx.data_plan is None:
-            requested_support_ids = state.get("requested_spatial_support_ids", ()) or ()
-            requested_domain_supports = state.get("requested_domain_supports") or {}
-            data_plan = DataPlanner().build(
-                cfg.data,
-                domain_zone_ids=cfg.domain.zone_ids,
-                domain_support_provider_names=support_provider_names(requested_domain_supports),
-                requested_spatial_support_ids=requested_support_ids,
+            data_plan = plan_of_the_data(
+                cfg,
+                requested_support_ids=state.get("requested_spatial_support_ids", ()) or (),
+                requested_domain_supports=state.get("requested_domain_supports") or {},
                 raw_toml=raw_toml,
-                flow_active_bc=cfg.flow.active_bc,
-                families_read_by=families_read_by(cfg),
             )
             log_data_plan(data_plan)
             cfg.data = cfg.data.with_resolved_types(data_plan.types)

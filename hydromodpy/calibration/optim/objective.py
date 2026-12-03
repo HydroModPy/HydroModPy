@@ -15,6 +15,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
+from hydromodpy.calibration.criteria.hydrographic_network_distance import has_empty_network
 from hydromodpy.calibration.criteria.series import (
     METRICS,
     SAMPLED_BY_DATE,
@@ -311,6 +312,26 @@ def scores_network_distances(needs: Any) -> bool:
     return not needs.needs_observations and "network" in tuple(needs.reads_supports)
 
 
+EMPTY_NETWORK_SUFFIX = ".empty_network"
+"""Suffix of the component of a block left undefined by an empty simulated network."""
+
+
+def undefined_by_empty_network(components: Mapping[str, float]) -> list[str]:
+    """Return the blocks an empty simulated network leaves without a cost.
+
+    Empty unless it explains every undefined block: a trial with another
+    undefined cost has another fault to report.
+    """
+    undefined = {
+        key.removesuffix(".raw_cost")
+        for key, value in components.items()
+        if key.endswith(".raw_cost") and not np.isfinite(value)
+    }
+    missing = any(key.endswith(".missing") for key in components)
+    empty = {name for name in undefined if f"{name}{EMPTY_NETWORK_SUFFIX}" in components}
+    return sorted(empty) if empty == undefined and not missing else []
+
+
 def non_finite_diagnosis(observed: np.ndarray, simulated: np.ndarray) -> str:
     """Say which property of two paired series makes a metric undefined.
 
@@ -436,7 +457,8 @@ class ConfigBlockObjective:
         if normalize_cost:
             refuse_a_normalisation_that_means_nothing(self.name, metric_key)
         self._normalize_cost = bool(normalize_cost)
-        self._scales_distances = self._normalize_cost and scores_network_distances(needs)
+        self._scores_network = scores_network_distances(needs)
+        self._scales_distances = self._normalize_cost and self._scores_network
         self._distance_scales: dict[str, np.ndarray] = {
             str(output): np.asarray(list(scales), dtype=float).ravel()
             for output, scales in (distance_scales or {}).items()
@@ -620,11 +642,12 @@ class ConfigBlockObjective:
         cost = scored.cost
         n_clipped = int(scored.diagnostics.get("n_clipped", 0))
         if not np.isfinite(cost):
-            self._say_why_the_cost_is_undefined(observed, simulated)
-            return ObjectiveValue(
-                total=float("inf"),
-                components={f"{self.name}.raw_cost": float("inf")},
-            )
+            undefined = {f"{self.name}.raw_cost": float("inf")}
+            if self._scores_network and has_empty_network(simulated):
+                undefined[f"{self.name}{EMPTY_NETWORK_SUFFIX}"] = 1.0
+            else:
+                self._say_why_the_cost_is_undefined(observed, simulated)
+            return ObjectiveValue(total=float("inf"), components=undefined)
         reference_scale = self._reference_scale_of(observed, simulated)
         if self._scales_distances:
             # Each distance by its own validity length, before the criterion
@@ -724,6 +747,7 @@ __all__ = [
     "build_objective_from_config",
     "refuse_a_normalisation_that_means_nothing",
     "non_finite_diagnosis",
+    "undefined_by_empty_network",
     "evaluate_objective",
     "cost_block_fractions",
     "mean_cost_block_fractions",

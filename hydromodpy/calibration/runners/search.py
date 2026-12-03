@@ -841,6 +841,7 @@ def run_calibration_core(
             cfg.method,
             budget,
             label=getattr(optimizer, "progress_label", None),
+            phase=None if context.name == DEFAULT_PHASE else context.name,
         ),
         session_id=persistence.descriptor.session_id,
         on_iteration=on_iteration,

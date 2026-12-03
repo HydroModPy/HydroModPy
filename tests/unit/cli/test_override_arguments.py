@@ -36,7 +36,11 @@ def _args(**fields: Any) -> argparse.Namespace:
 
 @pytest.mark.parametrize(
     ("item", "said"),
-    [("foo", "--set expects PATH=VALUE"), ("a..b=1", "unexpected"), ("a[0]=1", "no index")],
+    [
+        ("foo", "--set expects PATH=VALUE"),
+        ("a..b=1", "not a dotted key path"),
+        ("a[0]=1", "no index"),
+    ],
     ids=["no equal sign", "empty part", "an index"],
 )
 def test_malformed_set_item(item: str, said: str) -> None:

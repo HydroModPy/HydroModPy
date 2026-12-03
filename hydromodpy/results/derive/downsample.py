@@ -112,7 +112,12 @@ def _index_to_numeric(index: pd.Index) -> np.ndarray:
 
 def _numeric_to_index(values: np.ndarray, original: pd.Index) -> pd.Index:
     if isinstance(original, pd.DatetimeIndex):
-        return pd.DatetimeIndex(values.astype("int64"))
+        # asi8 counts in the unit of the index, which pandas 3 no longer fixes at ns.
+        stamps = values.astype("int64").astype(f"datetime64[{original.unit}]")
+        index = pd.DatetimeIndex(stamps)
+        if original.tz is None:
+            return index
+        return index.tz_localize("UTC").tz_convert(original.tz)
     return pd.Index(values)
 
 

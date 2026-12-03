@@ -369,26 +369,22 @@ def test_expected_request_id_applies_set(tmp_path: Path, monkeypatch: pytest.Mon
     run_dir, _ = seal_demo_run(tmp_path, "island_w1")
     seen: dict[str, Any] = {}
 
-    class _Loaded:
+    def loaded(source: Any, base: Any, overrides: dict[str, Any], **_: Any) -> SimpleNamespace:
         workspace = SimpleNamespace(project_root=tmp_path, data_path=tmp_path / "data")
-        changes: dict[str, Any] = {}
-
-        def with_changes(self, changes: dict[str, Any]) -> _Loaded:
-            changed = _Loaded()
-            changed.changes = changes
-            return changed
+        return SimpleNamespace(workspace=workspace, changes=overrides)
 
     def request_id(cfg: Any, resolved: Any, **_: Any) -> str:
         seen.update(cfg.changes)
         return "rid"
 
-    monkeypatch.setattr("hydromodpy.config.loading.load", lambda *a, **k: _Loaded())
+    monkeypatch.setattr("hydromodpy.project.run_overrides.load_with_set", loaded)
     monkeypatch.setattr("hydromodpy.data.loading.inputs.resolve_inputs", lambda *a, **k: None)
     monkeypatch.setattr(
         "hydromodpy.workflow.steps.prepare_solver.restart.source_state_digests",
         lambda *a, **k: {},
     )
     monkeypatch.setattr("hydromodpy.workflow.solution_key.request_id_of", request_id)
+    monkeypatch.setattr("hydromodpy.workflow.steps.data.families_of", lambda cfg: ())
 
     found = windows_module._expected_request_id(
         _request(tmp_path, set={"flow.param.K.field.value": 1e-5}),
@@ -454,11 +450,11 @@ def test_worker_plays_each_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_worker_counts_windows_with_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     play = _Play(tmp_path)
     monkeypatch.setattr(workflow, "_checked_environment", lambda environment, root: environment)
-    monkeypatch.setattr(workflow, "_loaded", lambda request, base: _cfg(tmp_path))
     monkeypatch.setattr(
-        workflow,
-        "_changed",
-        lambda cfg, overrides: _cfg(tmp_path, end=overrides["simulation.time.end_datetime"]),
+        "hydromodpy.project.run_overrides.load_with_set",
+        lambda source, base, overrides, **_: _cfg(
+            tmp_path, end=overrides["simulation.time.end_datetime"]
+        ),
     )
     monkeypatch.setattr(
         workflow,

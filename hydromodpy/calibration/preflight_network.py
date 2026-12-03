@@ -298,7 +298,10 @@ def check_a_network_estimator_names_its_network_output(
 
 
 def check_the_scoring_windows_hold_what_they_score(
-    calibration: Any, searched: Mapping[str | None, Any], source: Path
+    calibration: Any,
+    searched: Mapping[str | None, Any],
+    source: Path,
+    held: Mapping[str, Any] | None = None,
 ) -> list[Diagnostic]:
     """Refuse a scoring window that cannot hold what its search scores.
 
@@ -322,7 +325,7 @@ def check_the_scoring_windows_hold_what_they_score(
     from hydromodpy.core.time.selection import TimeSelectionError, resolve_state
 
     findings: list[Diagnostic] = []
-    document: list[Mapping[str, Any] | None] = []
+    document: list[Mapping[str, Any] | None] = [] if held is None else [held]
     for phase, where, _ in search_candidates(calibration):
         if phase is not None and phase.is_single_metric:
             continue
@@ -413,7 +416,7 @@ def _search_edges(
 
         if not document:
             try:
-                document.append(raw_document(project_config, source))
+                document.append(raw_document(source))
             except (OSError, ValueError):
                 document.append(None)
         if document[0] is None:

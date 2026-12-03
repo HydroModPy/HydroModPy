@@ -14,7 +14,6 @@ signals agree: whatever ends the process, the session is closed and says how.
 from __future__ import annotations
 
 import json
-import os
 import signal
 import threading
 from pathlib import Path
@@ -72,7 +71,8 @@ def test_session_scope_installs_it() -> None:
     before = _current_handler()
     with pytest.raises(TerminationRequested):
         with closing_session(SessionScope(cfg=None, project_root=Path("."))):
-            os.kill(os.getpid(), signal.SIGTERM)
+            # os.kill ends the process on Windows, whatever handler is installed.
+            signal.raise_signal(signal.SIGTERM)
 
     assert _current_handler() is before
 

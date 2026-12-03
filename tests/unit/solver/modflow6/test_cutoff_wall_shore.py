@@ -65,6 +65,8 @@ ENGINES = {
 
 def _built(engine: str, offset: float, *, snapped: bool = True) -> SimpleNamespace:
     """Mesh, lake cells, LAK rows and HFB rows of the reservoir with its wall."""
+    if engine == "triangle":
+        pytest.importorskip("gmsh")
     declared = trace(offset)
     wall = snap_wall_to_shore(reservoir(), declared, 50.0)
     line = wall.line if snapped else declared

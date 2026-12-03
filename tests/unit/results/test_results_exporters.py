@@ -26,10 +26,11 @@ from hydromodpy.core.exceptions import ExportError
 from hydromodpy.results import field_registry
 from hydromodpy.results.catalog.facade import Catalog
 from hydromodpy.results.catalog.indexer import rebuild_index
+from hydromodpy.results.exporters import request as request_module
 from hydromodpy.results.exporters.export_spec import ExportRequest
 from hydromodpy.results.exporters.geotiff import _resampling_for
 from hydromodpy.results.exporters.netcdf import export_netcdf
-from hydromodpy.results.exporters.request import export_run
+from hydromodpy.results.exporters.request import export_data_requests, export_run
 from hydromodpy.results.storage.run_store import RunStore
 from hydromodpy.results.storage.sealing import seal_completed
 from tests._helpers.run_stores import open_run_store
@@ -61,12 +62,19 @@ class _Run:
         return self._store
 
     def export(self, sid: str, request: ExportRequest) -> list[Path]:
+        with self._catalog() as catalog:
+            return export_run(catalog, sid, request)
+
+    def export_all(self, sid: str, requests: list[ExportRequest]) -> list[Path]:
+        with self._catalog() as catalog:
+            return export_data_requests(catalog, sid, requests)
+
+    def _catalog(self) -> Catalog:
         if self._store is not None:
             seal_completed(self._store)
             rebuild_index(self.project)
             self._store = None
-        with Catalog(self.project) as catalog:
-            return export_run(catalog, sid, request)
+        return Catalog(self.project)
 
 
 def _export(run: _Run, sid: str, **request: Any) -> Path:
@@ -162,6 +170,23 @@ def test_a_geotiff_holds_its_nodata_value(catalog_with_data):
 
     with rasterio.open(str(out)) as src:
         assert src.nodata == -1.0
+
+
+def test_a_geotiff_writes_a_cell_without_value_as_its_nodata(catalog_with_data):
+    # An inactive cell holds NaN in the store; the raster declares -1 and must hold it.
+    catalog, sid, exports = catalog_with_data
+    head = np.full((2, 6), 7.0)
+    head[0, 0] = np.nan
+    catalog.write_field(sid, "head", 0, head)
+    out = exports / "inactive.tif"
+    _export(catalog, sid, variable="head", file=out, time=0, layer=0, nodata=-1.0)
+
+    with rasterio.open(str(out)) as src:
+        band = src.read(1)
+        (inside_cell_0,) = next(src.sample([(0.5, 0.25)]))
+    assert not np.isnan(band).any()
+    assert inside_cell_0 == -1.0
+    assert set(np.unique(band)) == {-1.0, 7.0}
 
 
 def test_a_geotiff_resolution_left_out_follows_the_mesh(catalog_with_data):
@@ -395,6 +420,25 @@ def test_vector_keeps_the_native_geometries(catalog_on_lambert93):
     assert gdf.total_bounds == pytest.approx(bounds)
 
 
+def test_the_requests_of_a_run_read_its_native_pixel_once(catalog_on_lambert93, monkeypatch):
+    # The native pixel scans the whole mesh: four GeoTIFF of a run must not scan it four times.
+    catalog, sid, exports, _bounds = catalog_on_lambert93
+    scans = []
+    scan = request_module.mesh_quality_values
+    monkeypatch.setattr(
+        request_module, "mesh_quality_values", lambda *a: scans.append(1) or scan(*a)
+    )
+    requests = [
+        ExportRequest(variable=name, time=0, file=f"{name}.tif")
+        for name in ("head", "seepage_mask")
+    ]
+
+    written = catalog.export_all(sid, requests)
+
+    assert [path.name for path in written] == ["head.tif", "seepage_mask.tif"]
+    assert scans == [1]
+
+
 def test_resampling_splits_masks_from_continuous_fields():
     mask = field_registry.get("seepage_mask")
     head = field_registry.get("head")
@@ -404,3 +448,53 @@ def test_resampling_splits_masks_from_continuous_fields():
     porosity = field_registry.get("porosity")
     assert _resampling_for(porosity, np.array([0.1, 0.25])) is Resampling.bilinear
     assert _resampling_for(head, np.array([np.nan, np.nan])) is Resampling.nearest
+
+
+def test_a_regular_grid_is_placed_by_index_as_the_polygons_burn_it(tmp_path, monkeypatch):
+    # A 4 x 3 grid of 25 m cells without its north-east corner, one dry cell and one
+    # ring walked clockwise: the fast path must write the raster the polygons gave.
+    project = tmp_path / "workspace"
+    nx, ny, step, x0, y0 = 4, 3, 25.0, 385000.0, 6814000.0
+    cells = [(i, j) for j in range(ny) for i in range(nx) if (i, j) != (nx - 1, ny - 1)]
+    store = open_run_store(
+        project,
+        "grid",
+        n_cells=len(cells),
+        n_layers=1,
+        n_timesteps=1,
+        crs_epsg=2154,
+        crs_wkt="EPSG:2154",
+    )
+    sid = store.sim_id
+    verts = np.array([[x0 + i * step, y0 + j * step] for j in range(ny + 1) for i in range(nx + 1)])
+    conn = np.array([[j * 5 + i, j * 5 + i + 1, j * 5 + i + 6, j * 5 + i + 5] for i, j in cells])
+    conn[4] = conn[4, ::-1]
+    store.write_mesh(sid, verts, conn.astype("int32"), np.array([50.0, 0.0]))
+    store.write_time(sid, np.array([0], dtype="int64"))
+    store.write_crs(sid, crs_wkt="EPSG:2154", epsg_code=2154)
+    head = np.arange(len(cells), dtype=float)[None, :] + 10.0
+    head[0, 6] = np.nan
+    store.write_field(sid, "head", 0, head, n_timesteps=1)
+    run = _Run(project, store)
+
+    import rasterio.features
+
+    burns = []
+    burn = rasterio.features.rasterize
+    monkeypatch.setattr(
+        rasterio.features, "rasterize", lambda *a, **k: burns.append(1) or burn(*a, **k)
+    )
+    fast = _export(run, sid, variable="head", file=run.exports / "fast.tif", time=0, nodata=-1.0)
+    assert burns == []
+    monkeypatch.setattr("hydromodpy.results.exporters.geotiff._pixel_of_cells", lambda *a: None)
+    slow = _export(run, sid, variable="head", file=run.exports / "slow.tif", time=0, nodata=-1.0)
+    assert burns == [1]
+
+    with rasterio.open(str(fast)) as a, rasterio.open(str(slow)) as b:
+        assert a.shape == b.shape == (ny, nx)
+        assert a.transform == b.transform
+        assert a.crs == b.crs
+        assert a.nodata == b.nodata == -1.0
+        np.testing.assert_array_equal(a.read(1), b.read(1))
+        assert a.read(1)[0, nx - 1] == -1.0
+        assert (a.read(1) == -1.0).sum() == 2

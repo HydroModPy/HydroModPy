@@ -43,6 +43,7 @@ from hydromodpy_server.app import (
     IN_A_THREAD,
     OF_AN_ORGANISATION,
     OPEN_REFUSED,
+    Job,
     Refused,
     Settings,
     arguments_of,
@@ -751,6 +752,22 @@ def test_job_end_states(settings: Settings, tmp_path: Path, verb: str) -> None:
     state, rest = ENDS[verb]
     assert said == {"state": state, **rest}
     assert settings.read_job("acme", "island", started["job"]) == said
+
+
+class _BrokenPipe:
+    """The parent end of a job pipe on Windows, once the child closed its end."""
+
+    def poll(self) -> bool:
+        raise BrokenPipeError(109, "The pipe has been ended")
+
+    def recv(self) -> Any:
+        raise BrokenPipeError(109, "The pipe has been ended")
+
+
+def test_a_job_whose_pipe_broke_died(settings: Settings) -> None:
+    process = types.SimpleNamespace(is_alive=lambda: False, join=lambda _: None, exitcode=1)
+    settings.jobs["j"] = Job("acme", "island", process, _BrokenPipe())
+    assert settings.read_job("acme", "island", "j") == {"state": "died", "exitcode": 1}
 
 
 def test_running_job_is_private(settings: Settings, tmp_path: Path) -> None:

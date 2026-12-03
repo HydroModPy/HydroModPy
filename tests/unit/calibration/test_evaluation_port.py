@@ -96,6 +96,44 @@ def test_partial_session_names_failed_trial(tmp_path: Path) -> None:
     assert descriptor.error_message == "1 trial(s) failed: trial 2"
 
 
+class InfeasibleProbe:
+    """The trials listed in ``infeasible`` have an empty network, the others complete."""
+
+    evaluator_id = "test_infeasible_probe"
+    needs_prepared_model = False
+    calls = 0
+    infeasible: tuple[int, ...] = ()
+
+    def evaluate(self, request: TrialRequest) -> TrialOutcome:
+        InfeasibleProbe.calls += 1
+        if InfeasibleProbe.calls in InfeasibleProbe.infeasible:
+            error = "infeasible: the simulated stream network is empty"
+            return TrialOutcome(cost=math.nan, status="failed", duration_s=0.0, error=error)
+        return TrialOutcome(cost=float(request.values["K"]), status="completed", duration_s=0.0)
+
+
+INFEASIBLE_SESSIONS = [
+    pytest.param((2,), "completed", None, id="one trial"),
+    pytest.param((1, 2, 3), "failed", "no trial completed; 3 trial(s) infeasible", id="all trials"),
+]
+
+
+@pytest.mark.parametrize(("infeasible", "status", "error"), INFEASIBLE_SESSIONS)
+def test_infeasible_trials_are_no_failure(tmp_path: Path, infeasible, status, error) -> None:
+    InfeasibleProbe.calls = 0
+    InfeasibleProbe.infeasible = infeasible
+    toml = calibration_toml(InfeasibleProbe.evaluator_id, extra='save_runs = "none"')
+
+    with registered(InfeasibleProbe):
+        report = run_toml(tmp_path, toml)
+
+    descriptor = read_session(report.session_dir)
+    assert descriptor.status == status
+    assert descriptor.error_message == error
+    statuses = [trial.status for trial in Session(report.session_dir).trials.itertuples()]
+    assert statuses.count("infeasible") == len(infeasible)
+
+
 class ScoredSetProbe:
     """Each trial pairs a different count (dates in days); the cost falls as K rises."""
 

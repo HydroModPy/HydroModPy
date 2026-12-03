@@ -88,6 +88,7 @@ COMMANDS = [
     ("pip install -e .[test]", "installs packages"),
     ("python -m pip install ruff", "installs packages"),
     ("sudo apt-get update && sudo apt-get install -y libglu1-mesa", "installs system packages"),
+    ("bash tools/ci/apt_install.sh libglu1-mesa", "installs system packages"),
     ("python -m hydromodpy install-binaries --subset mf6", "installs solver binaries"),
     ("docker run --rm image", "needs a Docker daemon"),
     ('echo "A=1" >> "$GITHUB_ENV"', "sets the environment of the runner"),

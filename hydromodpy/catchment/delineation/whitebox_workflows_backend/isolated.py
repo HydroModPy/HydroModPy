@@ -38,8 +38,11 @@ DEPRESSION_TOOLS = frozenset({"fill_depressions", "breach_depressions_least_cost
 RACE_SIGNATURE = "Error unwrapping 'output'"
 """What Whitebox prints to stderr when it loses the race, and nothing else does."""
 
-MAX_ATTEMPTS = 3
-"""Children run for one call before its failure is raised."""
+MAX_ATTEMPTS = 10
+"""Children run for one call before its failure is raised.
+
+A CI machine under load lost the race three times in a row.
+"""
 
 _CHILD = Path(__file__).with_name("depression_child.py")
 

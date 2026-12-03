@@ -57,7 +57,9 @@ def forcing_period_rates(samples: pd.Series, edges: Any) -> np.ndarray:
     series = pd.Series(samples, dtype="float64").dropna()
     series.index = pd.DatetimeIndex(series.index)
     series = series.sort_index()
-    rates = period_mean_on_index(series, bounds[1:], start=bounds[0]).to_numpy(dtype=float)
+    rates = period_mean_on_index(series, bounds[1:], start=bounds[0]).to_numpy(
+        dtype=float, copy=True
+    )
     for index in np.flatnonzero(~np.isfinite(rates)):
         before = series[series.index < bounds[index + 1]]
         if len(before):

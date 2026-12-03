@@ -111,6 +111,7 @@ def registry() -> dict:
 @pytest.fixture(scope="module")
 def chips():
     """The badges of a key line, from the Sphinx extension that draws them."""
+    pytest.importorskip("docutils")
     ext = ROOT / "docs" / "source" / "_ext"
     sys.path.insert(0, str(ext))
     yield importlib.import_module("hmp_tview").chips

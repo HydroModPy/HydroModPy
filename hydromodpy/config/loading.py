@@ -29,6 +29,7 @@ from hydromodpy.config.hydromodpy_config import (
     HydroModPyConfig,
     run_name_of_file,
 )
+from hydromodpy.config.set_units import keep_the_units, merged_keeping_units
 from hydromodpy.core.config_kit.root import RootConfig
 from hydromodpy.core.exceptions import (
     ConfigError,
@@ -44,9 +45,7 @@ from hydromodpy.core.toml_io.loader import (
     read_toml,
     read_toml_chain,
 )
-from hydromodpy.core.toml_io.merge import merge_toml_payloads
-from hydromodpy.core.toml_io.overrides import SET_SOURCE
-from hydromodpy.core.toml_io.paths import assign
+from hydromodpy.core.toml_io.overrides import SET_SOURCE, nested_changes
 
 MEMORY_NEEDS_BASE = (
     "A configuration read from memory needs base=, the folder its relative paths are read from."
@@ -169,13 +168,10 @@ def json_object(text: str | bytes, *, where: str) -> dict[str, Any]:
 
 def changes_payload(changes: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return *changes*, a mapping of dotted paths to values, as nested tables."""
-    payload: dict[str, Any] = {}
-    for dotted, value in (changes or {}).items():
-        try:
-            assign(payload, dotted, value)
-        except ValueError as exc:
-            raise ConfigError(f"--set {dotted}: {exc}") from exc
-    return payload
+    try:
+        return nested_changes(changes or {})
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def refuse_base_config(document: Mapping[str, Any]) -> None:
@@ -254,7 +250,10 @@ def _migrated(
     if payload:
         layers.append((SET_SOURCE, payload))
     root.migrate_layers(layers)
-    merged = merge_toml_payloads(document, cli_overrides=payload or None)
+    try:
+        merged = merged_keeping_units(document, payload) if payload else document
+    except ValueError as exc:
+        raise ConfigError(f"--set: {exc}") from exc
     root.migrate_merged(merged, layers)
     return merged
 
@@ -284,7 +283,7 @@ def _read_files(
     chains = [_read_chain(item) for item in files]
     try:
         document = merge_toml_layers(
-            chains, root=root, cli_overrides=changes_payload(changes) or None
+            chains, root=root, cli_overrides=changes_payload(changes) or None, keep=keep_the_units
         )
     except (TypeError, ValueError) as exc:
         raise ConfigFileError(f"Invalid configuration file {files[0]}: {exc}") from exc

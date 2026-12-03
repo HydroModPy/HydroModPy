@@ -684,22 +684,6 @@ def changes_of_args(args: Any, env: Mapping[str, str]) -> dict[str, Any]:
     return changes
 
 
-def with_changes(document: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a copy of *document* with *changes*, a mapping of dotted paths to values, set on it.
-
-    It is the document a verb looks at (its sections, its verbosity); the loader
-    applies the same changes again, as a layer of their own, when it validates.
-    """
-    import copy
-
-    from hydromodpy.core.toml_io.paths import assign
-
-    changed = copy.deepcopy(dict(document))
-    for dotted, value in changes.items():
-        assign(changed, dotted, value)
-    return changed
-
-
 __all__ = (
     "FORMAT_CHOICES",
     "OLD_CLI_FORMS",
@@ -715,7 +699,6 @@ __all__ = (
     "add_override_arguments",
     "apply_verbosity",
     "changes_of_args",
-    "with_changes",
     "add_destination",
     "add_sim_ref",
     "add_workspace_before_the_verb",

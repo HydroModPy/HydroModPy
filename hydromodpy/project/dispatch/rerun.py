@@ -33,6 +33,7 @@ def rerun_config(
     source, the dotted paths that changed, and the keys that moved.
     """
     from hydromodpy.config.hydromodpy_config import HydroModPyConfig
+    from hydromodpy.core.toml_io.paths import strip_directive
     from hydromodpy.project.facade import Project
     from hydromodpy.project.run_overrides import override_changes
     from hydromodpy.project.runner import pin_parent_sim_id
@@ -48,7 +49,7 @@ def rerun_config(
     project = Project(
         HydroModPyConfig.from_snapshot(snapshot, changes=changes), **(project_options or {})
     )
-    drift = warn_config_drift(project._cfg, source_dir, intended=changes)
+    drift = warn_config_drift(project._cfg, source_dir, intended=map(strip_directive, changes))
     lineage = Lineage(
         parent_sim_id=source_sim_id,
         kind="rerun" if source_sim_id else None,

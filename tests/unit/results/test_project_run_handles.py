@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from hydromodpy.core.state.layout import catalog_path_for, runs_dir_for
+from hydromodpy.data.loading.plan import DataLoadPlan
 from hydromodpy.project.runner import ProjectRunner, pin_parent_sim_id
 from hydromodpy.results.outcome import read_outcome
 from hydromodpy.results.run.tables import global_parameters
@@ -59,11 +60,13 @@ def project_double(tmp_path, workspace, *, persisted: bool, **ctx_fields):
         ),
         raw_toml={},
         sim_id=None,
+        data_plan=DataLoadPlan(),
         **ctx_fields,
     )
     project = SimpleNamespace(
         _ctx=ctx,
         _cfg=declared_cfg,
+        _data_plan=ctx.data_plan,
         _config_path=tmp_path / "hydromodpy.toml",
         _ensure_model_built=lambda: None,
         _spatial_support_registry=None,

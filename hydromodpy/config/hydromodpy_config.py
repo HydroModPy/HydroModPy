@@ -93,7 +93,8 @@ from hydromodpy.core.site.config import SiteConfig
 from hydromodpy.core.state.names import fold_name
 from hydromodpy.core.state.result_dirs import is_sealed_run_config, resolve_project_root
 from hydromodpy.core.summary import one_line, summary
-from hydromodpy.core.toml_io.paths import assign, parse
+from hydromodpy.core.toml_io.overrides import with_changes
+from hydromodpy.core.toml_io.paths import parse, strip_directive
 from hydromodpy.core.workspace.config import WorkspaceConfig
 from hydromodpy.data.loading.config_schema import DataConfig
 from hydromodpy.data.sites.gauge import apply_site_gauge
@@ -781,8 +782,8 @@ class HydroModPyConfig(HydroModelBase):
         snapshot : Mapping
             The frozen ``config.toml`` of a run, as a mapping.
         changes : Mapping, optional
-            Values to set before validation, by dotted path: the grammar of
-            ``--set`` (:func:`hydromodpy.core.toml_io.paths.parse`).
+            Values to merge before validation, by dotted path: the grammar of
+            ``--set`` (:func:`hydromodpy.core.toml_io.overrides.with_changes`).
         sealed : bool, default True
             Read the result as the frozen config of a run already on disk, where
             a refusal of the checks against the solver only warns. False reads it
@@ -797,8 +798,11 @@ class HydroModPyConfig(HydroModelBase):
         project_root = _project_root_of(merged)
         # Under today's names before the changes, which are written in today's names.
         migrate_sealed_config_doc(merged)
-        for dotted, value in (changes or {}).items():
-            assign(merged, dotted, value)
+        if changes:
+            try:
+                merged = with_changes(merged, changes)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
         project_root = _project_root_of(merged) or project_root
         if project_root:
             return cls.from_dict(merged, base_dir=project_root, sealed=sealed)
@@ -807,9 +811,10 @@ class HydroModPyConfig(HydroModelBase):
         )
 
     def with_changes(self, changes: Mapping[str, Any]) -> HydroModPyConfig:
-        """Return this configuration with *changes* set, by dotted path, and validated.
+        """Return this configuration with *changes* merged, by dotted path, and validated.
 
-        This is the one way a configuration takes a change after it is built: a
+        The changes merge as an overlay does: a table key by key, with the ``__append``,
+        ``__delete`` and ``__merge`` directives. This is the one way a configuration takes a change after it is built: a
         keyword override of a run, a rerun. The whole document is validated, so
         the cross-section checks see the change. The result shares every section
         no change touches with this configuration: a built domain or flow compares
@@ -822,7 +827,7 @@ class HydroModPyConfig(HydroModelBase):
             changes=changes,
             sealed=self.read_as_sealed,
         )
-        touched = {parse(dotted).parts[0] for dotted in changes}
+        touched = {strip_directive(parse(dotted).parts[0]) for dotted in changes}
         return self.model_copy(update={name: getattr(validated, name) for name in touched})
 
 

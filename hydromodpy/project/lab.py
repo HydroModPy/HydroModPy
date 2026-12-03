@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hydromodpy.config.set_units import merged_with_set
 from hydromodpy.core.config_kit.base import frozen_copy
 from hydromodpy.core.config_kit.written import written_as_a_file, written_payload
 from hydromodpy.core.exceptions import CommandUsageError, ConfigError, ConfigMissingError
@@ -36,7 +37,6 @@ from hydromodpy.core.logging import get_logger
 from hydromodpy.core.state.run_state import LoadedDataContext
 from hydromodpy.core.state.scratch import inherit_run_scratch, scratch_root_for
 from hydromodpy.core.summary import members, one_line, summary
-from hydromodpy.core.toml_io.paths import assign
 from hydromodpy.core.toml_io.writer import dumps
 from hydromodpy.project import phases
 from hydromodpy.project.facade import Project
@@ -161,7 +161,8 @@ class Lab:
 
         A key is a name of ``hmp config targets`` (``K=5e-5``), a dotted path of the
         TOML (``{"flow.param.K.field.value": 5e-5}``) or a whole section
-        (``data={...}``). The new configuration is checked at once. Changes that
+        (``data={...}``), merged key by key with the one the lab holds. The new
+        configuration is checked at once. Changes that
         bring the configuration back to the file are forgotten, so a run seals none.
         """
         from hydromodpy.workflow.steps.dependencies import earliest_affected_step
@@ -453,7 +454,7 @@ class Lab:
 
     def _config_of(self, changes: Mapping[str, Any]) -> HydroModPyConfig:
         """Return the configuration of the project with ``changes``, checked."""
-        return self._project._cfg.with_changes(changes) if changes else self._project._cfg
+        return phases.config_of_the_run(self._project, changes)[0]
 
     def _first_state(self, ctx: Any) -> Any:
         """Put the configuration of the lab on the context, and return the state of the steps."""
@@ -489,9 +490,7 @@ class Lab:
 
     def _set_in_the_draft(self, paths: Mapping[str, Any]) -> tuple[str, ...]:
         """Read the draft again with ``paths`` set, and make every step play again."""
-        document = copy.deepcopy(self._document)
-        for path, value in paths.items():
-            assign(document, path, value)
+        document = merged_with_set(self._document, paths)
         previous, self._project, self._document = self._project, self._open(document), document
         previous.close()
         stale, self._built, self._loaded = tuple(self._names[: self._built + 1]), -1, False

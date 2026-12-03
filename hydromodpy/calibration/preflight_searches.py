@@ -12,18 +12,18 @@ def config_of(searched: Mapping[str | None, Any], phase: Any | None) -> Any | No
     return searched.get(None if phase is None else phase.name)
 
 
-def raw_document(config: Any, source: Path) -> Mapping[str, Any]:
+def raw_document(source: Path, held: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
     """Return the raw document a phase reads its regime from.
 
-    The file, ``base_config`` merged, as the run reads it. A project built in
-    memory has no file, and the document is its configuration, dumped the way
-    ``Project.calibrate`` writes it for the staged runner.
+    ``held`` is the one a calibration held in memory runs, and it is returned
+    as it is: ``source`` is then only an anchor, and a file that stands there is
+    not what runs. Otherwise the file, ``base_config`` merged, as the run reads it.
     """
+    if held is not None:
+        return held
     from hydromodpy.calibration.runners.trial import trial_pipeline
 
-    if source.is_file() or not hasattr(config, "model_dump"):
-        return trial_pipeline().load_document(source)
-    return config.model_dump(mode="json", exclude_none=True)
+    return trial_pipeline().load_document(source)
 
 
 def publishes_a_signed_residual(metric: str) -> bool:

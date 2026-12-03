@@ -41,6 +41,7 @@ from tests.unit.architecture._scan import (
     parse,
     rel,
 )
+from tools.dev.regen import COMMAND as REGEN
 from tools.doc_contracts import (
     LAYER_MATRIX_PAGE,
     MAIN_FILE,
@@ -244,7 +245,7 @@ def test_the_layer_contract_is_sound() -> None:
 def test_committed_layer_matrix_page_matches_the_contract() -> None:
     committed = (REPO_ROOT / LAYER_MATRIX_PAGE).read_text(encoding="utf-8")
     assert committed == render_layer_matrix(load_layer_matrix()), (
-        f"{LAYER_MATRIX_PAGE.as_posix()} is stale: run `python -m tools.doc_contracts`"
+        f"{LAYER_MATRIX_PAGE.as_posix()} is stale: run `{REGEN}`"
     )
 
 

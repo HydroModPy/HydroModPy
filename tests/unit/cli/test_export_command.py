@@ -241,7 +241,9 @@ def test_unknown_format(workspace: Path) -> None:
     ],
 )
 def test_deliver_alone(workspace: Path, words: list[str]) -> None:
-    result = _invoke("demo", "--deliver", *words, "-w", str(workspace))
+    # The words come before --deliver: Python 3.11 argparse takes no positional
+    # after an option once the run name has been read.
+    result = _invoke("demo", *words, "--deliver", "-w", str(workspace))
 
     assert result.exit_code == 2
     assert "--deliver" in result.stderr

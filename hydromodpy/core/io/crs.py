@@ -236,7 +236,7 @@ def _coerce_crs(crs_like: object | None) -> CRS | None:
         return None
 
 
-def _bounds_look_geographic(gdf: gpd.GeoDataFrame) -> bool:
+def bounds_look_geographic(gdf: gpd.GeoDataFrame) -> bool:
     """Tell whether the bounds of ``gdf`` fit in longitude and latitude ranges."""
     if gdf is None or gdf.empty:
         return True
@@ -270,7 +270,7 @@ def project_gdf_for_metric_operations(
     fallback = _coerce_crs(fallback_crs)
 
     if fallback is not None and (
-        source_crs is None or (source_crs.is_geographic and not _bounds_look_geographic(out))
+        source_crs is None or (source_crs.is_geographic and not bounds_look_geographic(out))
     ):
         out = out.set_crs(fallback, allow_override=True)
         source_crs = fallback

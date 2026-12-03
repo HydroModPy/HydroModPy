@@ -68,7 +68,7 @@ def run_overview(
 
     root = Path(base).expanduser().resolve()
     environment = _checked_environment(environment, root)
-    cfg = _changed(_loaded(request, root), request.set)
+    cfg = _loaded(request, root)
     launcher = DataOverviewLauncher(
         cfg, base=root, source=_source_path(request, root), bounds=environment.bounds
     )
@@ -232,7 +232,7 @@ def _calibrate_in_memory(
     from hydromodpy.calibration.runners.session import calibration_case_name
     from hydromodpy.project.facade import Project
 
-    cfg = _changed(_loaded(request, base), request.set)
+    cfg = _loaded(request, base)
     # The project root of the configuration, which its sessions/ lives under: a
     # project held in memory has no file to find it from.
     project_root = Path(cfg.workspace.project_root)
@@ -390,18 +390,10 @@ def _source_path(request: RunRequest, base: Path) -> Path | None:
 
 
 def _loaded(request: RunRequest, base: Path) -> HydroModPyConfig:
-    """Return the configuration of *request*, its document read against *base*."""
-    from hydromodpy.config.loading import load
+    """Return the configuration of *request*, its document and its ``set`` read against *base*."""
+    from hydromodpy.project.run_overrides import load_with_set
 
-    return load(request.config, base, source_path=_source_path(request, base))
-
-
-def _changed(cfg: HydroModPyConfig, overrides: Mapping[str, Any]) -> HydroModPyConfig:
-    """Return *cfg* with the ``set`` of a request applied, the way a run applies it."""
-    from hydromodpy.project.run_overrides import override_changes
-
-    changes = override_changes(cfg, overrides)
-    return cfg.with_changes(changes) if changes else cfg
+    return load_with_set(request.config, base, request.set, source_path=_source_path(request, base))
 
 
 def _export_requests_of(target: Path) -> list[ExportRequest]:
@@ -558,7 +550,7 @@ def run_simulation(
 
             return run_windows(
                 request,
-                cfg=_changed(cfg, request.set),
+                cfg=cfg,
                 base=root,
                 environment=environment,
                 play=functools.partial(
@@ -626,8 +618,8 @@ def run_single_simulation(
     is the Environment of the call: only its bounds cross into the setup context, and
     ``None`` keeps the default of the machine. ``window_source`` is the run window
     ``k - 1`` of a chain left, which window ``k > 1`` starts from. ``cfg`` is the
-    document of *request* when the caller loaded it and checked the environment
-    already. Returns ``None`` for a window that owns no run record.
+    document of *request*, its ``set`` applied, when the caller loaded it and checked
+    the environment already. Returns ``None`` for a window that owns no run record.
 
     A completed run whose document names ``deliver_to`` is delivered once it is
     sealed, and so is a run given back for an identical one. A replay delivers
@@ -685,6 +677,7 @@ def run_single_simulation(
                 window_source=window_source,
                 replay_of=source_run,
                 strict=strict,
+                set_is_read=True,
             )
         if result is None:
             return None
@@ -753,30 +746,32 @@ def draft_of_a_file_or_config(
     """
     from hydromodpy.config.sites import is_sites_project
     from hydromodpy.core.state.result_dirs import resolve_project_root
-    from hydromodpy.core.toml_io.paths import assign, parse
+    from hydromodpy.core.toml_io.overrides import nested_changes
     from hydromodpy.project.facade import Project
     from hydromodpy.project.launch.plan import expand_plan, single_case_draft
+    from hydromodpy.project.request import is_a_path
+    from hydromodpy.project.run_overrides import load_with_set
     from hydromodpy.workflow.dispatch import load_raw_toml
 
-    path = Path(source) if isinstance(source, (str, Path)) else None
+    path = Path(source) if is_a_path(source) else None
     if path is not None and is_sites_project(load_raw_toml(path)):
-        payload: dict[str, Any] = {}
-        for dotted, value in (set_changes or {}).items():
-            assign(payload, parse(dotted), value)
-        return expand_plan(resolve_project_root(path.parent), path, set_overrides=payload)
+        return expand_plan(
+            resolve_project_root(path.parent),
+            path,
+            set_overrides=nested_changes(set_changes or {}),
+        )
     if workflow == "overview":
-        from hydromodpy.config.hydromodpy_config import HydroModPyConfig
         from hydromodpy.display.overview.location import overview_name
 
-        cfg = HydroModPyConfig.from_toml(path) if path is not None else source
+        cfg = load_with_set(source, base, set_changes or {})
         site = cfg.site.name if getattr(cfg, "site", None) is not None else None
         overview = getattr(cfg, "overview", None)
         label = overview_name(site, getattr(overview, "name", None))
         return single_case_draft(cfg, name=label, config_path=path, steps=(), kind="overview")
-    with Project(source, base=base) as project:
+    cfg = load_with_set(source, base, set_changes or {})
+    with Project(cfg, base=base, source=path) as project:
         return project.simulate(
             dry_run=True,
-            set=set_changes,
             name=name,
             resume=resume,
             from_step=from_step,

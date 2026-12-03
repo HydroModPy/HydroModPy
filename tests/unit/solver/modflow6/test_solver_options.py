@@ -163,3 +163,10 @@ def test_output_control_records(print_head, printed) -> None:
     # The head at the last step and every budget are always stored, one slice per period.
     assert records["saverecord"] == [("HEAD", "LAST"), ("BUDGET", "ALL")]
     assert records["printrecord"] == printed
+
+
+def test_a_solve_time_limit_needs_the_subprocess_runner() -> None:
+    # libmf6 runs inside the HydroModPy process: nothing could kill a stuck solve.
+    assert Modflow6RuntimeConfig(solve_time_limit_s=60).solve_time_limit_s == 60
+    with pytest.raises(ValidationError, match="mf6_runner = 'subprocess'"):
+        Modflow6RuntimeConfig(solve_time_limit_s=60, mf6_runner="api")

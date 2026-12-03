@@ -17,6 +17,7 @@ from pathlib import Path
 from jsonschema.validators import Draft202012Validator
 
 from hydromodpy.project.request import RunRequest
+from tools.dev.regen import COMMAND as REGEN
 from tools.docs.schema_export import export_schema
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -36,14 +37,12 @@ def test_committed_schema_matches_generated(tmp_path: Path) -> None:
     expected = json.loads(fresh.read_text(encoding="utf-8"))
     committed = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     assert committed == expected, (
-        "docs/source/_static/hydromodpy-schema.json is stale. "
-        "Run `python -m tools.docs.schema_export` to refresh."
+        f"docs/source/_static/hydromodpy-schema.json is stale. Run `{REGEN}` to refresh."
     )
 
 
 def test_committed_request_schema_matches_the_run_request() -> None:
     committed = json.loads(REQUEST_SCHEMA_PATH.read_text(encoding="utf-8"))
     assert committed == RunRequest.model_json_schema(), (
-        "docs/source/_static/hydromodpy-request-schema.json is stale. Write "
-        "json.dumps(RunRequest.model_json_schema(), indent=2) to it again."
+        f"docs/source/_static/hydromodpy-request-schema.json is stale. Run `{REGEN}`."
     )

@@ -62,7 +62,7 @@ def _simulation(workspace: Path, *, observations: str = ""):
 def _environment_of_the_run(sim, monkeypatch: pytest.MonkeyPatch) -> dict[str, str] | None:
     seen: dict[str, object] = {}
 
-    def fake(command, cwd, on_line, env=None):
+    def fake(command, cwd, on_line, env=None, time_limit_s=None):
         seen["env"] = env
         return True, []
 

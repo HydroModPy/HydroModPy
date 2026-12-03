@@ -18748,6 +18748,22 @@
           "title": "Mf6 Api Timeout S",
           "x-hmp-profile": "expert"
         },
+        "solve_time_limit_s": {
+          "anyOf": [
+            {
+              "description": "Positive floating-point value.",
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Wall-clock budget (seconds) of each MODFLOW 6 process this backend starts: the solve of a run or of a calibration trial, and each auxiliary steady or spin-up solve. Past it the process is killed and the solve fails with HMPY.E402. None sets no limit. It caps one process, not a trial, whose model build and scoring take two to three times the solve; the workers of a parallel calibration keep their own cap, mf6_api_timeout_s. The subprocess runner only: libmf6 runs inside the HydroModPy process and cannot be killed, so mf6_runner = 'api' refuses it.",
+          "title": "Solve Time Limit S",
+          "x-hmp-profile": "expert"
+        },
         "mf6_ims_complexity": {
           "default": "COMPLEX",
           "description": "IMS complexity preset for MODFLOW 6: SIMPLE, MODERATE, or COMPLEX.",
@@ -19093,6 +19109,21 @@
           "default": null,
           "description": "Wall-clock budget (seconds) of one trial of a parallel calibration under this backend. Its worker is killed past it, so one stuck trial cannot wedge the session. None keeps the built-in default (14400 s).",
           "title": "Wall Clock Limit S",
+          "x-hmp-profile": "expert"
+        },
+        "solve_time_limit_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Wall-clock budget (seconds) of each MODFLOW-NWT process this backend starts: the solve of a run or of a calibration trial, and the auxiliary steady solve. Past it the process is killed and the solve fails with HMPY.E402. None sets no limit. It caps one process, not a trial, whose model build and scoring take two to three times the solve; the workers of a parallel calibration keep their own cap, wall_clock_limit_s.",
+          "title": "Solve Time Limit S",
           "x-hmp-profile": "expert"
         }
       },

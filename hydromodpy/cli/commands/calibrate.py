@@ -22,7 +22,6 @@ from hydromodpy.cli.conventions import (
     format_parser,
     profile_parser,
     verbosity_parser,
-    with_changes,
     workspace_parser,
 )
 from hydromodpy.cli.environment import add_environment_arguments, environment_from_args
@@ -37,6 +36,7 @@ from hydromodpy.cli.exit_codes import (
 from hydromodpy.cli.output import emit
 from hydromodpy.cli.profiling import profile_output_of, profile_run
 from hydromodpy.cli.refs import base_named_by_w, toml_target
+from hydromodpy.config.set_units import merged_with_set
 from hydromodpy.core.exceptions import CalibrationError, ConfigError
 
 NAME: str = "calibrate"
@@ -330,7 +330,10 @@ def _run_named(
     document = _read(args, target)
     case = getattr(args, "case", None)
     varied = bool(getattr(args, "overlay", None) or changes or case)
-    merged = with_changes(document, changes)
+    try:
+        merged = merged_with_set(document, changes)
+    except ValueError as exc:
+        refuse(f"Invalid override: {exc}", EXIT_CONFIG, cause=exc)
     source: Any = target
     if varied and _reads_only(args) and not getattr(args, "dry_run", False):
         source = _section_of(target, merged)
@@ -365,14 +368,14 @@ def _held_in_memory(
     target: Path, document: Mapping[str, Any], *, base: Path | None, changes: Mapping[str, Any]
 ) -> Any:
     """Return the configuration of ``document`` and ``changes``, validated against its base."""
-    from hydromodpy.config.loading import load
     from hydromodpy.project.request import base_of
+    from hydromodpy.project.run_overrides import load_with_set
 
     try:
-        return load(
+        return load_with_set(
             document,
             base if base is not None else base_of(target),
-            changes=changes,
+            changes,
             source_path=target,
         )
     except ConfigError as exc:

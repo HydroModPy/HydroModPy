@@ -4,6 +4,11 @@ A contact is the boundary two zones of different keys share. Each contact is
 oriented so that the zone whose key sorts first lies on its left, and the
 contacts are sorted, so the lines do not depend on the order of the polygons
 in the source file.
+
+The contacts of a vector map are noded on a grid of one millimetre. Two zones
+that meet at a T, where one corner of a zone lies inside the edge of the other,
+share that edge only within the arithmetic of the reprojection, and their exact
+boundaries meet in a point. On the grid they share the edge again.
 """
 
 from __future__ import annotations
@@ -26,6 +31,10 @@ __all__ = ["GeologyLines", "contact_lines", "geology_lines", "support_contacts"]
 _RASTER_SUFFIXES = frozenset({".tif", ".tiff"})
 _SIDE_PROBE_REL = 1.0e-7
 """Offset of the side probe, as a share of the map extent."""
+_SIDE_PROBE_GRIDS = 2.0
+"""Least offset of the side probe, in grid steps, so it clears the rounding of a contact."""
+_MAP_GRID_M = 1.0e-3
+"""Grid of the contacts of a vector map, in metres of the project CRS."""
 _RING_QUAD_SEGS = 64
 """Segments per quarter of a ring contact: 0.01 m from a circle of 140 m."""
 
@@ -73,11 +82,16 @@ def geology_lines(
     if frame.crs is None:
         raise MeshRequestError(f"the geology map {source['path']!r} declares no CRS")
     frame = frame.to_crs(crs_wkt)
-    return contact_lines(zip(frame["zone_key"], frame.geometry, strict=True))
+    return contact_lines(zip(frame["zone_key"], frame.geometry, strict=True), grid=_MAP_GRID_M)
 
 
-def contact_lines(zones: Iterable[tuple[str, BaseGeometry]]) -> GeologyLines:
-    """Return the shared boundaries between polygons of different zone keys."""
+def contact_lines(zones: Iterable[tuple[str, BaseGeometry]], *, grid: float = 0.0) -> GeologyLines:
+    """Return the shared boundaries between polygons of different zone keys.
+
+    With a *grid* above zero, the boundaries are noded and rounded on it, so two
+    zones closer than half a step share their edge. A zero grid keeps the exact
+    boundaries, as the analytical supports build them.
+    """
     by_zone: dict[str, list[BaseGeometry]] = {}
     for key, geometry in zones:
         if geometry is None or geometry.is_empty:
@@ -90,13 +104,14 @@ def contact_lines(zones: Iterable[tuple[str, BaseGeometry]]) -> GeologyLines:
     if not merged:
         return GeologyLines(lines=(), zone_left=(), zone_right=())
     minx, miny, maxx, maxy = shapely.total_bounds(merged)
-    probe = _SIDE_PROBE_REL * max(maxx - minx, maxy - miny)
+    probe = max(_SIDE_PROBE_REL * max(maxx - minx, maxy - miny), _SIDE_PROBE_GRIDS * grid)
     tree = STRtree(merged)
+    pairs = tree.query(merged, predicate="dwithin", distance=grid)
     rows: list[tuple[str, str, LineString]] = []
-    for first, second in sorted(
-        (int(a), int(b)) for a, b in tree.query(merged, predicate="intersects").T if a < b
-    ):
-        shared = merged[first].boundary.intersection(merged[second].boundary)
+    for first, second in sorted((int(a), int(b)) for a, b in pairs.T if a < b):
+        shared = shapely.intersection(
+            merged[first].boundary, merged[second].boundary, grid_size=grid or None
+        )
         for line in _merged_lines(shared):
             left, right = keys[first], keys[second]
             if not _left_is(merged[first], line, probe):
@@ -198,11 +213,16 @@ def _merged_lines(shared: BaseGeometry) -> list[LineString]:
 
 
 def _left_is(zone: BaseGeometry, line: LineString, probe: float) -> bool:
-    """Whether *zone* lies left of the first segment of *line*."""
+    """Whether *zone* lies left of the longest segment of *line*.
+
+    The longest segment keeps the probe away from the corners, where a probe
+    beside a short rounded segment could fall in a third zone.
+    """
     coords = np.asarray(line.coords, dtype=float)
-    start, end = coords[0], coords[1]
-    middle = 0.5 * (start + end)
-    direction = end - start
+    steps = np.diff(coords, axis=0)
+    longest = int(np.argmax(np.hypot(steps[:, 0], steps[:, 1])))
+    middle = coords[longest] + 0.5 * steps[longest]
+    direction = steps[longest]
     normal = np.array([-direction[1], direction[0]]) / np.hypot(*direction)
     return bool(zone.contains(Point(middle + probe * normal)))
 

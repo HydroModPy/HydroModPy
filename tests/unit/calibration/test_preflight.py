@@ -1540,7 +1540,7 @@ def test_unreadable_file_for_a_regime(tmp_path: Path) -> None:
     phase = SimpleNamespace(name="k", regime="steady")
     calibration = SimpleNamespace(phases=[phase])
 
-    found = preflight._check_the_regimes(calibration, SimpleNamespace(), tmp_path / "gone.toml")
+    found = preflight._check_the_regimes(calibration, tmp_path / "gone.toml")
 
     assert [(item.path, "gone.toml, which cannot be read" in item.detail) for item in found] == [
         ("simulation.time", True)
@@ -1560,10 +1560,18 @@ def test_unreadable_phase_regime(
     assert (searched, found) == ({"k": config}, [])
 
 
-def test_in_memory_raw_document(tmp_path: Path) -> None:
-    held = SimpleNamespace(model_dump=lambda **_kw: {"flow": {}})
+def test_held_calibration_never_reads_the_project_file_of_its_folder(tmp_path: Path) -> None:
+    """A calibration sent as a document is checked on its own dates and on no neighbour file."""
+    path = write_calibration(tmp_path, _STEADY_PHASE.format(window=""))
+    config = HydroModPyConfig.from_toml(path)
+    neighbour = tmp_path / "project.toml"
+    neighbour.write_text('[site]\nname = "other"\n', encoding="utf-8")
 
-    assert preflight_searches.raw_document(held, tmp_path / "gone.toml") == {"flow": {}}
+    findings = preflight.preflight_launch(neighbour, config=config, calibration=config.calibration)
+
+    assert [item for item in findings if item.severity == "error"] == []
+    with pytest.raises(ConfigError, match="declares no start_datetime/end_datetime"):
+        preflight.refuse_what_the_preflight_refuses(config, source=neighbour)
 
 
 @pytest.mark.parametrize(

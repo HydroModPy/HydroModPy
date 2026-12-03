@@ -94,7 +94,10 @@ that does not match is refused.
 The other options are in {doc}`the command reference <../reference/cli/install-binaries>`.
 The environment variable `HMP_BIN` points HydroModPy at a folder of your own binaries, flat,
 with the file names `mf6`, `mfnwt` and so on. When it is set, HydroModPy reads that folder
-and downloads nothing, and `hmp install-binaries` without `--to` fills it. The data still need the network once: a first run fills the cache of
+and downloads nothing, and `hmp install-binaries` without `--to` fills it.
+A HydroModPy installed from its conda-forge package, which is not published yet, runs the
+`mf6` and `libmf6` of the `modflow6` package of its environment and downloads only the other
+programs. A pip install, as in the conda tab above, keeps the downloaded ones. The data still need the network once: a first run fills the cache of
 the workspace, and {doc}`hmp run --frozen <../reference/cli/run>` then refuses any new
 download.
 
@@ -177,6 +180,7 @@ other solvers do not need it. The workflows are in `.github/workflows/` and desc
 | `ImportError: ... cannot open shared object file` when `gmsh` or `rasterio` loads, on Linux | A system library is missing. The Dockerfile of the repository installs `libglu1-mesa` for gmsh and `libexpat1` for rasterio. | On Debian or Ubuntu: `sudo apt-get install libglu1-mesa libexpat1`. |
 | `Could not download the MODFLOW binaries of release <tag> from <address>: [Errno 111] Connection refused. ...` from `hmp install-binaries`, or `step 'run_solver' failed: NetworkError: Could not download ...` from the first run. Exit code 16 | The binaries are downloaded from GitHub and the machine has no direct route to it. | Behind a proxy, set `HTTPS_PROXY` (`requests` reads it). Offline, download the executables elsewhere, copy them in one flat folder and set `HMP_BIN` to it. |
 | `<zip> downloaded from <address> hashes to <digest>, and HydroModPy pins sha256 <digest> for it. ...` from `hmp install-binaries` or the first run. Exit code 16 | The file that arrived is not the one this version was released with. HydroModPy keeps nothing of it. | Check the proxy and try again. If it stays, report it, and meanwhile set `HMP_BIN` to a folder of executables you trust. |
+| `The Whitebox backend is not available (...)`, from the first catchment or hydrography step. Exit code 15 | The `whitebox-workflows` wheel is not in the environment. conda-forge does not carry it, so a conda environment lacks it. | Run the `pip install` command the message gives, in the same environment. |
 | `WARN solver:mf6 not cached, not on PATH` from `hmp doctor` | Nothing was downloaded yet. | Run `hmp install-binaries`, or run any simulation: the first one downloads. |
 | Pip builds a library for a long time, or fails on `rasterio` or `pyproj` | No wheel for your Python or platform. | Use the conda tab above and let conda-forge provide that library. |
 

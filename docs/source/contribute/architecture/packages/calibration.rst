@@ -58,7 +58,9 @@ How a calibration flows
    A trial that may be promoted keeps its solver folder, so its promotion extracts again and
    does not solve again. A promotion failure closes the session ``partial``, never ``failed``.
 9. Close. ``session.json`` takes the status (``completed``, ``partial``, ``failed``,
-   ``aborted``). SIGTERM or SIGINT writes ``aborted`` in under a second and promotes the best
+   ``aborted``). A failed trial makes it ``partial``. An infeasible one does not: its point is
+   out of the physical range of a parameter, or its simulated stream network is empty where
+   the cost needs one. SIGTERM or SIGINT writes ``aborted`` in under a second and promotes the best
    trial so far. ``hmp calibrate --resume`` reads back a phase that completed with the same
    fingerprint and solves the cut phase again, with its trials preloading the cache.
 10. Report. ``report_session`` writes the session report, and ``hmp show SESSION --report``

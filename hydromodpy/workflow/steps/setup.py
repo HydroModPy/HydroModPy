@@ -113,6 +113,7 @@ def resolve_geographic_inputs(cfg: object, run_state: WorkflowContext) -> Path |
             bounds=run_state.bounds,
             data_dir=data_path,
             locked=getattr(run_state.setup, "locked_inputs", None),
+            families=getattr(run_state.data_plan, "types", None),
         )
     dem_record = resolved.dem
     run_state.setup.dem_record = dem_record

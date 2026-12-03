@@ -789,6 +789,34 @@ def test_first_trial_without_residual_refused():
         adapter.tell(failed)
 
 
+def test_every_trial_failed_names_the_reason_of_the_last():
+    # A solve stopped by its time limit must say so, not send the reader to J_signed.
+    adapter = BisectionAdapter(log_space(), sweep_points=0, bracket_expand=0)
+    stopped = {"error": "SolverTimeoutError: mf6 ran past its time limit of 1 s"}
+    failed = [
+        EvaluationResult(s.trial_id, None, 1e9, status="crashed", metadata=stopped)
+        for s in adapter.ask(2)
+    ]
+
+    with pytest.raises(OptimizerError, match="2 of 2 evaluation.*SolverTimeoutError"):
+        adapter.tell(failed)
+
+
+def test_an_end_that_did_not_solve_names_its_bound():
+    # The colleague's case: the upper end is too slow, so it is that bound to move.
+    adapter = BisectionAdapter(log_space(), sweep_points=0, bracket_expand=0)
+    low, high = sorted(adapter.ask(2), key=lambda s: s.values["K"])
+    stopped = {"error": "SolverTimeoutError: mf6 ran past its time limit of 1 s"}
+
+    with pytest.raises(OptimizerError, match="upper end of the bracket.*SolverTimeoutError"):
+        adapter.tell(
+            [
+                result_of(low, 5.0, components={"J_signed": 5.0}),
+                EvaluationResult(high.trial_id, None, 1e9, status="crashed", metadata=stopped),
+            ]
+        )
+
+
 def test_trial_without_signed_component_refused():
     adapter = BisectionAdapter(log_space(), sweep_points=0)
     suggestion = adapter.ask(n=1)[0]

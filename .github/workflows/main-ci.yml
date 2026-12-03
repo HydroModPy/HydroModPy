@@ -99,7 +99,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       - name: Install package and test extras
         run: |
@@ -135,7 +135,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       - name: Install package and test extras
         run: |
@@ -200,7 +200,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       # tests/unit/docs and tests/unit/tools import the Sphinx extensions of
       # docs/source/_ext, which need the docs extra. The gmsh tests skip
@@ -298,7 +298,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       # Three scenarios stop and resume a run through the MODFLOW 6 API.
       - name: Install package, test, calibration, mesh and mf6api extras
@@ -420,7 +420,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       - name: Install package, test extras and mutmut
         run: |
@@ -483,7 +483,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       # The gmsh tests skip without the mesh extra.
       - name: Install package, test and mesh extras
@@ -515,7 +515,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       - name: Install package and test extras
         run: |
@@ -567,7 +567,7 @@ jobs:
           cache: pip
 
       - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+        run: bash tools/ci/apt_install.sh libglu1-mesa
 
       - name: Install build tooling
         run: pip install --upgrade pip "build>=1.2"

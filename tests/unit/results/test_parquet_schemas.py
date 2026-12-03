@@ -5,6 +5,7 @@ readable version window. Times are UTC.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -157,3 +158,31 @@ def test_no_copy_to_parquet_in_results():
     for module in (run_store_module, parquet_views):
         source = Path(module.__file__).read_text(encoding="utf-8")
         assert not re.search(r"COPY\s*\(.*?\)\s*TO\s*'.*?'\s*\(FORMAT PARQUET", source, re.DOTALL)
+
+
+def _schema_snapshot(schema: pa.Schema) -> dict:
+    """Name, type, nullability and ordered metadata of every column, plus the schema metadata."""
+
+    def pairs(metadata):
+        return None if metadata is None else [[k.decode(), v.decode()] for k, v in metadata.items()]
+
+    return {
+        "metadata": pairs(schema.metadata),
+        "fields": [[f.name, str(f.type), f.nullable, pairs(f.metadata)] for f in schema],
+    }
+
+
+def test_schemas_match_the_v3_snapshot():
+    """Every declared schema is the one stored on disk since v3, metadata included.
+
+    The snapshot was taken at 644c4720e, before the schemas became a compact table. A
+    schema changed on purpose rewrites ``fixtures/parquet_schemas_v3.json`` in the same
+    commit, with its entry in ``changes.toml``.
+    """
+    from hydromodpy.results.storage import parquet_schemas
+
+    path = Path(__file__).parent / "fixtures" / "parquet_schemas_v3.json"
+    expected = json.loads(path.read_text(encoding="utf-8"))
+    assert list(parquet_schemas.CHECK_COLUMNS) == expected.pop("CHECK_COLUMNS")
+    declared = {name: getattr(parquet_schemas, name) for name in expected}
+    assert {name: _schema_snapshot(schema) for name, schema in declared.items()} == expected

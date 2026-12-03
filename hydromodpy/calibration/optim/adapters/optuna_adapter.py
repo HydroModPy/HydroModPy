@@ -18,12 +18,13 @@ from hydromodpy.calibration.optim.optimizer import (
 )
 from hydromodpy.calibration.optim.parameters import ParameterSpace, refuse_normal_sampling
 
-# Optuna marks ``constant_liar`` as experimental when a sampler is built with it, and
-# the warning names this module because the call is made here.
+# Optuna marks ``constant_liar`` as experimental when a sampler is built with it. From
+# Python 3.12 the warning names this module, where the call is made. Python 3.11 has
+# no ``skip_file_prefixes``, so the warning names ``optuna._experimental`` instead.
 _EXPERIMENTAL_ARGUMENT = {
     "message": r".*experimental.*The interface can change in the future",
     "category": Warning,
-    "module": r"hydromodpy\.calibration\.optim\.adapters\.optuna_adapter",
+    "module": r"(hydromodpy\.calibration\.optim\.adapters\.optuna_adapter|optuna\._experimental)",
 }
 warnings.filterwarnings("ignore", **_EXPERIMENTAL_ARGUMENT)
 

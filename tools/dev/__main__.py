@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from hydromodpy.cli.conventions import HmpParser, apply_verbosity, verbosity_parser
 from hydromodpy.cli.exit_codes import fail
 from hydromodpy.core.io.proj_bootstrap import bootstrap_proj
-from tools.dev import examples, run_script, test
+from tools.dev import examples, regen, run_script, test
 
-ACTIONS = (test, run_script, examples)
+ACTIONS = (test, run_script, examples, regen)
 
 
 def build_parser() -> argparse.ArgumentParser:

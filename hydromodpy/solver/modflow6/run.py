@@ -17,6 +17,7 @@ import warnings
 from pathlib import Path
 
 from hydromodpy.core.console import progress
+from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.runtime.interrupts import raise_if_stop_requested
 from hydromodpy.model.initial.state import CyclicStart, SteadyStart
@@ -127,16 +128,37 @@ def run_processing(model, options: ModflowRunOptions | None = None) -> bool:
     if options.run_model:
         check_mf6_workspace_paths(model.sim)
         solve_start = time.perf_counter()
+        time_limit_s = solve_time_limit(model)
         try:
             if getattr(options, "runner", "subprocess") == "api":
+                if time_limit_s is not None:
+                    raise ConfigError(
+                        "solve_time_limit_s needs the subprocess runner, and this model is "
+                        "solved through libmf6 (exposed-band runoff forces it). libmf6 runs "
+                        "inside the HydroModPy process and cannot be killed. Unset "
+                        "solve_time_limit_s for this model."
+                    )
                 success_model = _run_via_api(model, verbose=bool(options.verbose))
             else:
-                success_model, _ = run_simulation_with_progress(model.sim, int(model.nper))
+                success_model, _ = run_simulation_with_progress(
+                    model.sim, int(model.nper), time_limit_s=time_limit_s
+                )
         finally:
             model.last_flow_solve_time_seconds = time.perf_counter() - solve_start
         if success_model:
             warn_on_throttled_wells(model)
     return success_model
+
+
+def solve_time_limit(model) -> float | None:
+    """Wall-clock limit of one MODFLOW 6 process of *model*, in seconds, or None.
+
+    The auxiliary steady and spin-up models copy the runtime options of the
+    main model, so they carry the same limit.
+    """
+    runtime = getattr(getattr(model, "modflow_config", None), "runtime", None)
+    limit = getattr(runtime, "solve_time_limit_s", None)
+    return None if limit is None else float(limit)
 
 
 def warn_on_throttled_wells(model) -> list[dict]:

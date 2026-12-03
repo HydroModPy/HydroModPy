@@ -66,6 +66,19 @@ def _until(check: Callable[[], Any], seconds: float, what: str) -> Any:
     raise AssertionError(f"{what} did not happen in {seconds:.0f} s")
 
 
+def _removed(path: Path) -> Callable[[], bool]:
+    """Return a check that removes ``path`` and tells whether it is gone."""
+
+    def check() -> bool:
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError:
+            return False
+        return True
+
+    return check
+
+
 def _post_together(url: str, project: str, verb: str, bodies: dict[str, dict]) -> dict[str, str]:
     """Post one call per key without waiting, and return the job of each."""
     jobs = {}
@@ -205,4 +218,6 @@ def test_two_runs_in_two_processes(scenario_env: dict[str, str], scenario_cache:
                 server.kill()
                 server.wait()
         shutil.rmtree(root, ignore_errors=True)
-        log.unlink(missing_ok=True)
+        # Windows may hold the log a moment after the server ended. A process
+        # that outlives the server keeps it open and fails here.
+        _until(_removed(log), 30, "the server releasing its log")

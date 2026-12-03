@@ -139,6 +139,9 @@ def test_the_warm_up_document_reads_without_an_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.allow_subprocess
+# The warm-up of a cold cache takes over a minute on macOS runners, under the
+# watchdog of the test itself.
+@pytest.mark.timeout(150)
 def test_the_server_prints_its_address_serves_and_stops_on_a_signal(tmp_path: Path) -> None:
     (tmp_path / "root").mkdir()
     small = tmp_path / "small.json"
