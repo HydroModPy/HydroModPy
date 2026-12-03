@@ -18,12 +18,19 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
+## [v2.0.2] - 2026-12-03
+
 ### Added
 
+- `python -m tools.dev regen` writes again every committed file that the code generates and a gate compares: the surface snapshots, the two JSON Schemas of the documentation, the `Numbers` block of the changelog and the layer-matrix page. `--check` lists the stale ones in about three seconds and writes nothing. The gates of these files now name this command, and the gate of `NEW_FIELDS` names the field that lacks its line.
+- A HydroModPy installed from its conda-forge package runs the `mf6` and `libmf6` of the conda-forge `modflow6` package of its environment, and downloads only the other solvers. `HMP_BIN` still wins, and a pip install keeps the managed cache, even inside a conda environment.
 - `solver.modflow6.runtime.solve_time_limit_s` and `solver.modflow_nwt.solve_time_limit_s` bound each MODFLOW process in seconds: the solve of a run, of a calibration trial, and the auxiliary steady and spin-up solves. Past the limit the process is killed and the solve fails with `HMPY.E402`, exit code 15. MODFLOW 6 refuses it with `mf6_runner = "api"`, which cannot be killed. Unset, nothing is stopped, as before.
 
 ### Changed
 
+- A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
+- A missing `whitebox-workflows` wheel is refused with a `TerrainError`, exit code 15, that gives the `pip install` command, from the default terrain engine and from the hydrography rasters. `hmp doctor` gives the same command. The hydrography step raised a bare `ImportError`, and the engine lookup quoted a `PackageNotFoundError`.
+- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
 - A bisection that stops because no trial solved, or because one end of its bracket did not, names the bound and the reason of the failure, where it pointed at a missing `J_signed` component or printed the same point twice.
 - A GeoTIFF of a field on a regular grid whose cells are its pixels is written by placing each cell value at its row and column, without one polygon per cell. The file is the same, and the 325,000 cells of a 25 m grid take 0.3 s where they took 16 s.
 - The export requests of a run read the native pixel of its mesh once, where each GeoTIFF request scanned the whole mesh again, 0.85 s each on 325,000 cells.
@@ -31,6 +38,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The trial progress bar of a calibration names the phase it runs, so the phases of one session can be told apart.
+- A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
+- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
 - `hmp run --set data.types=[...]` loads the families it names. The run kept those of the file, so a fixed recharge rate given by `--set` was replaced by the loaded series without a message.
 - `hmp run` takes `--set <key>__delete=true`, `__append` and `__merge`, as `hmp check` and an overlay file do. It refused the key with `HMPY.E100` or `HMPY.E101`, and `hmp check` answered OK.
 - `hmp run` takes a file that is valid only with its `--set`, as `hmp check` does. It refused the file before reading `--set`.
@@ -43,25 +53,6 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp run --set simulation.name=my_run` names the run `my_run`. The run kept the name of the file.
 - A depression removal that loses the thread race of Whitebox Workflows 1.3.5 is run again up to ten times, where it stopped the run after three. The retries give the same result.
 - A calibration whose only lost trials are infeasible closes `completed`, exit code 0, and its site enters `summary/by_site.csv` of a `[sites]` project. It closed `partial`, exit code 21. A trial whose simulated stream network is empty under `distance_mean` is now infeasible, where it was crashed.
-
-## [v2.0.2] - 2026-12-02
-
-### Added
-
-- `python -m tools.dev regen` writes again every committed file that the code generates and a gate compares: the surface snapshots, the two JSON Schemas of the documentation, the `Numbers` block of the changelog and the layer-matrix page. `--check` lists the stale ones in about three seconds and writes nothing. The gates of these files now name this command, and the gate of `NEW_FIELDS` names the field that lacks its line.
-- A HydroModPy installed from its conda-forge package runs the `mf6` and `libmf6` of the conda-forge `modflow6` package of its environment, and downloads only the other solvers. `HMP_BIN` still wins, and a pip install keeps the managed cache, even inside a conda environment.
-
-### Changed
-
-- A dotted key path, as in `--set flow.param.K.field.value=2e-5`, is read by `tomllib` with the TOML key grammar. A quoted key now takes every TOML escape, such as `\n` or `é`, where only `\"` and `\\` were read. Every path read before gives the same keys.
-- A missing `whitebox-workflows` wheel is refused with a `TerrainError`, exit code 15, that gives the `pip install` command, from the default terrain engine and from the hydrography rasters. `hmp doctor` gives the same command. The hydrography step raised a bare `ImportError`, and the engine lookup quoted a `PackageNotFoundError`.
-- The lowest declared versions now install together: `rasterio>=1.4.3`, `threadpoolctl>=3.2` and `packaging>=24.2`, which `rioxarray`, `scikit-learn` and `xarray` require, and `jsonschema>=4.23` in the `test` extra.
-
-### Fixed
-
-- The trial progress bar of a calibration names the phase it runs, so the phases of one session can be told apart.
-- A GeoTIFF export writes a cell with no value, such as an inactive cell outside a clipped DEM, as the nodata the file declares (-9999 by default). It wrote NaN, which a GIS reads as a value.
-- On Windows the server writes a path given as text, with backslashes, relative to its root, as it does on Linux. A job whose process died is read as `died`, where reading it raised `BrokenPipeError`.
 
 ### Numbers
 
