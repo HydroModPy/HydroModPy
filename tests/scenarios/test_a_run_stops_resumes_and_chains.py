@@ -122,13 +122,12 @@ def test_a_run_stopped_by_its_flag_resumes_to_the_run_played_in_one_go(
     assert outcome.signal is None
     assert not (run_dir / "manifest.json").exists(), "a stopped run is never sealed"
     assert json.loads(flag.read_text(encoding="utf-8"))["schema"] == STOP_FLAG_SCHEMA
-    # The pipeline reads the flag before each step up to the seal, so the stop lands
-    # in the solve or, when the solve ended before the flag was written, a step after it.
+    # The stop lands in the solve, which ends aborted, or between two steps when the solve
+    # ended before the flag was written. No step is aborted then.
     journal = _journal(run_dir)
     stopped = [step for step, status in journal.items() if status == "aborted"]
-    assert len(stopped) == 1, journal
+    assert len(stopped) <= 1, journal
     assert journal["prepare_solver"] == "completed"
-    stopped_step = stopped[0]
 
     code = _played(root, scenario_env, "run", "project.toml", "--resume", "long", log=log)
 
@@ -140,8 +139,9 @@ def test_a_run_stopped_by_its_flag_resumes_to_the_run_played_in_one_go(
     assert profile is not None
     second = profile.of_attempt(2)
     assert any(line.reused == "prefix" for line in second), "the steps before were rebuilt"
-    replayed = [line for line in second if line.kind == "step" and line.name == stopped_step]
-    assert replayed and replayed[0].reused == "no", "the stopped step played again"
+    for step in stopped:
+        replayed = [line for line in second if line.kind == "step" and line.name == step]
+        assert replayed and replayed[0].reused == "no", "the stopped step played again"
     ref = root / "runs" / "ref"
     assert _same_bits(_heads(run_dir), _heads(ref))
     for table in ("budgets", "mass_balance"):
