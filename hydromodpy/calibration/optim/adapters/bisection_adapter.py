@@ -28,7 +28,7 @@ from hydromodpy.calibration.optim.optimizer import (
 )
 from hydromodpy.calibration.optim.parameters import ParameterSpace
 from hydromodpy.calibration.optim.stopping import CountedBudget
-from hydromodpy.core.exceptions import ObjectiveError, OptimizerError
+from hydromodpy.core.exceptions import ObjectiveError, OptimizerError, SolverTimeoutError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.scoring.cost_margin import MarginKind
 
@@ -380,6 +380,17 @@ class BisectionAdapter:
                 # A solve stopped by its time limit, or one that diverged, says why here.
                 last = failed[-1]
                 reason = last.metadata.get("error") or last.status
+                if len(failed) == len(self._history) and all(map(_stopped_by_time_limit, failed)):
+                    where = ", ".join(f"{self._physical_of(r.trial_id):.4g}" for r in failed)
+                    name = self._parameter.name
+                    raise OptimizerError(
+                        f"the bisection adapter has no usable residual: {len(failed)} of "
+                        f"{len(self._history)} evaluation(s) ran past solve_time_limit_s, at "
+                        f"{name} = {where}. The model is too slow for this limit at every "
+                        f"{name} tried, so moving the bounds does not help. Model a smaller "
+                        f"catchment or a coarser mesh, or raise solve_time_limit_s. The last "
+                        f"one: {reason}"
+                    )
                 raise OptimizerError(
                     f"the bisection adapter has no usable residual: {len(failed)} of "
                     f"{len(self._history)} evaluation(s) failed or were infeasible, the last "
@@ -400,12 +411,21 @@ class BisectionAdapter:
             last = failed[-1]
             side = "upper" if self._points[last.trial_id] > xl else "lower"
             reason = last.metadata.get("error") or last.status
+            end = f"the {side} end of the bracket, {name} = {self._physical_of(last.trial_id):.4g},"
+            other = (
+                f"The other end, {name} = {p.to_physical(xl):.4g}, gives "
+                f"{target.component} = {rl:+.4g}."
+            )
+            if _stopped_by_time_limit(last):
+                # The job lowers the bound and runs again: say that first, not the limit.
+                raise OptimizerError(
+                    f"{end} ran past solve_time_limit_s, so there is no bracket to bisect. "
+                    f"{other} Move the {side} bound of {name} inward and run again, or model "
+                    f"a smaller catchment. The {side} end: {reason}"
+                )
             raise OptimizerError(
-                f"the {side} end of the bracket, {name} = {self._physical_of(last.trial_id):.4g}, "
-                f"did not solve, so there is no bracket to bisect. The other end, {name} = "
-                f"{p.to_physical(xl):.4g}, gives {target.component} = {rl:+.4g}. Move the "
-                f"{side} bound of {name} inward, or raise the solve time limit when it stopped "
-                f"the solve. The {side} end: {reason}"
+                f"{end} did not solve, so there is no bracket to bisect. {other} Move the "
+                f"{side} bound of {name} inward. The {side} end: {reason}"
             )
         unsolved = ", ".join(
             f"{name} = {self._physical_of(r.trial_id):.4g} ({r.status})"
@@ -818,3 +838,12 @@ __all__ = [
     "roots_scored",
     "signed_residual",
 ]
+
+
+def _stopped_by_time_limit(record: EvaluationResult) -> bool:
+    """True when ``solve_time_limit_s`` killed the solve of the trial.
+
+    The error of a trial reaches the adapter as text, the type name of the
+    exception included, so the name of the class is what is looked for.
+    """
+    return SolverTimeoutError.__name__ in str((record.metadata or {}).get("error") or "")

@@ -195,8 +195,8 @@ def run_executable(
     if expired.is_set() and not success:
         raise SolverTimeoutError(
             f"{Path(command[0]).name} ran past its time limit of {float(time_limit_s):g} s "
-            f"in {cwd} and was killed. Raise solve_time_limit_s in the options of the "
-            "solver, or leave it unset for no limit."
+            f"(solve_time_limit_s) in {cwd} and was killed. A higher limit, or none, gives "
+            "it more time."
         )
     return success, lines
 

@@ -798,8 +798,25 @@ def test_every_trial_failed_names_the_reason_of_the_last():
         for s in adapter.ask(2)
     ]
 
-    with pytest.raises(OptimizerError, match="2 of 2 evaluation.*SolverTimeoutError"):
+    with pytest.raises(OptimizerError, match="2 of 2 evaluation.*SolverTimeoutError") as raised:
         adapter.tell(failed)
+    # Both ends too slow: the bounds are not the fix, the size of the model is.
+    assert "ran past solve_time_limit_s" in str(raised.value)
+    assert "moving the bounds does not help" in str(raised.value)
+    assert "smaller catchment" in str(raised.value)
+
+
+def test_every_trial_failed_without_a_time_limit_keeps_its_plain_reason():
+    adapter = BisectionAdapter(log_space(), sweep_points=0, bracket_expand=0)
+    diverged = {"error": "SolverConvergenceError: mf6 did not converge"}
+    failed = [
+        EvaluationResult(s.trial_id, None, 1e9, status="crashed", metadata=diverged)
+        for s in adapter.ask(2)
+    ]
+
+    with pytest.raises(OptimizerError, match="failed or were infeasible") as raised:
+        adapter.tell(failed)
+    assert "solve_time_limit_s" not in str(raised.value)
 
 
 def test_an_end_that_did_not_solve_names_its_bound():
@@ -808,13 +825,35 @@ def test_an_end_that_did_not_solve_names_its_bound():
     low, high = sorted(adapter.ask(2), key=lambda s: s.values["K"])
     stopped = {"error": "SolverTimeoutError: mf6 ran past its time limit of 1 s"}
 
-    with pytest.raises(OptimizerError, match="upper end of the bracket.*SolverTimeoutError"):
+    with pytest.raises(
+        OptimizerError, match="upper end of the bracket.*SolverTimeoutError"
+    ) as raised:
         adapter.tell(
             [
                 result_of(low, 5.0, components={"J_signed": 5.0}),
                 EvaluationResult(high.trial_id, None, 1e9, status="crashed", metadata=stopped),
             ]
         )
+    # The job lowers the upper bound and runs again, so that is the advice given.
+    message = str(raised.value)
+    assert "ran past solve_time_limit_s" in message
+    assert "Move the upper bound of K inward and run again" in message
+    assert "raise" not in message.split("The upper end:")[0].lower()
+
+
+def test_an_end_that_diverged_names_its_bound_without_the_time_limit():
+    adapter = BisectionAdapter(log_space(), sweep_points=0, bracket_expand=0)
+    low, high = sorted(adapter.ask(2), key=lambda s: s.values["K"])
+    diverged = {"error": "SolverConvergenceError: mf6 did not converge"}
+
+    with pytest.raises(OptimizerError, match="upper end of the bracket.*did not solve") as raised:
+        adapter.tell(
+            [
+                result_of(low, 5.0, components={"J_signed": 5.0}),
+                EvaluationResult(high.trial_id, None, 1e9, status="crashed", metadata=diverged),
+            ]
+        )
+    assert "solve_time_limit_s" not in str(raised.value)
 
 
 def test_trial_without_signed_component_refused():
