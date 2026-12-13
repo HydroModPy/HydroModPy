@@ -54,6 +54,7 @@ def _tabulated(**override) -> dict:
     ("profile", "error", "match"),
     [
         (["exponential"], TypeError, "must be a mapping"),
+        ({"mode": "exponential", "characteristic_depth": 20.0}, KeyError, "unknown keys mode"),
         ({"kind": "linear"}, ValueError, "Unsupported vertical profile mode 'linear'"),
         ({"kind": "exponential"}, KeyError, "requires 'characteristic_depth'"),
         ({"kind": "exponential", "characteristic_depth": None}, ValueError, "cannot be None"),

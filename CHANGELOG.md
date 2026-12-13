@@ -22,6 +22,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 - A bisection stopped by `solve_time_limit_s` now says what to change. When one end of the bracket ran past the limit, the error (`HMPY.E602`) says to move that bound of K inward and run again. When every solve ran past it, it says that moving the bounds does not help, and that a smaller catchment, a coarser mesh or a higher limit does. The solver message no longer tells a calibration to raise the limit first.
 
+### Fixed
+
+- A `vertical_profile` mapping handed to `FieldParam` in Python now refuses a key it does not know. The old key `mode`, renamed `kind` in 2.0.0, used to fall back to no profile at all, so K stayed constant with depth without a word. The TOML already refused it. Figure 23 of the groundwater flow theory page drew that flat profile and now shows the exponential decay.
+
 ## [v2.0.2] - 2026-12-03
 
 ### Added

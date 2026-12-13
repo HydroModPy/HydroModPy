@@ -13,7 +13,10 @@ from typing import Any, get_args
 
 import numpy as np
 
-from hydromodpy.core.config_kit.field_param.sections import VerticalProfileDepthAt
+from hydromodpy.core.config_kit.field_param.sections import (
+    FieldVerticalProfileSection,
+    VerticalProfileDepthAt,
+)
 from hydromodpy.core.units.registry import UREG
 from hydromodpy.model.properties.mesh_cells import cell_values
 
@@ -50,6 +53,13 @@ def normalize_vertical_profile(
         return {"kind": "none"}
     if not isinstance(vertical_profile, Mapping):
         raise TypeError("vertical_profile must be a mapping when provided")
+    # An unknown key such as the old 'mode' would otherwise fall back to kind='none'.
+    allowed = FieldVerticalProfileSection.model_fields
+    unknown = sorted(str(key) for key in vertical_profile if key not in allowed)
+    if unknown:
+        raise KeyError(
+            f"vertical_profile has unknown keys {', '.join(unknown)}. Allowed: {', '.join(allowed)}"
+        )
 
     mode = str(vertical_profile.get("kind", "none")).strip().lower()
     if mode not in SUPPORTED_VERTICAL_PROFILE_MODES:

@@ -7,7 +7,7 @@ from hydromodpy.model.domain.layering import layer_proportions
 from hydromodpy.model.properties.field_param import FieldParam
 
 H = 100.0
-profile = {"mode": "exponential", "characteristic_depth": 20.0}
+profile = {"kind": "exponential", "characteristic_depth": 20.0}
 plain = FieldParam(identifier="K", kind="homogeneous", value=1e-5, vertical_profile=profile)
 floored = FieldParam(
     identifier="K",
