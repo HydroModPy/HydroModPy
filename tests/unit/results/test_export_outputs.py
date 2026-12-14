@@ -26,7 +26,6 @@ import shapely
 import xarray as xr
 import xugrid as xu
 import zarr
-from pydantic import ValidationError
 from pyproj import CRS
 from shapely.geometry import LineString, box
 
@@ -745,7 +744,7 @@ def test_two_dates_one_period(dated_run, fmt: str) -> None:
 
 def test_empty_time_list(dated_run) -> None:
     catalog, sid, exports = dated_run
-    with pytest.raises(ValidationError, match="names no instant"):
+    with pytest.raises(ExportError, match="names no instant"):
         catalog[sid].export("discharge", time=[])
     assert not exports.exists() or not any(exports.iterdir())
 
