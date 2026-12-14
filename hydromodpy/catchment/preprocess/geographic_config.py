@@ -23,6 +23,7 @@ from hydromodpy.catchment.algorithms.river_network_config import RiverNetworkCon
 from hydromodpy.catchment.preprocess.bed_regularization_config import BedRegularizationConfig
 from hydromodpy.catchment.preprocess.capped_breach_config import CappedBreachConfig
 from hydromodpy.catchment.preprocess.catchment_config import (
+    DEM_EXTENT_KINDS,
     MISSING_CATCHMENT,
     CatchDef,
     TxtCatchDef,
@@ -106,7 +107,7 @@ class GeographicConfig(HydroModelBase):
         description=(
             "How the model domain is defined. Required when source_mode='standard', "
             "left out when it is 'synthetic'. The shape is chosen by 'kind' on the "
-            "nested table: 'dem' | 'txt' | 'from_outlet_coord' | 'from_polyg_shp'."
+            "nested table: 'dem' | 'bbox' | 'txt' | 'from_outlet_coord' | 'from_polyg_shp'."
         ),
     )
     crs_project: Annotated[str | None, Profile.USER] = Field(
@@ -240,6 +241,11 @@ class GeographicConfig(HydroModelBase):
     def dem_resolution(self) -> float | None:
         """Cell size the DEM is aggregated to, in meters, or None to keep its pixel."""
         return None if self.catchment is None else self.catchment.dem_resolution
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float] | None:
+        """Rectangle ``(xmin, ymin, xmax, ymax)`` of the 'bbox' variant, or None otherwise."""
+        return getattr(self.catchment, "bounds", None) if self.catchment is not None else None
 
     @property
     def x_outlet(self) -> float | None:
@@ -412,8 +418,8 @@ class GeographicConfig(HydroModelBase):
         """Name the support when it is not a delineated catchment, else None."""
         if self.uses_synthetic_geographic():
             return "a synthetic support"
-        if self.catch_def == "dem":
-            return "kind = dem"
+        if self.catch_def in DEM_EXTENT_KINDS:
+            return f"kind = {self.catch_def}"
         return None
 
     @model_validator(mode="before")
@@ -442,8 +448,10 @@ class GeographicConfig(HydroModelBase):
         context = info.context or {}
         if context.get("allow_dem_bootstrap"):
             self._dem_from_data = True
-        if self.catchment.kind == "dem" and not self._dem_from_data:
-            raise ValueError("kind = 'dem' requires a [[data.dem.sources]] entry.")
+        if self.catchment.kind in DEM_EXTENT_KINDS and not self._dem_from_data:
+            raise ValueError(
+                f"kind = '{self.catchment.kind}' requires a [[data.dem.sources]] entry."
+            )
         return self
 
 

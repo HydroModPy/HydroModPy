@@ -34,6 +34,7 @@ from hydromodpy.catchment.algorithms.dem_aggregation import (
     aggregate_dem,
     aggregated_dem_filename,
 )
+from hydromodpy.catchment.algorithms.direct_dem_domain import BBOX_DEM_FILENAME, crop_dem_to_bbox
 from hydromodpy.catchment.algorithms.geographic_paths import GeographicPaths, build_geographic_paths
 from hydromodpy.catchment.algorithms.river_network import resolve_stream_threshold_cells
 from hydromodpy.catchment.delineation import resolve_delineation_backend
@@ -82,6 +83,14 @@ def prepare_geographic_run(
         epsg = dem_src.crs.to_epsg() if dem_src.crs is not None else None
         dem_res = float(abs(dem_src.transform.a))
         header = read_dem_header(dem_src)
+    if config.bbox is not None:
+        with progress.status("Cutting the DEM to the rectangle"):
+            dem_path = crop_dem_to_bbox(
+                dem_path,
+                config.bbox,
+                Path(paths.correcflow_path) / BBOX_DEM_FILENAME,
+                bbox_crs=config.crs_project or (f"EPSG:{epsg}" if epsg is not None else None),
+            )
     dem_path, dem_res = _aggregated_if_asked(
         config, dem_path=dem_path, dem_res=dem_res, paths=paths
     )

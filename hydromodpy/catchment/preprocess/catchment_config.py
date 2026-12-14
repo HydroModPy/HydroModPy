@@ -1,7 +1,8 @@
 """The catchment definitions of ``[geographic]``, one class per way to give the catchment.
 
-The catchment comes from a DEM, an XYZ text grid, an outlet point or a polygon
-shapefile. ``CatchDef`` is the tagged union the table reads.
+The catchment comes from a DEM, a rectangle cut from a DEM, an XYZ text grid, an
+outlet point or a polygon shapefile. ``CatchDef`` is the tagged union the table
+reads.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal, TypeAlias
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.catchment.algorithms.catchment_domain import SQRT_AREA_FORM
 from hydromodpy.core.config_kit.base import HydroModelBase
@@ -20,6 +21,8 @@ from hydromodpy.core.units.registry import UREG
 from hydromodpy.core.units.types import LengthMeters
 
 __all__ = [
+    "DEM_EXTENT_KINDS",
+    "BboxCatchDef",
     "CatchDef",
     "DemCatchDef",
     "OutletCatchDef",
@@ -94,8 +97,11 @@ _BUFF_AREA_DESCRIPTION = (
 MISSING_CATCHMENT = (
     "geographic.catchment.kind is required when "
     "geographic.source_mode='standard'. Add a [geographic.catchment] table "
-    'with kind = "dem", "txt", "from_outlet_coord" or "from_polyg_shp".'
+    'with kind = "dem", "bbox", "txt", "from_outlet_coord" or "from_polyg_shp".'
 )
+
+DEM_EXTENT_KINDS: frozenset[str] = frozenset({"dem", "bbox"})
+"""Kinds whose domain is a piece of the DEM, with no catchment delineated in it."""
 
 
 class _CatchDefBase(HydroModelBase):
@@ -143,6 +149,57 @@ class DemCatchDef(_CatchDefBase):
         default="dem",
         description="Catchment defined by the DEM raster extent.",
     )
+
+
+class BboxCatchDef(_CatchDefBase):
+    """Model domain defined by a rectangle cut from the DEM."""
+
+    kind: Annotated[Literal["bbox"], Profile.USER] = Field(
+        default="bbox",
+        description=(
+            "Rectangle cut from the DEM, given by its corners in the CRS of the project "
+            "(geographic.crs_project, else the CRS of the DEM). The edges are moved out "
+            "to the nearest pixel edge of the DEM. No catchment is delineated: the "
+            "domain is the rectangle. A DEM downloaded from a provider is asked over "
+            "this rectangle."
+        ),
+    )
+    xmin: Annotated[float, Profile.USER] = Field(
+        description="West edge of the rectangle, in meters in the CRS of the project.",
+        examples=[138000.0],
+        json_schema_extra=field_metadata(unit="m", site_scoped=True),
+    )
+    ymin: Annotated[float, Profile.USER] = Field(
+        description="South edge of the rectangle, in meters in the CRS of the project.",
+        examples=[6843000.0],
+        json_schema_extra=field_metadata(unit="m", site_scoped=True),
+    )
+    xmax: Annotated[float, Profile.USER] = Field(
+        description="East edge of the rectangle, in meters in the CRS of the project.",
+        examples=[146000.0],
+        json_schema_extra=field_metadata(unit="m", site_scoped=True),
+    )
+    ymax: Annotated[float, Profile.USER] = Field(
+        description="North edge of the rectangle, in meters in the CRS of the project.",
+        examples=[6850000.0],
+        json_schema_extra=field_metadata(unit="m", site_scoped=True),
+    )
+
+    @model_validator(mode="after")
+    def _edges_in_order(self) -> BboxCatchDef:
+        """Refuse a rectangle whose edges are swapped or of zero width."""
+        if not (self.xmin < self.xmax and self.ymin < self.ymax):
+            raise ValueError(
+                f"geographic.catchment: the rectangle needs xmin < xmax and ymin < ymax, "
+                f"got xmin = {self.xmin:g}, xmax = {self.xmax:g}, ymin = {self.ymin:g}, "
+                f"ymax = {self.ymax:g}."
+            )
+        return self
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        """The rectangle as ``(xmin, ymin, xmax, ymax)``."""
+        return (self.xmin, self.ymin, self.xmax, self.ymax)
 
 
 class TxtCatchDef(_CatchDefBase):
@@ -236,6 +293,6 @@ class PolygonCatchDef(_CatchDefBase):
 
 
 CatchDef: TypeAlias = Annotated[
-    DemCatchDef | TxtCatchDef | OutletCatchDef | PolygonCatchDef,
+    DemCatchDef | BboxCatchDef | TxtCatchDef | OutletCatchDef | PolygonCatchDef,
     Field(discriminator="kind", description="Catchment definition discriminator."),
 ]

@@ -112,6 +112,98 @@
         }
       }
     },
+    "BboxCatchDef": {
+      "additionalProperties": false,
+      "description": "Model domain defined by a rectangle cut from the DEM.",
+      "properties": {
+        "dem_resolution": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "description": "A quantity as text: a number then a unit, for example '150 m' or '0.36 m/h'.",
+              "pattern": "^\\s*[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?\\s*(?:\\S.*)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cell size the DEM is aggregated to before anything is delineated, a length ('75 m', a bare number in metres). The routing surface, the catchment, the mesh and the model top all take it. Unset keeps the pixel of the DEM file, which is what the mesh follows otherwise: 25 m for a BD ALTI download. Second of three sizes, each read from the one before: data.dem.sources.resolution_m says what a provider serves, this key what the run works on, and mesh.cell_size what the model solves on. Aggregation only: each coarse cell is the mean of the fine pixels it covers, nodata left out, on a grid aligned on the upper-left corner of the DEM; a value finer than the DEM's own pixel is refused when the run starts. The DEM file is not changed, the aggregated copy lives in the geographic products of the run.",
+          "examples": [
+            "75 m"
+          ],
+          "title": "Dem Resolution",
+          "unit": "m",
+          "x-hmp-profile": "user"
+        },
+        "kind": {
+          "const": "bbox",
+          "default": "bbox",
+          "description": "Rectangle cut from the DEM, given by its corners in the CRS of the project (geographic.crs_project, else the CRS of the DEM). The edges are moved out to the nearest pixel edge of the DEM. No catchment is delineated: the domain is the rectangle. A DEM downloaded from a provider is asked over this rectangle.",
+          "examples": [
+            "bbox"
+          ],
+          "title": "Kind",
+          "type": "string",
+          "x-hmp-profile": "user"
+        },
+        "xmin": {
+          "description": "West edge of the rectangle, in meters in the CRS of the project.",
+          "examples": [
+            138000.0
+          ],
+          "site_scoped": true,
+          "title": "Xmin",
+          "type": "number",
+          "unit": "m",
+          "x-hmp-profile": "user"
+        },
+        "ymin": {
+          "description": "South edge of the rectangle, in meters in the CRS of the project.",
+          "examples": [
+            6843000.0
+          ],
+          "site_scoped": true,
+          "title": "Ymin",
+          "type": "number",
+          "unit": "m",
+          "x-hmp-profile": "user"
+        },
+        "xmax": {
+          "description": "East edge of the rectangle, in meters in the CRS of the project.",
+          "examples": [
+            146000.0
+          ],
+          "site_scoped": true,
+          "title": "Xmax",
+          "type": "number",
+          "unit": "m",
+          "x-hmp-profile": "user"
+        },
+        "ymax": {
+          "description": "North edge of the rectangle, in meters in the CRS of the project.",
+          "examples": [
+            6850000.0
+          ],
+          "site_scoped": true,
+          "title": "Ymax",
+          "type": "number",
+          "unit": "m",
+          "x-hmp-profile": "user"
+        }
+      },
+      "title": "BboxCatchDef",
+      "type": "object",
+      "patternProperties": {
+        "^.+__delete$": {
+          "const": true,
+          "description": "Remove the inherited key. Only the literal true is accepted."
+        }
+      }
+    },
     "BdAltiDemSource": {
       "additionalProperties": false,
       "description": "IGN BD ALTI at 25 m, assembled from the department archives of the Geoplateforme.",
@@ -13774,6 +13866,7 @@
               "description": "Catchment definition discriminator.",
               "discriminator": {
                 "mapping": {
+                  "bbox": "#/$defs/BboxCatchDef",
                   "dem": "#/$defs/DemCatchDef",
                   "from_outlet_coord": "#/$defs/OutletCatchDef",
                   "from_polyg_shp": "#/$defs/PolygonCatchDef",
@@ -13784,6 +13877,9 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/DemCatchDef"
+                },
+                {
+                  "$ref": "#/$defs/BboxCatchDef"
                 },
                 {
                   "$ref": "#/$defs/TxtCatchDef"
@@ -13800,7 +13896,7 @@
               "type": "null"
             }
           ],
-          "description": "How the model domain is defined. Required when source_mode='standard', left out when it is 'synthetic'. The shape is chosen by 'kind' on the nested table: 'dem' | 'txt' | 'from_outlet_coord' | 'from_polyg_shp'.",
+          "description": "How the model domain is defined. Required when source_mode='standard', left out when it is 'synthetic'. The shape is chosen by 'kind' on the nested table: 'dem' | 'bbox' | 'txt' | 'from_outlet_coord' | 'from_polyg_shp'.",
           "title": "Catchment",
           "x-hmp-profile": "user"
         },

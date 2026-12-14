@@ -18,6 +18,11 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ## [Unreleased]
 
+### Added
+
+- `[geographic.catchment] kind = "bbox"` takes a rectangle cut from the DEM, given by `xmin`, `ymin`, `xmax` and `ymax` in the CRS of the project. The edges move out to the nearest pixel edge and no catchment is delineated. `kind = "dem"` keeps the whole DEM, so a rectangle of 8 by 7 km on a DEM of 60 by 60 km went from 1 673 km² in 184 s to 56 km² in 6 s.
+- A DEM a provider serves (`bdalti`, `rgealti`, a WCS) now works with a polygon (`kind = "from_polyg_shp"`) and with a rectangle (`kind = "bbox"`). It is asked over the polygon grown by its buffer, or over the rectangle, plus 500 m. Both were refused before, because only an outlet gave the box to download. The 60 km square around an outlet does not change.
+
 ### Changed
 
 - A bisection stopped by `solve_time_limit_s` now says what to change. When one end of the bracket ran past the limit, the error (`HMPY.E602`) says to move that bound of K inward and run again. When every solve ran past it, it says that moving the bounds does not help, and that a smaller catchment, a coarser mesh or a higher limit does. The solver message no longer tells a calibration to raise the limit first.

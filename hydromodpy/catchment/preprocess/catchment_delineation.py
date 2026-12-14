@@ -29,6 +29,7 @@ from hydromodpy.catchment.algorithms.hydrographic_network import (
 from hydromodpy.catchment.algorithms.river_network import RiverNetworkProducts
 from hydromodpy.catchment.algorithms.surface_from_dem import build_surface_topo_from_dem
 from hydromodpy.catchment.delineation import resolve_delineation_backend
+from hydromodpy.catchment.preprocess.catchment_config import DEM_EXTENT_KINDS
 from hydromodpy.catchment.preprocess.geographic_config import GeographicConfig
 from hydromodpy.catchment.preprocess.pipeline import build_geographic_runtime_context
 from hydromodpy.core.summary import summary
@@ -255,7 +256,11 @@ class CatchmentDelineation:
             catch_def=str(self.catch_def),
             x_outlet=float(self.x_outlet) if self.x_outlet is not None else None,
             y_outlet=float(self.y_outlet) if self.y_outlet is not None else None,
-            zone_kind=("uniform" if str(self.catch_def).strip().lower() == "dem" else "catchment"),
+            zone_kind=(
+                "uniform"
+                if str(self.catch_def).strip().lower() in DEM_EXTENT_KINDS
+                else "catchment"
+            ),
             watershed_box_buff_dem=str(self.watershed_box_buff_dem),
             regional_dem_path=str(getattr(self, "dem_path", "")) or None,
             hydrographic_networks=HydrographicNetworks(generated=generated_network),

@@ -1515,6 +1515,7 @@ geographic.catchment	table | None	<required>	stable
 geographic.catchment.buff_area	float | str	<required>	stable
 geographic.catchment.cell_size	float	<required>	stable
 geographic.catchment.dem_resolution	float | None	None	stable
+geographic.catchment.kind	Literal['bbox']	'bbox'	stable
 geographic.catchment.kind	Literal['dem']	'dem'	stable
 geographic.catchment.kind	Literal['from_outlet_coord']	'from_outlet_coord'	stable
 geographic.catchment.kind	Literal['from_polyg_shp']	'from_polyg_shp'	stable
@@ -1523,7 +1524,11 @@ geographic.catchment.polyg_shp_path	Path	<required>	stable
 geographic.catchment.snap_dist	float	<required>	stable
 geographic.catchment.snap_method	Literal['window', 'jenson']	'window'	stable
 geographic.catchment.x_outlet	float	<required>	stable
+geographic.catchment.xmax	float	<required>	stable
+geographic.catchment.xmin	float	<required>	stable
 geographic.catchment.y_outlet	float	<required>	stable
+geographic.catchment.ymax	float	<required>	stable
+geographic.catchment.ymin	float	<required>	stable
 geographic.crossings	table	<table>	stable
 geographic.crossings.bed_reach	float	50.0	stable
 geographic.crossings.enabled	bool	False	stable

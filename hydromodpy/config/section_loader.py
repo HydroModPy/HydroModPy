@@ -164,6 +164,7 @@ def _raw_declares_dem_source(section_data: Any) -> bool:
 
 _CATCHMENT_VARIANT_BY_KEY: dict[str, str] = {
     "dem": "DemCatchDef",
+    "bbox": "BboxCatchDef",
     "txt": "TxtCatchDef",
     "from_outlet_coord": "OutletCatchDef",
     "from_polyg_shp": "PolygonCatchDef",

@@ -3,7 +3,8 @@
 Purpose
 -------
 Support ``catch_def='dem'`` mode, where the DEM itself defines the model
-domain and no watershed delineation is required.
+domain and no watershed delineation is required, and ``catch_def='bbox'``,
+where the domain is a rectangle cut from the DEM by :func:`crop_dem_to_bbox`.
 
 Produced artifacts
 ------------------
@@ -13,6 +14,7 @@ the same path contracts as delineated workflows.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +29,65 @@ from hydromodpy.catchment.algorithms.geographic_paths import GeographicPaths
 from hydromodpy.core.fields.nodata import valid_cells
 from hydromodpy.core.io.crs import crs_text, ensure_crs
 from hydromodpy.core.io.raster_io import write_band
+
+BBOX_DEM_FILENAME = "dem_bbox.tif"
+"""Name of the DEM cut to the rectangle of ``kind = "bbox"``, in the folder of the flow products."""
+
+
+def crop_dem_to_bbox(
+    dem_path: str | Path,
+    bbox: tuple[float, float, float, float],
+    out_path: str | Path,
+    *,
+    bbox_crs: str | None,
+) -> str:
+    """Cut the DEM to a rectangle and return the path of the cut.
+
+    The rectangle is ``(xmin, ymin, xmax, ymax)`` in *bbox_crs*, the CRS of the
+    project, read in the CRS of the DEM when the two differ. Its edges move out
+    to the nearest pixel edge, so the cut keeps the pixels of the DEM as they
+    are. A rectangle that reaches past the DEM is refused, because the domain
+    would then be smaller than the one the document asks for.
+    """
+    from rasterio.crs import CRS
+    from rasterio.warp import transform_bounds
+    from rasterio.windows import Window
+
+    with rasterio.open(str(dem_path)) as src:
+        xmin, ymin, xmax, ymax = bbox
+        if (
+            bbox_crs is not None
+            and src.crs is not None
+            and src.crs != CRS.from_user_input(bbox_crs)
+        ):
+            xmin, ymin, xmax, ymax = transform_bounds(bbox_crs, src.crs, xmin, ymin, xmax, ymax)
+        transform = src.transform
+        res_x, res_y = float(transform.a), float(-transform.e)
+        col_off = math.floor((xmin - transform.c) / res_x + 1e-9)
+        col_end = math.ceil((xmax - transform.c) / res_x - 1e-9)
+        row_off = math.floor((transform.f - ymax) / res_y + 1e-9)
+        row_end = math.ceil((transform.f - ymin) / res_y - 1e-9)
+        if col_off < 0 or row_off < 0 or col_end > src.width or row_end > src.height:
+            left, bottom, right, top = src.bounds
+            raise ValueError(
+                f"geographic.catchment: the rectangle ({xmin:.0f}, {ymin:.0f}, {xmax:.0f}, "
+                f"{ymax:.0f}) reaches past the DEM {Path(dem_path).name}, which covers "
+                f"({left:.0f}, {bottom:.0f}, {right:.0f}, {top:.0f}). Give a rectangle "
+                "inside the DEM, or a larger DEM."
+            )
+        window = Window(col_off, row_off, col_end - col_off, row_end - row_off)
+        values = src.read(1, window=window)
+        profile = src.profile.copy()
+        profile.update(
+            width=int(window.width),
+            height=int(window.height),
+            transform=src.window_transform(window),
+        )
+        # A tiled profile needs blocks that fit the cut; the cut is small.
+        for key in ("blockxsize", "blockysize", "tiled"):
+            profile.pop(key, None)
+    write_band(out_path, values, profile)
+    return str(out_path)
 
 
 @dataclass(frozen=True)

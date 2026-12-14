@@ -21,6 +21,9 @@ _OUTLET = {
 }
 
 
+_BBOX = {"kind": "bbox", "xmin": 100.0, "ymin": 200.0, "xmax": 400.0, "ymax": 600.0}
+
+
 def _outlet(**keys) -> dict:
     return {"catchment": {**_OUTLET, **keys}}
 
@@ -45,6 +48,16 @@ def test_dem_source_survives_section_assignment():
             {"catchment": {"kind": "dem"}},
             r"requires a \[\[data.dem.sources\]\] entry",
             id="dem-shape-without-its-dem",
+        ),
+        pytest.param(
+            {"catchment": {**_BBOX, "kind": "bbox"}},
+            r"kind = 'bbox' requires a \[\[data.dem.sources\]\] entry",
+            id="bbox-without-its-dem",
+        ),
+        pytest.param(
+            {"catchment": {**_BBOX, "xmax": 0.0}},
+            "needs xmin < xmax and ymin < ymax",
+            id="bbox-edges-swapped",
         ),
         pytest.param(
             {"catchment": {"kind": "from_outlet_coord"}},
@@ -93,3 +106,13 @@ def test_polygon_catchment() -> None:
     assert str(config.polyg_shp_path) == "catchment.shp"
     assert config.cell_size is None
     assert GeographicConfig.model_validate(config) == config
+
+
+def test_bbox_catchment() -> None:
+    """A rectangle is a DEM extent with its four edges, read back from the config."""
+    config = GeographicConfig.model_validate(
+        {"catchment": _BBOX}, context={"allow_dem_bootstrap": True}
+    )
+    assert config.catch_def == "bbox"
+    assert config.bbox == (100.0, 200.0, 400.0, 600.0)
+    assert config.buff_area is None

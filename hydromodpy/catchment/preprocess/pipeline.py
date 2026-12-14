@@ -44,6 +44,7 @@ from hydromodpy.catchment.algorithms.river_network import (
 from hydromodpy.catchment.algorithms.stream_dem_agreement import report_network_dem_agreement
 from hydromodpy.catchment.delineation import resolve_delineation_backend
 from hydromodpy.catchment.preprocess.capped_breach_config import capped_breach_of
+from hydromodpy.catchment.preprocess.catchment_config import DEM_EXTENT_KINDS
 from hydromodpy.catchment.preprocess.domain_rasters import (
     DomainRasterProducts,
     build_domain_rasters,
@@ -309,7 +310,7 @@ def _delineate(
     _warn_undrained(flow_products.undrained)
 
     catchment_products: object | None = None
-    if config.catch_def == "dem":
+    if config.catch_def in DEM_EXTENT_KINDS:
         dem_products = build_direct_dem_domain(
             dem_path=setup.dem_path,
             paths=setup.paths,
@@ -533,7 +534,7 @@ def build_geographic_runtime_context(
 
     # Alpha describes the current map, so it is measured on a supplied terrain too.
     # The map is not a model input and stays out of the product key.
-    if config.catch_def != "dem":
+    if config.catch_def not in DEM_EXTENT_KINDS:
         report_network_dem_agreement(
             setup,
             network_map_path=network_map_path,

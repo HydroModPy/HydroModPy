@@ -1481,3 +1481,10 @@ since = "2.0.2"
 effect = "label"
 quantities = []
 text = "A trial whose simulated stream network is empty has no distance_mean cost. It is now infeasible, where it was crashed. Infeasible trials, those out of the physical range of a parameter included, no longer close a session partial: a search that scored a point and settled is completed, hmp calibrate returns 0 and a [sites] project lists the site in summary/by_site.csv. An infeasible trial is left out of the count of five failures in a row that stops a search. The costs and the best trial of a search that ran to its end do not change."
+
+[[recipe]]
+id = "dem_download_follows_the_domain"
+since = "2.0.3"
+effect = "refusal"
+quantities = []
+text = "A DEM a provider serves (bdalti, rgealti, a WCS) is now asked over the domain the catchment gives: the polygon of kind = \"from_polyg_shp\" grown by its buffer and 500 m, or the new rectangle of kind = \"bbox\" and 500 m. Both were refused before, since only an outlet gave a download box. The 60 km square around an outlet does not change, so a run from an outlet keeps its numbers and its request id."

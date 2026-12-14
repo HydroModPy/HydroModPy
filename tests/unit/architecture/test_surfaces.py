@@ -979,6 +979,8 @@ NEW_FIELDS: dict[str, tuple[Any, str]] = {
         _UNSET,
         "unset, the loaded recharge and runoff are read as they are, as in 2.0",
     ),
+    "geographic.catchment.[xy]min": (_UNSET, "required by kind = bbox, new in 2.0.3"),
+    "geographic.catchment.[xy]max": (_UNSET, "required by kind = bbox, new in 2.0.3"),
     "sites.design": (_UNSET, "unset, the plan holds the recipes it is written with"),
     "sites.summary.window": ([], "no window, the collect writes no scores table"),
     "solver.modflow6.runtime.solve_time_limit_s": (_UNSET, "unset, no solve is stopped"),

@@ -82,7 +82,7 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 REAL_CATCHMENT_DEFINITIONS: frozenset[str] = frozenset(
-    {"from_outlet_coord", "from_polyg_shp", "dem"}
+    {"from_outlet_coord", "from_polyg_shp", "dem", "bbox"}
 )
 """Values of ``geographic.catchment.kind`` that model a real catchment, named by a site."""
 
