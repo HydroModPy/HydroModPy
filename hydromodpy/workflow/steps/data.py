@@ -96,6 +96,7 @@ from hydromodpy.workflow.steps.data_description import (
     read_data_description,
     write_data_description,
 )
+from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only
 
 if TYPE_CHECKING:
     from hydromodpy.config.hydromodpy_config import HydroModPyConfig
@@ -591,6 +592,9 @@ def _bind_soil_recharge_etp(run_state: WorkflowContext, window):
                 ),
             )
     setup_state.soil_forcings = soil
+    if prepares_only(run_state.cfg):
+        # No model is built, so the forcings stay on the data and the soil.
+        return soil
 
     apply_recharge_load_result_to_flow(
         flow=setup_state.flow,

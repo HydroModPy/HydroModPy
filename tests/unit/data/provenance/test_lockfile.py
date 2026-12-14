@@ -311,6 +311,7 @@ def test_runner_hands_lock_to_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         sim_id=None,
     )
     unpersisted = SimpleNamespace(
+        workflow=SimpleNamespace(mode="simulation"),
         simulation=SimpleNamespace(
             time=None,
             results=SimpleNamespace(persistence=SimpleNamespace(save_catalog=False)),

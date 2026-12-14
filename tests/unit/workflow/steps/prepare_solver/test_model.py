@@ -60,6 +60,7 @@ def mesh():
 def ctx_of(project: Path, *, restart_from=None, with_mesh=True, geographic=None, traces=None):
     config = FlowConfig(restart_from=restart_from)
     cfg = SimpleNamespace(
+        workflow=SimpleNamespace(mode="simulation"),
         flow=config,
         solver=SolverConfig(),
         geographic=SimpleNamespace(crs_project="EPSG:2154"),

@@ -781,6 +781,7 @@ def draft_of_a_file_or_config(
 
 DISPATCH: dict[str, Callable[..., Any]] = {
     "simulation": run_simulation,
+    "prepare": run_simulation,
     "overview": run_overview,
     "calibration": run_calibration,
 }

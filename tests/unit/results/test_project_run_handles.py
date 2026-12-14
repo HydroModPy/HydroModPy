@@ -32,6 +32,7 @@ def config_double(*, persisted: bool) -> SimpleNamespace:
         domain=object(),
         site=None,
         read_as_draft=False,
+        workflow=SimpleNamespace(mode="simulation"),
         simulation=SimpleNamespace(
             name=None,
             if_exists="version",

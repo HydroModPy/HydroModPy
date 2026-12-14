@@ -45,11 +45,13 @@ from hydromodpy.results.derive.virtual_fields import SIMULATED_ACTIVE_NETWORK
 from hydromodpy.results.exporters.destination import DELIVER_TO_KEY
 from hydromodpy.results.exporters.export_spec import (
     EXPORT_ALL,
+    INPUT_COPY,
     MESH_LAYERS,
     PATHLINES,
     ExportRequest,
     plan_outputs,
 )
+from hydromodpy.results.exporters.input_files import INPUT_FILES, copy_input_files
 from hydromodpy.results.exporters.job import ExportTarget
 from hydromodpy.results.exporters.registry import run_formats
 from hydromodpy.results.exporters.vocabulary import (
@@ -248,8 +250,12 @@ def export_request(
         job = ExportJob(catalog=catalog, run=run, request=request, kinds=kinds, target=target)
         written = []
         for item in planned:
+            dest = _destination(item.path, target)
+            if item.format == INPUT_COPY:
+                written.extend(copy_input_files(target.run_dir, dest))
+                continue
             writer = _format_of(item.format)
-            written.extend(writer.write(job, item, _destination(item.path, target)))
+            written.extend(writer.write(job, item, dest))
     for path in written:
         _stamp(path, request, target)
     return written
@@ -332,11 +338,13 @@ def regen_exports(catalog: Any, sim_id: str, target: ExportTarget) -> list[Path]
 
 
 def _all_names(held: Mapping[str, Any]) -> list[str]:
-    """Return what ``variable = "all"`` writes: everything but the mesh quality fields.
+    """Return what ``variable = "all"`` writes: everything but the mesh quality fields and the inputs.
 
-    ``mesh_cells`` already holds them as columns; they stay requestable by name.
+    ``mesh_cells`` already holds the quality fields as columns. The input files
+    are what the run read, not what it computed, and copying them would weigh
+    down every export of "all". Both stay requestable by name.
     """
-    return [name for name in held if name not in MESH_QUALITY_DESCRIPTORS]
+    return [name for name in held if name not in MESH_QUALITY_DESCRIPTORS and name != INPUT_FILES]
 
 
 def _hold_the_files(planned: Sequence[Any], target: ExportTarget, taken: set[Path]) -> None:

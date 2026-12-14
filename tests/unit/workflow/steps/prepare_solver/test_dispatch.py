@@ -70,6 +70,7 @@ def _ctx(
     run = SimpleNamespace(id="flow_main", process_type="flow", solver=solver)
     return SimpleNamespace(
         cfg=SimpleNamespace(
+            workflow=SimpleNamespace(mode="simulation"),
             solver=_solver_section(runner),
             simulation=SimpleNamespace(rng_seed=7),
         ),
@@ -234,6 +235,7 @@ def _bind_ctx(project: Path, *, reserved_sim_id: str | None = None) -> SimpleNam
         reserved_sim_id=reserved_sim_id,
         config_path=project / "requested_name.toml",
         cfg=SimpleNamespace(
+            workflow=SimpleNamespace(mode="simulation"),
             simulation=SimpleNamespace(
                 results=SimpleNamespace(persistence=SimpleNamespace(save_catalog=True)),
                 description="",

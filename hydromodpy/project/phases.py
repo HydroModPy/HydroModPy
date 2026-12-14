@@ -384,8 +384,9 @@ def _ensure_simulation_block(project: Project) -> None:
     """Synthesize [simulation] from [data.recharge] when it is absent.
 
     A draft may lack both, since the lab asks for [simulation] before the step that reads it.
+    A run of ``[workflow] mode = "prepare"`` solves nothing, so it gets no process.
     """
-    if project._cfg.simulation.has_processes():
+    if project._cfg.simulation.has_processes() or project._cfg.workflow.mode == "prepare":
         return
 
     from hydromodpy.solver.base.simulation_config import (

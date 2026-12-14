@@ -70,6 +70,7 @@ from hydromodpy.cli.output import emit
 from hydromodpy.cli.profiling import profile_arg_from_toml, profile_run, resolve_profile_output
 from hydromodpy.cli.refs import base_named_by_w
 from hydromodpy.config.set_units import merged_with_set
+from hydromodpy.config.workflow_mode import RUN_TABLE_MODES
 from hydromodpy.core.exceptions import ConfigError, HydroModPyError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.pipeline_steps import STEP_NAMES
@@ -89,24 +90,24 @@ HELP: str = "Run a workflow from a TOML config or a JSON run request"
 REQUEST_SUFFIXES = (".toml", ".json")
 """The files ``hmp run`` reads: a TOML configuration, or a JSON run request."""
 
-INDEXED_WORKFLOWS = ("simulation", "overview")
+INDEXED_WORKFLOWS = (*RUN_TABLE_MODES, "overview")
 """Workflows whose run directory the command indexes once the worker has returned."""
 
 
 HEAD_ONLY_MESSAGE = (
-    "window stops before setup_process: no run directory is written, the input cache is filled"
+    "window stops before the model phase: no run directory is written, the input cache is filled"
 )
 """Said when ``--until`` ends the window before the model phase: nothing else tells it."""
 
 
-def _stops_before_setup_process(until_step: str | None) -> bool:
-    """Return whether ``--until`` ends the window before ``setup_process``."""
+def _stops_before_setup_process(until_step: str | None, workflow: str) -> bool:
+    """Return whether ``--until`` ends the window before the model phase of *workflow*."""
     if until_step is None:
         return False
-    from hydromodpy.workflow.steps.sequence import standard_steps
+    from hydromodpy.workflow.steps.sequence import steps_of
     from hydromodpy.workflow.window import model_phase_index, resolve_step_index
 
-    steps = standard_steps()
+    steps = steps_of(workflow)
     try:
         return resolve_step_index(until_step, steps) < model_phase_index(steps)
     except ConfigError:
@@ -619,7 +620,7 @@ def _run_request(
 
     try:
         with profile_run(profile_output, description=f"hmp run {config_path.name} ({workflow})"):
-            if workflow == "simulation":
+            if workflow in RUN_TABLE_MODES:
                 from hydromodpy.project.api import run as run_verb
 
                 # The command keeps the outcome of the run: the "identical run
@@ -671,7 +672,7 @@ def _run_request(
         print("Re-run with --force to run it again.", file=sys.stderr)
         return
 
-    if workflow == "simulation" and _stops_before_setup_process(until_step):
+    if workflow in RUN_TABLE_MODES and _stops_before_setup_process(until_step, workflow):
         print(HEAD_ONLY_MESSAGE, file=sys.stderr)
         return
 
@@ -679,7 +680,7 @@ def _run_request(
     # the run epilogue. Repeating it, plus the full uuid, is what made the end
     # of a run three screens of the same fact; the recap stays for the other
     # workflows, which have no epilogue of their own, and for --verbose.
-    if workflow == "simulation" and verbosity in ("quiet", "normal"):
+    if workflow in RUN_TABLE_MODES and verbosity in ("quiet", "normal"):
         return
     # An overview ends on what a reader opens next, not on the list of every
     # PNG it wrote; --verbose keeps the full recap.
@@ -1080,10 +1081,10 @@ def _dry_run_plan(
 ) -> dict[str, Any]:
     """Return the resolved workflow plan, without executing it."""
     steps: list[str] = []
-    if workflow == "simulation":
-        from hydromodpy.workflow.steps.sequence import standard_steps
+    if workflow in RUN_TABLE_MODES:
+        from hydromodpy.workflow.steps.sequence import steps_of
 
-        steps = [type(step).__name__ for step in standard_steps()]
+        steps = [type(step).__name__ for step in steps_of(workflow)]
     return {
         "workflow": workflow,
         "config": str(config_path),

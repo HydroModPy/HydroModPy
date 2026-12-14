@@ -350,10 +350,10 @@ class ProjectRunner:
         from hydromodpy.project.launch.plan import single_case_draft
         from hydromodpy.project.phases import config_of_the_run
         from hydromodpy.workflow.solution_key import planned_solution_key
-        from hydromodpy.workflow.steps.sequence import standard_steps
+        from hydromodpy.workflow.steps.sequence import steps_of
 
         project = self._project
-        all_steps = standard_steps()
+        all_steps = steps_of(project._cfg.workflow.mode)
         from_idx, until_idx, head_only = step_window(all_steps, from_step, until_step, resume)
         first_model_step = model_phase_index(all_steps)
         changes = override_changes(project._cfg, set or {})
@@ -423,7 +423,7 @@ class ProjectRunner:
         global, so two runs of one process stay apart.
         """
         from hydromodpy.data.provenance.lockfile import read_locked_inputs
-        from hydromodpy.workflow.steps.sequence import standard_steps
+        from hydromodpy.workflow.steps.sequence import steps_of
 
         project = self._project
         refuse_a_draft(project._cfg)
@@ -441,7 +441,7 @@ class ProjectRunner:
             project._run_counter += 1
             name = DEFAULT_RUN_NAME_TEMPLATE.format(counter=project._run_counter)
 
-        all_steps = standard_steps()
+        all_steps = steps_of(project._cfg.workflow.mode)
         steps = all_steps
         from_idx, until_idx, head_only = step_window(
             all_steps, request.from_step, request.until_step, request.resume

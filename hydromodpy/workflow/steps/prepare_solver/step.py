@@ -1,6 +1,8 @@
 """``PrepareSolverStep``: plans the simulation and opens the run it will execute.
 
-The work is spread over sibling modules. :mod:`model` freezes the ``Flow`` into the
+A plan that runs no process, the plan of ``[workflow] mode = "prepare"``, opens
+the run with its geographic layers and its inputs and builds no ``Model``. The
+work is spread over sibling modules. :mod:`model` freezes the ``Flow`` into the
 ``Model`` the solver reads, :mod:`prepare` and :mod:`forcings` persist the inputs,
 :mod:`freeze` the frozen configuration, :mod:`facts` the facts of the run and
 :mod:`dispatch` binds the pipeline to its run directory.
@@ -25,7 +27,7 @@ from hydromodpy.workflow.steps.prepare_solver.dispatch import (
     initial_facts,
     step_open_run,
 )
-from hydromodpy.workflow.steps.prepare_solver.facts import store_sim_artifacts
+from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only, store_sim_artifacts
 from hydromodpy.workflow.steps.prepare_solver.forcings import step_persist_forcings
 from hydromodpy.workflow.steps.prepare_solver.model import step_build_model
 from hydromodpy.workflow.steps.prepare_solver.prepare import (
@@ -167,15 +169,19 @@ class PrepareSolverStep:
                 step_open_run(ctx, store=store)
                 if window_source is not None:
                     bind_window_source(ctx, store=store, window_source=window_source)
-                model = step_build_model(ctx, store=store, window_source=window_source)
-                if model is not None:
-                    step_persist_params(
-                        store, ctx.sim_id, model.properties.profiles, domain=model.geometry.domain
-                    )
-                step_persist_topography(model, ctx.sim_id, store=store)
+                if not prepares_only(ctx.cfg):
+                    model = step_build_model(ctx, store=store, window_source=window_source)
+                    if model is not None:
+                        step_persist_params(
+                            store,
+                            ctx.sim_id,
+                            model.properties.profiles,
+                            domain=model.geometry.domain,
+                        )
+                    step_persist_topography(model, ctx.sim_id, store=store)
                 step_write_provenance(ctx, store=store)
                 step_persist_forcings(ctx, store=store)
-        else:
+        elif not prepares_only(ctx.cfg):
             step_build_model(ctx, window_source=state.get("window_source"))
 
         return state.advance(
@@ -222,7 +228,8 @@ class PrepareSolverStep:
 
         if not run_is_persisted(ctx):
             _resolve_plan_and_results(ctx, prior_state.get("lineage"))
-            step_build_model(ctx, window_source=prior_state.get("window_source"))
+            if not prepares_only(ctx.cfg):
+                step_build_model(ctx, window_source=prior_state.get("window_source"))
         else:
             run_dir = prior_state.get("run_dir") or getattr(ctx, "run_dir", None)
             if run_dir is None:
@@ -239,7 +246,10 @@ class PrepareSolverStep:
             write_products(ctx)
             with run_store(ctx) as store:
                 _resolve_plan_and_results(ctx, prior_state.get("lineage"), store=store)
-                step_build_model(ctx, store=store, window_source=prior_state.get("window_source"))
+                if not prepares_only(ctx.cfg):
+                    step_build_model(
+                        ctx, store=store, window_source=prior_state.get("window_source")
+                    )
 
         return prior_state.advance(
             step_index=prior_state.step_index + 1,

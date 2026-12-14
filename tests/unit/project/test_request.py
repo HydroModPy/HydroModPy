@@ -340,7 +340,7 @@ REFUSALS: list[tuple[str, type[BaseException], str]] = [
     ),
     ("--until of a calibration", ConfigError, "--set workflow.mode=simulation"),
     ("--from of an overview", ConfigError, "(detected 'overview')"),
-    ("--force of an overview", ConfigError, "the two that give back identical completed work"),
+    ("--force of an overview", ConfigError, "the ones that give back identical completed work"),
 ]
 
 
@@ -351,3 +351,19 @@ def test_refusals(tmp_path: Path, row: str, kind: type[BaseException], said: str
 
     assert said in str(refused.value)
     assert exit_code_for(refused.value) == EXIT_CONFIG
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"until_step": "load_data"},
+        {"from_step": "prepare_solver"},
+        {"force": True},
+        {"resume": "x"},
+    ],
+    ids=["--until", "--from", "--force", "--resume"],
+)
+def test_a_prepare_takes_the_options_of_a_simulation(options: dict) -> None:
+    request = request_of({"workflow": {"mode": "prepare"}}, **options)
+
+    assert workflow_of(request) == "prepare"

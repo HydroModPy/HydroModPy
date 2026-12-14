@@ -46,6 +46,7 @@ def _ctx(*, keep_per_cell_budget: bool) -> SimpleNamespace:
     return SimpleNamespace(
         sim_id="sim-1",
         cfg=SimpleNamespace(
+            workflow=SimpleNamespace(mode="simulation"),
             simulation=SimpleNamespace(results=results),
             display=DisplayConfig(figure=[FigureRequest(variable="recharge")]),
             export=[],

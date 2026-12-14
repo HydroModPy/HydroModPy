@@ -45,7 +45,7 @@ from hydromodpy.config.loading import (
     refuse_file_type,
 )
 from hydromodpy.config.set_units import merged_with_set
-from hydromodpy.config.workflow_mode import workflow_of_sections
+from hydromodpy.config.workflow_mode import RUN_TABLE_MODES, workflow_of_sections
 from hydromodpy.core.config_kit.written import written_as_a_file
 from hydromodpy.core.exceptions import ConfigError, ConfigValidationError
 from hydromodpy.core.logging import get_logger
@@ -557,8 +557,9 @@ def _refuse_combinations(request: RunRequest) -> None:
     steps_given = request.from_step is not None or request.until_step is not None
     refusals = (
         (
-            request.resume is not None and workflow not in ("simulation", "calibration"),
-            "--resume is only supported for the 'simulation' and 'calibration' workflows "
+            request.resume is not None and workflow not in (*RUN_TABLE_MODES, "calibration"),
+            "--resume is only supported for the 'simulation', 'prepare' and 'calibration' "
+            "workflows "
             f"(detected '{workflow}').",
         ),
         (
@@ -575,14 +576,14 @@ def _refuse_combinations(request: RunRequest) -> None:
             f"hmp run {file} --until load_data --set workflow.mode=simulation",
         ),
         (
-            steps_given and workflow != "simulation",
+            steps_given and workflow not in RUN_TABLE_MODES,
             "--from / --until are only supported for the "
-            f"'simulation' workflow (detected '{workflow}').",
+            f"'simulation' and 'prepare' workflows (detected '{workflow}').",
         ),
         (
-            request.force and workflow not in ("simulation", "calibration"),
-            "--force is only supported for the 'simulation' and 'calibration' workflows "
-            f"(detected '{workflow}'), the two that give back identical completed work "
+            request.force and workflow not in (*RUN_TABLE_MODES, "calibration"),
+            "--force is only supported for the 'simulation', 'prepare' and 'calibration' "
+            f"workflows (detected '{workflow}'), the ones that give back identical completed work "
             "instead of computing it again.",
         ),
     )

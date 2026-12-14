@@ -19,6 +19,7 @@ each group names the module that writes it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hydromodpy.catchment.algorithms.hydrographic_network import (
@@ -41,6 +42,7 @@ from hydromodpy.results.exporters._tables import (
     table_rows,
 )
 from hydromodpy.results.exporters.export_spec import MESH_LAYERS, PATHLINES, ExportKind
+from hydromodpy.results.exporters.input_files import INPUT_FILES, copied_inputs
 from hydromodpy.results.exporters.mesh_layers import available_mesh_layers
 from hydromodpy.results.run.particles import has_particle_tracks
 
@@ -112,6 +114,7 @@ def static_export_names() -> dict[str, ExportKind]:
         (ExportKind.vector, VECTOR_LAYERS),
         (ExportKind.raster, RASTER_LAYERS),
         (ExportKind.table, TABLES),
+        (ExportKind.input, (INPUT_FILES,)),
     )
     for kind, group in groups:
         for name in group:
@@ -125,6 +128,7 @@ KIND_LABELS: dict[ExportKind, str] = {
     ExportKind.vector: "vector layers",
     ExportKind.raster: "raster layers",
     ExportKind.table: "tables",
+    ExportKind.input: "input files",
 }
 """How a listing names each kind, in the lookup order."""
 
@@ -182,6 +186,8 @@ def list_exportable(run: Run) -> dict[str, ExportKind]:
         names.setdefault(raster, ExportKind.raster)
     if table_rows(store, sim_id, BUDGETS_TABLE):
         names.setdefault("budget", ExportKind.table)
+    if copied_inputs(Path(store.run_dir_for(sim_id))):
+        names.setdefault(INPUT_FILES, ExportKind.input)
     return names
 
 

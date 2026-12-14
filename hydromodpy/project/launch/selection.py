@@ -42,6 +42,7 @@ from hydromodpy.config.sites import (
     SitesConfig,
     SitesRunConfig,
 )
+from hydromodpy.config.workflow_mode import RUN_TABLE_MODES
 from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.core.state.host import death_is_proven
 from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
@@ -250,7 +251,7 @@ def worker_flags(
         if not fresh and _resumes_its_session(case, state, force=force):
             flags.append("--resume")
         return flags
-    if case.workflow != "simulation":
+    if case.workflow not in RUN_TABLE_MODES:
         return flags
     if fresh:
         flags.append("--fresh")

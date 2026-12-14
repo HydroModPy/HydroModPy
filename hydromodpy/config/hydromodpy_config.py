@@ -155,6 +155,11 @@ class WorkflowConfig(HydroModelBase):
                     "Loads geographic and data context and renders review maps "
                     "without running a solver."
                 ),
+                "prepare": (
+                    "Delineates the catchment, loads the data and seals the run "
+                    "without a solve. A DEM alone needs no [simulation] block, a "
+                    "forcing takes its window from [simulation.time]."
+                ),
             }
         },
     )

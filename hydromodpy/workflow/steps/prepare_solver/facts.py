@@ -34,13 +34,27 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+PREPARE_SOLVER = "prepare"
+"""What the seal of a run of ``[workflow] mode = "prepare"`` names as its solver: it solves nothing."""
+
+
+def prepares_only(cfg: Any) -> bool:
+    """Say whether the run of ``cfg`` stops after its data, ``[workflow] mode = "prepare"``.
+
+    A configuration read without its ``[workflow]``, the partial one of a trial, prepares
+    nothing.
+    """
+    return getattr(getattr(cfg, "workflow", None), "mode", None) == "prepare"
+
+
 def primary_run_for_simulation(plan: SimulationPlan) -> tuple[str, str]:
     """Return the process type and the solver code of the primary run.
 
     Multi-solver plans (flow + transport, flow + particle tracking) record
     only their main flow run as the solver of the run. Mesh-only backends
     (catchment, etc.) are skipped so the chosen code is a solver. The process
-    type comes with it, because a solver name alone is not a backend key.
+    type comes with it, because a solver name alone is not a backend key. A
+    run of ``mode = "prepare"`` never asks, it names :data:`PREPARE_SOLVER`.
     """
     for run in plan.runs:
         if run.process_type == "mesh":
@@ -205,7 +219,9 @@ def _relative_or_none(path: Path, root: Path) -> str | None:
 
 
 __all__ = (
+    "PREPARE_SOLVER",
     "primary_run_for_simulation",
+    "prepares_only",
     "store_sim_artifacts",
     "collect_effective_config_snapshot",
     "collect_run_facts",

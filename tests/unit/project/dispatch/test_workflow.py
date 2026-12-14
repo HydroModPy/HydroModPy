@@ -107,6 +107,7 @@ def test_unknown_workflow_refused(tmp_path: Path) -> None:
 def test_dispatch_table() -> None:
     assert wf.DISPATCH == {
         "simulation": wf.run_simulation,
+        "prepare": wf.run_simulation,
         "overview": wf.run_overview,
         "calibration": wf.run_calibration,
     }

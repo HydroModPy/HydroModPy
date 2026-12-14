@@ -25,7 +25,9 @@ from hydromodpy.results.storage.run_facts import RunFacts, read_facts
 from hydromodpy.schema.lineage import Lineage
 from hydromodpy.solver.base.registry import solvers
 from hydromodpy.workflow.steps.prepare_solver.facts import (
+    PREPARE_SOLVER,
     collect_run_facts,
+    prepares_only,
     primary_run_for_simulation,
 )
 from hydromodpy.workflow.steps.prepare_solver.freeze import freeze_run_config
@@ -420,14 +422,24 @@ def _solver_path(
         return None
 
 
-def _solver_category(process_type: str, solver: str) -> str | None:
-    """Return the category the backend of the primary run declares, or None for a mesh-only plan."""
-    if process_type == "mesh":
+def _primary_run(ctx: WorkflowContext) -> tuple[str | None, str]:
+    """Return the process type and solver code the run records, none for a run that prepares."""
+    if prepares_only(ctx.cfg):
+        return None, PREPARE_SOLVER
+    return primary_run_for_simulation(ctx.execution.simulation_plan)
+
+
+def _solver_category(process_type: str | None, solver: str) -> str | None:
+    """Return the category the backend of the primary run declares.
+
+    None for a mesh-only plan and for a plan that solves nothing.
+    """
+    if process_type is None or process_type == "mesh":
         return None
     return solvers.get(process_type, solver).category
 
 
-def _writes_face_flow(process_type: str, solver: str) -> bool | None:
+def _writes_face_flow(process_type: str | None, solver: str) -> bool | None:
     """Return whether the flow backend of the primary run writes the flow between cells.
 
     The loader refuses ``keep_face_flows`` on the same test, so the README of the
@@ -453,8 +465,7 @@ def initial_facts(ctx: WorkflowContext, *, solution_key: str | None = None) -> R
     outcome = read_outcome(ctx.run_dir)
     assert outcome is not None
     stored = read_facts(ctx.run_dir)
-    plan = ctx.execution.simulation_plan
-    process_type, primary_solver = primary_run_for_simulation(plan)
+    process_type, primary_solver = _primary_run(ctx)
     facts = collect_run_facts(ctx)
     facts["solution_key"] = solution_key
     facts["request_id"] = outcome.request_id
@@ -507,8 +518,8 @@ def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
     facts :func:`initial_facts` built.
     """
     assert ctx.sim_id is not None
-    plan = ctx.execution.simulation_plan
-    _, primary_solver = primary_run_for_simulation(plan)
+    # A run that only prepares has no engine to describe and no mesh to keep.
+    prepares = prepares_only(ctx.cfg)
     facts = store.facts
     cell_mesh = ctx.setup.cell_mesh
     if cell_mesh is not None and facts.n_layers is not None and not store.fields_path.exists():
@@ -523,14 +534,17 @@ def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
     _write_zarr_crs(ctx, ctx.sim_id, store=store)
 
     try:
-        _write_run_environment(ctx, ctx.sim_id, primary_solver, store=store)
+        _write_run_environment(
+            ctx, ctx.sim_id, None if prepares else _primary_run(ctx)[1], store=store
+        )
     except Exception:
         # Same as above: the environment note is provenance, the run goes on without it.
         logger.exception("Failed to capture run environment for sim %s", ctx.sim_id[:8])
 
     _register_tracked_input_files(ctx, store=store)
 
-    step_persist_mesh(ctx, ctx.sim_id, store=store)
+    if not prepares:
+        step_persist_mesh(ctx, ctx.sim_id, store=store)
     step_persist_geographic(ctx, ctx.sim_id, store=store)
 
 

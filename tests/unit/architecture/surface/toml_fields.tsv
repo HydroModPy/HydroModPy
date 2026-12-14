@@ -1967,7 +1967,7 @@ transport.mt3dms.sconc_init	float	0.0	stable
 transport.mt3dms.sconc_input	float	0.0	stable
 transport.mt3dms.spc_name	str	'NO3'	stable
 workflow	table	<table>	stable
-workflow.mode	Literal['simulation', 'calibration', 'overview'] | None	None	stable
+workflow.mode	Literal['simulation', 'calibration', 'overview', 'prepare'] | None	None	stable
 workflow.profile	bool | str	False	stable
 workflow.verbosity	Literal['quiet', 'normal', 'verbose', 'debug']	'normal'	stable
 workspace	table	<required>	stable

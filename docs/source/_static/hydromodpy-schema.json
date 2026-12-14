@@ -29790,7 +29790,8 @@
               "enum": [
                 "simulation",
                 "calibration",
-                "overview"
+                "overview",
+                "prepare"
               ],
               "type": "string"
             },
@@ -29804,6 +29805,7 @@
           "value_docs": {
             "calibration": "Repeatedly proposes parameters, runs candidate simulations, and records the calibration history.",
             "overview": "Loads geographic and data context and renders review maps without running a solver.",
+            "prepare": "Delineates the catchment, loads the data and seals the run without a solve. A DEM alone needs no [simulation] block, a forcing takes its window from [simulation.time].",
             "simulation": "Runs one forward simulation and writes its run directory."
           },
           "x-hmp-profile": "user"

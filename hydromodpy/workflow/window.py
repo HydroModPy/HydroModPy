@@ -54,16 +54,24 @@ def _window_stops_before_the_model(
     return head_only
 
 
+_MODEL_PHASE_ENDS = ("setup_process", "prepare_solver")
+"""The step that ends the model phase, by preference: the prepare table has no setup_process."""
+
+
 def model_phase_index(steps: tuple) -> int:
     """Return the index of the first step that consumes the shared model phase.
 
-    ``0`` when the pipeline declares no ``setup_process``: an ad-hoc step list
-    makes no claim about a model phase, so every window is treated as needing
-    one, which is what the canonical pipeline did before the bound existed.
+    It is ``setup_process`` in a simulation and ``prepare_solver`` in the
+    table of ``mode = "prepare"``, which has no process. A window that ends
+    before it opens no run. ``0`` when the pipeline declares neither: an ad-hoc
+    step list makes no claim about a model phase, so every window is treated
+    as needing one, which is what the canonical pipeline did before the bound
+    existed.
     """
-    for index, step in enumerate(steps):
-        if getattr(step, "name", None) == "setup_process":
-            return index
+    names = [getattr(step, "name", None) for step in steps]
+    for end in _MODEL_PHASE_ENDS:
+        if end in names:
+            return names.index(end)
     return 0
 
 

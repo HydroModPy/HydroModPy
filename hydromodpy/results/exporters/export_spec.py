@@ -72,6 +72,7 @@ class ExportKind(StrEnum):
     table = "table"
     vector = "vector"
     raster = "raster"
+    input = "input"
 
 
 MESH_LAYERS: tuple[str, ...] = ("mesh_cells", "mesh_seeds", "mesh_family_faces")
@@ -691,6 +692,8 @@ def plan_outputs(
         return (PlannedFile(path=path, format=fmt, variables=()),)
 
     selected = request.names if not request.exports_all else list(names or ())
+    if any(ExportKind(kinds[name]) is ExportKind.input for name in selected):
+        return (_input_copy(request, selected, folder),)
     by_kind: dict[ExportKind, list[str]] = {}
     for name in selected:
         kind = ExportKind(kinds[name])
@@ -752,6 +755,33 @@ def plan_outputs(
     return tuple(planned)
 
 
+INPUT_COPY = "copy"
+"""The format of the planned item that copies the input files: no writer, the bytes as they are."""
+
+
+def _input_copy(
+    request: ExportRequest, selected: Sequence[str], folder: PurePosixPath
+) -> PlannedFile:
+    """Plan the copy of the input files, the one item of its block, into ``<folder>/inputs/``."""
+    name = selected[0] if len(selected) == 1 else None
+    if name is None:
+        raise ValueError(
+            "the input files are copied by a block of their own: write "
+            'variable = "inputs" alone in one [[export]].'
+        )
+    written = [
+        key
+        for key in ("time", "period", "format", "file", "crs", "resolution", "layer")
+        if getattr(request, key) is not None
+    ]
+    if written:
+        raise ValueError(
+            f"{name!r} copies the files the run read as they are, so it takes no "
+            f"{', '.join(written)}: only folder."
+        )
+    return PlannedFile(path=folder / name, format=INPUT_COPY, variables=(name,))
+
+
 def _check_plan(request: ExportRequest, planned: list[PlannedFile]) -> None:
     """Refuse the keys no planned file can honor, and a file that is several."""
     formats = {item.format for item in planned}
@@ -807,6 +837,7 @@ def load_export_requests(data: Any) -> list[ExportRequest]:
 
 __all__ = [
     "EXPORT_ALL",
+    "INPUT_COPY",
     "MESH_LAYERS",
     "PATHLINES",
     "RETIRED_FORMATS",

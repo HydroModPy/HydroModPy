@@ -22,6 +22,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 - `[geographic.catchment] kind = "bbox"` takes a rectangle cut from the DEM, given by `xmin`, `ymin`, `xmax` and `ymax` in the CRS of the project. The edges move out to the nearest pixel edge and no catchment is delineated. `kind = "dem"` keeps the whole DEM, so a rectangle of 8 by 7 km on a DEM of 60 by 60 km went from 1 673 km² in 184 s to 56 km² in 6 s.
 - A DEM a provider serves (`bdalti`, `rgealti`, a WCS) now works with a polygon (`kind = "from_polyg_shp"`) and with a rectangle (`kind = "bbox"`). It is asked over the polygon grown by its buffer, or over the rectangle, plus 500 m. Both were refused before, because only an outlet gave the box to download. The 60 km square around an outlet does not change.
+- `[workflow] mode = "prepare"` delineates the catchment, loads the data and seals the run without a solve. A request that loads only a DEM needs no `[simulation]` block, and a forcing such as SIM2 recharge takes its window from `[simulation.time]` or from the `date_start` and `date_end` of its own section. The run keeps the catchment layers, the forcings and `inputs.json`, and names `prepare` as its solver. On the 15 km² catchment of an outlet with a downloaded DEM it took 8 s. `--from`, `--until`, `--resume` and `--force` work as for a simulation.
+- `[[export]] variable = "inputs"`, or `hmp export <run> inputs`, copies the files a run read, such as the DEM and the forcing grids, to `exports/inputs/`. A file moved or rewritten since the run is refused.
 
 ### Changed
 
