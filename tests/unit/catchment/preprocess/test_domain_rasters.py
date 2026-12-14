@@ -103,3 +103,69 @@ def test_rasters_of_diverging_shapes(tmp_path: Path, clipped: str, box: str) -> 
     assert _shape(getattr(paths, clipped)) == (6, 6)
     with rasterio.open(getattr(paths, clipped)) as out, rasterio.open(getattr(paths, box)) as ref:
         assert np.array_equal(out.read(1), ref.read(1))
+
+
+def _contour_backend() -> SimpleNamespace:
+    """Only the outline is drawn by the backend when the domain is the DEM."""
+
+    def lines_to_raster(vector: str, output: str, *, base: str) -> None:
+        with rasterio.open(base) as src:
+            _write_tif(output, np.zeros(src.shape, dtype="int16"))
+
+    return SimpleNamespace(raster=SimpleNamespace(vector_lines_to_raster=lines_to_raster))
+
+
+def test_a_domain_that_is_the_dem_keeps_every_valid_cell(tmp_path: Path) -> None:
+    import geopandas as gpd
+    from rasterio.features import shapes
+    from shapely.geometry import shape
+    from shapely.ops import unary_union
+
+    paths = build_geographic_paths(tmp_path / "out")
+    dem = np.arange(64.0, dtype="float32").reshape(8, 8)
+    dem[3, 3] = np.nan
+    dem[0, :] = np.nan
+    for name, values in (
+        ("dem", dem),
+        ("fill", dem + 1.0),
+        ("direc", np.full((8, 8), 4.0, "float32")),
+    ):
+        _write_tif(tmp_path / f"{name}.tif", values)
+    valid = np.isfinite(dem)
+    footprint = unary_union(
+        [
+            shape(geom)
+            for geom, value in shapes(
+                valid.astype("uint8"), mask=valid, transform=from_origin(0.0, 100.0, 10.0, 10.0)
+            )
+        ]
+    )
+    watershed = tmp_path / "watershed.gpkg"
+    gpd.GeoDataFrame({"id": [1]}, geometry=[footprint], crs="EPSG:2154").to_file(watershed)
+
+    products = build_domain_rasters(
+        dem_path=tmp_path / "dem.tif",
+        correc_path=tmp_path / "fill.tif",
+        direc_path=tmp_path / "direc.tif",
+        watershed_shp=watershed,
+        watershed_buff_shp=watershed,
+        paths=paths,
+        crs_project="EPSG:2154",
+        backend=_contour_backend(),
+        domain_is_the_dem=True,
+    )
+
+    for field in vars(products).values():
+        assert _shape(field) == (8, 8)
+        assert _crs(field) == "EPSG:2154"
+    with rasterio.open(products.watershed_dem) as src:
+        cut, nodata = src.read(1), src.nodata
+    assert nodata == -9999.0
+    assert np.array_equal(cut[valid], dem[valid])
+    assert np.all(cut[~valid] == -9999.0)
+    with (
+        rasterio.open(products.watershed_direc) as src,
+        rasterio.open(products.watershed_box_buff_direc) as box,
+    ):
+        assert np.all(src.read(1)[~valid] == src.nodata)
+        assert np.all(box.read(1) == 4.0)

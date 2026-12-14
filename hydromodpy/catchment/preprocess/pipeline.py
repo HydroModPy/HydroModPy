@@ -141,6 +141,7 @@ def clip_regularised_ground(
             paths=bed_paths,
             crs_project=setup.crs_project,
             backend=tool,
+            domain_is_the_dem=config.catch_def in DEM_EXTENT_KINDS,
         )
 
 
@@ -467,6 +468,7 @@ def _build_geographic_products(
             paths=setup.paths,
             crs_project=setup.crs_project,
             backend=tool,
+            domain_is_the_dem=config.catch_def in DEM_EXTENT_KINDS,
         )
     # The channel bed of the ground, regularized on the channel tree A once A
     # and the catchment are final. Nothing above reads it.

@@ -31,10 +31,17 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- With `kind = "dem"` and `kind = "bbox"`, the watershed rasters are cut by one mask of the valid DEM cells instead of six polygon clips. The clips dropped the last row and column of the DEM, so an 8 by 7 km rectangle at 25 m now keeps 280 by 320 cells where it kept 279 by 319, with the same values on the cells both hold. On a 40 by 40 km box the cut fell from 152 s to under a second, and the whole prepare run from 174 s to 7 s. A delineated catchment does not change.
 - A calibration given as a document in memory, to `hmp.calibrate` or to the HTTP server, in a project folder without `project.toml` took `sessions/` for its project. Its scratch stayed in `sessions/.hmp/`, which `status` then listed as an unreadable session, and the promoted run said it belonged to the project `sessions`. A folder made by `mkdir` now works like one made by `hmp project new`.
 - A run or a calibration ended by `stop` on the HTTP server now ends its job as `stopped`, with the reason, where the job said `died` with exit code 1.
 - `export` with `folder` or `file` over HTTP failed every time with a 500, because the server made the path absolute and an export reads it from `runs/<run>/exports/`. It stays relative now. A `folder` that leaves the exports of the run is refused as a refusal (`HMPY.E506`), no longer as a crash.
 - A `vertical_profile` mapping handed to `FieldParam` in Python now refuses a key it does not know. The old key `mode`, renamed `kind` in 2.0.0, used to fall back to no profile at all, so K stayed constant with depth without a word. The TOML already refused it. Figure 23 of the groundwater flow theory page drew that flat profile and now shows the exponential decay.
+
+### Numbers
+
+<!-- numbers:begin -->
+- With kind = "dem" (and the new kind = "bbox"), the watershed rasters (watershed_dem, watershed_fill, watershed_direc and their buffer copies) were cut by a polygon clip that dropped the last row and column of the DEM and could miss a valid cell next to a hole. They are now cut by one mask of the cells inside the footprint, on the grid of the DEM. On an 8 x 7 km rectangle at 25 m, watershed_dem goes from 279 x 319 to 280 x 320 cells with the same values on the cells both hold. On a 40 x 40 km box one more valid cell is kept, and the cut falls from 152 s to under a second. A delineated catchment does not change.
+<!-- numbers:end -->
 
 ## [v2.0.2] - 2026-12-03
 

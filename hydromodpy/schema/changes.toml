@@ -1495,3 +1495,10 @@ since = "2.0.3"
 effect = "layout"
 quantities = []
 text = "[workflow] mode = \"prepare\" plays the catchment and the data, writes the geographic layers, the forcings and inputs.json, then seals the run with solver = \"prepare\". A request with a DEM alone needs no [simulation] block, a forcing takes its window from [simulation.time] or from its own section. The run builds no model and writes no mesh or field of a solve. [[export]] variable = \"inputs\" copies the files the run read (DEM, forcing grids) to exports/inputs/ and refuses one whose sha256 no longer matches. The runs of the other modes do not change."
+
+[[bug]]
+id = "dem_domain_clip_kept_every_valid_cell"
+since = "2.0.3"
+versions = "<2.0.3"
+quantities = ["mesh@regular", "mesh@triangle", "mesh@voronoi", "heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
+text = "With kind = \"dem\" (and the new kind = \"bbox\"), the watershed rasters (watershed_dem, watershed_fill, watershed_direc and their buffer copies) were cut by a polygon clip that dropped the last row and column of the DEM and could miss a valid cell next to a hole. They are now cut by one mask of the cells inside the footprint, on the grid of the DEM. On an 8 x 7 km rectangle at 25 m, watershed_dem goes from 279 x 319 to 280 x 320 cells with the same values on the cells both hold. On a 40 x 40 km box one more valid cell is kept, and the cut falls from 152 s to under a second. A delineated catchment does not change."

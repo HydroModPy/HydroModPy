@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import geopandas as gpd
+import numpy as np
 import rasterio
+from rasterio.features import geometry_mask
 
 from hydromodpy.catchment.algorithms.domain_dem import clip_dem_to_box_buffer
 from hydromodpy.catchment.algorithms.geographic_paths import GeographicPaths
@@ -14,8 +17,12 @@ from hydromodpy.catchment.delineation import (
     backend_has_callables,
     resolve_delineation_backend,
 )
+from hydromodpy.core.fields.nodata import valid_cells
 from hydromodpy.core.io.crs import ensure_crs
-from hydromodpy.core.io.raster_io import export_tif
+from hydromodpy.core.io.raster_io import export_tif, write_band
+
+DEM_NODATA = -9999.0
+"""Nodata of the DEM clips, as the polygon clips write it."""
 
 
 @dataclass(frozen=True)
@@ -217,6 +224,80 @@ def _clip_through_files(
     )
 
 
+def _write_contour(tool: Any, *, watershed_shp: str | Path, paths: GeographicPaths) -> None:
+    """Draw the watershed outline on the grid of ``watershed_dem``."""
+    if backend_has_callables(tool, "raster", "vector_lines_to_raster"):
+        tool.raster.vector_lines_to_raster(
+            str(watershed_shp),
+            str(paths.watershed_contour_tif),
+            base=str(paths.watershed_dem),
+        )
+        return
+    tool.raster.write_raster(
+        tool.raster.vector_lines_to_raster_vector(
+            tool.raster.read_vector(str(watershed_shp)),
+            base_raster=tool.raster.read_raster(str(paths.watershed_dem)),
+        ),
+        str(paths.watershed_contour_tif),
+    )
+
+
+def _mask_with_the_footprint(
+    tool: Any,
+    *,
+    dem_path: str | Path,
+    correc_path: str | Path,
+    direc_path: str | Path,
+    watershed_shp: str | Path,
+    paths: GeographicPaths,
+    crs_project: str | None,
+) -> None:
+    """Cut the rasters of a domain that is the extent of the DEM, by one mask.
+
+    With ``kind = "dem"`` or ``kind = "bbox"``, the box is the bounds of the DEM
+    and the watershed is the footprint of its valid cells, drawn on pixel edges.
+    A cell centre lies inside that footprint exactly when the cell holds a
+    value, so one rasterised mask on the grid of the DEM keeps the cells a
+    polygon clip keeps. A polygon clip tests every cell against every vertex,
+    and on a 40 km rectangle with holes it took 25 s per raster.
+    """
+    with rasterio.open(str(dem_path)) as src:
+        dem = src.read(1)
+        dem_profile = src.profile.copy()
+        out_shape, transform = src.shape, src.transform
+    inside = geometry_mask(
+        gpd.read_file(str(watershed_shp)).geometry,
+        out_shape=out_shape,
+        transform=transform,
+        invert=True,
+    )
+    box_dem = np.where(valid_cells(dem, dem_profile.get("nodata")), dem, DEM_NODATA).astype(
+        dem.dtype
+    )
+    outputs: list[tuple[Path | str, np.ndarray, dict, float]] = [
+        (paths.watershed_box_buff_dem, box_dem, dem_profile, DEM_NODATA),
+    ]
+    for src_path, names in (
+        (correc_path, ("watershed_box_buff_fill", "watershed_buff_fill", "watershed_fill")),
+        (direc_path, ("watershed_box_buff_direc", "watershed_buff_direc", "watershed_direc")),
+    ):
+        with rasterio.open(str(src_path)) as src:
+            values = src.read(1)
+            profile = src.profile.copy()
+        nodata = DEM_NODATA if profile.get("nodata") is None else float(profile["nodata"])
+        box_name, buff_name, watershed_name = names
+        outputs.append((getattr(paths, box_name), values, profile, nodata))
+        masked = np.where(inside, values, nodata).astype(values.dtype)
+        outputs.append((getattr(paths, buff_name), masked, profile, nodata))
+        outputs.append((getattr(paths, watershed_name), masked, profile, nodata))
+    masked_dem = np.where(inside, box_dem, DEM_NODATA).astype(dem.dtype)
+    outputs.append((paths.watershed_buff_dem, masked_dem, dem_profile, DEM_NODATA))
+    outputs.append((paths.watershed_dem, masked_dem, dem_profile, DEM_NODATA))
+    for dst, values, profile, nodata in outputs:
+        write_band(dst, values, profile, crs=crs_project, nodata=nodata)
+    _write_contour(tool, watershed_shp=watershed_shp, paths=paths)
+
+
 def build_domain_rasters(
     *,
     dem_path: str | Path,
@@ -227,15 +308,30 @@ def build_domain_rasters(
     paths: GeographicPaths,
     crs_project: str | None = None,
     backend: object | None = None,
+    domain_is_the_dem: bool = False,
 ) -> DomainRasterProducts:
     """Build the raster bundle consumed by solvers and post-processing.
 
     Inputs are the regional DEM/flow products, watershed polygons, and
     canonical geographic paths. Outputs preserve historical filenames, CRS
     handling, and nodata conventions so existing MODFLOW and reporting code can
-    consume the artifacts unchanged.
+    consume the artifacts unchanged. ``domain_is_the_dem`` says the domain is
+    the extent of the DEM (``kind = "dem"`` or ``"bbox"``), cut by a mask
+    rather than by polygon clips.
     """
     tool = resolve_delineation_backend(backend)
+    if domain_is_the_dem:
+        _mask_with_the_footprint(
+            tool,
+            dem_path=dem_path,
+            correc_path=correc_path,
+            direc_path=direc_path,
+            watershed_shp=watershed_shp,
+            paths=paths,
+            crs_project=crs_project,
+        )
+        ensure_crs(paths.watershed_contour_tif, crs_project)
+        return _products(paths)
     jobs = _clip_jobs(
         paths,
         correc_path=correc_path,
@@ -283,7 +379,11 @@ def build_domain_rasters(
         s1, s2, s3 = src1.read(1).shape, src2.read(1).shape, src3.read(1).shape
         if not (s1 == s2 == s3):
             _export_reshaped_rasters(paths=paths)
+    return _products(paths)
 
+
+def _products(paths: GeographicPaths) -> DomainRasterProducts:
+    """The bundle of paths ``build_domain_rasters`` has written."""
     return DomainRasterProducts(
         watershed_box_buff_dem=paths.watershed_box_buff_dem,
         watershed_box_buff_fill=paths.watershed_box_buff_fill,
