@@ -75,7 +75,8 @@ A client posts ``{"source": {...}}`` to ``/v1/<org>/<project>/check`` and a run 
 A run, a calibration, a spin-up and a replay each play in their own process, started by
 ``spawn``. The process takes the run folder and names it, and its ``RunOutcome`` comes back
 through the job. A job is ``running``, then ``done`` with its ``result``, ``refused`` or
-``failed`` with its ``refusal``, or ``died`` with its exit code. The server keeps its jobs for its
+``failed`` with its ``refusal``, ``stopped`` with its ``refusal`` once ``stop`` or a signal ended
+it, or ``died`` with its exit code. The server keeps its jobs for its
 own life only. The run folder is the truth, so ``status`` and ``show`` still read a run after a
 restart.
 

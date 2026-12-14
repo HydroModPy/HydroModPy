@@ -343,14 +343,11 @@ def test_symlink_out_is_refused(tmp_path: Path) -> None:
 
 
 def test_inside_paths_are_absolute(tmp_path: Path) -> None:
+    # Export reads its folder and file from runs/<run>/exports/, so they stay relative.
     given = arguments_of(
         "export", {"ref": "runs/a", "folder": "out", "file": "a.nc"}, tmp_path, Environment()
     )
-    assert (given["ref"], given["folder"], given["file"]) == (
-        "runs/a",
-        str(tmp_path / "out"),
-        str(tmp_path / "a.nc"),
-    )
+    assert (given["ref"], given["folder"], given["file"]) == ("runs/a", "out", "a.nc")
     given = arguments_of("check", {"source": "inputs/cfg.toml"}, tmp_path, Environment())
     assert given["source"] == str(tmp_path / "inputs" / "cfg.toml")
     given = arguments_of(
@@ -808,17 +805,21 @@ def test_long_verb_answers_202(
     settings.stop_jobs()
 
 
-@pytest.mark.parametrize("how", ["done", "refused", "failed"])
+@pytest.mark.parametrize("how", ["done", "refused", "failed", "stopped"])
 def test_child_sends_verb_outcome(
     how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import multiprocessing
+
+    from hydromodpy.core.runtime.interrupts import StopRequested
 
     def fake(*, a: int) -> Any:
         if how == "refused":
             raise ConfigError("no")
         if how == "failed":
             raise RuntimeError("no")
+        if how == "stopped":
+            raise StopRequested("no")
         return {"path": tmp_path / "runs" / "a", "a": a}
 
     monkeypatch.setattr(hmp, "fake_long", fake, raising=False)
@@ -830,4 +831,5 @@ def test_child_sends_verb_outcome(
         assert payload == {"path": "runs/a", "a": 1}
     else:
         assert payload["message"] == "no"
-        assert payload["code"] == (ConfigError.code if how == "refused" else "RuntimeError")
+        codes = {"refused": ConfigError.code, "failed": "RuntimeError", "stopped": "StopRequested"}
+        assert payload["code"] == codes[how]

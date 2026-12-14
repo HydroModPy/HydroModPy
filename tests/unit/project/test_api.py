@@ -20,6 +20,7 @@ from hydromodpy.core.exceptions import (
     CommandUsageError,
     ConfigError,
     ExportError,
+    HydroModPyError,
     NothingThereError,
 )
 from hydromodpy.project import api
@@ -336,6 +337,30 @@ def test_export_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
         api.export(run, "head", deliver=True)  # type: ignore[call-overload]
     assert api.export(run, ["head"]) == []
     assert exported == [["head"]]
+
+
+def test_export_folder_is_read_under_the_exports_of_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A relative folder lands in runs/<run>/exports/, so bounds on the project let it pass."""
+    from hydromodpy.core.runtime.bounds import Bounds
+    from hydromodpy.project.environment import Environment
+
+    project = tmp_path / "job_200"
+    (project / "runs" / "bv" / "exports").mkdir(parents=True)
+    monkeypatch.setattr(Run, "dir", property(lambda self: project / "runs" / "bv"))
+    monkeypatch.setattr(Run, "export", lambda self, variable, **kw: [kw["folder"]])
+    inside = Environment(bounds=Bounds(allowed_roots=(project,)))
+    assert api.export(_bare(Run), "head", folder="extra", environment=inside) == ["extra"]
+    elsewhere = Environment(bounds=Bounds(allowed_roots=(tmp_path / "other",)))
+    with pytest.raises(HydroModPyError, match="outside the roots"):
+        api.export(_bare(Run), "head", folder="extra", environment=elsewhere)
+
+
+@pytest.mark.parametrize("folder", ["/abs", "../up"])
+def test_run_export_refuses_a_folder_out_of_its_exports(folder: str) -> None:
+    with pytest.raises(ExportError, match="runs/<run>/exports/"):
+        Run.export(_bare(Run), "head", folder=folder)
 
 
 def test_publish_project_or_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

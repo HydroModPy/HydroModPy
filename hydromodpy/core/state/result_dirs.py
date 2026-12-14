@@ -189,9 +189,11 @@ def resolve_project_root(start: Path) -> Path:
     is a rebuildable index and may be absent. Without a marker the starting
     directory is the root, so a flat project directory still resolves, and a
     result directory of a flat project answers for that project
-    (:func:`project_of_result_dir`). A ``configs/`` directory is the exception:
-    anchoring there would scatter the project outputs under the sub-directory, so
-    it raises instead.
+    (:func:`project_of_result_dir`). ``sessions/`` answers for the project
+    above it, because a calibration held in memory runs from the document it
+    writes there as ``sessions/<case>.toml``. A ``configs/`` directory is the
+    exception: anchoring there would scatter the project outputs under the
+    sub-directory, so it raises instead.
     """
     base = Path(start)
     for parent in [base, *base.parents]:
@@ -200,6 +202,8 @@ def resolve_project_root(start: Path) -> Path:
     holder = project_of_result_dir(base)
     if holder is not None:
         return holder
+    if base.name == SESSIONS_DIRNAME:
+        return base.parent
     if base.name == CONFIGS_DIRNAME:
         raise ConfigError(
             f"No {PROJECT_MARKER_FILENAME} found above {base}. A config stored in "

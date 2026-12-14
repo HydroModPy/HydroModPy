@@ -79,8 +79,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TypeAlias
 
+from pydantic import ValidationError
+
 from hydromodpy.core.config_kit.persistence import PersistenceConfig
-from hydromodpy.core.exceptions import CommandUsageError, ConfigError, NothingThereError
+from hydromodpy.core.exceptions import (
+    CommandUsageError,
+    ConfigError,
+    ExportError,
+    NothingThereError,
+)
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.old_members import refuse_old_member
 from hydromodpy.core.pipeline_steps import STEP_NAMES
@@ -648,9 +655,14 @@ class Run(
             "layer": layer,
             "nodata": nodata,
         }
-        request = ExportRequest.model_validate(
-            {key: value for key, value in fields.items() if value is not None}
-        )
+        try:
+            request = ExportRequest.model_validate(
+                {key: value for key, value in fields.items() if value is not None}
+            )
+        except ValidationError as exc:
+            # A word the request refuses is said with its own sentence, as a refusal.
+            reasons = (error["msg"].removeprefix("Value error, ") for error in exc.errors())
+            raise ExportError("; ".join(reasons)) from exc
         return export_run(self._catalog, self._sim_id, request)
 
     # -- Reads -----------------------------------------------------------------

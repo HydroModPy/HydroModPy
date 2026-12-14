@@ -129,7 +129,7 @@ class Settings:
         return {"job": job, "pid": process.pid}
 
     def read_job(self, org: str, project: str, job: str) -> dict[str, Any]:
-        """Return the state of a job of this project: running, done, refused, failed or died."""
+        """Return the state of a job: running, done, refused, failed, stopped or died."""
         with self.lock:
             found = self.jobs.get(job)
             if found is None or (found.org, found.project) != (org, project):
@@ -331,7 +331,13 @@ def _confined(verb: str, arguments: dict[str, Any], place: Path) -> None:
             if _outside(text):
                 raise Refused(400, f"{name} names a path outside the project")
     for name in PATHS_IN_THE_PROJECT:
-        if arguments.get(name) is not None:
+        if arguments.get(name) is None:
+            continue
+        if verb == "export" and name in ("folder", "file"):
+            # Export reads them from runs/<run>/exports/, so they stay relative.
+            if not isinstance(arguments[name], str) or _outside(arguments[name]):
+                raise Refused(400, f"{name} names a path outside the project")
+        else:
             arguments[name] = _under(place, name, arguments[name])
     source = arguments.get("source")
     if isinstance(source, Mapping):
@@ -394,11 +400,15 @@ def call(verb: str, body: Mapping[str, Any], place: Path, environment: Environme
 
 
 def child(verb: str, arguments: dict[str, Any], place: Path, pipe: Any) -> None:
-    """Target of a job process: play the verb, send what came back, a refusal or a fault."""
+    """Target of a job process: play the verb, send what came back, a refusal, a fault or a stop."""
     try:
         message = ("done", jsonable(getattr(hmp, verb)(**arguments), place))
     except Exception as exc:  # noqa: BLE001 - the parent reads every end
         message = ("refused" if isinstance(exc, HydroModPyError) else "failed", refusal(exc))
+    except KeyboardInterrupt as exc:
+        # A stop asked through the flag of a run or a session, SIGINT and SIGTERM
+        # all unwind as a KeyboardInterrupt, once the run has closed its folder.
+        message = ("stopped", refusal(exc))
     pipe.send(message)
 
 

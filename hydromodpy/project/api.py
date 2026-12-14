@@ -1189,13 +1189,12 @@ def export(
             'variable = ["head", "discharge"], or variable = "all". '
             "deliver=True sends what the [[export]] blocks of the run name instead."
         )
-    if environment is not None:
-        # A folder or a file the caller names must sit under the roots the
-        # bounds of the call allow before anything is written.
-        if folder is not None:
-            environment.bounds.require_path(folder, why="exporting to a folder")
-        if file is not None:
-            environment.bounds.require_path(file, why="exporting to a file")
+    if environment is not None and (folder is not None or file is not None):
+        # A folder or a file is read from runs/<run>/exports/. Where it lands,
+        # a link followed, must sit under the roots the bounds of the call allow.
+        target = Path(subject.dir) / "exports" / Path(folder or "") / Path(file or "")
+        why = "exporting to a file" if file is not None else "exporting to a folder"
+        environment.bounds.require_path(target, why=why)
     return subject.export(
         variable,
         time=time,

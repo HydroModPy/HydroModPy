@@ -16,6 +16,7 @@ from hydromodpy.core.state.layout import (
     CONFIGS_DIRNAME,
     PROJECT_MARKER_FILENAME,
     RUNS_DIRNAME,
+    SESSIONS_DIRNAME,
 )
 from hydromodpy.core.state.result_dirs import (
     parse_rel_dir,
@@ -90,6 +91,15 @@ def test_orphan_configs_dir_is_refused(tmp_path: Path) -> None:
     configs.mkdir(parents=True)
     with pytest.raises(ConfigError, match=PROJECT_MARKER_FILENAME):
         resolve_project_root(configs)
+
+
+def test_sessions_dir_of_a_flat_project(tmp_path: Path) -> None:
+    """A calibration held in memory runs from sessions/<case>.toml, in a folder made by mkdir."""
+    root = tmp_path / "job_200"
+    sessions = root / SESSIONS_DIRNAME
+    sessions.mkdir(parents=True)
+    (sessions / "bv.toml").write_text("[simulation]\n", encoding="utf-8")
+    assert resolve_project_root(sessions) == root
 
 
 def test_configs_dir_under_a_marker(tmp_path: Path) -> None:

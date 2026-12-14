@@ -24,6 +24,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- A calibration given as a document in memory, to `hmp.calibrate` or to the HTTP server, in a project folder without `project.toml` took `sessions/` for its project. Its scratch stayed in `sessions/.hmp/`, which `status` then listed as an unreadable session, and the promoted run said it belonged to the project `sessions`. A folder made by `mkdir` now works like one made by `hmp project new`.
+- A run or a calibration ended by `stop` on the HTTP server now ends its job as `stopped`, with the reason, where the job said `died` with exit code 1.
+- `export` with `folder` or `file` over HTTP failed every time with a 500, because the server made the path absolute and an export reads it from `runs/<run>/exports/`. It stays relative now. A `folder` that leaves the exports of the run is refused as a refusal (`HMPY.E506`), no longer as a crash.
 - A `vertical_profile` mapping handed to `FieldParam` in Python now refuses a key it does not know. The old key `mode`, renamed `kind` in 2.0.0, used to fall back to no profile at all, so K stayed constant with depth without a word. The TOML already refused it. Figure 23 of the groundwater flow theory page drew that flat profile and now shows the exponential decay.
 
 ## [v2.0.2] - 2026-12-03
