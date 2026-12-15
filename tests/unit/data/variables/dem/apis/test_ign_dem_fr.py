@@ -698,7 +698,7 @@ def test_project_refuses_1_m(tmp_path, monkeypatch):
 
     assert calls == []
     message = str(info.value)
-    assert "hmp data get" in message and "resolution_m = 5" in message and "file source" in message
+    assert "[geographic.catchment]" in message and "resolution_m = 5" in message and "file source" in message
     assert "Reduce the extent" not in message
 
 

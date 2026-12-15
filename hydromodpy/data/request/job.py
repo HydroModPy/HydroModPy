@@ -1,12 +1,12 @@
 """``data-request``, executed: one job directory in, one seal out.
 
 The request is a :class:`~hydromodpy.data.request.model.DataRequest`, the same
-document ``hmp data get`` reads, carried under ``inputs``. The job serves it
+document :func:`~hydromodpy.data.request.engine.run_request` reads, carried under ``inputs``. The job serves it
 with :func:`~hydromodpy.data.request.engine.run_request` and seals what it
 wrote under ``outputs/``: one file per variable and source, and the report
 ``outputs/request.json``.
 
-Four things the job does that ``hmp data get`` does not.
+Four things the job does that a call of ``run_request`` does not.
 
 **It touches no workspace and no user cache.** The variables read and fill a
 cache under a scratch directory in ``$TMPDIR``, sidecars included, and both

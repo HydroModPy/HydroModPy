@@ -101,7 +101,7 @@ Requests from outside a project
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``request/engine.run_request`` serves a ``DataRequest`` with no project, through
-``hmp data get``. A failed source loses its files and is listed, and the others keep theirs.
+the ``data-request@1`` process. ``hmp run`` in prepare mode is the path of a user. A failed source loses its files and is listed, and the others keep theirs.
 ``file`` and ``custom`` sources are refused, since a request has no project folder.
 
 Boundaries

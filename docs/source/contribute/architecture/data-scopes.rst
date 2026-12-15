@@ -33,7 +33,7 @@ The code is ``hydromodpy/data/provenance/sidecars.py``:
 - ``prune`` removes rows, and never a file that a run or a lockfile cites;
 - ``subsume`` removes the grids a larger one contains when it arrives, and keeps one that a run
   or a lockfile cites. ``data`` cannot read the runs, so the citations come from
-  :mod:`hydromodpy.workflow.cited_inputs`, handed to the cache of a run and of ``hmp data get``.
+  :mod:`hydromodpy.workflow.cited_inputs`, handed to the cache of a run and of a data request.
 
 Three rules say what is a row. A sidecar names its variable, and a sidecar
 written without one is listed apart and is no row. Locks, writes in progress,

@@ -1,4 +1,4 @@
-"""Verbs of ``hmp data`` on the cache of a workspace: list, request, remove, archive.
+"""Verbs of ``hmp data`` on the cache of a workspace: list, remove, archive, restore.
 
 The cache is the sidecar next to each fetched file, so a verb reads it by a walk
 of ``data/`` and writes only sidecars and the files they describe. A file the user
@@ -8,16 +8,10 @@ Each function takes the root of a workspace that is already resolved.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 from hydromodpy.data.provenance.sidecars import CacheIndex, ScanReport, scan
-
-if TYPE_CHECKING:
-    from hydromodpy.core.runtime.bounds import Bounds
 
 DATA_DIRNAME = "data"
 
@@ -44,66 +38,6 @@ def list_data_cache(
         and (provider is None or row.source == provider)
     )
     return replace(report, rows=rows)
-
-
-def request_data(
-    target: str,
-    *,
-    out: Any,
-    bbox: tuple[float, float, float, float] | None = None,
-    crs: str | None = None,
-    mask: Any = None,
-    stations: list[str] | None = None,
-    start: str | None = None,
-    end: str | None = None,
-    source: str | None = None,
-    workspace_root: Path | None = None,
-    environment_bounds: Bounds | None = None,
-    cited_by: Callable[[Path], frozenset[str]] | None = None,
-) -> dict:
-    """Serve a data request into ``out`` and return its report.
-
-    ``target`` is a request document (a ``.json`` file) or a variable name, in
-    which case the request is built from the options. The cache is the
-    workspace's when ``workspace_root`` is given, otherwise one in
-    memory. ``environment_bounds`` are the bounds of the call that
-    asked for data, so the fetcher refuses the hosts they do not allow;
-    the object they come from never enters this package. ``cited_by``
-    returns the files the runs and lockfiles of a workspace cite, which the
-    cache keeps when a larger grid arrives.
-    """
-    from hydromodpy.data.loading.store import DataStore
-    from hydromodpy.data.request.engine import run_request
-    from hydromodpy.data.request.model import DataRequest
-
-    document = Path(target).expanduser()
-    if document.suffix.lower() == ".json" and document.is_file():
-        request = DataRequest.model_validate_json(document.read_text(encoding="utf-8"))
-    else:
-        request = DataRequest.for_variable(
-            target,
-            source=source,
-            bbox=bbox,
-            crs=crs,
-            mask=mask,
-            station_ids=stations,
-            start=start,
-            end=end,
-        )
-    store = None
-    if workspace_root is not None:
-        store = DataStore(
-            workspace_root=workspace_root,
-            bounds=environment_bounds,
-            cited=None if cited_by is None else partial(cited_by, workspace_root),
-        )
-    report = run_request(
-        request,
-        Path(out).expanduser(),
-        store=store,
-        bounds=environment_bounds,
-    )
-    return report.to_document()
 
 
 def remove_data_entries(

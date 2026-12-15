@@ -3,10 +3,10 @@
 Walks the chain a new user would follow:
 1. ``hmp workspace init`` to scaffold a workspace.
 2. Inspect ``workspace.toml`` and the scaffolded layout.
-3. Get a DEM into the workspace: ``hmp data get`` refuses a box without
-   its CRS, ``hmp data add`` is refused and names the ``source = "file"`` block
-   that replaces it, and a request document serves a DEM kept under ``inputs/``
-   cut to a smaller box. A user file is read in place, so it is no row of the cache.
+3. Get a DEM into the workspace: ``hmp data get`` is refused and names the
+   prepare mode of ``hmp run``, ``hmp data add`` is refused and names the
+   ``source = "file"`` block that replaces it, and a DEM kept under ``inputs/`` is
+   read in place, so it is no row of the cache.
 4. Seed a minimal run through the store of a run, seal it and index it, so
    the project carries a real Zarr field. This stands in for a full solver run on the
    ``simulation_regression`` fixture, which is exercised by the regression
@@ -103,7 +103,7 @@ def _seed_minimal_simulation(workspace: Path, *, project: str) -> tuple[str, Pat
 
 @pytest.mark.e2e
 def test_workflow_from_scratch_init_and_catalog(tmp_path: Path) -> None:
-    """Drive ``hmp workspace init`` + ``hmp data fetch`` + catalog access end-to-end."""
+    """Drive ``hmp workspace init``, the data refusals and catalog access end-to-end."""
     workspace = tmp_path / "fresh_workspace"
 
     # ----- Step 1: hmp workspace init ----------------------------------------
@@ -142,21 +142,10 @@ def test_workflow_from_scratch_init_and_catalog(tmp_path: Path) -> None:
     for variable in ("dem", "piezometry", "hydrometry"):
         assert (workspace / "data" / variable).is_dir(), f"data/{variable} missing"
 
-    # ----- Step 4a: a request with a box but no CRS is refused ---------------
-    refused_out = tmp_path / "refused"
-    refused = _run_hmp(
-        "data",
-        "get",
-        "dem",
-        "--source",
-        "bdalti",
-        "--bbox=-1.17,48.4,-1.0,48.5",
-        "--to",
-        str(refused_out),
-    )
-    assert refused.returncode == 14, f"stderr:\n{refused.stderr}"
-    assert "crs" in refused.stderr
-    assert not refused_out.exists(), "a refused request writes nothing"
+    # ----- Step 4a: hmp data get is gone, the prepare mode replaces it ------
+    refused = _run_hmp("data", "get", "dem", "--workspace", str(workspace))
+    assert refused.returncode == 2, f"stderr:\n{refused.stderr}"
+    assert 'mode = "prepare"' in refused.stderr
 
     # ----- Step 4b: a user file is kept under inputs/, and hmp data add is gone ----
     dem_file = tmp_path / "inputs" / "dem" / "valley.tif"
@@ -167,26 +156,6 @@ def test_workflow_from_scratch_init_and_catalog(tmp_path: Path) -> None:
     assert added.returncode == 2, f"stderr:\n{added.stderr}"
     assert "inputs/" in added.stderr and "source = " in added.stderr
     assert not (workspace / "data" / "blobs").exists(), "a refused verb writes nothing"
-
-    # ----- Step 4c: a request document serves the DEM cut to its box ---------
-    request = tmp_path / "request.json"
-    request.write_text(
-        json.dumps(
-            {
-                "data": {"dem": {"sources": [{"source": "file", "path": str(dem_file)}]}},
-                "extent": {"bbox": [300000, 6700000, 301250, 6701250], "crs": "EPSG:2154"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    served_out = tmp_path / "served"
-    served = _run_hmp("data", "get", str(request), "--to", str(served_out))
-    assert served.returncode == 0, f"`hmp data get` failed.\nstderr:\n{served.stderr}"
-    report = json.loads((served_out / "request.json").read_text(encoding="utf-8"))
-    (entry,) = report["files"]
-    assert entry["kind"] == "raster"
-    with rasterio.open(served_out / entry["path"]) as cut:
-        assert (cut.width, cut.height) == (50, 50)
 
     listed = _run_hmp("data", "ls", "--workspace", str(workspace))
     assert listed.returncode == 0, f"`hmp data ls` failed.\nstderr:\n{listed.stderr}"

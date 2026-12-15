@@ -113,7 +113,6 @@ _FORMS_REFUSED_AT_2_0: tuple[tuple[str, str], ...] = (
     ("hmp catalog point -o", "hmp show REF --point --to FILE"),
     ("hmp viz show --output", "hmp show REF --figure NAME --to FILE"),
     ("hmp config schema --out", "hmp config schema --to FILE"),
-    ("hmp data get --out", "hmp data get TARGET --to DIR"),
     ("hmp report compare --out", "hmp diff REF REF --to DIR"),
     ("hmp install-binaries --bindir", "hmp install-binaries --to DIR"),
     ("hmp workspace init --path", "hmp workspace init PATH"),
@@ -182,12 +181,18 @@ _FORMS_REFUSED_AT_2_0: tuple[tuple[str, str], ...] = (
     ("hmp completion --argcomplete", "hmp completion SHELL"),
 )
 
-OLD_CLI_FORMS: tuple[OldCliForm, ...] = tuple(
-    OldCliForm(old, new, "2.0.0", refused=True) for old, new in _FORMS_REFUSED_AT_2_0
+_FORMS_REFUSED_AT_2_0_3: tuple[tuple[str, str], ...] = (
+    # Data for an extent is a run that stops after the data: one verb for every request.
+    ("hmp data get", 'hmp run REQUEST, with [workflow] mode = "prepare"'),
+)
+
+OLD_CLI_FORMS: tuple[OldCliForm, ...] = (
+    *(OldCliForm(old, new, "2.0.0", refused=True) for old, new in _FORMS_REFUSED_AT_2_0),
+    *(OldCliForm(old, new, "2.0.3", refused=True) for old, new in _FORMS_REFUSED_AT_2_0_3),
 )
 """The old forms :func:`install_old_cli_forms` puts on the tree.
 
-It holds the forms refused because they left before 2.0.0 or in it.
+It holds the forms refused because they left before 2.0.0, in it, or in 2.0.3.
 ``tools/surface_snapshot.py`` refuses a command or a flag that leaves ``hmp``
 without an entry here, and a test fails once an entry outlives its delay.
 """

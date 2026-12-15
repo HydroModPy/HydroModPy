@@ -1523,3 +1523,10 @@ since = "2.0.3"
 versions = "<2.0.3"
 quantities = ["metrics"]
 text = "A Hub'Eau hydrometry site given by its 8-character code (J7083110) is answered by its station (J708311001). The cache then wrote an empty marker for the site code, so the next run read no gauge, without a warning. The site code now reads its station from the cache, and a section that loads nothing says so on screen. A marker written by 2.0.2 stays until hmp data remove --variable hydrometry --station-id <site> clears it."
+
+[[recipe]]
+id = "data_get_removed"
+since = "2.0.3"
+effect = "refusal"
+quantities = []
+text = "hmp data get is removed and refused with exit code 2. Data for an extent is a run in prepare mode: hmp run on a document with [workflow] mode = \"prepare\" delineates or cuts the domain, loads the sections it names, and [[export]] variable = \"inputs\" copies the files it read. The data-request@1 process keeps the request engine until the processes go."

@@ -41,6 +41,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `dem_correc_type = "fill"`, the default, raised cells that drain off the edge of the DEM. On a 250 m DEM cut to an 8 by 9 km box, the Whitebox fill raised 240 of 1 120 cells by up to 35.6 m, where a fill from the edges raises 57 cells by at most 5.6 m. The fill now runs inside a ring of one cell below the lowest ground, cut away after. On an 8 by 7 km rectangle at 25 m, the cells raised by more than 3 m fell from 3 130 to 5. A catchment from an outlet in a 60 km box or from a polygon with a downloaded DEM kept the same fill. On the small DEM of the geographic regression case, the lowest filled cell went from 87.3 m to 87.0 m.
 - A Hub'Eau hydrometry site given by its 8-character code, such as `J7083110`, is answered by its station `J708311001`. The cache wrote an empty marker for the site code, so the next run read no gauge. The site code now reads its station from the cache. A marker written by 2.0.2 stays until `hmp data remove --variable hydrometry --station-id J7083110` clears it.
 
+### Removed
+
+- `hmp data get` is removed and refused with exit code 2. One verb now asks for data: `hmp run` on a document with `[workflow] mode = "prepare"`, and `[[export]] variable = "inputs"` copies the files the run read. A coarse DEM kept in the workspace, at 250 m for a département, makes such a request take a few seconds.
+
 ### Numbers
 
 <!-- numbers:begin -->

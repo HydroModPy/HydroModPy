@@ -230,7 +230,7 @@ class DataRequest(HydroModelBase):
         start: datetime | str | None = None,
         end: datetime | str | None = None,
     ) -> DataRequest:
-        """The request for one variable and one source, as ``hmp data get <variable>`` builds it.
+        """The request for one variable and one source.
 
         Without ``source``, the variable's one downloading source is used; a
         variable with several must name one.

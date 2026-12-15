@@ -6,7 +6,6 @@ user keeps under ``inputs/`` is read in place and is no row of the cache.
 Sub-actions:
 
 - ``hmp data ls``: list the rows of the cache.
-- ``hmp data get <request.json | variable>``: serve a data request into a folder.
 - ``hmp data remove``: drop rows by variable, provider or station.
 - ``hmp data prune --older-than N``: drop rows older than N days, except the files a
   run or a lockfile cites.
@@ -24,7 +23,6 @@ import argparse
 
 from hydromodpy.cli.commands.data import (
     archive,
-    get,
     lock,
     ls,
     prune,
@@ -38,7 +36,6 @@ HELP: str = "Data cache of a workspace and the lockfile of a project"
 
 ACTIONS = (
     ls,
-    get,
     remove,
     prune,
     lock,

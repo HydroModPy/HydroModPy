@@ -1,7 +1,7 @@
 """The three environment options on the commands that compute, and what they build.
 
 ``--credentials``, ``--allow-host`` and ``--max-download-bytes`` are
-registered by ``run``, ``replay``, ``calibrate``, ``spinup``, ``export``, ``data get``
+registered by ``run``, ``replay``, ``calibrate``, ``spinup``, ``export``
 and ``campaign array`` alone. The command builds one
 :class:`~hydromodpy.project.environment.Environment` from them and hands it
 to the verb it wraps; the launcher serializes the same Environment onto the
@@ -26,7 +26,6 @@ ENVIRONMENT_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("calibrate",),
     ("spinup",),
     ("export",),
-    ("data", "get"),
     ("campaign", "array"),
 )
 

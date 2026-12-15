@@ -476,7 +476,6 @@ OUTPUTS: tuple[Output, ...] = (
         open_fields=True,
         version=2,
     ),
-    _object("data get", "files", "failures", "report"),
     _object("data remove", "applied", "removed"),
     _object(
         "data prune",

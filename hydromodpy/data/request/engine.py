@@ -1,7 +1,7 @@
 """``run_request``: load each asked-for section through its variable, write one file each.
 
-One engine, three entries: ``hmp data get``, the ``data-request@1`` process and
-this function called from Python. Each ``[data.<name>]`` section is loaded the
+One engine, two entries: the ``data-request@1`` process and this function
+called from Python. Each ``[data.<name>]`` section is loaded the
 way a project run loads it, by its variable, over the extent and period of the
 request; what comes back is cut to that extent and period and written to
 ``out_dir``, one file per variable and source, beside the report

@@ -439,7 +439,7 @@ def numeric_raster_field(frame: pd.DataFrame, field: str) -> pd.Series:
 class NetworkCache:
     """The workspace cache of the river networks a source answered with.
 
-    A run and ``hmp data get --workspace`` share it: both key an answer on the
+    A run and a data request with a workspace share it: both key an answer on the
     source and on the mask's box in the CRS the source declares.
     """
 

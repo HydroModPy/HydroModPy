@@ -227,7 +227,7 @@ def _download_extent(cfg: Any, *, source_kind: str, source_cfg: Any) -> Extent:
             "[data.dem] rgealti at resolution_m = 1 cannot bootstrap the project: the "
             f"{2 * _BOOTSTRAP_BUFFER_M / 1000:.0f} km box around the outlet would need "
             "billions of pixels. The 1 m grid is for an explicit extent (a polygon or a "
-            "rectangle in [geographic.catchment], or `hmp data get`). Use resolution_m = 5, "
+            "rectangle in [geographic.catchment]). Use resolution_m = 5, "
             "or give a file source."
         )
     return Extent(

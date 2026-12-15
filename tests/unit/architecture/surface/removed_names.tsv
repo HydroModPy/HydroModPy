@@ -124,6 +124,27 @@ hmp data add -q	2.0.0
 hmp data add -v	2.0.0
 hmp data add -w	2.0.0
 hmp data check	2.0.0
+hmp data get	2.0.3
+hmp data get --allow-host	2.0.3
+hmp data get --bbox	2.0.3
+hmp data get --credentials	2.0.3
+hmp data get --crs	2.0.3
+hmp data get --debug	2.0.3
+hmp data get --end	2.0.3
+hmp data get --format	2.0.3
+hmp data get --mask	2.0.3
+hmp data get --max-download-bytes	2.0.3
+hmp data get --quiet	2.0.3
+hmp data get --source	2.0.3
+hmp data get --start	2.0.3
+hmp data get --stations	2.0.3
+hmp data get --to	2.0.3
+hmp data get --verbose	2.0.3
+hmp data get --verbosity	2.0.3
+hmp data get --workspace	2.0.3
+hmp data get -q	2.0.3
+hmp data get -v	2.0.3
+hmp data get -w	2.0.3
 hmp dev	2.0.0
 hmp dev examples	2.0.0
 hmp dev examples manifest	2.0.0

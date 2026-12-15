@@ -267,25 +267,6 @@ hmp data archive --to	required
 hmp data archive --verbose,-v	nargs=0
 hmp data archive --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
 hmp data archive --workspace,-w	
-hmp data get	command
-hmp data get --allow-host	default=[]
-hmp data get --bbox	
-hmp data get --credentials	
-hmp data get --crs	
-hmp data get --debug	nargs=0
-hmp data get --end	
-hmp data get --format	choices=['csv', 'json', 'table'] default='table'
-hmp data get --mask	
-hmp data get --max-download-bytes	
-hmp data get --quiet,-q	nargs=0
-hmp data get --source	
-hmp data get --start	
-hmp data get --stations	
-hmp data get --to	required
-hmp data get --verbose,-v	nargs=0
-hmp data get --verbosity	choices=['debug', 'normal', 'quiet', 'verbose']
-hmp data get --workspace,-w	
-hmp data get <target>	required
 hmp data lock	command
 hmp data lock --check	nargs=0
 hmp data lock --debug	nargs=0

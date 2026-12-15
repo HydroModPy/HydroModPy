@@ -213,7 +213,7 @@ def load_forcing_grid(
             f"{section} loaded nothing for {pd.Timestamp(days[0]):%Y-%m-%d} to "
             f"{pd.Timestamp(days[-1]):%Y-%m-%d}, and the soil reservoir needs a "
             f"value for every day: see the error logged above for the cause, or run "
-            f"hmp data get {family} on the same extent to test the source alone."
+            f'the same document with mode = "prepare" to test the {family} source alone.'
         )
     if not result.has_fields:
         raise DataContractViolation(

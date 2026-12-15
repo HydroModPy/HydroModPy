@@ -1,6 +1,6 @@
 """The CLI arguments that build an :class:`~hydromodpy.project.environment.Environment`.
 
-``hmp run``, ``calibrate``, ``spinup``, ``export``, ``data get`` and
+``hmp run``, ``calibrate``, ``spinup``, ``export`` and
 ``campaign array`` share these three options. The command builds the object
 and hands it to the verb it wraps; the library reads no environment variable
 for this.

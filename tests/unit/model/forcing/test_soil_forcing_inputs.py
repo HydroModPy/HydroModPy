@@ -162,8 +162,8 @@ REFUSALS = [
         [
             "[data.precipitation] loaded nothing for 2015-01-01 to 2015-01-10, and the "
             "soil reservoir needs a value for every day: see the error logged above for "
-            "the cause, or run hmp data get precipitation on the same extent to test the "
-            "source alone."
+            "the cause, or run the same document with mode = \"prepare\" to test the "
+            "precipitation source alone."
         ],
         id="family loaded nothing",
     ),
