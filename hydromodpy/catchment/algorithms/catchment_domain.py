@@ -128,6 +128,9 @@ class CatchmentDomainProducts:
 
 
 AREA_COLUMN_TOLERANCE = 0.01
+
+DOMAIN_EDGE_MARGIN_M = 500.0
+"""Margin around the box of a domain, so its edges fall inside the DEM it is cut from."""
 """Relative gap between a declared ``AREA`` column and the geometry that gives a warning."""
 
 
@@ -247,6 +250,21 @@ def buffer_distance_m(catchment: BaseGeometry, buff_area: float | str) -> float:
     domain before it is built.
     """
     return _compute_buffer_distance(catchment=catchment, buff_area=buff_area, dem_resolution=None)
+
+
+def domain_box_m(
+    catchment: BaseGeometry, buff_area: float | str | None
+) -> tuple[float, float, float, float]:
+    """Return the box of *catchment* grown by its domain buffer and :data:`DOMAIN_EDGE_MARGIN_M`.
+
+    The box is in the CRS of *catchment*. It holds the whole domain the buffer
+    draws, so a DEM cut or downloaded over it serves the domain.
+    """
+    margin = DOMAIN_EDGE_MARGIN_M
+    if buff_area is not None:
+        margin += buffer_distance_m(catchment, buff_area)
+    xmin, ymin, xmax, ymax = (float(v) for v in catchment.bounds)
+    return (xmin - margin, ymin - margin, xmax + margin, ymax + margin)
 
 
 def buffer_area_increase(catchment: BaseGeometry, distance_m: float) -> float:

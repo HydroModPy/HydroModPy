@@ -28,6 +28,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Changed
 
 - A bisection stopped by `solve_time_limit_s` now says what to change. When one end of the bracket ran past the limit, the error (`HMPY.E602`) says to move that bound of K inward and run again. When every solve ran past it, it says that moving the bounds does not help, and that a smaller catchment, a coarser mesh or a higher limit does. The solver message no longer tells a calibration to raise the limit first.
+- With `kind = "from_polyg_shp"` and a DEM file larger than the domain, the DEM is cut to the box of the polygon grown by its buffer and 500 m before the fill and the routing, the same box a provider download uses. On a DEM of the Finistère at 250 m the run fell from 8.6 s to 4 s with the same `watershed_fill`. A depression that spilled more than 500 m outside the buffer now spills at the edge of the box.
 
 ### Fixed
 
@@ -36,11 +37,14 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A run or a calibration ended by `stop` on the HTTP server now ends its job as `stopped`, with the reason, where the job said `died` with exit code 1.
 - `export` with `folder` or `file` over HTTP failed every time with a 500, because the server made the path absolute and an export reads it from `runs/<run>/exports/`. It stays relative now. A `folder` that leaves the exports of the run is refused as a refusal (`HMPY.E506`), no longer as a crash.
 - A `vertical_profile` mapping handed to `FieldParam` in Python now refuses a key it does not know. The old key `mode`, renamed `kind` in 2.0.0, used to fall back to no profile at all, so K stayed constant with depth without a word. The TOML already refused it. Figure 23 of the groundwater flow theory page drew that flat profile and now shows the exponential decay.
+- `dem_correc_type = "fill"`, the default, raised cells that drain off the edge of the DEM. On a 250 m DEM cut to an 8 by 9 km box, the Whitebox fill raised 240 of 1 120 cells by up to 35.6 m, where a fill from the edges raises 57 cells by at most 5.6 m. The fill now runs inside a ring of one cell below the lowest ground, cut away after. On an 8 by 7 km rectangle at 25 m, the cells raised by more than 3 m fell from 3 130 to 5. A catchment from an outlet in a 60 km box or from a polygon with a downloaded DEM kept the same fill. On the small DEM of the geographic regression case, the lowest filled cell went from 87.3 m to 87.0 m.
 
 ### Numbers
 
 <!-- numbers:begin -->
 - With kind = "dem" (and the new kind = "bbox"), the watershed rasters (watershed_dem, watershed_fill, watershed_direc and their buffer copies) were cut by a polygon clip that dropped the last row and column of the DEM and could miss a valid cell next to a hole. They are now cut by one mask of the cells inside the footprint, on the grid of the DEM. On an 8 x 7 km rectangle at 25 m, watershed_dem goes from 279 x 319 to 280 x 320 cells with the same values on the cells both hold. On a 40 x 40 km box one more valid cell is kept, and the cut falls from 152 s to under a second. A delineated catchment does not change.
+- dem_correc_type = "fill" (the default) raised cells that drain off the edge of the DEM. On a 250 m DEM cut to an 8 x 9 km box, the Whitebox fill raised 240 of 1 120 cells by up to 35.6 m, edge cells included, where a priority flood from the edges raises 57 cells by at most 5.6 m. The fill now runs inside a ring of one cell below the lowest ground, cut away after, and gives the priority flood. On an 8 x 7 km rectangle at 25 m, the cells of watershed_fill raised by more than 3 m fall from 3 130 to 5, and the largest raise from 36.2 m to 4.0 m. A catchment from an outlet in a 60 km box or from a polygon with a downloaded DEM kept the same fill and the same domain. On the small DEM of the geographic regression case, the sum of watershed_fill falls by 554 m over 23 265 cells and its lowest cell from 87.3 m to 87.0 m.
+- With kind = "from_polyg_shp" and a DEM file larger than the domain, the DEM is now cut to the box of the polygon grown by its buffer and 500 m before the fill and the routing, the box a provider download already uses. A depression that spilled more than 500 m outside the buffer now spills at the edge of the box. On a DEM of the Finistère at 250 m the run falls from 8.6 s to 4 s and watershed_fill keeps the same values on all 648 cells.
 <!-- numbers:end -->
 
 ## [v2.0.2] - 2026-12-03

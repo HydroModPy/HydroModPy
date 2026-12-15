@@ -33,6 +33,9 @@ from hydromodpy.core.io.raster_io import write_band
 BBOX_DEM_FILENAME = "dem_bbox.tif"
 """Name of the DEM cut to the rectangle of ``kind = "bbox"``, in the folder of the flow products."""
 
+POLYGON_DEM_FILENAME = "dem_polygon_box.tif"
+"""Name of the DEM cut to the domain box of ``kind = "from_polyg_shp"``, in the same folder."""
+
 
 def crop_dem_to_bbox(
     dem_path: str | Path,
@@ -40,6 +43,7 @@ def crop_dem_to_bbox(
     out_path: str | Path,
     *,
     bbox_crs: str | None,
+    within_dem: bool = False,
 ) -> str:
     """Cut the DEM to a rectangle and return the path of the cut.
 
@@ -47,7 +51,9 @@ def crop_dem_to_bbox(
     project, read in the CRS of the DEM when the two differ. Its edges move out
     to the nearest pixel edge, so the cut keeps the pixels of the DEM as they
     are. A rectangle that reaches past the DEM is refused, because the domain
-    would then be smaller than the one the document asks for.
+    would then be smaller than the one the document asks for. With
+    *within_dem*, the rectangle is a working box: it is cut back to the DEM,
+    and a box that holds the whole DEM returns the DEM path unchanged.
     """
     from rasterio.crs import CRS
     from rasterio.warp import transform_bounds
@@ -67,7 +73,19 @@ def crop_dem_to_bbox(
         col_end = math.ceil((xmax - transform.c) / res_x - 1e-9)
         row_off = math.floor((transform.f - ymax) / res_y + 1e-9)
         row_end = math.ceil((transform.f - ymin) / res_y - 1e-9)
-        if col_off < 0 or row_off < 0 or col_end > src.width or row_end > src.height:
+        if within_dem:
+            col_off, row_off = max(col_off, 0), max(row_off, 0)
+            col_end, row_end = min(col_end, src.width), min(row_end, src.height)
+            if (col_off, row_off, col_end, row_end) == (0, 0, src.width, src.height):
+                return str(dem_path)
+        if (
+            col_off < 0
+            or row_off < 0
+            or col_end > src.width
+            or row_end > src.height
+            or col_end <= col_off
+            or row_end <= row_off
+        ):
             left, bottom, right, top = src.bounds
             raise ValueError(
                 f"geographic.catchment: the rectangle ({xmin:.0f}, {ymin:.0f}, {xmax:.0f}, "

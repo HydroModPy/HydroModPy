@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from hydromodpy.catchment.algorithms.catchment_domain import DOMAIN_EDGE_MARGIN_M, domain_box_m
 from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.core.runtime.bounds import Bounds
 from hydromodpy.data.common.geometry import require_declared_crs
@@ -32,8 +33,6 @@ from hydromodpy.schema.job.inputset import InputState
 _BOOTSTRAP_BUFFER_M = 30_000
 """Half width of the square asked around an outlet, whose catchment is not known yet."""
 
-_EDGE_MARGIN_M = 500.0
-"""Margin added around a polygon or a rectangle, so the domain edges fall inside the download."""
 
 _DOWNLOAD_CRS = "EPSG:2154"
 """CRS of the outlet coordinates when the document names no crs_project."""
@@ -188,7 +187,7 @@ def _download_extent(cfg: Any, *, source_kind: str, source_cfg: Any) -> Extent:
     """Return the extent a DEM provider is asked over, from the catchment the document gives.
 
     A rectangle (``kind = "bbox"``) is asked as it is, plus a margin of
-    :data:`_EDGE_MARGIN_M` so its edges fall inside the download. A polygon
+    :data:`DOMAIN_EDGE_MARGIN_M` so its edges fall inside the download. A polygon
     (``kind = "from_polyg_shp"``) is asked over its box plus the buffer the
     domain draws around it (``buff_area``) and the same margin, because the
     domain box is the polygon box grown by that buffer. An outlet keeps the
@@ -201,10 +200,10 @@ def _download_extent(cfg: Any, *, source_kind: str, source_cfg: Any) -> Extent:
     crs = str(_field(geo_cfg, "crs_project") or _DOWNLOAD_CRS)
     if kind == "bbox":
         return Extent(
-            xmin=float(_field(catchment, "xmin")) - _EDGE_MARGIN_M,
-            ymin=float(_field(catchment, "ymin")) - _EDGE_MARGIN_M,
-            xmax=float(_field(catchment, "xmax")) + _EDGE_MARGIN_M,
-            ymax=float(_field(catchment, "ymax")) + _EDGE_MARGIN_M,
+            xmin=float(_field(catchment, "xmin")) - DOMAIN_EDGE_MARGIN_M,
+            ymin=float(_field(catchment, "ymin")) - DOMAIN_EDGE_MARGIN_M,
+            xmax=float(_field(catchment, "xmax")) + DOMAIN_EDGE_MARGIN_M,
+            ymax=float(_field(catchment, "ymax")) + DOMAIN_EDGE_MARGIN_M,
             crs=crs,
         )
     if kind == "from_polyg_shp":
@@ -244,18 +243,12 @@ def _polygon_extent(path: Path, *, buff_area: Any, crs: str) -> Extent:
     """Return the box of the polygon in *crs*, grown by its domain buffer and the edge margin."""
     import geopandas as gpd
 
-    from hydromodpy.catchment.algorithms.catchment_domain import buffer_distance_m
     from hydromodpy.data.common.source_extent import mask_geometry
 
     geometry, mask_crs = mask_geometry(path)
     projected = gpd.GeoSeries([geometry], crs=mask_crs).to_crs(crs).iloc[0]
-    margin = _EDGE_MARGIN_M
-    if buff_area is not None:
-        margin += buffer_distance_m(projected, buff_area)
-    xmin, ymin, xmax, ymax = (float(v) for v in projected.bounds)
-    return Extent(
-        xmin=xmin - margin, ymin=ymin - margin, xmax=xmax + margin, ymax=ymax + margin, crs=crs
-    )
+    xmin, ymin, xmax, ymax = domain_box_m(projected, buff_area)
+    return Extent(xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax, crs=crs)
 
 
 def _state_of(source_cfg: Any) -> InputState:

@@ -23,6 +23,7 @@ import rasterio
 from hydromodpy.catchment.algorithms.catchment_domain import (
     CatchmentDomainProducts,
     derive_catchment_domain,
+    domain_box_m,
 )
 from hydromodpy.catchment.algorithms.catchment_from_point import (
     CatchmentFromPointProducts,
@@ -34,7 +35,11 @@ from hydromodpy.catchment.algorithms.dem_aggregation import (
     aggregate_dem,
     aggregated_dem_filename,
 )
-from hydromodpy.catchment.algorithms.direct_dem_domain import BBOX_DEM_FILENAME, crop_dem_to_bbox
+from hydromodpy.catchment.algorithms.direct_dem_domain import (
+    BBOX_DEM_FILENAME,
+    POLYGON_DEM_FILENAME,
+    crop_dem_to_bbox,
+)
 from hydromodpy.catchment.algorithms.geographic_paths import GeographicPaths, build_geographic_paths
 from hydromodpy.catchment.algorithms.river_network import resolve_stream_threshold_cells
 from hydromodpy.catchment.delineation import resolve_delineation_backend
@@ -91,6 +96,9 @@ def prepare_geographic_run(
                 Path(paths.correcflow_path) / BBOX_DEM_FILENAME,
                 bbox_crs=config.crs_project or (f"EPSG:{epsg}" if epsg is not None else None),
             )
+    elif config.catch_def == "from_polyg_shp" and config.polyg_shp_path is not None:
+        with progress.status("Cutting the DEM to the domain box of the polygon"):
+            dem_path = _cut_to_polygon_box(config, dem_path=dem_path, paths=paths)
     dem_path, dem_res = _aggregated_if_asked(
         config, dem_path=dem_path, dem_res=dem_res, paths=paths
     )
@@ -116,6 +124,30 @@ def prepare_geographic_run(
         crs_project=crs_project,
         epsg=epsg,
         dem_res=dem_res,
+    )
+
+
+def _cut_to_polygon_box(config: GeographicConfig, *, dem_path: str, paths: GeographicPaths) -> str:
+    """Cut the DEM to the box of the polygon, its buffer and the edge margin.
+
+    A downloaded DEM already covers this box, so it comes back unchanged. A
+    regional DEM file is cut, and the routing then reads the domain and not
+    the whole file, which took 4.3 s on a département at 250 m.
+    """
+    import geopandas as gpd
+
+    with rasterio.open(dem_path) as src:
+        dem_crs = src.crs
+    polygon = gpd.read_file(str(config.polyg_shp_path))
+    if dem_crs is not None and polygon.crs is not None:
+        polygon = polygon.to_crs(dem_crs)
+    box_m = domain_box_m(polygon.geometry.union_all(), config.buff_area)
+    return crop_dem_to_bbox(
+        dem_path,
+        box_m,
+        Path(paths.correcflow_path) / POLYGON_DEM_FILENAME,
+        bbox_crs=None,
+        within_dem=True,
     )
 
 

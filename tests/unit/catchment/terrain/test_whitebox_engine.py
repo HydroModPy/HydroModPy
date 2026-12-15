@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import rasterio
 
 from hydromodpy.catchment.terrain.port import CappedBreach, ConditioningExtent
 from hydromodpy.catchment.terrain.whitebox_engine import WhiteboxTerrainEngine
@@ -148,3 +149,49 @@ def test_cut_past_cap_warns(tmp_path, caplog):
     assert "0.560" in warning
     assert "0.500" in warning
     assert "cumulative" in warning
+
+
+@pytest.mark.allow_subprocess
+def test_a_valley_leaving_the_grid_is_not_filled(tmp_path, monkeypatch):
+    # Whitebox takes nodata cells as outlets, not the edge of the grid. A valley
+    # that runs off the west edge keeps its ground after the fill.
+    pytest.importorskip("whitebox_workflows")
+    from hydromodpy.catchment.delineation import get_whitebox_backend
+    from tests._helpers.whitebox import configure_whitebox_single_thread
+
+    configure_whitebox_single_thread(monkeypatch)
+    ground = np.full((7, 9), 70.0)
+    ground[3, :6] = 40.0 + np.arange(6.0)
+    dem = write_surface(tmp_path / "dem.tif", ground).path
+
+    result = WhiteboxTerrainEngine(get_whitebox_backend()).condition_dem(
+        dem, method="fill", extent=ConditioningExtent.regional(), out=tmp_path / "fill.tif"
+    )
+
+    with rasterio.open(result.path) as src, rasterio.open(dem) as source:
+        assert src.transform == source.transform
+        np.testing.assert_allclose(src.read(1)[3, :6], ground[3, :6], atol=0.01)
+
+
+def test_the_fill_sees_a_ring_below_the_ground(tmp_path):
+    # The tool gets the DEM inside one ring of cells under its lowest ground, so
+    # each edge cell has a lower neighbour, and the product is the DEM grid again.
+    flow, engine = engine_with_fake_tool(tmp_path)
+    seen = []
+
+    def fill(source, **options):
+        with rasterio.open(source.path) as src:
+            seen.append(src.read(1))
+        return source
+
+    flow.fill_depressions_raster = fill
+    result = condition(tmp_path, engine, "fill")
+
+    (ringed,) = seen
+    assert ringed.shape == (8, 8)
+    assert set(np.unique(np.concatenate([ringed[0], ringed[-1], ringed[:, 0], ringed[:, -1]]))) == {
+        -1.0
+    }
+    with rasterio.open(result.path) as src, rasterio.open(tmp_path / "dem.tif") as dem:
+        assert src.transform == dem.transform
+        np.testing.assert_array_equal(src.read(1), surface())

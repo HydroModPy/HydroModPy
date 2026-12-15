@@ -85,3 +85,34 @@ def test_a_rectangle_past_the_dem_is_refused(tmp_path) -> None:
         crop_dem_to_bbox(
             dem, (500.0, 500.0, 1200.0, 900.0), tmp_path / "cut.tif", bbox_crs="EPSG:2154"
         )
+
+
+@pytest.mark.parametrize(
+    ("box", "bounds"),
+    [
+        pytest.param((500.0, 500.0, 1200.0, 900.0), (500.0, 500.0, 1000.0, 900.0), id="cut back"),
+        pytest.param((-50.0, -50.0, 1050.0, 1050.0), None, id="whole dem"),
+    ],
+)
+def test_a_working_box_is_cut_back_to_the_dem(tmp_path, box, bounds) -> None:
+    dem = write_geotiff(tmp_path / "dem.tif", np.ones((10, 10), dtype="float32"), cell=100.0)
+
+    out = crop_dem_to_bbox(dem, box, tmp_path / "cut.tif", bbox_crs=None, within_dem=True)
+
+    if bounds is None:
+        assert out == str(dem)
+        return
+    with rasterio.open(out) as cut:
+        assert tuple(cut.bounds) == bounds
+
+
+def test_a_working_box_off_the_dem_is_refused(tmp_path) -> None:
+    dem = write_geotiff(tmp_path / "dem.tif", np.ones((10, 10), dtype="float32"), cell=100.0)
+    with pytest.raises(ValueError, match="reaches past the DEM"):
+        crop_dem_to_bbox(
+            dem,
+            (2000.0, 2000.0, 3000.0, 3000.0),
+            tmp_path / "cut.tif",
+            bbox_crs=None,
+            within_dem=True,
+        )
