@@ -43,6 +43,21 @@ _VAR_FILE_PREFIX = {
 }
 
 
+def station_of_site(station_id: str, site_id: str) -> bool:
+    """Whether *station_id* is a station of the Hub'Eau site *site_id*.
+
+    A site code has 8 letters or digits (J7083110), and each of its stations
+    adds two digits (J708311001). Hub'Eau answers a site code by its stations.
+    """
+    return (
+        len(site_id) == 8
+        and site_id.isalnum()
+        and len(station_id) == 10
+        and station_id.startswith(site_id)
+        and station_id[8:].isdigit()
+    )
+
+
 def _hull(
     first: tuple[datetime, datetime], second: tuple[datetime, datetime] | None
 ) -> tuple[datetime, datetime]:
@@ -357,7 +372,11 @@ class StationVariable(VariableBase):
         records = fetch_fn(missing_ids, *self.project_period)
         self._persist_api_records(records, source_name, window=self.project_period, product=product)
         fetched_ids = {r.station_id for r in records}
-        empty_ids = [sid for sid in missing_ids if sid not in fetched_ids]
+        empty_ids = [
+            sid
+            for sid in missing_ids
+            if sid not in fetched_ids and not any(station_of_site(f, sid) for f in fetched_ids)
+        ]
         if empty_ids:
             self._register_empty_api_stations(empty_ids, source_name, product=product)
         return self._apply_mask(ready + records, source_cfg)
@@ -446,7 +465,29 @@ class StationVariable(VariableBase):
         """
         if self.index is None:
             return None
+        station_id = self._cached_station_of(source, station_id, product)
         return self.index.find(self.VARIABLE_NAME, source, station_id=station_id, product=product)
+
+    def _cached_station_of(self, source: str, station_id: str, product: str | None) -> str:
+        """Return the id the cache holds *station_id* under.
+
+        A site code with no row of its own reads the one station of the site
+        that holds data, so a second run does not ask the provider again.
+        """
+        if self.index is None:
+            return station_id
+        rows = self.index.rows(self.VARIABLE_NAME, source)
+        if any(row.station_id == station_id for row in rows):
+            return station_id
+        stations = {
+            row.station_id
+            for row in rows
+            if row.station_id
+            and not row.empty
+            and (product is None or row.product == product)
+            and station_of_site(row.station_id, station_id)
+        }
+        return stations.pop() if len(stations) == 1 else station_id
 
     def _persist_api_records(
         self,
@@ -657,6 +698,8 @@ class StationVariable(VariableBase):
         if df.empty:
             return None
 
+        # A site code reads the station of the site that the cache holds.
+        station_id = row.station_id or station_id
         # Reconstruct location from LOC file if available
         location = self._load_cached_location(source, station_id)
 

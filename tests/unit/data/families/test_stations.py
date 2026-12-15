@@ -19,7 +19,7 @@ from hydromodpy.core.exceptions import DataSourceError, FrozenDataError
 from hydromodpy.data.contracts.location import StationLocation
 from hydromodpy.data.contracts.timeseries import PointRecord
 from hydromodpy.data.families.common import VariableBase
-from hydromodpy.data.families.stations import StationVariable
+from hydromodpy.data.families.stations import StationVariable, station_of_site
 from hydromodpy.data.provenance.lockfile import read_locked_inputs, write_lockfile
 from hydromodpy.data.provenance.sidecars import CacheIndex, scan
 from hydromodpy.data.variables.piezometry.config import PiezometrySourceConfig
@@ -303,3 +303,38 @@ def test_file_stations_outside_refused(tmp_path):
 
     with pytest.raises(DataSourceError, match="No station is left to load"):
         variable._apply_mask([_station_at("FAR", *FAR)], source)
+
+
+def test_a_site_code_answered_by_its_station_is_not_empty(data_root: Path) -> None:
+    # Hub'Eau answers the site J7083110 with the station J708311001.
+    variable = _variable(data_root)
+    source = SimpleNamespace(
+        station_ids=["J7083110"], force_refresh=False, product=None, mask_path=None
+    )
+    asked: list[list[str] | None] = []
+
+    def fetch(ids, start, end):
+        asked.append(ids)
+        return [_record("J708311001", "2020-01-01", "2020-01-31")]
+
+    first = variable._fetch_with_station_cache(source, fetch, source_name="hubeau")
+    second = variable._fetch_with_station_cache(source, fetch, source_name="hubeau")
+
+    assert [r.station_id for r in first] == ["J708311001"]
+    assert [r.station_id for r in second] == ["J708311001"]
+    assert not variable._is_empty_sentinel("hubeau", "J7083110")
+    assert asked == [["J7083110"]], "the second run reads the station of the site from the cache"
+
+
+@pytest.mark.parametrize(
+    ("station", "site", "of_site"),
+    [
+        ("J708311001", "J7083110", True),
+        ("J708311001", "J708311", False),
+        ("J7083110AB", "J7083110", False),
+        ("03178X0012/P10", "03178X0012/P1", False),
+        ("BSS001ABCD", "BSS001AB", False),
+    ],
+)
+def test_station_of_a_site(station, site, of_site) -> None:
+    assert station_of_site(station, site) is of_site

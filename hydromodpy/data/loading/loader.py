@@ -33,6 +33,7 @@ from hydromodpy.core.runtime.bounds import Bounds
 from hydromodpy.core.state.scratch import preprocessing_dir
 from hydromodpy.core.time.window import resolve_simulation_time_window_dates
 from hydromodpy.core.workspace.path_registry import WorkspacePathRegistry
+from hydromodpy.data.contracts.load_result import LoadResult
 from hydromodpy.data.loading._dispatch import VARIABLE_SPECS, VariableSpec
 from hydromodpy.data.loading.plan import DataLoadPlan
 from hydromodpy.data.loading.store import DataStore
@@ -213,6 +214,8 @@ class DataLoader:
                 export_dir=export_dir,
             )
             setattr(result.loaded_data, variable, load_result)
+            if isinstance(load_result, LoadResult) and not load_result:
+                logger.warning(nothing_loaded_message(variable, period))
         except Exception as exc:
             self._handle_data_loading_error(result, variable, exc)
 
@@ -502,6 +505,18 @@ class DataLoader:
                     out.append(text)
             return out
         return []
+
+
+def nothing_loaded_message(variable: str, period: Any) -> str:
+    """Say that a section came back empty, so a run without its data is not silent."""
+    window = ""
+    if isinstance(period, tuple) and len(period) == 2 and all(period):
+        window = f" and the window {period[0]:%Y-%m-%d} to {period[1]:%Y-%m-%d}"
+    return (
+        f"[data.{variable}] loaded nothing over this domain{window}: no station, grid "
+        "or table came back. Check the station codes, the extent and the window, or "
+        "remove the section."
+    )
 
 
 def _typed_load_failure(message: str, exc: Exception) -> Exception:

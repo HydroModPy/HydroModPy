@@ -24,7 +24,7 @@ from hydromodpy.core.exceptions import (
 )
 from hydromodpy.core.state.run_state import WorkflowContext
 from hydromodpy.data.loading._dispatch import VARIABLE_SPECS
-from hydromodpy.data.loading.loader import DataLoader
+from hydromodpy.data.loading.loader import DataLoader, nothing_loaded_message
 from hydromodpy.data.loading.plan import DataLoadPlan
 
 SIM_WINDOW = ("2020-01-01", "2020-01-31")
@@ -272,3 +272,17 @@ def test_geology_request_mask_falls_back_to_the_watershed(tmp_path):
     )
 
     assert DataLoader._geology_request_mask(geographic) == (tmp_path / "watershed.shp")
+
+
+@pytest.mark.parametrize(
+    ("period", "window"),
+    [
+        ((datetime(2018, 1, 1), datetime(2019, 12, 31)), "the window 2018-01-01 to 2019-12-31"),
+        (None, "over this domain:"),
+    ],
+)
+def test_an_empty_section_is_named_with_its_window(period, window) -> None:
+    message = nothing_loaded_message("hydrometry", period)
+
+    assert message.startswith("[data.hydrometry] loaded nothing")
+    assert window in message
