@@ -31,7 +31,7 @@ def write_surface(path: Path, values: np.ndarray, cell_m: float = 25.0) -> Simpl
 
 
 class FakeFlowOps:
-    """Records the calls of the engine. A breach lowers cell (3, 3) by ``cut_m``."""
+    """Records the calls of the engine. A breach lowers the centre cell by ``cut_m``."""
 
     def __init__(self, directory: Path, cut_m: float) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
@@ -42,8 +42,9 @@ class FakeFlowOps:
         self.calls.append(("breach", options))
         if not self._cut_m:
             return source
-        values = surface()
-        values[3, 3] -= self._cut_m
+        with rasterio.open(source.path) as src:
+            values = src.read(1).astype(float)
+        values[values.shape[0] // 2, values.shape[1] // 2] -= self._cut_m
         return write_surface(self._directory / "lowered.tif", values)
 
     def fill_depressions_raster(self, source, **options: object):
@@ -153,8 +154,7 @@ def test_cut_past_cap_warns(tmp_path, caplog):
 
 @pytest.mark.allow_subprocess
 def test_a_valley_leaving_the_grid_is_not_filled(tmp_path, monkeypatch):
-    # Whitebox takes nodata cells as outlets, not the edge of the grid. A valley
-    # that runs off the west edge keeps its ground after the fill.
+    # A valley that runs off the west edge keeps its ground after the fill.
     pytest.importorskip("whitebox_workflows")
     from hydromodpy.catchment.delineation import get_whitebox_backend
     from tests._helpers.whitebox import configure_whitebox_single_thread
@@ -173,19 +173,24 @@ def test_a_valley_leaving_the_grid_is_not_filled(tmp_path, monkeypatch):
         np.testing.assert_allclose(src.read(1)[3, :6], ground[3, :6], atol=0.01)
 
 
-def test_the_fill_sees_a_ring_below_the_ground(tmp_path):
+@pytest.mark.parametrize(
+    ("method", "tool"),
+    [("fill", "fill_depressions_raster"), (CappedBreach(0.5, 200.0), "breach_depressions_raster")],
+    ids=["fill", "capped breach"],
+)
+def test_a_filling_tool_sees_a_ring_below_the_ground(tmp_path, method, tool):
     # The tool gets the DEM inside one ring of cells under its lowest ground, so
     # each edge cell has a lower neighbour, and the product is the DEM grid again.
     flow, engine = engine_with_fake_tool(tmp_path)
     seen = []
 
-    def fill(source, **options):
+    def record(source, **options):
         with rasterio.open(source.path) as src:
             seen.append(src.read(1))
         return source
 
-    flow.fill_depressions_raster = fill
-    result = condition(tmp_path, engine, "fill")
+    setattr(flow, tool, record)
+    result = condition(tmp_path, engine, method)
 
     (ringed,) = seen
     assert ringed.shape == (8, 8)

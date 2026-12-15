@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
@@ -110,19 +110,23 @@ class WhiteboxTerrainEngine:
         self, dem: Path, *, method: ConditioningMethod, extent: ConditioningExtent, out: Path
     ) -> ConditionedDem:
         require_conditioning(self.engine_id, method, extent, serves=("fill", "breach", "capped"))
-        crs, source, report = raster_crs(dem), self._backend.raster.read_raster(str(dem)), None
+        crs, report = raster_crs(dem), None
+        flow = self._backend.flow
         if isinstance(method, CappedBreach):
             cells = _breach_length_cells(method.max_distance_m, _cell_size_m(dem))
-            result = self._backend.flow.breach_depressions_raster(
-                source, max_dist=cells, max_cost=method.max_depth_m, fill_deps=True
+            self._condition_with_open_edges(
+                lambda source: flow.breach_depressions_raster(
+                    source, max_dist=cells, max_cost=method.max_depth_m, fill_deps=True
+                ),
+                Path(dem),
+                crs,
+                Path(out),
             )
         elif method == "fill":
-            result = None
-            self._fill_with_open_edges(Path(dem), crs, Path(out))
+            self._condition_with_open_edges(flow.fill_depressions_raster, Path(dem), crs, Path(out))
         else:
-            result = self._backend.flow.breach_depressions_raster(source)
-        if result is not None:
-            self._write_product(result, out, crs)
+            source = self._backend.raster.read_raster(str(dem))
+            self._write_product(flow.breach_depressions_raster(source), out, crs)
         if isinstance(method, CappedBreach):
             report = _measure_capped_breach(
                 Path(dem), Path(out), max_dist=cells, max_cost_m=method.max_depth_m
@@ -263,14 +267,18 @@ class WhiteboxTerrainEngine:
             return held[0]
         return self._backend.raster.read_raster(str(path))
 
-    def _fill_with_open_edges(self, dem: Path, crs: str, out: Path) -> None:
-        """Fill the depressions of *dem*, with every edge cell an outlet.
+    def _condition_with_open_edges(
+        self, tool: Callable[[Any], Any], dem: Path, crs: str, out: Path
+    ) -> None:
+        """Run a filling *tool* on *dem*, with every edge cell an outlet.
 
         On a 250 m DEM cut to an 8 x 9 km box, the Whitebox fill raised 240 of
         the 1 120 cells by up to 35.6 m, edge cells included, where a priority
         flood from the edges raises 57 cells by at most 5.6 m. A ring of nodata
         changed nothing. A ring of one cell below the lowest ground gives the
-        priority flood to 1e-8 m, and it is cut away after the fill.
+        priority flood to 1e-8 m, and it is cut away after the tool. A capped
+        breach ends with a fill and raised 239 cells on the same box, 56 inside
+        the ring. A plain breach fills nothing and runs without the ring.
         """
         with rasterio.open(dem) as src:
             ground = src.read(1)
@@ -278,28 +286,21 @@ class WhiteboxTerrainEngine:
             nodata = src.nodata
         valid = np.isfinite(ground) if nodata is None else (ground != nodata) & np.isfinite(ground)
         if not valid.any():
-            source = self._backend.raster.read_raster(str(dem))
-            self._write_product(self._backend.flow.fill_depressions_raster(source), out, crs)
+            self._write_product(tool(self._backend.raster.read_raster(str(dem))), out, crs)
             return
         ring = float(ground[valid].min()) - 1.0
         padded = np.pad(ground, 1, constant_values=ring)
         wide = profile | {
             "height": padded.shape[0],
             "width": padded.shape[1],
-            "transform": profile["transform"] * rasterio.Affine.translation(-1, -1),
+            "transform": profile["transform"] @ rasterio.Affine.translation(-1, -1),
         }
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
             ringed, filled = Path(scratch) / "ring.tif", Path(scratch) / "fill.tif"
             with rasterio.open(ringed, "w", **wide) as dst:
                 dst.write(padded, 1)
-            self._write_raster(
-                self._backend.flow.fill_depressions_raster(
-                    self._backend.raster.read_raster(str(ringed))
-                ),
-                filled,
-                crs,
-            )
+            self._write_raster(tool(self._backend.raster.read_raster(str(ringed))), filled, crs)
             with rasterio.open(filled) as src:
                 inner = src.read(1)[1:-1, 1:-1]
                 out_profile = profile | {"dtype": inner.dtype, "nodata": src.nodata}

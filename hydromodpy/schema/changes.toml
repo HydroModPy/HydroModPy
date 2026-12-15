@@ -1518,6 +1518,13 @@ quantities = ["mesh@regular", "mesh@triangle", "mesh@voronoi", "heads@modflow6",
 text = "dem_correc_type = \"fill\" (the default) raised cells that drain off the edge of the DEM. On a 250 m DEM cut to an 8 x 9 km box, the Whitebox fill raised 240 of 1 120 cells by up to 35.6 m, edge cells included, where a priority flood from the edges raises 57 cells by at most 5.6 m. The fill now runs inside a ring of one cell below the lowest ground, cut away after, and gives the priority flood. On an 8 x 7 km rectangle at 25 m, the cells of watershed_fill raised by more than 3 m fall from 3 130 to 5, and the largest raise from 36.2 m to 4.0 m. A catchment from an outlet in a 60 km box or from a polygon with a downloaded DEM kept the same fill and the same domain. On the small DEM of the geographic regression case, the sum of watershed_fill falls by 554 m over 23 265 cells and its lowest cell from 87.3 m to 87.0 m."
 
 [[bug]]
+id = "dem_capped_breach_closed_grid_edges"
+since = "2.0.3"
+versions = "<2.0.3"
+quantities = ["mesh@regular", "mesh@triangle", "mesh@voronoi", "heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
+text = "dem_correc_type = \"capped_breach\" ends with a fill, and that fill raised cells that drain off the edge of the DEM, as dem_fill_closed_grid_edges did. On a 250 m DEM cut to an 8 x 9 km box, it raised 239 of 1 120 cells by up to 35.6 m. It now runs inside the same ring of one cell below the lowest ground and raises 56 cells by at most 5.6 m. On an 8 x 7 km rectangle at 25 m with its 500 m margin, the cells raised by more than 1 m fall from 6 795 to 421, and the largest raise from 42.3 m to 4.0 m. dem_correc_type = \"breach\" fills nothing, gives the same DEM with or without the ring, and is unchanged."
+
+[[bug]]
 id = "hubeau_site_code_marked_empty"
 since = "2.0.3"
 versions = "<2.0.3"
