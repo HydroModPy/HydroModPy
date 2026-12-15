@@ -1,4 +1,4 @@
-"""Shared context object the FAIR views of a run or a job are rendered from.
+"""Shared context object the FAIR views of a run are rendered from.
 
 A :class:`FairExportContext` is a pure-data view of one directory. It is
 built once from the directory alone

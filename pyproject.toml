@@ -226,7 +226,6 @@ exclude = ["hydromodpy_annex*", "hydromodpy_server*"]
 hydromodpy = ["py.typed"]
 # The process descriptions ship inside the wheel: a shim reads them with
 # importlib.resources to learn what it can invoke, without importing anything.
-"hydromodpy.schema.processes" = ["*.json"]
 # The example catalog ships in the wheel so `hmp example list` answers offline
 # and can only promise what the installed version knows about.
 "hydromodpy.project.examples" = ["catalog.toml"]

@@ -150,7 +150,7 @@ def build_stac_item(
 
     *self_href* defaults to ``<sim_id>.json``, the name the catalog export
     gives the item. With *collection_href* set to ``None`` the item names no
-    collection: a view written inside a run or job directory has no
+    collection: a view written inside a run directory has no
     ``collection.json`` beside it, and STAC requires the link when the field is
     set.
     """
@@ -272,7 +272,7 @@ def write_stac_item_view(
     *,
     context: FairExportContext | None = None,
 ) -> Path:
-    """Render the STAC Item of a sealed run or job directory, inside it.
+    """Render the STAC Item of a sealed run directory, inside it.
 
     Reads the directory and nothing else: no catalog, no workspace. The item
     is written as ``stac-item.json`` beside the seal, and its asset hrefs are

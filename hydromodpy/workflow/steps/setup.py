@@ -36,7 +36,7 @@ from hydromodpy.workflow.steps.data import ensure_flow
 if TYPE_CHECKING:
     from hydromodpy.catchment.algorithms.flow_products import TerrainSupply
     from hydromodpy.core.state.run_state import WorkflowContext
-    from hydromodpy.schema.job.inputset import InputState
+    from hydromodpy.schema.sources import InputState
 
 logger = get_logger(__name__)
 

@@ -21,7 +21,6 @@ from pydantic import ValidationError
 from hydromodpy.core.exceptions import (
     ConfigValidationError,
     ExportError,
-    JobUsageError,
     SchemaVersionMismatchError,
 )
 from hydromodpy.core.io.document_version import NEWER_REMEDY, OLDER_REMEDY
@@ -37,17 +36,6 @@ from hydromodpy.results.storage.attempt import (
     claim_run_directory,
 )
 from hydromodpy.results.zarr_store.constants import ZARR_SCHEMA_VERSION
-from hydromodpy.schema.job.directory import JobDirectory
-from hydromodpy.schema.job.documents import read_document, write_document
-from hydromodpy.schema.job.outcome import (
-    JobOutcome,
-    OutputRecord,
-    dismissed,
-    error_record,
-    now,
-)
-from hydromodpy.schema.job.reuse import REUSED_MEMBER, reuse_sealed_outcome, reused_outcome_text
-from hydromodpy.schema.job.seal import JobSeal, read_job_seal
 from hydromodpy.schema.seal import (
     ArtifactRecord,
     Seal,
@@ -61,45 +49,8 @@ from tests._helpers.run_stores import claim_run
 
 SEALED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
-# --- the seal of a job, read from a file ---------------------------------------------------
 
-JOB_SEAL_FILES = [
-    pytest.param(
-        json.dumps({"manifest_version": 4, "sealed_at": "2026-01-01T00:00:00+00:00"}),
-        "profile",
-        id="no profile",
-    ),
-    pytest.param(
-        json.dumps(
-            {"manifest_version": 4, "profile": "run", "sealed_at": "2026-01-01T00:00:00+00:00"}
-        ),
-        "run",
-        id="the profile of a run",
-    ),
-    pytest.param(
-        json.dumps({"manifest_version": 5, "profile": "job"}),
-        f"manifest_version = 5.*{NEWER_REMEDY}",
-        id="a newer version",
-    ),
-    pytest.param(
-        json.dumps({"manifest_version": 3, "profile": "job"}),
-        f"manifest_version = 3.*{OLDER_REMEDY}",
-        id="an older version",
-    ),
-    pytest.param(json.dumps({"schema": "hmp-manifest/v9"}), "hmp-manifest/v9", id="another schema"),
-    pytest.param("[]", "not a JSON object", id="an array"),
-]
-
-
-@pytest.mark.parametrize(("text", "said"), JOB_SEAL_FILES)
-def test_a_job_seal_that_cannot_be_read_is_refused_by_the_version(
-    tmp_path: Path, text: str, said: str
-) -> None:
-    target = tmp_path / "manifest.json"
-    target.write_text(text, encoding="utf-8")
-
-    with pytest.raises(SchemaVersionMismatchError, match=said):
-        read_job_seal(target)
+# --- a seal read from a file --------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -161,201 +112,6 @@ def test_a_directory_is_read_by_the_tree_digest_the_caller_gives(tmp_path: Path)
     assert verify_artifacts(tmp_path, seal, tree_digest=lambda path: "def") == (
         "fields.zarr does not hash to what the seal recorded",
     )
-
-
-# --- a sealed job that is reused, not rerun ----------------------------------------------------
-
-JOB_ID = "sha256:" + "7" * 64
-OTHER_JOB_ID = "sha256:" + "8" * 64
-
-
-def _outcome(**overrides: object) -> JobOutcome:
-    started = now()
-    payload: dict[str, object] = {
-        "job_id": JOB_ID,
-        "process_id": "demo-delineate",
-        "process_version": "1.2.3",
-        "status": "successful",
-        "exit_code": 0,
-        "started_at": started,
-        "finished_at": now(),
-        "outputs": (
-            OutputRecord(
-                id="watershed_vector",
-                path="outputs/watershed.gpkg",
-                media_type="application/geopackage+sqlite3",
-                bytes=17,
-                sha256="a" * 64,
-            ),
-        ),
-    }
-    payload.update(overrides)
-    return JobOutcome(**payload)  # type: ignore[arg-type]
-
-
-@pytest.fixture
-def sealed(tmp_path: Path) -> JobDirectory:
-    """A directory that holds a finished job, sealed under ``JOB_ID``."""
-    job = JobDirectory.create(tmp_path / "job")
-    job.request_path.write_text("{}", encoding="utf-8")
-    _outcome().write(job)
-    write_seal(job.manifest_path, JobSeal(sealed_at=now(), request_id=JOB_ID))
-    return job
-
-
-def _write_manifest(text: str) -> Callable[[JobDirectory], None]:
-    return lambda job: job.manifest_path.write_text(text, encoding="utf-8")
-
-
-def _edit_outcome(**changes: object) -> Callable[[JobDirectory], None]:
-    def edit(job: JobDirectory) -> None:
-        document = read_document(job.outcome_path)
-        for key, value in changes.items():
-            if value is None:
-                document.pop(key, None)
-            else:
-                document[key] = value
-        write_document(job.outcome_path, document)
-
-    return edit
-
-
-def _later_manifest(job: JobDirectory) -> None:
-    write_document(job.manifest_path, {"manifest_version": 5, "profile": "job"})
-
-
-UNREADABLE_JOBS = [
-    pytest.param(
-        _write_manifest("{oh dear"),
-        SchemaVersionMismatchError,
-        "does not read as JSON",
-        id="a seal that is not JSON",
-    ),
-    pytest.param(
-        _later_manifest,
-        SchemaVersionMismatchError,
-        "manifest_version = 4",
-        id="a seal of a later version",
-    ),
-    pytest.param(
-        _edit_outcome(schema="hmp-outcome/v2"),
-        SchemaVersionMismatchError,
-        NEWER_REMEDY,
-        id="an outcome of a later version",
-    ),
-    pytest.param(
-        _write_manifest("[]"),
-        SchemaVersionMismatchError,
-        "not a JSON object",
-        id="a seal that is not an object",
-    ),
-    pytest.param(
-        _edit_outcome(status=None),
-        JobUsageError,
-        "cannot be read as an outcome",
-        id="an outcome nobody can parse",
-    ),
-    pytest.param(
-        _edit_outcome(**{REUSED_MEMBER: None}),
-        JobUsageError,
-        "cannot be read as an outcome",
-        id="an outcome without the reuse member",
-    ),
-    pytest.param(
-        _edit_outcome(status="accepted", exit_code=130),
-        JobUsageError,
-        "cannot be read as an outcome",
-        id="a status no capability writes",
-    ),
-]
-
-
-@pytest.mark.parametrize(("damage", "error", "said"), UNREADABLE_JOBS)
-def test_a_sealed_directory_nobody_can_read_is_refused_not_a_crash(
-    sealed: JobDirectory, damage: Callable[[JobDirectory], None], error: type[Exception], said: str
-) -> None:
-    damage(sealed)
-
-    with pytest.raises(error, match=said):
-        reuse_sealed_outcome(sealed, job_id=JOB_ID)
-
-
-def test_an_outcome_without_the_reuse_member_is_refused_at_the_text_too(
-    sealed: JobDirectory,
-) -> None:
-    _edit_outcome(**{REUSED_MEMBER: None})(sealed)
-
-    with pytest.raises(JobUsageError, match="carries no 'reused' member"):
-        reused_outcome_text(sealed)
-
-
-def test_another_id_is_refused_and_nothing_is_written(sealed: JobDirectory) -> None:
-    before = {path.name: path.read_bytes() for path in sealed.root.iterdir() if path.is_file()}
-
-    with pytest.raises(JobUsageError) as caught:
-        reuse_sealed_outcome(sealed, job_id=OTHER_JOB_ID)
-
-    assert JOB_ID in str(caught.value) and OTHER_JOB_ID in str(caught.value)
-    assert before == {
-        path.name: path.read_bytes() for path in sealed.root.iterdir() if path.is_file()
-    }
-
-
-# --- an outcome that cannot contradict itself --------------------------------------------------
-
-STARTED = "2026-09-16T08:12:05.113000+00:00"
-FINISHED = "2026-09-16T08:14:41.882000+00:00"
-FAILURE = error_record(ConfigValidationError("the request failed validation"))
-
-CONTRADICTIONS = [
-    pytest.param({"exit_code": 14}, "succeeded and exits", id="a success that exits non-zero"),
-    pytest.param({"errors": (FAILURE,)}, "succeeded and carries", id="a success with an error"),
-    pytest.param(
-        {"status": "failed", "exit_code": 0, "outputs": (), "errors": (FAILURE,)},
-        "failed and exits 0",
-        id="a failure that exits zero",
-    ),
-    pytest.param(
-        {"status": "failed", "exit_code": 14, "outputs": ()},
-        "says why nowhere",
-        id="a failure that says nothing",
-    ),
-    pytest.param(
-        {"status": "dismissed", "exit_code": 1, "outputs": (), "errors": (FAILURE,)},
-        "dismissed and exits",
-        id="a dismissal under another code",
-    ),
-    pytest.param(
-        {"started_at": FINISHED, "finished_at": STARTED},
-        "before it started",
-        id="finished before it started",
-    ),
-    pytest.param(
-        {"started_at": "2026-09-16T08:12:05.113000"},
-        "without a UTC offset",
-        id="an instant without an offset",
-    ),
-    pytest.param({"started_at": "the day before yesterday"}, "not an instant", id="not an instant"),
-]
-
-
-@pytest.mark.parametrize(("changes", "said"), CONTRADICTIONS)
-def test_an_outcome_that_says_two_things_is_refused(changes: dict[str, Any], said: str) -> None:
-    fields: dict[str, Any] = {"started_at": STARTED, "finished_at": FINISHED}
-
-    with pytest.raises(ValueError, match=said):
-        _outcome(**{**fields, **changes})
-
-
-def test_a_cancellation_from_a_local_clock_is_refused_by_name() -> None:
-    with pytest.raises(ValueError, match="started_at"):
-        dismissed(
-            job_id=JOB_ID,
-            process_id="demo-delineate",
-            process_version="1.2.3",
-            started_at="2026-09-16T08:12:05.113000",
-            exc=KeyboardInterrupt(),
-        )
 
 
 # --- a replay is published only when it is classed bit --------------------------------------------

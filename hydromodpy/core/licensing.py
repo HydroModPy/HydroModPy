@@ -1,8 +1,8 @@
 """The SPDX token this repository writes when nobody declared a licence.
 
 It has one home because it is one fact. A run stamps it into its Zarr
-attributes and its Parquet footers, and a job stamps it onto every input
-resource whose licence no source registry could state; two constants would
+attributes and its Parquet footers, and onto every input resource whose
+licence no source registry could state; two constants would
 eventually disagree, and the disagreement would be a legal claim about somebody
 else's data.
 

@@ -8,17 +8,16 @@ corpus names::
 ``tests/regression/frozen_runs/`` holds a run and a session. This holds the other
 documents a release stores: the ``published.jsonl`` of a run, a published copy with its
 ``PUBLICATION.json`` and ``INSTALL.toml``, an install index with a station row, the plan
-of a ``[sites]`` project, a lockfile, three sidecars, the trial series of a session, a
-sealed job with its chain report, and a site catalog. Each one comes from its real
-writer, on a synthetic island, with no network. The job comes from a capability ``demo``
-that this script declares, because no real capability writes a job without a local path
-in its request.
+of a ``[sites]`` project, a lockfile, three sidecars, the trial series of a session and
+a site catalog. Each one comes from its real writer, on a synthetic island, with no
+network.
 
-The script writes no data cache database. This version keeps the cache in the sidecars
-and refuses the database of a pre-release of 2.0 by name, so no current code can write one. The two databases of
-``v2.0.0-pre/current`` were written by a pre-release of 2.0 and stay as they are. The folder
-holds the documents written before the 2.0.0 tag and is written again at the tag only,
-so the script refuses to write it.
+The script writes no data cache database and no job directory. This version keeps the
+cache in the sidecars and refuses the database of a pre-release of 2.0 by name, so no
+current code can write one, and HydroModPy no longer writes a job. The two databases and
+the sealed job with its chain report in ``v2.0.0-pre/current`` were written by a
+pre-release of 2.0 and stay as they are. The folder holds the documents written before
+the 2.0.0 tag and is written again at the tag only, so the script refuses to write it.
 
 The script restarts itself in a throwaway HOME, state and cache, with the solver
 binaries of the machine linked in. It writes ``<release>/current/`` and
@@ -31,7 +30,7 @@ The values of ``expected.json`` come out the same at every run on one binary, ap
 the digest and the commit it names. The bytes of some files do not: the ``created_at``
 of the plan, the lockfile (``git_commit``, ``python_version``, ``generated_at`` and
 ``fetched_at``), and the published copy with ``published.jsonl``, which name the run id
-and its dates. The chain, the job, the sidecars, the install index, the trial series and
+and its dates. The sidecars, the install index, the trial series and
 the site catalog come out byte for byte. The one value rewritten after its writer is the
 ``to`` of each published line, a local path, turned into ``<workspace>/...``.
 
@@ -63,11 +62,6 @@ import rasterio
 from pydantic import BaseModel, ConfigDict
 from rasterio.transform import from_origin
 
-import hydromodpy.schema.job.outcome as outcome_module
-import hydromodpy.schema.job.seal as seal_module
-import hydromodpy.schema.job.worker as worker_module
-import hydromodpy_annex.schema.job_chain.chain as chain_module
-from hydromodpy.catchment.algorithms.job_inputs import output_records
 from hydromodpy.core.payload.index import (
     InstallIndex,
     PayloadFile,
@@ -77,15 +71,6 @@ from hydromodpy.core.payload.index import (
 from hydromodpy.core.site.row import SiteRow
 from hydromodpy.core.version import __version__
 from hydromodpy.data.provenance.sidecars import Sidecar, compute_sha256, write_sidecar
-from hydromodpy.schema.capability import CapabilityDecl, OutputDecl
-from hydromodpy.schema.job.directory import JobDirectory
-from hydromodpy.schema.job.inputset import build_inputset, inline_resource
-from hydromodpy.schema.job.outcome import JobOutcome
-from hydromodpy.schema.job.provenance import build_provenance
-from hydromodpy.schema.job.request import content_address, read_request, validate_inputs
-from hydromodpy.schema.job.worker import run_job, seal_successful
-from hydromodpy.schema.media_types import JSON_MEDIA_TYPE
-from hydromodpy_annex.schema.job_chain.chain import ChainRequest, run_chain
 from tests.scenarios.factory import island_files, write_project
 from tests.scenarios.launcher import isolated_env, link_binaries
 
@@ -99,12 +84,6 @@ FILE_LIMIT_BYTES = 1_000 * 1024
 """The total the test keeps, and the file size ``check-added-large-files`` refuses."""
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".toml", ".md", ".csv", ".txt", ".lock"}
-
-FIXED_INSTANT = "2026-01-01T00:00:00+00:00"
-"""The instant of every date the chain and the job write, in the spelling of ``now()``."""
-
-CAPABILITY = "demo"
-OUTPUT_PATH = "outputs/value.json"
 
 CAMPAIGN_PROJECT = """\
 [workspace]
@@ -222,7 +201,6 @@ def _write_documents(work: Path) -> None:
     _write_sidecars(island / "data")
     _write_install_index(work / "install")
     campaign = _plan_the_campaign(work / "campaign")
-    _write_chain(work / "chain")
     workspace = _write_site_catalog(work / "workspace")
     _gather(work, island, campaign, workspace)
 
@@ -333,108 +311,6 @@ def _plan_the_campaign(campaign: Path) -> Path:
     return campaign
 
 
-class DemoInputs(BaseModel):
-    """What the ``demo`` capability reads: one integer."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    value: int = 0
-
-
-DEMO = CapabilityDecl(
-    id=CAPABILITY,
-    version="1.0.0",
-    title="Demo",
-    description="Writes back the integer it was given.",
-    keywords=("demo",),
-    request_model=DemoInputs,
-    outputs=(
-        OutputDecl(
-            id="value",
-            title="The value",
-            path=OUTPUT_PATH,
-            media_type=JSON_MEDIA_TYPE,
-            roles=("data",),
-        ),
-    ),
-    exceptions=(ValueError,),
-)
-
-
-@dataclass(frozen=True)
-class _Resolved:
-    job_id: str
-    value: int
-
-
-def _resolve(job: JobDirectory) -> _Resolved:
-    inputs = validate_inputs(read_request(job), DEMO)
-    asked = inputs.model_dump()
-    job_id = content_address(process_id=DEMO.id, process_version=DEMO.version, inputs=asked)
-    return _Resolved(job_id=job_id, value=asked["value"])
-
-
-def _execute(job: JobDirectory, resolved: _Resolved, started_at: str) -> JobOutcome:
-    job.ensure_workspace()
-    (job.root / OUTPUT_PATH).write_text(json.dumps({"value": resolved.value}) + "\n", "utf-8")
-    resource = inline_resource(
-        "value", role="parameter", value=resolved.value, pointer="/inputs/value"
-    )
-    # The input set stamps its own creation time; it is fixed before the seal hashes it.
-    inputset = replace(build_inputset([resource]), created_at=FIXED_INSTANT)
-    return seal_successful(
-        job,
-        decl=DEMO,
-        job_id=resolved.job_id,
-        inputset=inputset,
-        backend=None,
-        outputs=lambda: output_records(job, DEMO),
-        warnings=(),
-        started_at=started_at,
-    )
-
-
-def _run_step(capability: str, directory: Path) -> tuple[int, str]:
-    job = JobDirectory.open(directory)
-    outcome = run_job(
-        job, decl=DEMO, resolve=_resolve, execute=_execute, exit_code_for=lambda exc: 1
-    )
-    return outcome.exit_code, job.outcome_path.read_text(encoding="utf-8")
-
-
-def _frozen_provenance(**kwargs: Any) -> dict[str, Any]:
-    """Build the provenance, then fix what names the machine, before anything is sealed."""
-    document = build_provenance(**kwargs)
-    document["git"] = {"commit": "0" * 40, "dirty": False}
-    document["python"] = {"version": "frozen", "implementation": "frozen"}
-    document["platform"] = {"platform": "frozen", "system": "frozen", "machine": "frozen"}
-    document["packages"] = {"hydromodpy": __version__}
-    return document
-
-
-def _write_chain(root: Path) -> None:
-    """Run a chain of one ``demo`` step, which seals its job, at a fixed instant."""
-    root.mkdir(parents=True, exist_ok=True)
-    request = ChainRequest.model_validate(
-        {"steps": [{"id": "first", "process": {"id": CAPABILITY}, "inputs": {"value": 1}}]}
-    )
-    with ExitStack() as stack:
-        for module in (chain_module, outcome_module, seal_module, worker_module):
-            stack.enter_context(mock.patch.object(module, "now", lambda: FIXED_INSTANT))
-        stack.enter_context(
-            mock.patch.object(worker_module, "build_provenance", _frozen_provenance)
-        )
-        result = run_chain(
-            request,
-            root,
-            declaration=lambda capability: DEMO if capability == CAPABILITY else None,
-            run_step=_run_step,
-            exit_code_for=lambda exc: 1,
-        )
-    if result.exit_code != 0:
-        raise RuntimeError(f"the chain failed: {result.document}")
-
-
 def _write_site_catalog(workspace: Path) -> Path:
     """Scaffold a workspace and add a full site and a site with its name alone."""
     _hmp("workspace", "init", str(workspace), cwd=workspace.parent)
@@ -464,7 +340,6 @@ def _gather(work: Path, island: Path, campaign: Path, workspace: Path) -> None:
     for name in ("project.toml", "sites.csv", "dem.tif"):
         _copy_file(campaign / name, target / "campaign" / name)
     shutil.copytree(campaign / "plan", target / "campaign" / "plan")
-    shutil.copytree(work / "chain", target / "chain")
     _copy_file(
         workspace / "data" / "sites" / "catalog.csv",
         target / "workspace" / "data" / "sites" / "catalog.csv",
@@ -556,7 +431,6 @@ def _expected_values(tree: Path) -> dict[str, Any]:
             ),
         },
         "pyarrow_version": pyarrow.__version__,
-        "capability": CAPABILITY,
         "published": _expected_published(tree / "island" / "runs" / "calage" / "published.jsonl"),
         "publication": _expected_publication(tree / "publication" / "PUBLICATION.json"),
         "install": {
@@ -572,7 +446,6 @@ def _expected_values(tree: Path) -> dict[str, Any]:
         "trial_series": _expected_trial_series(
             tree / "island" / "sessions" / "calage" / "trial_series"
         ),
-        "job": _expected_job(tree / "chain"),
         "sites_catalog": _expected_catalog(tree / "workspace" / "data" / "sites" / "catalog.csv"),
     }
 
@@ -643,35 +516,6 @@ def _expected_trial_series(folder: Path) -> dict[str, Any]:
         "files": sorted(path.name for path in folder.glob("*.parquet")),
         "columns": columns,
         "rows": rows,
-    }
-
-
-def _expected_job(root: Path) -> dict[str, Any]:
-    chain = _json(root / "chain-outcome.json")
-    job = root / chain["steps"][0]["dir"]
-    manifest = _json(job / "manifest.json")
-    outcome = _json(job / "outcome.json")
-    return {
-        "chain": {
-            "schema": chain["schema"],
-            "status": chain["status"],
-            "steps": len(chain["steps"]),
-        },
-        "directory": job.name,
-        "request": _json(job / "request.json"),
-        "inputset": _json(job / "inputset.json")["schema"],
-        "provenance": _json(job / "provenance.json")["schema"],
-        "outcome": {
-            "schema": outcome["schema"],
-            "status": outcome["status"],
-            "job_id": outcome["job_id"],
-            "outputs": [entry["path"] for entry in outcome["outputs"]],
-        },
-        "manifest": {
-            "manifest_version": manifest["manifest_version"],
-            "profile": manifest["profile"],
-            "artifacts": sorted(entry["path"] for entry in manifest["artifacts"]),
-        },
     }
 
 

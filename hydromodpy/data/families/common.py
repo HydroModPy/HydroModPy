@@ -77,7 +77,7 @@ class SourceTable:
 
     # The bounds of the call this variable serves: the hosts it may reach and the
     # roots it may use. The construction path that knows them (the runtime
-    # loader, or the request engine) sets them; left alone, the default allows
+    # loader) sets them; left alone, the default allows
     # every host, which is the behaviour of a machine call.
     bounds: Bounds = Bounds()
 

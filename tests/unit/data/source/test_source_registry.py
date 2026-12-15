@@ -65,14 +65,6 @@ class AcmeRadarSource:
         )
 
 
-class AcmeGaugeSource(AcmeRadarSource):
-    """Another source of the same provider, under the same id and another section."""
-
-    source_id: ClassVar[str] = "acme-gauge"
-    section: ClassVar[str] = "acme-port"
-    payload_kind: ClassVar[PayloadKind] = "points"
-
-
 class MisnamedSource(AcmeRadarSource):
     """Declares one id while its entry point is published under another."""
 
@@ -385,50 +377,6 @@ def test_unregister(isolated_registry):
 
     with pytest.raises(DataRequestError):
         registry.data_sources.get("hydrography", "bdtopage")
-
-
-def test_installed_source_by_id(isolated_registry, monkeypatch):
-    serve_entry_points(
-        monkeypatch, radar_plugin(), stub_entry_point("acme-port_acme-gauge", AcmeGaugeSource)
-    )
-
-    assert registry.installed_source_cls("acme-radar") is AcmeRadarSource
-    assert registry.installed_source_cls("acme-gauge") is AcmeGaugeSource
-
-
-def test_ambiguous_installed_id(isolated_registry, monkeypatch):
-    class TwinSource(AcmeRadarSource):
-        section: ClassVar[str] = "acme-wind"
-
-    serve_entry_points(
-        monkeypatch, radar_plugin(), stub_entry_point("acme-wind_acme-radar", TwinSource)
-    )
-
-    with pytest.raises(DataRequestError, match="acme-wind_acme-radar") as excinfo:
-        registry.installed_source_cls("acme-radar")
-
-    assert "acme-weather_acme-radar" in str(excinfo.value)
-
-
-def test_unserved_installed_id(isolated_registry):
-    with pytest.raises(DataRequestError) as excinfo:
-        registry.installed_source_cls("acme-ghost")
-
-    message = str(excinfo.value)
-    assert "acme-ghost" in message
-    assert registry.ENTRY_POINT_GROUP in message
-
-
-def test_shipped_is_not_installed(isolated_registry):
-    registry.data_sources.get("hydrography", "bdtopage")
-
-    with pytest.raises(DataRequestError, match="No installed source"):
-        registry.installed_source_cls("bdtopage")
-
-
-def test_installed_id_must_be_a_string(isolated_registry):
-    with pytest.raises(DataRequestError, match="source id"):
-        registry.installed_source_cls(42)  # type: ignore[arg-type]
 
 
 class Section:

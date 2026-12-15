@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from hydromodpy.core.exceptions import DataProductError
 
 if TYPE_CHECKING:
-    from hydromodpy.schema.job.inputset import InputState
+    from hydromodpy.schema.sources import InputState
 
 ALL_INPUT_STATES: tuple[str, ...] = ("raw", "conditioned")
 """The two states a file can be sealed in; the vocabulary lives in ``schema``."""

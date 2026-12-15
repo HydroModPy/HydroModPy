@@ -9,6 +9,7 @@ import pytest
 
 from hydromodpy.core.exceptions import DataCacheError
 from hydromodpy.core.io.file_digest import sha256_of
+from hydromodpy.data.provenance import cache_verbs
 from hydromodpy.data.provenance.sidecars import (
     FORMER_CACHE_DATABASE,
     CacheIndex,
@@ -17,7 +18,6 @@ from hydromodpy.data.provenance.sidecars import (
     scan,
     write_sidecar,
 )
-from hydromodpy.data.request import cache_verbs
 
 
 def _fetch(

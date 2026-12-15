@@ -1,15 +1,15 @@
-"""FAIR views of a sealed run or job directory, read from the directory alone.
+"""FAIR views of a sealed run directory, read from the directory alone.
 
 :func:`context_from_directory` is the only way a view gets its
 :class:`FairExportContext`: from the seal and the documents beside it, never
-from a workspace, the index or a ``sim_id``. A run or a job directory handed
+from a workspace, the index or a ``sim_id``. A run directory handed
 to somebody else carries none of those. The views are written into that
 directory.
 
 Three rules, each one a way a view could say more than the directory.
 
-**A view renders the seal and nothing else.** It reads ``manifest.json``,
-``provenance.json`` and, for a job, ``inputset.json`` and ``outcome.json``.
+**A view renders the seal and nothing else.** It reads ``manifest.json`` and
+``provenance.json``.
 It never hashes an artifact again, never opens a workspace file and never
 reads the clock: it is dated by ``sealed_at``. Rendering it twice gives the
 same bytes, so a view can be deleted and written again at any time.
@@ -30,12 +30,11 @@ from __future__ import annotations
 
 import json
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from hydromodpy.core.exceptions import ExportError
-from hydromodpy.core.io.document_version import VersionWindow
 from hydromodpy.core.io.file_digest import sha256_and_size
 from hydromodpy.results.export.context import AssetEntry, FairExportContext, InputEntry
 from hydromodpy.results.publication import PublicationConfig
@@ -47,17 +46,6 @@ from hydromodpy.results.storage.contract import (
     RUN_PROVENANCE_FILENAME,
 )
 from hydromodpy.results.storage.json_io import read_sealed_json
-from hydromodpy.schema.job.documents import check_job_document
-from hydromodpy.schema.job.extent import SpatialExtent
-from hydromodpy.schema.job.inputset import INPUTSET_VERSIONS, UNDETERMINED
-from hydromodpy.schema.job.layout import (
-    INPUTSET_FILENAME,
-    JOB_PROVENANCE_FILENAME,
-    OUTCOME_FILENAME,
-)
-from hydromodpy.schema.job.outcome import OUTCOME_VERSIONS
-from hydromodpy.schema.job.provenance import PROVENANCE_VERSIONS as JOB_PROVENANCE_VERSIONS
-from hydromodpy.schema.job.seal import JobSeal, read_job_seal
 from hydromodpy.schema.media_types import (
     JSON_MEDIA_TYPE,
     OCTET_STREAM_MEDIA_TYPE,
@@ -65,7 +53,7 @@ from hydromodpy.schema.media_types import (
     TOML_MEDIA_TYPE,
     ZARR_MEDIA_TYPE,
 )
-from hydromodpy.schema.seal import ArtifactRecord
+from hydromodpy.schema.sources import UNDETERMINED
 
 _RUN_FORMAT_MEDIA_TYPES: dict[str, str] = {
     "json": JSON_MEDIA_TYPE,
@@ -94,10 +82,9 @@ _WGS84_EPSG = 4326
 
 
 def context_from_directory(directory: Path | str) -> FairExportContext:
-    """Build the export context of a sealed run or job directory.
+    """Build the export context of a sealed run directory.
 
-    The profile is read off the seal: a job manifest says ``"profile":
-    "job"``, a run manifest carries ``manifest_version``. An unsealed
+    A run manifest carries ``manifest_version``. An unsealed
     directory is refused, because a view renders the seal and there is none.
     """
     root = Path(directory)
@@ -108,16 +95,9 @@ def context_from_directory(directory: Path | str) -> FairExportContext:
             "and a generated view renders the seal"
         )
     manifest = _read_object(manifest_path)
-    if manifest.get("profile") == "job":
-        if manifest.get("geometry") is not None:
-            _job_extent(manifest["geometry"], where=f"{manifest_path} geometry")
-        return _job_context(root, read_job_seal(manifest_path))
     if manifest.get("profile") == "run" or "manifest_version" in manifest:
         return _run_context(root, read_manifest(root))
-    raise ExportError(
-        f"{manifest_path} is neither a run manifest nor a job manifest; "
-        "no view can be rendered from it"
-    )
+    raise ExportError(f"{manifest_path} is not a run manifest; no view can be rendered from it")
 
 
 def sealed_root_of(path: Path | str) -> Path:
@@ -281,148 +261,6 @@ def _stac_role(role: str) -> str:
     return "metadata"
 
 
-# ---------------------------------------------------------------------------
-# job profile
-# ---------------------------------------------------------------------------
-
-
-def _job_context(root: Path, seal: JobSeal) -> FairExportContext:
-    """Read a job directory: its seal and the three documents the seal hashes."""
-    inputset = _optional_object(root / INPUTSET_FILENAME, INPUTSET_VERSIONS)
-    provenance = _optional_object(root / JOB_PROVENANCE_FILENAME, JOB_PROVENANCE_VERSIONS)
-    outcome = _optional_object(root / OUTCOME_FILENAME, OUTCOME_VERSIONS)
-    process = _mapping(outcome.get("process")) or _mapping(provenance.get("process"))
-    backend = _mapping(provenance.get("backend"))
-    resources = _records(inputset.get("resources"))
-
-    geometry = seal.geometry
-    extents = [
-        _job_extent(
-            resource["spatial"],
-            where=f"{INPUTSET_FILENAME} resource {resource.get('name')!r}",
-        )
-        for resource in resources
-        if resource.get("spatial") is not None
-    ]
-    if geometry is not None:
-        bbox = _extent_wgs84_bbox(geometry)
-        crs_epsg = _crs_epsg(geometry.crs)
-    else:
-        bbox = _union_bbox([_extent_wgs84_bbox(extent) for extent in extents])
-        crs_epsg = _shared_epsg(extents)
-    job_id = seal.request_id or str(outcome.get("job_id") or root.name)
-    process_label = " ".join(
-        str(part) for part in (process.get("id"), process.get("version")) if part
-    )
-    sim_row: dict[str, Any] = {
-        "name": process_label or job_id,
-        "description": f"HydroModPy job {job_id}",
-        "crs_epsg": crs_epsg,
-        "started_at": outcome.get("started_at"),
-        "ended_at": outcome.get("finished_at"),
-        **_bbox_columns(bbox),
-    }
-    rollup = _mapping(inputset.get("licence_rollup"))
-    return FairExportContext(
-        sim_id=job_id,
-        sim_row=sim_row,
-        runs_env={"git_commit": _mapping(provenance.get("git")).get("commit")},
-        workspace_meta={},
-        workspace_path=root,
-        license_url=_licence_reference(str(rollup.get("expression") or UNDETERMINED.spdx)),
-        creator_name=None,
-        creator_email=None,
-        assets=(_seal_asset(root), *_job_assets(seal.artifacts)),
-        inputs=tuple(_job_input(resource) for resource in resources),
-        lockfile_path=None,
-        solver_binary_sha256=_text_or_none(backend.get("sha256")),
-        solver_name=_text_or_none(backend.get("name") or backend.get("id")),
-        solver_version=_text_or_none(backend.get("version")),
-        hydromodpy_version=str(_mapping(provenance.get("tool")).get("version") or "unknown"),
-        # The instant as the seal spells it, so a view and its seal read the same text.
-        generated_at=seal.model_dump(mode="json", include={"sealed_at"})["sealed_at"],
-    )
-
-
-def _job_assets(records: Sequence[ArtifactRecord]) -> list[AssetEntry]:
-    """Turn the artifact list of a job seal into assets, digests included."""
-    assets: list[AssetEntry] = []
-    for record in records:
-        if not record.path:
-            continue
-        assets.append(
-            AssetEntry(
-                key=record.path,
-                relative_path=record.path,
-                media_type=record.media_type or OCTET_STREAM_MEDIA_TYPE,
-                roles=("data",) if record.role == "output" else ("metadata",),
-                sha256=record.sha256,
-                size_bytes=record.bytes,
-            )
-        )
-    return assets
-
-
-def _job_input(resource: Mapping[str, Any]) -> InputEntry:
-    """Turn one resource of ``inputset.json`` into an input entry."""
-    source = _mapping(resource.get("source"))
-    licence = _mapping(resource.get("licence"))
-    href = str(resource.get("href") or "")
-    return InputEntry(
-        role=str(resource.get("role") or resource.get("name") or "input"),
-        category="input",
-        original_path=Path(href).name or str(resource.get("name") or ""),
-        sha256=str(resource.get("sha256") or ""),
-        size_bytes=_int_or_none(resource.get("bytes")) or 0,
-        source_type=_text_or_none(source.get("slug")),
-        source_ref=_text_or_none(source.get("endpoint")),
-        license=_text_or_none(licence.get("spdx")),
-        data_provider=_text_or_none(source.get("publisher")),
-        fetched_at=_text_or_none(source.get("fetched_at")),
-    )
-
-
-def _job_extent(document: Any, *, where: str) -> SpatialExtent:
-    """Read the extent a job document records.
-
-    One shape is read, the one :class:`SpatialExtent` writes. Anything else is
-    refused, because a view that skipped it would publish a job with no place.
-    """
-    try:
-        return SpatialExtent.from_document(document)
-    except ValueError as exc:
-        raise ExportError(f"{where} is not a spatial extent: {exc}") from exc
-
-
-def _extent_wgs84_bbox(extent: SpatialExtent) -> tuple[float, float, float, float]:
-    """Reproject the native box of a job extent to WGS84 longitude and latitude."""
-    from pyproj import Transformer
-    from pyproj.exceptions import ProjError
-
-    try:
-        transformer = Transformer.from_crs(extent.crs, _WGS84_EPSG, always_xy=True)
-        xmin, ymin, xmax, ymax = transformer.transform_bounds(*extent.bbox)
-    except ProjError as exc:
-        raise ExportError(
-            f"the extent {list(extent.bbox)} in {extent.crs!r} cannot be reprojected "
-            f"to WGS84: {exc}"
-        ) from exc
-    return (float(xmin), float(ymin), float(xmax), float(ymax))
-
-
-def _crs_epsg(crs: str) -> int | None:
-    """Return the EPSG code of a CRS, or ``None`` when it has none."""
-    from pyproj import CRS
-
-    return CRS.from_user_input(crs).to_epsg()
-
-
-def _shared_epsg(extents: Sequence[SpatialExtent]) -> int | None:
-    """Return the EPSG code every spatial input agrees on, or ``None``."""
-    codes = {_crs_epsg(extent.crs) for extent in extents}
-    return codes.pop() if len(codes) == 1 else None
-
-
 def _licence_reference(expression: str) -> str:
     """Return the URL the exporters use for a known SPDX id, else the id."""
     return _LICENCE_URLS.get(expression.strip().lower(), expression)
@@ -491,15 +329,6 @@ def _bbox_or_none(value: Any) -> tuple[float, float, float, float] | None:
     return (xmin, ymin, xmax, ymax)
 
 
-def _union_bbox(
-    boxes: Sequence[tuple[float, float, float, float]],
-) -> tuple[float, float, float, float] | None:
-    if not boxes:
-        return None
-    xmins, ymins, xmaxs, ymaxs = zip(*boxes, strict=True)
-    return (min(xmins), min(ymins), max(xmaxs), max(ymaxs))
-
-
 def _is_wkt(value: Any) -> bool:
     return isinstance(value, str) and "[" in value
 
@@ -538,13 +367,6 @@ def _read_object(path: Path) -> Mapping[str, Any]:
     if not isinstance(document, Mapping):
         raise ExportError(f"{path} is not a JSON object")
     return document
-
-
-def _optional_object(path: Path, window: VersionWindow) -> Mapping[str, Any]:
-    """Read a document the seal hashes, empty when the directory lacks it."""
-    if not path.is_file():
-        return {}
-    return check_job_document(_read_object(path), window, path=path)
 
 
 __all__ = [

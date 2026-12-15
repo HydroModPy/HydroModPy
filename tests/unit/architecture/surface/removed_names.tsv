@@ -1,4 +1,5 @@
 AmbiguousReferenceError	2.0.0
+CapabilityVersionMismatchError	2.0.3
 CatalogError	2.0.0
 ComparisonCaseError	2.0.0
 ComparisonReferenceError	2.0.0
@@ -193,6 +194,36 @@ hmp lock verify --project	2.0.0
 hmp lock verify --strict	2.0.0
 hmp lock verify --workspace	2.0.0
 hmp lock verify -w	2.0.0
+hmp process	2.0.3
+hmp process describe	2.0.3
+hmp process describe --debug	2.0.3
+hmp process describe --quiet	2.0.3
+hmp process describe --verbose	2.0.3
+hmp process describe --verbosity	2.0.3
+hmp process describe --workspace	2.0.3
+hmp process describe -q	2.0.3
+hmp process describe -v	2.0.3
+hmp process describe -w	2.0.3
+hmp process ls	2.0.3
+hmp process ls --debug	2.0.3
+hmp process ls --format	2.0.3
+hmp process ls --quiet	2.0.3
+hmp process ls --verbose	2.0.3
+hmp process ls --verbosity	2.0.3
+hmp process ls --workspace	2.0.3
+hmp process ls -q	2.0.3
+hmp process ls -v	2.0.3
+hmp process ls -w	2.0.3
+hmp process run	2.0.3
+hmp process run --debug	2.0.3
+hmp process run --format	2.0.3
+hmp process run --quiet	2.0.3
+hmp process run --verbose	2.0.3
+hmp process run --verbosity	2.0.3
+hmp process run --workspace	2.0.3
+hmp process run -q	2.0.3
+hmp process run -v	2.0.3
+hmp process run -w	2.0.3
 hmp project show	2.0.0
 hmp project show --debug	2.0.0
 hmp project show --format	2.0.0

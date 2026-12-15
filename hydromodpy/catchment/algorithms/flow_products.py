@@ -47,7 +47,7 @@ from hydromodpy.catchment.terrain.port import (
 from hydromodpy.catchment.terrain.undrained import UndrainedCells, undrained_cells
 from hydromodpy.core.console import progress
 from hydromodpy.core.io.crs import ensure_crs
-from hydromodpy.schema.job.inputset import InputState
+from hydromodpy.schema.sources import InputState
 
 CORRECTED_DEM_NAMES: dict[str, str] = {
     "fill": "dem_fill.tif",

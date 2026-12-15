@@ -264,7 +264,7 @@ def write_ro_crate_view(
     *,
     context: FairExportContext | None = None,
 ) -> Path:
-    """Render the RO-Crate of a sealed run or job directory, inside it.
+    """Render the RO-Crate of a sealed run directory, inside it.
 
     The directory becomes the crate root ``./``, which is what RO-Crate means
     by a crate: every ``hasPart`` path resolves against the directory that

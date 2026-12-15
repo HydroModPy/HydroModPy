@@ -447,23 +447,6 @@ OUTPUTS: tuple[Output, ...] = (
         "physical_bounds",
         "registry_id",
     ),
-    # Process
-    _rows("process ls", "id", "version", "title"),
-    _object(
-        "process run",
-        "schema",
-        "job_id",
-        "process",
-        "status",
-        "exit_code",
-        "started_at",
-        "finished_at",
-        "duration_s",
-        "reused",
-        "outputs",
-        "warnings",
-        "errors",
-    ),
     # Data
     _rows(
         "data ls",

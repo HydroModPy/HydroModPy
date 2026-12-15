@@ -11,11 +11,10 @@ answered, the process that answered it and the input set it read.
 Format
 ------
 ``manifest_version`` is the integer 4 for both profiles, and ``profile`` says
-which one the document is. A job seal of a pre-release wrote ``schema =
-"hmp-manifest/v2"`` instead; ``read_job_seal`` of
-:mod:`hydromodpy.schema.job.seal` reads both families in memory and never
-rewrites the file. This module reads only ``core`` and ``schema.lineage``. ``artifacts`` inventories every entry the
-seal certifies, with the digest of its bytes or of its directory tree. A job
+which one the document is. HydroModPy no longer writes or reads a job
+directory, and the job profile stays in this model for the seals already
+written. This module reads only ``core`` and ``schema.lineage``. ``artifacts``
+inventories every entry the seal certifies, with the digest of its bytes or of its directory tree. A job
 entry carries the ``media_type`` its capability declared; a run entry does
 not. ``values`` carries the digests of the values the seal compared, under one
 rule, or is absent for a seal that compared none.

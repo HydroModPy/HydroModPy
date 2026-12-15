@@ -33,7 +33,7 @@ from hydromodpy.catchment.preprocess.catchment_config import DEM_EXTENT_KINDS
 from hydromodpy.catchment.preprocess.geographic_config import GeographicConfig
 from hydromodpy.catchment.preprocess.pipeline import build_geographic_runtime_context
 from hydromodpy.core.summary import summary
-from hydromodpy.schema.job.inputset import InputState
+from hydromodpy.schema.sources import InputState
 
 
 def _optional_str_path(path: object) -> str | None:

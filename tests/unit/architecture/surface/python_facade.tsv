@@ -1,6 +1,5 @@
 BackupFailedError	class	(message: str = '', *, sim_id: str | None = None, run_id: str | None = None, details: Iterable[Mapping[str, Any]] = (), diagnostics: Iterable[Diagnostic] = (), **context: Any) -> None
 CalibrationError	class	(message: str = '', *, sim_id: str | None = None, run_id: str | None = None, details: Iterable[Mapping[str, Any]] = (), diagnostics: Iterable[Diagnostic] = (), **context: Any) -> None
-CapabilityVersionMismatchError	class	(message: str = '', *, sim_id: str | None = None, run_id: str | None = None, details: Iterable[Mapping[str, Any]] = (), diagnostics: Iterable[Diagnostic] = (), **context: Any) -> None
 Catalog	class	(project_root: Path | str, *, read_config: Callable[[Mapping[str, Any]], BaseModel] | None = None, render: Renderer | None = None) -> None
 CatalogUnreadableError	class	(db_path: str, *, sim_id: str | None = None, run_id: str | None = None, **context: Any) -> None
 CommandUsageError	class	(message: str = '', *, sim_id: str | None = None, run_id: str | None = None, details: Iterable[Mapping[str, Any]] = (), diagnostics: Iterable[Diagnostic] = (), **context: Any) -> None

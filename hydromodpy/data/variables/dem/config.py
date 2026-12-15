@@ -14,7 +14,7 @@ from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.profile import Profile
 from hydromodpy.core.tracking.input_file import InputFile
 from hydromodpy.data.source.url import UrlSourceOptions
-from hydromodpy.schema.job.inputset import InputState
+from hydromodpy.schema.sources import InputState
 
 BD_ALTI_RESOLUTION_M = 25.0
 """Pixel size of the BD ALTI that the department archives serve."""

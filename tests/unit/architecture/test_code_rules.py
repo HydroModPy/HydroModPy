@@ -61,7 +61,6 @@ SHAPES: dict[str, str] = {
     "TrialStep": "the call signature of one step of a trial, which functions fill",
     "TrialPipelineRunner": "the call signature of the runner a pipeline hands the trial",
     "ScoringDeclaration": "the attributes a metric rule reads from a declaration",
-    "Resolved": "the attributes a worker reads from a resolved request",
     "_Digest": "what hashlib objects share, so a hash is passed in",
 }
 """Protocols that type a call or an attribute set, not a part a class implements.

@@ -11,14 +11,12 @@ from hydromodpy.core.exceptions import SchemaVersionMismatchError
 from hydromodpy.results.identity import read_identity_from
 from hydromodpy.results.record.forms import run_seal_v3
 from hydromodpy.results.record.manifest import read_manifest, read_seal
-from hydromodpy.schema.job.seal import read_job_seal
 
 FROZEN_RUNS = Path(__file__).parents[3] / "regression" / "frozen_runs" / "v2.0.0"
 FROZEN_DOCUMENTS = Path(__file__).parents[3] / "regression" / "frozen_documents" / "v2.0.0-pre"
 EXPECTED = json.loads((FROZEN_RUNS / "expected.json").read_text(encoding="utf-8"))
 DEMO = FROZEN_RUNS / "current" / "projects" / "example" / "runs" / "demo"
 CALAGE = FROZEN_RUNS / "current" / "projects" / "example" / "runs" / "calage"
-CHAIN = FROZEN_DOCUMENTS / "current" / "chain" / "01-first"
 PUBLICATION = FROZEN_DOCUMENTS / "current" / "publication"
 
 
@@ -134,14 +132,6 @@ def test_the_identity_sidecar_of_a_pre_release_reads_without_its_hash(tmp_path):
     assert identity.sim_id == EXPECTED["demo"]["sim_id"]
     assert identity.solution_key is None and identity.request_id is None
     assert "config_hash" not in identity.model_dump()
-
-
-def test_the_job_seal_of_the_corpus_reads_its_request_id():
-    seal = read_job_seal(CHAIN / "manifest.json")
-    outcome = json.loads((CHAIN / "outcome.json").read_text(encoding="utf-8"))
-
-    assert seal.request_id == outcome["job_id"]
-    assert all(entry.role in {"document", "output"} for entry in seal.artifacts)
 
 
 REFUSALS = [

@@ -28,7 +28,7 @@ from hydromodpy.data.common.geometry import require_declared_crs
 from hydromodpy.data.contracts.file_record import FileRecord
 from hydromodpy.data.source.port import Extent, FetchRequest, fetch_within
 from hydromodpy.data.source.registry import build_from_section, data_sources
-from hydromodpy.schema.job.inputset import InputState
+from hydromodpy.schema.sources import InputState
 
 _BOOTSTRAP_BUFFER_M = 30_000
 """Half width of the square asked around an outlet, whose catchment is not known yet."""

@@ -60,7 +60,7 @@ from hydromodpy.catchment.terrain.undrained import UndrainedCells
 from hydromodpy.core.console import progress
 from hydromodpy.core.io.file_digest import sha256_of
 from hydromodpy.core.logging import get_logger
-from hydromodpy.schema.job.inputset import InputState
+from hydromodpy.schema.sources import InputState
 
 logger = get_logger(__name__)
 

@@ -66,7 +66,6 @@ KEPT_EXCEPTIONS: tuple[str, ...] = (
     "CalibrationError",
     "FailedCasesError",
     "JobUsageError",
-    "CapabilityVersionMismatchError",
     "SchemaVersionMismatchError",
     "ImportConflictError",
     "ReadOnlyError",
@@ -188,11 +187,16 @@ OLD_NAMES: dict[str, OldName] = {
         **_LEFT_LEAVES,
         **_LEFT_CALLS,
     }.items()
+} | {
+    # The process requests left in 2.0.3, and a run in prepare mode does their work.
+    "CapabilityVersionMismatchError": OldName(
+        "hydromodpy.run(config), with [workflow] mode = 'prepare'", "2.0.3", refused=True
+    ),
 }
 """The old names ``hydromodpy.__getattr__`` answers: it refuses them or forwards them.
 
 A dotted name is a member of a public object, and that object refuses it. The table
-holds the names refused because they left before 2.0.0 or in it.
+holds the names refused because they left before 2.0.0, in it, or in 2.0.3.
 ``tools/surface_snapshot.py`` refuses a name that leaves ``__all__`` without an
 entry here, and a test fails once an entry outlives its delay. The policy is
 ``docs/source/about/versions.md``.

@@ -117,21 +117,6 @@ A project TOML names the source in its own section.
    [[data.hydrometry.sources]]
    source = "acme"
 
-In a data request, an installed source resolves by its name alone, with ``options``
-handed to the constructor as keyword arguments. A name that two sections share is
-refused with both keys.
-
-.. code-block:: json
-
-   {
-     "process": {"id": "data-request", "version": "1.0.0"},
-     "inputs": {
-       "installed": [{"name": "acme", "options": {"max_stations": 5}}],
-       "extent": {"bbox": [-1.85, 48.05, -1.55, 48.25], "crs": "EPSG:4326"},
-       "period": {"start": "2020-01-01", "end": "2020-01-31"}
-     }
-   }
-
 Test
 ----
 
@@ -151,4 +136,3 @@ See also
 - :doc:`../packages/data` for the variables and the variable template.
 - :doc:`add-a-data-variable` for a new variable family.
 - :doc:`add-a-config-field` for a new field on an existing source.
-- :doc:`add-a-process` for the ``data-request`` capability an orchestrator runs.

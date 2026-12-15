@@ -38,7 +38,7 @@ The domain
 
 The domain is the aquifer as a body of rock. The mesh decides the cells in the plan, and
 ``domain/`` decides what is above and below each cell. ``build_domain`` in ``build.py`` is the one
-constructor of a ``Domain``, called by the setup step and the ``domain-build`` capability.
+constructor of a ``Domain``, called by the setup step.
 ``layering.py`` turns ``[domain.layers]`` and the two surfaces into the bottom and the ``idomain``
 of every layer. It works on arrays only, so it knows no ``Domain``.
 
@@ -50,9 +50,6 @@ heterogeneous parameter asks for a support, which ``spatial_support.py`` builds.
 The lake bed rebuilt from a bathymetry raster lives here because it changes the top and the
 layers of the cells under a lake. ``carve_lake_bed`` in ``solver/modflow6/builders/lake_cells.py``
 calls it and imports the two lake bed modules inside its body.
-
-The ``domain-build`` capability runs ``build_domain`` as a job for outside tools, and
-``hmp process run domain-build <job>`` runs it.
 
 Properties and forcing
 ~~~~~~~~~~~~~~~~~~~~~~

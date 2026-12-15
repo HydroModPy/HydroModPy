@@ -1,7 +1,7 @@
-"""Writing the STAC, PROV and RO-Crate views inside a sealed run or job directory.
+"""Writing the STAC, PROV and RO-Crate views inside a sealed run directory.
 
-The seal stays intact, a document of a later version is refused by name, and an
-extent in a bbox (metres in the CRS of the data) is reprojected to WGS84 degrees.
+The seal stays intact, and an extent in a bbox (metres in the CRS of the data) is
+reprojected to WGS84 degrees.
 """
 
 from __future__ import annotations
@@ -28,13 +28,6 @@ from hydromodpy.schema.generated_views import (
     RO_CRATE_VIEW_FILENAME,
     STAC_ITEM_VIEW_FILENAME,
 )
-from hydromodpy.schema.job.directory import JobDirectory
-from hydromodpy.schema.job.documents import read_document, write_document
-from hydromodpy.schema.job.extent import SpatialExtent
-from hydromodpy.schema.job.inputset import Licence, build_inputset, file_resource
-from hydromodpy.schema.job.layout import ALLOWED_JOB_ENTRIES
-from hydromodpy.schema.job.outcome import JobOutcome, OutputRecord
-from hydromodpy.schema.job.seal import seal_job, verify_job
 from hydromodpy.schema.media_types import GEOPACKAGE_MEDIA_TYPE, GEOTIFF_MEDIA_TYPE
 from hydromodpy_annex.export.prov import write_prov_view
 from hydromodpy_annex.export.stac import write_stac_item_view
@@ -43,7 +36,6 @@ from tests._helpers.sealed_runs import manifest_document
 pytestmark = pytest.mark.fast
 
 SIM_ID = "4b18da07-43bc-4b02-a7a8-41884e88f39e"
-JOB_ID = "sha256:" + "7" * 64
 SEALED_AT = "2026-09-11T00:40:16.903833+00:00"
 NANCON_BBOX_L93 = [385087.5, 6814387.5, 396862.5, 6827287.5]
 
@@ -139,78 +131,6 @@ def _run_directory(
     return run_dir
 
 
-def _job_directory(
-    root: Path,
-    *,
-    spatial: SpatialExtent | None = None,
-    geometry: SpatialExtent | None = None,
-) -> JobDirectory:
-    """A sealed job directory, written through the job package itself."""
-    job = JobDirectory.create(root / "job_4711")
-    job.ensure_workspace()
-    job.request_path.write_text("{}", encoding="utf-8")
-    dem = root / "dem.tif"
-    dem.write_bytes(b"II*\x00" * 64)
-    inputset = build_inputset(
-        [
-            file_resource(
-                "dem",
-                role="dem",
-                path=dem,
-                media_type=GEOTIFF_MEDIA_TYPE,
-                licence=Licence(spdx="etalab-2.0", confidence="assumed"),
-                spatial=spatial,
-            )
-        ]
-    )
-    produced = job.outputs_dir / "watershed.gpkg"
-    produced.write_bytes(b"SQLite format 3\x00")
-    digest, size = sha256_and_size(produced)
-    outputs = (
-        OutputRecord(
-            id="watershed_vector",
-            path="outputs/watershed.gpkg",
-            media_type=GEOPACKAGE_MEDIA_TYPE,
-            bytes=size,
-            sha256=digest,
-        ),
-    )
-    write_document(job.inputset_path, inputset.to_document())
-    write_document(
-        job.provenance_path,
-        {
-            "schema": "hmp-provenance/v1",
-            "job_id": JOB_ID,
-            "process": {"id": "domain-build", "version": "1.0.0"},
-            "tool": {"name": "hydromodpy", "version": "2.0.0a1"},
-            "git": {"commit": None, "dirty": None},
-            "backend": {"name": "whitebox", "version": "2.4.0", "sha256": "cd" * 32},
-        },
-    )
-    JobOutcome(
-        job_id=JOB_ID,
-        process_id="domain-build",
-        process_version="1.0.0",
-        status="successful",
-        exit_code=0,
-        started_at="2026-09-16T08:12:05.113Z",
-        finished_at="2026-09-16T08:14:41.882Z",
-        outputs=outputs,
-    ).write(job)
-    seal_job(job, job_id=JOB_ID, inputset=inputset, outputs=outputs, geometry=geometry)
-    return job
-
-
-def _rewrite_dem_spatial(job: JobDirectory, spatial: Any) -> None:
-    """Put another extent document on the DEM resource of a sealed job."""
-    inputset = dict(read_document(job.inputset_path))
-    inputset["resources"] = [
-        {**resource, "spatial": spatial} if resource["name"] == "dem" else resource
-        for resource in inputset["resources"]
-    ]
-    write_document(job.inputset_path, inputset)
-
-
 def _read(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -223,118 +143,27 @@ def test_run_views_stay_outside_the_seal(tmp_path: Path) -> None:
     assert {entry.name for entry in run_dir.iterdir()} <= ALLOWED_RUN_ENTRIES
 
 
-@pytest.mark.parametrize(
-    "document", ["manifest.json", "inputset.json", "provenance.json", "outcome.json"]
-)
-def test_later_version_is_refused_by_name(document: str, tmp_path: Path) -> None:
-    job = _job_directory(tmp_path)
-    target = job.root / document
-    payload = _read(target)
-    if "manifest_version" in payload:
-        payload["manifest_version"] = 9
-    else:
-        payload["schema"] = re.sub(r"\d+$", "9", payload["schema"])
-    target.write_text(json.dumps(payload), encoding="utf-8")
-
-    with pytest.raises(SchemaVersionMismatchError, match=document):
-        write_views(job.root)
-
-
-def test_job_views_leave_the_seal_intact(tmp_path: Path) -> None:
-    job = _job_directory(tmp_path)
-    manifest_before = job.manifest_path.read_bytes()
-    written = write_views(job.root)
-    assert {path.parent for path in written} == {job.root}
-    assert job.manifest_path.read_bytes() == manifest_before
-    assert verify_job(job).ok
-    assert {entry.name for entry in job.root.iterdir()} <= ALLOWED_JOB_ENTRIES
-
-
 def test_extent_is_reprojected_to_wgs84(tmp_path: Path) -> None:
-    spatial = SpatialExtent(bbox=NANCON_BBOX_L93, crs="EPSG:2154")
-    job = _job_directory(tmp_path, spatial=spatial)
-    write_views(job.root)
-    item = _read(job.root / STAC_ITEM_VIEW_FILENAME)
+    run_dir = _run_directory(tmp_path)
+    write_views(run_dir)
+    item = _read(run_dir / STAC_ITEM_VIEW_FILENAME)
     xmin, ymin, xmax, ymax = item["bbox"]
     assert -1.4 < xmin < xmax < -1.0
     assert 48.2 < ymin < ymax < 48.6
-    assert item["geometry"]["type"] == "Polygon"
-    assert item["properties"]["proj:epsg"] == 2154
-    crate = _read(job.root / RO_CRATE_VIEW_FILENAME)
+    crate = _read(run_dir / RO_CRATE_VIEW_FILENAME)
     boxes = [node["box"] for node in crate["@graph"] if node.get("@type") == "GeoShape"]
-    assert len(boxes) == 1
-    assert boxes[0].split() == [str(v) for v in (ymin, xmin, ymax, xmax)]
-
-
-def test_wgs84_extent_is_kept(tmp_path: Path) -> None:
-    box = [-1.2620, 48.3530, -1.0940, 48.4750]
-    job = _job_directory(tmp_path, spatial=SpatialExtent(bbox=box, crs="EPSG:4326"))
-    item = _read(write_stac_item_view(job.root))
-    assert item["bbox"] == pytest.approx(box)
-    assert item["properties"]["proj:epsg"] == 4326
-
-
-def test_no_extent_gives_no_box(tmp_path: Path) -> None:
-    job = _job_directory(tmp_path)
-    item = _read(write_stac_item_view(job.root))
-    assert "bbox" not in item
-    assert item["geometry"] is None
-
-
-def test_seal_extent_is_published(tmp_path: Path) -> None:
-    box = [-1.2620, 48.3530, -1.0940, 48.4750]
-    job = _job_directory(
-        tmp_path,
-        spatial=SpatialExtent(bbox=NANCON_BBOX_L93, crs="EPSG:2154"),
-        geometry=SpatialExtent(bbox=box, crs="EPSG:4326"),
-    )
-    assert _read(job.manifest_path)["geometry"] == {"crs": "EPSG:4326", "bbox": box}
-    item = _read(write_stac_item_view(job.root))
-    assert item["bbox"] == pytest.approx(box)
-    assert item["properties"]["proj:epsg"] == 4326
-
-
-@pytest.mark.parametrize(
-    "spatial",
-    [
-        {"crs": "EPSG:2154", "bbox_wgs84": [-1.2620, 48.3530, -1.0940, 48.4750]},
-        {"bbox": NANCON_BBOX_L93},
-        {"crs": "EPSG:2154"},
-        {"crs": "EPSG:2154", "bbox": NANCON_BBOX_L93, "bbox_wgs84": [-1.3, 48.3, -1.1, 48.5]},
-        {"crs": "lambert93", "bbox": NANCON_BBOX_L93},
-    ],
-    ids=["wgs84-spelling", "no-crs", "no-bbox", "second-box", "unparsed-crs"],
-)
-def test_refused_extent_shapes(tmp_path: Path, spatial: dict[str, Any]) -> None:
-    job = _job_directory(tmp_path)
-    _rewrite_dem_spatial(job, spatial)
-    with pytest.raises(ExportError, match="resource 'dem' is not a spatial extent"):
-        write_views(job.root)
-    assert not (job.root / STAC_ITEM_VIEW_FILENAME).exists()
-
-
-def test_wkt2_geometry_is_refused(tmp_path: Path) -> None:
-    job = _job_directory(tmp_path)
-    manifest = dict(read_document(job.manifest_path))
-    manifest["geometry"] = {
-        "crs": "EPSG:2154",
-        "crs_wkt2": "PROJCRS[...]",
-        "bbox_wgs84": [-1.2620, 48.3530, -1.0940, 48.4750],
-    }
-    write_document(job.manifest_path, manifest)
-    with pytest.raises(ExportError, match="geometry is not a spatial extent"):
-        context_from_directory(job.root)
+    assert boxes == [" ".join(str(v) for v in (ymin, xmin, ymax, xmax))]
 
 
 def test_unsealed_directory(tmp_path: Path) -> None:
-    job = JobDirectory.create(tmp_path / "job_unsealed")
-    job.ensure_workspace()
+    root = tmp_path / "unsealed"
+    root.mkdir()
     with pytest.raises(ExportError, match="not sealed"):
-        write_views(job.root)
-    assert not {entry.name for entry in job.root.iterdir()} & GENERATED_VIEWS
+        write_views(root)
+    assert not {entry.name for entry in root.iterdir()} & GENERATED_VIEWS
 
 
 def test_unknown_manifest_profile(tmp_path: Path) -> None:
     (tmp_path / "manifest.json").write_text('{"schema": "other"}', encoding="utf-8")
-    with pytest.raises(ExportError, match="neither a run manifest nor a job manifest"):
+    with pytest.raises(ExportError, match="is not a run manifest"):
         context_from_directory(tmp_path)

@@ -184,6 +184,7 @@ _FORMS_REFUSED_AT_2_0: tuple[tuple[str, str], ...] = (
 _FORMS_REFUSED_AT_2_0_3: tuple[tuple[str, str], ...] = (
     # Data for an extent is a run that stops after the data: one verb for every request.
     ("hmp data get", 'hmp run REQUEST, with [workflow] mode = "prepare"'),
+    ("hmp process", 'hmp run REQUEST, with [workflow] mode = "prepare"'),
 )
 
 OLD_CLI_FORMS: tuple[OldCliForm, ...] = (

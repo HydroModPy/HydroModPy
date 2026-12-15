@@ -3,7 +3,6 @@ BackupFailedError	18
 BoundsError	14
 CacheCorruptionError	16
 CalibrationError	21
-CapabilityVersionMismatchError	11
 CatalogError	1
 CatalogUnreadableError	22
 CheckpointError	1

@@ -644,28 +644,6 @@ instead = "Identity.solution_key and Identity.request_id carry the solution key 
 sealed = "drop"
 since = "2.0.0"
 
-# The job seal of a pre-release of 2.0 (schema = "hmp-manifest/v2") read by read_job_seal.
-
-[[migration]]
-document = "job.manifest"
-old = "job_id"
-new = "request_id"
-since = "2.0.0"
-
-[[migration]]
-document = "job.manifest"
-old = "artifacts[*].mediaType"
-new = "artifacts[*].media_type"
-since = "2.0.0"
-
-[[migration]]
-document = "job.manifest"
-old = "schema"
-instead = "A job seal carries manifest_version = 4 and profile = \"job\" since 2.0.0, and each artifact names its role."
-sealed = "drop"
-rule = "job_artifact_role"
-since = "2.0.0"
-
 # The initial stage of a lake had another name in a pre-release of 2.0. The refusal names the key that replaces it.
 [[migration]]
 document = "config"
@@ -1543,4 +1521,11 @@ id = "data_get_removed"
 since = "2.0.3"
 effect = "refusal"
 quantities = []
-text = "hmp data get is removed and refused with exit code 2. Data for an extent is a run in prepare mode: hmp run on a document with [workflow] mode = \"prepare\" delineates or cuts the domain, loads the sections it names, and [[export]] variable = \"inputs\" copies the files it read. The data-request@1 process keeps the request engine until the processes go."
+text = "hmp data get is removed and refused with exit code 2. Data for an extent is a run in prepare mode: hmp run on a document with [workflow] mode = \"prepare\" delineates or cuts the domain, loads the sections it names, and [[export]] variable = \"inputs\" copies the files it read."
+
+[[recipe]]
+id = "processes_removed"
+since = "2.0.3"
+effect = "refusal"
+quantities = []
+text = "hmp process and its three processes (catchment-delineate@1, data-request@1, domain-build@1) are removed, with the job directory they sealed, the capability declarations, the data request engine and the chain of jobs of the annex. hmp process is refused with exit code 2, and hydromodpy.CapabilityVersionMismatchError (HMPY.E1101) is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and [[export]] variable = \"inputs\" hands out the same forcing grids and station series, with their unit, CRS and licence. domain-build@1 has no replacement. A sealed job written before stays on disk and HydroModPy no longer reads it. The cache verbs of hmp data move from hydromodpy.data.request.cache_verbs to hydromodpy.data.provenance.cache_verbs."

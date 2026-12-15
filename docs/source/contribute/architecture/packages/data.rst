@@ -97,13 +97,6 @@ A frozen run reads only what ``hydromodpy.lock`` names. ``read_locked_inputs`` r
 and the run hands the result down as the argument ``locked``. No module global holds the mode,
 so two threads of one process never see each other as frozen.
 
-Requests from outside a project
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``request/engine.run_request`` serves a ``DataRequest`` with no project, through
-the ``data-request@1`` process. ``hmp run`` in prepare mode is the path of a user. A failed source loses its files and is listed, and the others keep theirs.
-``file`` and ``custom`` sources are refused, since a request has no project folder.
-
 Boundaries
 ~~~~~~~~~~
 

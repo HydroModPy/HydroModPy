@@ -16,11 +16,6 @@ port's class-level members, an entry point whose name is not the id its class
 declares, and a plugin that takes a built-in name are all refused. ``variables``
 and ``hosts`` are the instance's and are not checked here, so the conformance
 suite holds an instance to them.
-
-A plugin source can also be asked for by its ``source_id`` alone, on the
-``installed`` member of a data request; :func:`installed_source_cls` resolves
-that name among the classes the group scanned, refusing an ambiguity by naming
-the keys, because that is the one question a joined key cannot answer by itself.
 """
 
 from __future__ import annotations
@@ -172,49 +167,6 @@ caller fixes it with the network down.
 """
 
 
-def installed_source_cls(name: str) -> type:
-    """Return the one plugin class whose ``source_id`` is *name*.
-
-    An ``installed`` request names a plugin by its ``source_id``, the part a
-    document can write without knowing which section a third party chose. The
-    plugin group is scanned, then the classes it registered are filtered on
-    their declared ``source_id``, excluding anything this build ships: a
-    built-in stays reachable through its ``[data]`` section, which is the shore
-    its options are described on.
-
-    Raises
-    ------
-    DataRequestError
-        When no plugin answers to that source id, or when several do. An
-        ambiguity is refused **naming the keys**, because the id alone did not
-        say which section was meant, and the keys do.
-    """
-    if not isinstance(name, str) or not name.strip():
-        raise DataRequestError(f"An installed source is named by a source id, not by {name!r}.")
-    if not data_sources.plugins_loaded:
-        data_sources.load_plugins()
-    candidates = {
-        key: cls
-        for key, cls in data_sources.classes.items()
-        if key not in data_sources.builtin_paths and getattr(cls, "source_id", None) == name.strip()
-    }
-    if len(candidates) > 1:
-        keys = ", ".join(f"{key!r}" for key in sorted(candidates))
-        raise DataRequestError(
-            f"Several installed sources answer to the source id {name!r}: {keys}. The id "
-            "alone does not say which section was meant, so name one of these keys instead."
-        )
-    if candidates:
-        return next(iter(candidates.values()))
-    known = ", ".join(sorted(data_sources.names())) or "none"
-    raise DataRequestError(
-        f"No installed source answers to the source id {name!r}. This installation serves "
-        f"{known}. A shipped source is asked for through its [data] section, and a "
-        f"third-party one joins that list through the {ENTRY_POINT_GROUP!r} entry-point "
-        "group, without a patch to HydroModPy."
-    )
-
-
 def build_from_section(source_cls: type, section: object, **resolved: object) -> object:
     """Build *source_cls* from a configuration section, by parameter name.
 
@@ -295,5 +247,4 @@ __all__ = [
     "ENTRY_POINT_GROUP",
     "build_from_section",
     "data_sources",
-    "installed_source_cls",
 ]

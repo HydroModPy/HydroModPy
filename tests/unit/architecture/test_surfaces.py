@@ -50,7 +50,6 @@ from hydromodpy.schema.changes import (
     outlived,
     read,
 )
-from hydromodpy.schema.job.seal import JOB_SEAL_RULES
 from tests._helpers.tolerances import TOLERANCES, tol
 from tests.conftest import _WHITEBOX_XDIST_GROUP_TEST_FILES
 from tests.unit.architecture import _scan
@@ -789,7 +788,6 @@ READERS: dict[str, tuple[str, dict[str, Callable[..., Any]]]] = {
     "fields": ("hydromodpy.results.zarr_store.zarr_reader", {}),
     "manifest": ("hydromodpy.results.record.forms", RUN_SEAL_RULES),
     "identity": ("hydromodpy.results.record.forms", {}),
-    "job.manifest": ("hydromodpy.schema.job.seal", JOB_SEAL_RULES),
 }
 
 

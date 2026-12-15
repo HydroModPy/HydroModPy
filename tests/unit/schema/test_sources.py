@@ -19,16 +19,19 @@ from hydromodpy.core.licensing import UNDETERMINED_LICENSE
 from hydromodpy.data.families.stations import _VAR_FILE_PREFIX
 from hydromodpy.data.provenance.sidecars import SIDECAR_SUFFIX as DATA_SIDECAR_SUFFIX
 from hydromodpy.data.variables.oceanic.apis.shom import _cache_file as shom_name
-from hydromodpy.schema.job.inputset import UNDETERMINED, Licence
 from hydromodpy.schema.sources import (
     COPERNICUS_LICENCE_ID,
     LICENCES_CHECKED,
     SIDECAR_SUFFIX,
     SOURCES,
+    UNDETERMINED,
+    Licence,
     derived_licence,
     input_licence,
     licence_for_source,
     licence_from_sidecar,
+    roll_up_licences,
+    sidecar_source,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -243,3 +246,51 @@ def test_input_without_files_has_no_licence(tmp_path: Path) -> None:
 
     assert input_licence(tmp_path / "empty") == UNDETERMINED
     assert input_licence(tmp_path / "absent") == UNDETERMINED
+
+
+def test_licence_document_names_only_what_is_known() -> None:
+    assert UNDETERMINED.to_document() == {
+        "spdx": UNDETERMINED_LICENSE,
+        "share_alike": False,
+        "confidence": "undetermined",
+    }
+    stated = Licence(spdx="etalab-2.0", url="https://x", attribution="IGN", confidence="declared")
+    assert stated.to_document()["url"] == "https://x"
+    assert stated.to_document()["attribution"] == "IGN"
+
+
+def test_roll_up_keeps_the_weakest_confidence() -> None:
+    empty = roll_up_licences([])
+    assert (empty.expression, empty.redistributable) == (UNDETERMINED_LICENSE, False)
+    declared = Licence(spdx="etalab-2.0", attribution="IGN", confidence="declared")
+    rollup = roll_up_licences([declared, ODBL])
+    assert rollup.expression == "ODbL-1.0 AND etalab-2.0"
+    assert (rollup.confidence, rollup.share_alike, rollup.attribution) == (
+        "assumed",
+        True,
+        ("IGN",),
+    )
+
+
+def test_sidecar_source_reads_the_old_custom_slug(tmp_path: Path) -> None:
+    data = tmp_path / "q.csv"
+    data.write_text("1")
+    assert sidecar_source(data) is None
+    sidecar = data.with_name(data.name + SIDECAR_SUFFIX)
+    sidecar.write_text("{not json", encoding="utf-8")
+    assert sidecar_source(data) is None
+    sidecar.write_text(json.dumps({"source": "custom"}), encoding="utf-8")
+    assert sidecar_source(data) == "file"
+    sidecar.write_text(json.dumps(["no", "object"]), encoding="utf-8")
+    assert sidecar_source(data) is None
+
+
+def test_file_input_reads_its_own_sidecar(tmp_path: Path) -> None:
+    data = tmp_path / "dem.tif"
+    data.write_bytes(b"0")
+    assert input_licence(data) == UNDETERMINED
+    sidecar = data.with_name(data.name + SIDECAR_SUFFIX)
+    sidecar.write_text("[]", encoding="utf-8")
+    assert input_licence(data) == UNDETERMINED
+    sidecar.write_text(json.dumps({"source": "file", "license": "CC-BY-4.0"}), encoding="utf-8")
+    assert input_licence(data) == Licence(spdx="CC-BY-4.0", confidence="declared")

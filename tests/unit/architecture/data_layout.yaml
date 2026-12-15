@@ -21,8 +21,7 @@ allowed:
   sites:      [variables, source]
   loading:    [contracts, schemas, source, common, ingest, provenance, families, variables]
   workspace:  [schemas, common, ingest, provenance, loading]
-  request:    [contracts, schemas, source, common, ingest, provenance, families, variables, loading, workspace]
-  "<init>":   [loading, request]
+  "<init>":   [loading]
 
 # Rule 6: the source registry names the built-in source classes by a dotted
 # path written as text, imported on first lookup, so that a third-party plugin
@@ -43,7 +42,6 @@ public:
   - hydromodpy.data.provenance.*
   - hydromodpy.data.ingest.*
   - hydromodpy.data.workspace.*
-  - hydromodpy.data.request.*
   - hydromodpy.data.sites.*
   - hydromodpy.data.variables.*.config
   - hydromodpy.data.variables.*.variable

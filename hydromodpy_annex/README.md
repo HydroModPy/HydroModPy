@@ -13,7 +13,6 @@ The export views are the one part reached from `hmp`. `export/stac.py` and `expo
 | `solver/boussinesq_picard/` | the Picard and L-scheme initializer of the Boussinesq solver. No backend selects it |
 | `solver/nwt_postprocess/` | the TIFF maps of a MODFLOW-NWT run. `run_post_processing(model, options)` writes them |
 | `solver/modpath_post/` | the MODPATH shapefiles (`write_shapefiles`) and the pathline filter (`filter_pathlines`) |
-| `schema/job_chain/` | the runner that chains job directories and writes `chain-outcome.json` |
 | `preprocess/` | the catchment identification scan |
 | `postprocess/HCDM/` | the HCDM post-processing scripts |
 

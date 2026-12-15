@@ -46,6 +46,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Removed
 
 - `hmp data get` is removed and refused with exit code 2. One verb now asks for data: `hmp run` on a document with `[workflow] mode = "prepare"`, and `[[export]] variable = "inputs"` copies the files the run read. A coarse DEM kept in the workspace, at 250 m for a département, makes such a request take a few seconds.
+- `hmp process` and its three processes, `catchment-delineate@1`, `data-request@1` and `domain-build@1`, are removed, with the job directory they sealed. `hmp process` is refused with exit code 2, and `hydromodpy.CapabilityVersionMismatchError` is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and `[[export]] variable = "inputs"` hands out the same forcing grids and station series. `domain-build@1` has no replacement. A job sealed before stays on disk and is no longer read. The verbs of `hmp data` on the cache move from `hydromodpy.data.request.cache_verbs` to `hydromodpy.data.provenance.cache_verbs`.
 
 ### Numbers
 

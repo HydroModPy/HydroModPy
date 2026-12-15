@@ -1,4 +1,4 @@
-"""``hmp data remove`` - thin wrapper around :func:`hydromodpy.data.request.cache_verbs.remove_data_entries`."""
+"""``hmp data remove`` - thin wrapper around :func:`hydromodpy.data.provenance.cache_verbs.remove_data_entries`."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def register(subparsers) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> None:
     from hydromodpy.cli.refs import resolve_workspace
-    from hydromodpy.data.request.cache_verbs import remove_data_entries
+    from hydromodpy.data.provenance.cache_verbs import remove_data_entries
 
     if not args.dry_run:
         confirm(args, "Remove these cache rows?", doing="remove cache rows")

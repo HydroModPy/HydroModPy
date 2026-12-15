@@ -18,7 +18,7 @@ on, and the check that a declaration matches a real fetch is
 
 ``FileRecord.of`` builds a record and hashes the file with
 ``core.io.file_digest.sha256_of``. The ``state`` of a record uses the vocabulary of
-``schema/job/inputset.py``.
+``InputState`` in ``schema/sources.py``.
 """
 
 from __future__ import annotations

@@ -1,18 +1,18 @@
-"""The media types a job document names, spelled once.
+"""The media types a stored document names, spelled once.
 
-One artifact carries its media type in three places: the capability
-declaration, the output record of ``outcome.json`` and the artifact record of
-``manifest.json``. Three literals would be three chances to write
-``image/tiff;application=geotiff`` without the space, and an orchestrator
-filtering on the type would then miss the file it asked for.
+One file carries its media type in several places: the artifact record of
+``manifest.json``, the RO-Crate and STAC views and the published files. Several
+literals would be several chances to write ``image/tiff;application=geotiff``
+without the space, and a reader filtering on the type would then miss the file
+it asked for.
 
 Most of these are registered IANA names, with the parameter spelling the OGC
 process description uses. ``ZARR_MEDIA_TYPE`` and ``TOML_MEDIA_TYPE`` are not
 IANA-registered; they spell the ``application/x.zarr-store`` and
 ``application/toml`` strings this codebase already writes to disk, kept here
 so every writer of those two formats agrees on one spelling. Nothing here is
-a file extension table: a capability declares the type of what it writes, it
-does not guess it from a suffix. This table does not cover media types owned
+a file extension table: a writer declares the type of what it writes, it does
+not guess it from a suffix. This table does not cover media types owned
 by something outside this codebase's control, such as an HTTP server's own
 ``Content-Type`` header or a third-party API's ``Accept`` header.
 """

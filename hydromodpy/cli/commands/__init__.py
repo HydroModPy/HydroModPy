@@ -33,7 +33,6 @@ from hydromodpy.cli.commands import (
     install_binaries,
     ls,
     privacy,
-    process,
     project,
     publish,
     replay,
@@ -67,7 +66,6 @@ ALL_COMMANDS = (
     spinup,
     stop,
     site,
-    process,
     doctor,
     install_binaries,
 )

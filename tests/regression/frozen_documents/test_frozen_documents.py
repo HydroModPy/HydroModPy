@@ -4,8 +4,9 @@
 indexes, a plan, a lockfile, three sidecars, two data cache databases, the trial series
 of a session, a sealed job with its chain report, and a site catalog. ``expected.json``
 holds what the raw files say, read without these readers when the tree was written by
-``python -m tools.freeze_documents``. The job comes from a capability ``demo`` that the
-generator declares. No test writes under ``v2.0.0-pre/``: every test reads a copy.
+``python -m tools.freeze_documents``. No test writes under ``v2.0.0-pre/``: every test
+reads a copy. The sealed job and its chain stay in the tree, and nothing reads them
+since HydroModPy writes no job directory.
 
 This version reads four of these forms no more, and the table ``REFUSALS`` holds
 one row for each. The lockfile is schema v1 and is refused with the sentence that
@@ -50,14 +51,6 @@ from hydromodpy.results.plan_store import current_plan_hash, read_plan
 from hydromodpy.results.publication import PUBLISHED_REMEDY, read_publication, read_published
 from hydromodpy.results.session.journal import TRIAL_SCHEMA, read_trials
 from hydromodpy.results.session.trial_series import read_trial_series
-from hydromodpy.schema.job.directory import JobDirectory
-from hydromodpy.schema.job.documents import read_versioned
-from hydromodpy.schema.job.inputset import INPUTSET_VERSIONS
-from hydromodpy.schema.job.outcome import OUTCOME_VERSIONS, JobOutcome
-from hydromodpy.schema.job.provenance import PROVENANCE_VERSIONS
-from hydromodpy.schema.job.request import read_request
-from hydromodpy.schema.job.seal import read_job_seal, verify_job
-from hydromodpy_annex.schema.job_chain.chain import read_chain_outcome
 
 FROZEN = Path(__file__).parent / "v2.0.0-pre"
 FROZEN_RUNS = Path(__file__).resolve().parents[1] / "frozen_runs" / "v2.0.0"
@@ -380,33 +373,6 @@ def test_a_trial_series_of_an_unknown_version_is_refused_by_name(
     pq.write_table(table.replace_schema_metadata(metadata), folder / source.name)
     with pytest.raises(SchemaVersionMismatchError, match="hydromodpy.trial_series.v9"):
         read_trial_series(session)
-
-
-def test_sealed_job_and_its_chain(corpus: Path) -> None:
-    expected = EXPECTED["job"]
-    chain = read_chain_outcome(corpus / "chain")
-    assert (chain["schema"], chain["status"]) == (
-        expected["chain"]["schema"],
-        expected["chain"]["status"],
-    )
-    job = JobDirectory.for_reading(corpus / "chain" / expected["directory"])
-    request = read_request(job)
-    assert request.process.id == expected["request"]["process"]["id"] == EXPECTED["capability"]
-    assert request.inputs == expected["request"]["inputs"]
-    assert read_versioned(job.inputset_path, INPUTSET_VERSIONS)["schema"] == expected["inputset"]
-    assert (
-        read_versioned(job.provenance_path, PROVENANCE_VERSIONS)["schema"] == expected["provenance"]
-    )
-    outcome = JobOutcome.from_document(read_versioned(job.outcome_path, OUTCOME_VERSIONS))
-    assert (outcome.status, outcome.job_id) == (
-        expected["outcome"]["status"],
-        expected["outcome"]["job_id"],
-    )
-    assert [record.path for record in outcome.outputs] == expected["outcome"]["outputs"]
-    seal = read_job_seal(job.manifest_path)
-    assert (seal.profile, seal.request_id) == ("job", outcome.job_id)
-    verification = verify_job(job)
-    assert verification.ok, verification.problems
 
 
 def test_site_catalog(corpus: Path) -> None:

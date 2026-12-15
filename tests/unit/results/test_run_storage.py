@@ -189,11 +189,6 @@ from hydromodpy.results.trash import identity_of
 from hydromodpy.results.zarr_store.constants import ZARR_SCHEMA_VERSION
 from hydromodpy.results.zarr_store.mesh_layout import mesh_layout_from_cell_mesh
 from hydromodpy.results.zarr_store.simulation_zarr import SimulationZarr
-from hydromodpy.schema.job.documents import read_versioned
-from hydromodpy.schema.job.inputset import INPUTSET_VERSIONS
-from hydromodpy.schema.job.outcome import OUTCOME_VERSIONS as JOB_OUTCOME_VERSIONS
-from hydromodpy.schema.job.provenance import PROVENANCE_VERSIONS as JOB_PROVENANCE_VERSIONS
-from hydromodpy.schema.job.seal import JOB_SEAL_V2_SCHEMA
 from hydromodpy.solver.modflow6.extractors.flow import _reach_row
 from hydromodpy.solver.modflow6.extractors.sfr import SfrObsSpec, SfrReachGeometry
 from hydromodpy.workflow.record.journal import JOURNAL_SCHEMA, WorkflowJournal, journal_path
@@ -1367,37 +1362,6 @@ def test_resume_refuses_newer_session(tree: Tree) -> None:
 
     with pytest.raises(SchemaVersionMismatchError, match=_bumped(SESSION_SCHEMA)):
         CalibrationPersistence(directory).resume_session()
-
-
-JOB_MANIFEST_VERSIONS = VersionWindow(oldest=JOB_SEAL_V2_SCHEMA, current=JOB_SEAL_V2_SCHEMA)
-"""The seal a job of a pre-release wrote, the only job manifest with a ``schema`` key."""
-
-JOB_WINDOWS = [
-    pytest.param(INPUTSET_VERSIONS, id="inputset"),
-    pytest.param(JOB_PROVENANCE_VERSIONS, id="provenance"),
-    pytest.param(JOB_OUTCOME_VERSIONS, id="outcome"),
-    pytest.param(JOB_MANIFEST_VERSIONS, id="seal"),
-]
-
-
-@pytest.mark.parametrize("window", JOB_WINDOWS)
-def test_job_document_refusals(window: VersionWindow, tmp_path: Path) -> None:
-    target = tmp_path / "document.json"
-    (tmp_path / "provenance.json").write_text(
-        json.dumps({"tool": {"version": WRITER}}), encoding="utf-8"
-    )
-    for payload, remedy in (
-        ({"schema": _bumped(window.current)}, NEWER_REMEDY),
-        ({"schema": _older(window.current)}, OLDER_REMEDY),
-        ({}, OLDER_REMEDY),
-        ([], OLDER_REMEDY),
-        ({"schema": "hmp-another/v1"}, FOREIGN_REMEDY),
-    ):
-        target.write_text(json.dumps(payload), encoding="utf-8")
-        with pytest.raises(SchemaVersionMismatchError) as refused:
-            read_versioned(target, window)
-        assert remedy in str(refused.value)
-        assert f"written by HydroModPy {WRITER}" in str(refused.value)
 
 
 # ``step_persist_mesh`` writes the geometry and the layout before the run. The solver

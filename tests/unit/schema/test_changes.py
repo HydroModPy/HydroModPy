@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from hydromodpy.schema.changes import REGISTER, config_outlived, config_removal_of, outlived, read
+from hydromodpy.schema.changes import (
+    REGISTER,
+    apply_rows,
+    config_outlived,
+    config_removal_of,
+    outlived,
+    read,
+)
 
 HEAD = 'schema = "hydromodpy.changes.v1"\n'
 
@@ -158,3 +165,45 @@ def test_a_configuration_key_loads_through_its_major(since: str, refused_from: s
     assert config_removal_of(since) == refused_from
     assert not config_outlived(since, "2.1.9" if since.startswith("2.0") else "2.9.0")
     assert config_outlived(since, refused_from)
+
+
+# A register of one document, "doc", that a reader converts in memory.
+MOVES = read(
+    HEAD
+    + '[[migration]]\ndocument = "doc"\nold = "a.b"\nnew = "a.c"\nsince = "3.0.0"\n'
+    + '[[migration]]\ndocument = "doc"\nold = "items[*].x"\nnew = "items[*].y"\nsince = "3.0.0"\n'
+    + '[[migration]]\ndocument = "doc"\nkey = "kind"\nold_value = "old"\nnew_value = "new"\n'
+    + 'since = "3.0.0"\nrule = "stamp"\n'
+)
+
+
+def _stamp(document: dict) -> None:
+    document["stamped"] = True
+
+
+def test_rows_move_rename_and_follow_their_rule() -> None:
+    payload = {"a": {"b": 1}, "items": [{"x": 1}, {"x": 2}], "kind": "old"}
+
+    moved = apply_rows("doc", payload, register=MOVES, rules={"stamp": _stamp})
+
+    assert moved == {
+        "a": {"c": 1},
+        "items": [{"y": 1}, {"y": 2}],
+        "kind": "new",
+        "stamped": True,
+    }
+    assert payload["a"] == {"b": 1}
+
+
+def test_a_row_whose_old_path_is_absent_changes_nothing() -> None:
+    payload = {"a": {"c": 1}, "items": [], "kind": "new"}
+
+    assert apply_rows("doc", payload, register=MOVES, rules={"stamp": _stamp}) == {
+        **payload,
+        "stamped": True,
+    }
+
+
+def test_a_row_without_its_rule_is_refused() -> None:
+    with pytest.raises(ValueError, match="no rule named 'stamp'"):
+        apply_rows("doc", {"kind": "old"}, register=MOVES)

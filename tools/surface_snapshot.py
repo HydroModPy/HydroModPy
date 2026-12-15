@@ -309,40 +309,11 @@ def toml_fields() -> list[str]:
     return list(_toml_rows(HydroModPyConfig, "", "stable", frozenset({HydroModPyConfig})))
 
 
-def _digest(value: Any) -> str:
-    canonical = json.dumps(value, sort_keys=True, ensure_ascii=True).encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()[:16]
-
-
-def _description_rows(document: dict[str, Any], label: str) -> Iterator[str]:
-    """Write scalars as they are and hash a branch, so one input change is one row."""
-    for key, value in document.items():
-        if key in ("inputs", "outputs") and isinstance(value, dict):
-            for name, entry in value.items():
-                yield f"{label} {key}.{name}\t{_digest(entry)}"
-        elif isinstance(value, str | int | float | bool):
-            yield f"{label} {key}\t{value!r}"
-        else:
-            yield f"{label} {key}\t{_digest(value)}"
-
-
 def pipeline_steps() -> list[str]:
     """The names of the steps of a simulation, with their order."""
     from hydromodpy.core.pipeline_steps import STEP_NAMES
 
     return [f"{name}\t{index:02d}" for index, name in enumerate(STEP_NAMES)]
-
-
-def processes() -> list[str]:
-    """The process descriptions a build ships, one row per input and output."""
-    from importlib.resources import files
-
-    rows: list[str] = []
-    package = files("hydromodpy.schema.processes")
-    for entry in sorted(package.iterdir(), key=lambda item: item.name):
-        if entry.name.endswith(".json"):
-            rows.extend(_description_rows(json.loads(entry.read_text("utf-8")), entry.name))
-    return rows
 
 
 SURFACES: dict[str, Callable[[], list[str]]] = {
@@ -351,7 +322,6 @@ SURFACES: dict[str, Callable[[], list[str]]] = {
     CLI_SURFACE: cli_tree,
     "exit_codes.tsv": exit_codes,
     TOML_SURFACE: toml_fields,
-    "processes.tsv": processes,
     "pipeline_steps.tsv": pipeline_steps,
 }
 

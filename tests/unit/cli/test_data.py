@@ -23,7 +23,7 @@ from tests._helpers.cli_runner import CliRunner
 
 from ._hmp import run_main as _run
 
-LIST_CACHE = "hydromodpy.data.request.cache_verbs.list_data_cache"
+LIST_CACHE = "hydromodpy.data.provenance.cache_verbs.list_data_cache"
 
 
 def make_workspace(tmp_path: Path) -> Path:
@@ -188,7 +188,7 @@ def test_remove_forwards_the_filters(monkeypatch, tmp_path) -> None:
         calls.update({"workspace": root, **kwargs})
         return 2
 
-    monkeypatch.setattr("hydromodpy.data.request.cache_verbs.remove_data_entries", fake_remove)
+    monkeypatch.setattr("hydromodpy.data.provenance.cache_verbs.remove_data_entries", fake_remove)
 
     result = CliRunner().invoke(
         ["data", "remove", "--variable", "dem", "--station-id", "S1", "--delete-files", "-y"]
@@ -215,7 +215,7 @@ def test_archive_forwards(monkeypatch, tmp_path) -> None:
         return tmp_path / "cache.tar.gz"
 
     monkeypatch.setattr(
-        "hydromodpy.data.request.cache_verbs.archive_data_cache", fake_archive_data_cache
+        "hydromodpy.data.provenance.cache_verbs.archive_data_cache", fake_archive_data_cache
     )
     workspace = make_workspace(tmp_path)
 
@@ -236,7 +236,7 @@ def test_restore_forwards(monkeypatch, tmp_path) -> None:
         return workspace_root / "data"
 
     monkeypatch.setattr(
-        "hydromodpy.data.request.cache_verbs.restore_data_cache", fake_restore_data_cache
+        "hydromodpy.data.provenance.cache_verbs.restore_data_cache", fake_restore_data_cache
     )
     workspace = make_workspace(tmp_path)
 

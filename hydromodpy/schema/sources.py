@@ -42,10 +42,91 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from hydromodpy.core.licensing import UNDETERMINED_LICENSE
-from hydromodpy.schema.job.inputset import UNDETERMINED, Licence, roll_up_licences
+
+Confidence = Literal["declared", "assumed", "undetermined"]
+
+_CONFIDENCE_ORDER: tuple[Confidence, ...] = ("undetermined", "assumed", "declared")
+
+InputState = Literal["raw", "conditioned"]
+"""How far from its origin a file was carried when it was sealed.
+
+``raw`` for the bytes a provider answered with, ``conditioned`` for a file the
+pipeline rewrote on the way. A source that hands a file back states which one
+it is, and the run records it, so two inputs with the same digest and different
+states stay two different facts about what was read.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Licence:
+    """The licence of one resource, and how sure this repository is of it."""
+
+    spdx: str = UNDETERMINED_LICENSE
+    url: str | None = None
+    attribution: str | None = None
+    share_alike: bool = False
+    confidence: Confidence = "undetermined"
+
+    def to_document(self) -> dict[str, Any]:
+        document: dict[str, Any] = {
+            "spdx": self.spdx,
+            "share_alike": self.share_alike,
+            "confidence": self.confidence,
+        }
+        if self.url is not None:
+            document["url"] = self.url
+        if self.attribution is not None:
+            document["attribution"] = self.attribution
+        return document
+
+
+UNDETERMINED = Licence()
+"""The licence of every resource nobody declared one for."""
+
+
+@dataclass(frozen=True, slots=True)
+class LicenceRollup:
+    """What the whole input set allows, computed from its members."""
+
+    expression: str
+    redistributable: bool
+    share_alike: bool
+    confidence: Confidence
+    attribution: tuple[str, ...] = ()
+
+
+def roll_up_licences(licences: Iterable[Licence]) -> LicenceRollup:
+    """Combine per-resource licences into what the job as a whole allows.
+
+    Never a refusal: an input set whose licences are unknown is recorded as
+    unknown and sealed, because refusing to seal on a licence heuristic loses
+    the results of a run that already happened.
+    """
+    members = tuple(licences)
+    if not members:
+        return LicenceRollup(
+            expression=UNDETERMINED_LICENSE,
+            redistributable=False,
+            share_alike=False,
+            confidence="undetermined",
+        )
+    tokens = sorted({licence.spdx for licence in members})
+    expression = tokens[0] if len(tokens) == 1 else " AND ".join(tokens)
+    confidence = _CONFIDENCE_ORDER[
+        min(_CONFIDENCE_ORDER.index(licence.confidence) for licence in members)
+    ]
+    attribution = tuple(sorted({licence.attribution for licence in members if licence.attribution}))
+    return LicenceRollup(
+        expression=expression,
+        redistributable=all(licence.spdx != UNDETERMINED_LICENSE for licence in members),
+        share_alike=any(licence.share_alike for licence in members),
+        confidence=confidence,
+        attribution=attribution,
+    )
+
 
 SIDECAR_SUFFIX = ".json"
 """Suffix of the provenance sidecar next to a raw input file.
@@ -1055,7 +1136,12 @@ __all__ = [
     "LICENCES_CHECKED",
     "SIDECAR_SUFFIX",
     "SOURCES",
+    "UNDETERMINED",
     "CacheLayout",
+    "Confidence",
+    "InputState",
+    "Licence",
+    "LicenceRollup",
     "SourceEntry",
     "declared_source_tokens",
     "derived_licence",
@@ -1063,6 +1149,7 @@ __all__ = [
     "is_determined",
     "licence_for_source",
     "licence_from_sidecar",
+    "roll_up_licences",
     "sidecar_path",
     "sidecar_source",
     "source_entry",

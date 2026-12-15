@@ -44,7 +44,6 @@
 "hydromodpy/data/ingest" = 81.5
 "hydromodpy/data/loading" = 78.5
 "hydromodpy/data/provenance" = 94.5
-"hydromodpy/data/request" = 74.5
 "hydromodpy/data/schemas" = 84.5
 "hydromodpy/data/sites" = 93.0
 "hydromodpy/data/source" = 94.5
@@ -91,8 +90,6 @@
 "hydromodpy/results/storage" = 93.0
 "hydromodpy/results/zarr_store" = 87.0
 "hydromodpy/schema/*.py" = 94.5
-"hydromodpy/schema/job" = 95.0
-"hydromodpy/schema/processes" = 99.5
 "hydromodpy/schema/results" = 99.5
 "hydromodpy/solver/*.py" = 99.5
 "hydromodpy/solver/base" = 94.5

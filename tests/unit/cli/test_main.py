@@ -51,7 +51,6 @@ TARGET_FAMILIES: dict[str, frozenset[str]] = {
     "config": frozenset({"template", "figures", "resolve", "schema", "targets", "wizard"}),
     "data": frozenset({"ls", "lock", "remove", "prune", "archive", "restore"}),
     "example": frozenset({"list", "show", "add"}),
-    "process": frozenset({"ls", "describe", "run"}),
     "privacy": frozenset({"purge", "verify"}),
 }
 

@@ -1,4 +1,4 @@
-"""The file names a generated view takes inside a run or a job directory.
+"""The file names a generated view takes inside a run directory.
 
 A generated view restates, in a public vocabulary, facts a sealed directory
 already holds: RO-Crate for a research-object reader, STAC for a geospatial

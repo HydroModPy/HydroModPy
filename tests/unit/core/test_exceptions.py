@@ -63,7 +63,6 @@ OWN_CATEGORY: dict[str, Category] = {
     "JobInputNotFoundError": Category.NOT_FOUND,
     "TerrainError": Category.SOLVER,
     "JobUsageError": Category.USAGE,
-    "CapabilityVersionMismatchError": Category.SCHEMA_MISMATCH,
     "SolverError": Category.SOLVER,
     "FailedCasesError": Category.CASES_FAILED,
     "CalibrationError": Category.CALIBRATION,

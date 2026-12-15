@@ -1,7 +1,7 @@
 """The one constructor of a domain geometry.
 
-The setup step of a run, the rebuild of a live project, the domain case and the
-``domain-build`` capability all build their ``Domain`` here. The declared
+The setup step of a run, the rebuild of a live project and the domain case all
+build their ``Domain`` here. The declared
 section is copied before its zone ids are armed, so the ``[domain]`` of the
 project never carries ``catchment`` and ``geology`` as if the user had written
 them. The zones themselves are written later by the binders, from artifacts this

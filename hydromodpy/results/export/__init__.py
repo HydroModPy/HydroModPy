@@ -1,4 +1,4 @@
-"""FAIR views of a sealed run or job directory, read from the directory alone.
+"""FAIR views of a sealed run directory, read from the directory alone.
 
 :mod:`hydromodpy.results.export.rocrate` builds the one view the wheel ships,
 the RO-Crate v1.1 JSON-LD bundle; :mod:`hydromodpy.results.export.prov` keeps

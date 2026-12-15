@@ -17,8 +17,7 @@ from collections.abc import Iterable
 
 from hydromodpy.core.licensing import UNDETERMINED_LICENSE
 from hydromodpy.results.record.manifest import InputEntry, sealed_in_run
-from hydromodpy.schema.job.inputset import UNDETERMINED, Licence
-from hydromodpy.schema.sources import derived_licence
+from hydromodpy.schema.sources import UNDETERMINED, Licence, derived_licence
 
 
 def run_licence(entries: Iterable[InputEntry]) -> str:

@@ -1,4 +1,4 @@
-"""``hmp data ls`` - thin wrapper around :func:`hydromodpy.data.request.cache_verbs.list_data_cache`."""
+"""``hmp data ls`` - thin wrapper around :func:`hydromodpy.data.provenance.cache_verbs.list_data_cache`."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def register(subparsers) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> None:
     from hydromodpy.cli.refs import resolve_workspace
-    from hydromodpy.data.request.cache_verbs import list_data_cache
+    from hydromodpy.data.provenance.cache_verbs import list_data_cache
 
     report = list_data_cache(
         resolve_workspace(args.workspace), variable=args.variable, provider=args.provider

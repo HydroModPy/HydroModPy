@@ -51,7 +51,7 @@ def write_prov_view(
     *,
     context: FairExportContext | None = None,
 ) -> Path:
-    """Render the PROV-O lineage of a sealed run or job directory, inside it.
+    """Render the PROV-O lineage of a sealed run directory, inside it.
 
     Written as ``prov.jsonld`` beside the seal, from the directory alone.
     """
