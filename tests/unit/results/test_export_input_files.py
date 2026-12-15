@@ -48,6 +48,17 @@ def test_each_file_is_copied_with_its_cache_name(tmp_path, monkeypatch) -> None:
     assert copy.read_bytes() == b"grid"
 
 
+def test_the_cache_sidecar_goes_with_its_file(tmp_path, monkeypatch) -> None:
+    # The sidecar names the unit and the station a CSV does not carry.
+    entry = _cached(tmp_path, "hydrometry_hubeau.csv", b"datetime,value")
+    (tmp_path / "data" / "recharge" / "hydrometry_hubeau.csv.json").write_text('{"unit": "m3/s"}')
+    run_dir = _run(tmp_path, monkeypatch, [entry])
+
+    (copy,) = copy_input_files(run_dir, run_dir / "exports" / "inputs")
+
+    assert json.loads(copy.with_name("hydrometry_hubeau.csv.json").read_text()) == {"unit": "m3/s"}
+
+
 @pytest.mark.parametrize(
     ("change", "match"),
     [("delete", "is no longer at"), ("rewrite", "its digest differs")],

@@ -1532,6 +1532,13 @@ quantities = ["metrics"]
 text = "A Hub'Eau hydrometry site given by its 8-character code (J7083110) is answered by its station (J708311001). The cache then wrote an empty marker for the site code, so the next run read no gauge, without a warning. The site code now reads its station from the cache, and a section that loads nothing says so on screen. A marker written by 2.0.2 stays until hmp data remove --variable hydrometry --station-id <site> clears it."
 
 [[recipe]]
+id = "grid_cache_names_unit_and_crs"
+since = "2.0.3"
+effect = "identity"
+quantities = []
+text = "A grid the data cache writes now carries the CF attribute units of its variable and a global crs attribute, so the copy a prepare run exports reads alone. The values do not change. A grid fetched from now on has other bytes, so its sha256 and the request identity of a run that reads it change, and a run that read a grid fetched before keeps its identity."
+
+[[recipe]]
 id = "data_get_removed"
 since = "2.0.3"
 effect = "refusal"

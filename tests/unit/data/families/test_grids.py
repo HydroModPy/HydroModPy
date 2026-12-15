@@ -111,6 +111,17 @@ def test_bigger_grid_removes_smaller(data_root: Path) -> None:
     assert not small.exists() and not Path(str(small) + ".json").exists()
 
 
+def test_a_stored_grid_names_its_unit_and_crs(data_root: Path) -> None:
+    # A portal reads the copy a prepare run exports, so the file says what it holds.
+    record = _grid(SMALL)
+    _variable(data_root)._persist_field_records([record], "sim2")
+
+    with xr.open_dataset(scan(data_root).rows[0].path) as stored:
+        assert stored["recharge"].attrs["units"] == "mm/day"
+        assert stored.attrs["crs"] == "EPSG:2154"
+    assert "units" not in record.data["recharge"].attrs
+
+
 def test_smaller_grid_keeps_bigger(data_root: Path) -> None:
     variable = _variable(data_root)
     variable._persist_field_records([_grid(BIG)], "sim2")

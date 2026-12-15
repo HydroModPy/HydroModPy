@@ -327,7 +327,7 @@ class GridVariable(VariableBase):
             nc_path = self.data_dir / filename
 
             if not rec.is_file_reference:
-                self._write_netcdf(rec.data, nc_path)
+                self._write_netcdf(_described(rec), nc_path)
                 logger.debug("Saved: %s", nc_path.name)
             else:
                 nc_path = Path(rec.data)
@@ -409,6 +409,19 @@ class GridVariable(VariableBase):
         if date_end is not None:
             parts.append(date_end.strftime("%Y%m%d"))
         return "_".join(parts) + ".nc"
+
+
+def _described(rec: FieldRecord) -> Any:
+    """Return the grid of *rec* with its unit and CRS written in, for a reader outside HydroModPy.
+
+    ``units`` is the CF name of the unit the loader converted to, and ``crs`` names the
+    grid of the x and y coordinates. Reading the file back uses ``source_unit`` only.
+    """
+    data = rec.data.copy(deep=False)
+    if rec.variable in data.data_vars:
+        data[rec.variable].attrs["units"] = rec.unit
+    data.attrs["crs"] = str(rec.crs)
+    return data
 
 
 def _coerce_datetime(value: Any) -> datetime | None:

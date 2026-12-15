@@ -3,7 +3,9 @@
 ``[[export]] variable = "inputs"`` asks for the files ``inputs.json`` lists:
 the DEM, a SIM2 grid, a station CSV. They are copied byte for byte under
 ``exports/inputs/`` with the name they have in the cache, so a portal receives
-the forcings a run of ``mode = "prepare"`` loaded. Each copy is checked against
+the forcings a run of ``mode = "prepare"`` loaded. The cache sidecar of a file
+goes with it, as ``<file>.json``, because it holds what the file does not say:
+the unit of a station table, its station code and position, the CRS of a box. Each copy is checked against
 the digest the seal recorded, so a cache file that changed since the run is
 refused rather than handed out under the name of the run.
 
@@ -23,6 +25,7 @@ from hydromodpy.core.workspace.resolve import locate_workspace_root
 from hydromodpy.results.record.manifest import InputEntry, sealed_in_run
 from hydromodpy.results.record.record import read_inputs
 from hydromodpy.results.storage.contract import RUN_INPUTS_FILENAME
+from hydromodpy.schema.sources import sidecar_path
 
 INPUT_FILES = "inputs"
 """The export name of the files a run read, and the folder they are copied to."""
@@ -37,7 +40,7 @@ def copied_inputs(run_dir: Path) -> list[InputEntry]:
 
 
 def copy_input_files(run_dir: Path, dest: Path) -> list[Path]:
-    """Copy each file the run read into *dest* and return the copies.
+    """Copy each file the run read into *dest*, with its cache sidecar, and return the copies.
 
     Raises
     ------
@@ -68,6 +71,8 @@ def copy_input_files(run_dir: Path, dest: Path) -> list[Path]:
         if target in written:
             target = dest / f"{entry.variable.replace(':', '_')}_{source.name}"
         shutil.copy2(source, target)
+        if sidecar_path(source).is_file():
+            shutil.copy2(sidecar_path(source), sidecar_path(target))
         written.append(target)
     return written
 
