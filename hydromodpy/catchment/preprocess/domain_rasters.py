@@ -10,8 +10,9 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio.features import geometry_mask
+from rasterio.windows import Window
+from rasterio.windows import transform as window_transform
 
-from hydromodpy.catchment.algorithms.domain_dem import clip_dem_to_box_buffer
 from hydromodpy.catchment.algorithms.geographic_paths import GeographicPaths
 from hydromodpy.catchment.delineation import (
     backend_has_callables,
@@ -19,10 +20,10 @@ from hydromodpy.catchment.delineation import (
 )
 from hydromodpy.core.fields.nodata import valid_cells
 from hydromodpy.core.io.crs import ensure_crs
-from hydromodpy.core.io.raster_io import export_tif, write_band
+from hydromodpy.core.io.raster_io import write_band
 
 DEM_NODATA = -9999.0
-"""Nodata of the DEM clips, as the polygon clips write it."""
+"""Nodata of the DEM cuts."""
 
 
 @dataclass(frozen=True)
@@ -47,181 +48,115 @@ class DomainRasterProducts:
     watershed_contour_tif: str
 
 
-def _clip_raster(
-    *,
-    src: str | Path,
-    polygon: str | Path,
+def _window(
+    bounds: tuple[float, float, float, float], transform: Any, shape: tuple[int, int]
+) -> Window:
+    """Rows and columns of the cells whose centre lies in *bounds*, inside the raster.
+
+    The cut stays on the grid of the raster, so a polygon whose box does not fall
+    on pixel edges moves no cell, and a box past the raster keeps its last row and
+    column. A box on pixel edges, inside the raster, gives the cells it covers.
+    """
+    if transform.b != 0.0 or transform.d != 0.0 or transform.e >= 0.0:
+        raise ValueError("domain rasters must be north-up, without rotation")
+    xmin, ymin, xmax, ymax = bounds
+    width, height = transform.a, -transform.e
+    col0 = max(int(np.ceil((xmin - transform.c) / width - 0.5)), 0)
+    col1 = min(int(np.floor((xmax - transform.c) / width - 0.5)), shape[1] - 1)
+    row0 = max(int(np.ceil((transform.f - ymax) / height - 0.5)), 0)
+    row1 = min(int(np.floor((transform.f - ymin) / height - 0.5)), shape[0] - 1)
+    if col1 < col0 or row1 < row0:
+        raise ValueError(f"the polygon box {bounds} holds no cell centre of the raster")
+    return Window(col0, row0, col1 - col0 + 1, row1 - row0 + 1)
+
+
+def _cut(
+    src_path: str | Path,
     dst: str | Path,
-    maintain_dimensions: bool,
-    crs_project: str | None,
+    *,
+    window_of: Any,
+    inside: Any,
     nodata: float | None,
-    backend: object,
+    crs_project: str | None,
 ) -> None:
-    """Clip one raster and enforce CRS / nodata conventions."""
-    dst_path = str(dst)
-    backend.raster.clip_raster_to_polygon(
-        str(src),
-        str(polygon),
-        dst_path,
-        maintain_dimensions=maintain_dimensions,
-    )
-    ensure_crs(dst_path, crs_project)
-    if nodata is not None:
-        backend.raster.modify_no_data_value(dst_path, new_value=float(nodata))
+    """Write the cells of *src_path* in the box of *window_of*, those outside *inside* as nodata.
+
+    The output keeps the dtype of the source. Its nodata is *nodata* when given,
+    the nodata of the source otherwise, and a source nodata cell takes it too.
+    """
+    with rasterio.open(str(src_path)) as src:
+        window = _window(window_of.bounds, src.transform, src.shape)
+        values = src.read(1, window=window)
+        profile = src.profile.copy()
+        source_nodata = src.nodata
+    transform = window_transform(window, profile["transform"])
+    out_nodata = nodata if nodata is not None else source_nodata
+    if out_nodata is None:
+        out_nodata = DEM_NODATA
+    keep = geometry_mask([inside], out_shape=values.shape, transform=transform, invert=True)
+    keep &= valid_cells(values, source_nodata)
+    cut = np.where(keep, values, out_nodata).astype(values.dtype)
+    profile.update(transform=transform, width=values.shape[1], height=values.shape[0])
+    write_band(dst, cut, profile, crs=crs_project, nodata=out_nodata)
 
 
-def _export_reshaped_rasters(
+def _polygon(path: str | Path) -> Any:
+    """The union of every geometry of a polygon file."""
+    return gpd.read_file(str(path)).geometry.union_all()
+
+
+def _cut_to_the_polygons(
     *,
-    paths: GeographicPaths,
-) -> None:
-    """Re-export watershed rasters on the box-buffer grid when shapes diverge."""
-    jobs = [
-        (paths.watershed_box_buff_dem, paths.watershed_dem, -9999),
-        (paths.watershed_box_buff_fill, paths.watershed_fill, -9999),
-        (paths.watershed_box_buff_direc, paths.watershed_direc, -32768),
-        (paths.watershed_box_buff_dem, paths.watershed_buff_dem, -9999),
-        (paths.watershed_box_buff_fill, paths.watershed_buff_fill, -9999),
-        (paths.watershed_box_buff_direc, paths.watershed_buff_direc, -32768),
-    ]
-    for src_path, dst_path, nodata in jobs:
-        with rasterio.open(src_path) as src:
-            data = src.read(1)
-        export_tif(paths.watershed_box_buff_dem, data, dst_path, nodata)
-
-
-_DOMAIN_CLIPS = (
-    # (raster to clip, polygon, output, keep the dimensions of the raster, nodata of the output)
-    ("correc", "box_buff", "watershed_box_buff_fill", False, None),
-    ("direc", "box_buff", "watershed_box_buff_direc", False, None),
-    ("box_buff_dem", "watershed_buff", "watershed_buff_dem", True, -9999),
-    ("correc", "watershed_buff", "watershed_buff_fill", False, None),
-    ("direc", "watershed_buff", "watershed_buff_direc", False, None),
-    ("box_buff_dem", "watershed", "watershed_dem", True, None),
-    ("correc", "watershed", "watershed_fill", False, None),
-    ("direc", "watershed", "watershed_direc", False, None),
-)
-
-
-def _clip_jobs(
-    paths: GeographicPaths,
-    *,
+    dem_path: str | Path,
     correc_path: str | Path,
     direc_path: str | Path,
     watershed_shp: str | Path,
     watershed_buff_shp: str | Path,
-) -> list[tuple[Path | str, Path | str, Path | str, bool, int | None]]:
-    """Return the clips that cut the regional products down to the watershed."""
-    rasters = {
-        "correc": correc_path,
-        "direc": direc_path,
-        "box_buff_dem": paths.watershed_box_buff_dem,
-    }
-    polygons = {
-        "box_buff": paths.box_buff,
-        "watershed_buff": watershed_buff_shp,
-        "watershed": watershed_shp,
-    }
-    return [
-        (rasters[src], polygons[polygon], getattr(paths, dst), keep, nodata)
-        for src, polygon, dst, keep, nodata in _DOMAIN_CLIPS
-    ]
-
-
-def _clip_in_memory(
-    tool: Any,
-    *,
-    dem_path: str | Path,
-    jobs: list[tuple[Path | str, Path | str, Path | str, bool, int | None]],
-    watershed_shp: str | Path,
-    watershed_buff_shp: str | Path,
-    correc_path: str | Path,
-    direc_path: str | Path,
     paths: GeographicPaths,
     crs_project: str | None,
 ) -> None:
-    """Clip with a backend that keeps rasters in memory between two clips."""
-    dem_init_raster = tool.raster.read_raster(str(dem_path))
-    correc_raster = tool.raster.read_raster(str(correc_path))
-    direc_raster = tool.raster.read_raster(str(direc_path))
-    box_buff_vector = tool.raster.read_vector(str(paths.box_buff))
-    watershed_buff_vector = tool.raster.read_vector(str(watershed_buff_shp))
-    watershed_vector = tool.raster.read_vector(str(watershed_shp))
+    """Cut the regional rasters down to the box, the buffered watershed and the watershed.
 
-    watershed_box_buff_dem = tool.raster.clip_raster_to_polygon_raster(
-        dem_init_raster,
-        box_buff_vector,
-        maintain_dimensions=False,
-    )
-    watershed_box_buff_dem = tool.raster.modify_no_data_value_raster(
-        watershed_box_buff_dem,
-        new_value=-9999.0,
-    )
-    tool.raster.write_raster(watershed_box_buff_dem, str(paths.watershed_box_buff_dem))
-    ensure_crs(paths.watershed_box_buff_dem, crs_project)
-
-    raster_sources: dict[str, object] = {
-        str(correc_path): correc_raster,
-        str(direc_path): direc_raster,
-        str(paths.watershed_box_buff_dem): watershed_box_buff_dem,
-    }
-    polygon_sources: dict[str, object] = {
-        str(paths.box_buff): box_buff_vector,
-        str(watershed_buff_shp): watershed_buff_vector,
-        str(watershed_shp): watershed_vector,
-    }
-    for src, polygon, dst, maintain_dimensions, nodata in jobs:
-        clipped = tool.raster.clip_raster_to_polygon_raster(
-            raster_sources[str(src)],
-            polygon_sources[str(polygon)],
-            maintain_dimensions=maintain_dimensions,
-        )
-        if nodata is not None:
-            clipped = tool.raster.modify_no_data_value_raster(clipped, new_value=float(nodata))
-        tool.raster.write_raster(clipped, str(dst))
-        ensure_crs(dst, crs_project)
-        raster_sources[str(dst)] = clipped
-    tool.raster.write_raster(
-        tool.raster.vector_lines_to_raster_vector(
-            watershed_vector,
-            base_raster=raster_sources[str(paths.watershed_dem)],
-        ),
-        str(paths.watershed_contour_tif),
-    )
-
-
-def _clip_through_files(
-    tool: Any,
-    *,
-    dem_path: str | Path,
-    jobs: list[tuple[Path | str, Path | str, Path | str, bool, int | None]],
-    watershed_shp: str | Path,
-    paths: GeographicPaths,
-    crs_project: str | None,
-) -> None:
-    """Clip with a backend that reads and writes a file at each step."""
-    clip_dem_to_box_buffer(
-        dem_path=dem_path,
-        box_buff_shp=paths.box_buff,
-        output_dem_path=paths.watershed_box_buff_dem,
+    A Whitebox clip set the grid on the box of the polygon. A polygon whose box
+    was not on pixel edges, such as a contour drawn on another grid, put the
+    domain on a grid up to half a cell off the DEM, and a box past the DEM lost
+    its last row and column. The cut keeps the grid of the source. The DEM of the buffer and of
+    the watershed keep the grid of the box, the fill and the D8 pointer the box
+    of their own polygon, as the clips did.
+    """
+    box = _polygon(paths.box_buff)
+    buffered = _polygon(watershed_buff_shp)
+    watershed = _polygon(watershed_shp)
+    _cut(
+        dem_path,
+        paths.watershed_box_buff_dem,
+        window_of=box,
+        inside=box,
+        nodata=DEM_NODATA,
         crs_project=crs_project,
-        nodata=-9999.0,
-        backend=tool,
     )
-    for src, polygon, dst, maintain_dimensions, nodata in jobs:
-        _clip_raster(
-            src=src,
-            polygon=polygon,
-            dst=dst,
-            maintain_dimensions=maintain_dimensions,
+    for polygon, dst in ((buffered, paths.watershed_buff_dem), (watershed, paths.watershed_dem)):
+        _cut(
+            paths.watershed_box_buff_dem,
+            dst,
+            window_of=box,
+            inside=polygon,
+            nodata=DEM_NODATA,
             crs_project=crs_project,
-            nodata=nodata,
-            backend=tool,
         )
-    tool.raster.vector_lines_to_raster(
-        str(watershed_shp),
-        str(paths.watershed_contour_tif),
-        base=str(paths.watershed_dem),
-    )
+    for src_path, names in (
+        (correc_path, ("watershed_box_buff_fill", "watershed_buff_fill", "watershed_fill")),
+        (direc_path, ("watershed_box_buff_direc", "watershed_buff_direc", "watershed_direc")),
+    ):
+        for polygon, name in zip((box, buffered, watershed), names, strict=True):
+            _cut(
+                src_path,
+                getattr(paths, name),
+                window_of=polygon,
+                inside=polygon,
+                nodata=None,
+                crs_project=crs_project,
+            )
 
 
 def _write_contour(tool: Any, *, watershed_shp: str | Path, paths: GeographicPaths) -> None:
@@ -316,8 +251,8 @@ def build_domain_rasters(
     canonical geographic paths. Outputs preserve historical filenames, CRS
     handling, and nodata conventions so existing MODFLOW and reporting code can
     consume the artifacts unchanged. ``domain_is_the_dem`` says the domain is
-    the extent of the DEM (``kind = "dem"`` or ``"bbox"``), cut by a mask
-    rather than by polygon clips.
+    the extent of the DEM (``kind = "dem"`` or ``"bbox"``), cut by one mask of
+    its footprint.
     """
     tool = resolve_delineation_backend(backend)
     if domain_is_the_dem:
@@ -332,53 +267,17 @@ def build_domain_rasters(
         )
         ensure_crs(paths.watershed_contour_tif, crs_project)
         return _products(paths)
-    jobs = _clip_jobs(
-        paths,
+    _cut_to_the_polygons(
+        dem_path=dem_path,
         correc_path=correc_path,
         direc_path=direc_path,
         watershed_shp=watershed_shp,
         watershed_buff_shp=watershed_buff_shp,
+        paths=paths,
+        crs_project=crs_project,
     )
-    if backend_has_callables(
-        tool,
-        "raster",
-        "read_raster",
-        "read_vector",
-        "clip_raster_to_polygon_raster",
-        "modify_no_data_value_raster",
-        "write_raster",
-        "vector_lines_to_raster_vector",
-    ):
-        _clip_in_memory(
-            tool,
-            dem_path=dem_path,
-            jobs=jobs,
-            watershed_shp=watershed_shp,
-            watershed_buff_shp=watershed_buff_shp,
-            correc_path=correc_path,
-            direc_path=direc_path,
-            paths=paths,
-            crs_project=crs_project,
-        )
-    else:
-        _clip_through_files(
-            tool,
-            dem_path=dem_path,
-            jobs=jobs,
-            watershed_shp=watershed_shp,
-            paths=paths,
-            crs_project=crs_project,
-        )
+    _write_contour(tool, watershed_shp=watershed_shp, paths=paths)
     ensure_crs(paths.watershed_contour_tif, crs_project)
-
-    with (
-        rasterio.open(paths.watershed_box_buff_dem) as src1,
-        rasterio.open(paths.watershed_buff_dem) as src2,
-        rasterio.open(paths.watershed_dem) as src3,
-    ):
-        s1, s2, s3 = src1.read(1).shape, src2.read(1).shape, src3.read(1).shape
-        if not (s1 == s2 == s3):
-            _export_reshaped_rasters(paths=paths)
     return _products(paths)
 
 

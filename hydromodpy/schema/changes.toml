@@ -1481,6 +1481,13 @@ versions = "<2.0.3"
 quantities = ["mesh@regular", "mesh@triangle", "mesh@voronoi", "heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
 text = "With kind = \"dem\" (and the new kind = \"bbox\"), the watershed rasters (watershed_dem, watershed_fill, watershed_direc and their buffer copies) were cut by a polygon clip that dropped the last row and column of the DEM and could miss a valid cell next to a hole. They are now cut by one mask of the cells inside the footprint, on the grid of the DEM. On an 8 x 7 km rectangle at 25 m, watershed_dem goes from 279 x 319 to 280 x 320 cells with the same values on the cells both hold. On a 40 x 40 km box one more valid cell is kept, and the cut falls from 152 s to under a second. A delineated catchment does not change."
 
+
+[[bug]]
+id = "domain_clip_on_the_dem_grid"
+since = "2.0.3"
+versions = "<2.0.3"
+quantities = ["mesh@regular", "mesh@triangle", "mesh@voronoi", "heads@modflow6", "fluxes@modflow6", "heads@modflow_nwt", "fluxes@modflow_nwt", "heads@boussinesq", "fluxes@boussinesq", "metrics"]
+text = "With an outlet or a polygon, the watershed rasters (watershed_dem, watershed_fill, watershed_direc and their buffer copies) were cut by Whitebox clips that set the grid on the box of each polygon. A box past the DEM lost the last row and column of the DEM, so a catchment that reaches the edge of its DEM lost cells: 10 of 23 756 on a 25 m tile at Rennes, where the cut now keeps the 23 756 cells of the catchment on the 269 x 236 grid of the DEM. A polygon whose box is not on the pixel edges of the DEM, such as a contour drawn on another grid, put the domain on a grid up to half a cell off the DEM, 10 m at 25 m and 20 m at 250 m in the tests, and it lost a row and a column too. The rasters are now cut on the grid of the DEM, a cell kept when its centre lies in the polygon. A catchment inside its DEM, on its pixel edges, gives the same rasters bit for bit."
 [[recipe]]
 id = "polygon_dem_file_cut_to_the_domain_box"
 since = "2.0.3"

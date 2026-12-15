@@ -1,4 +1,4 @@
-"""The raster bundle of the watershed, through a backend that clips in memory."""
+"""The raster bundle of the watershed, cut on the grid of the DEM."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,12 +7,13 @@ import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
+from shapely.geometry import box
 
 from hydromodpy.catchment.algorithms.geographic_paths import build_geographic_paths
 from hydromodpy.catchment.preprocess.domain_rasters import build_domain_rasters
 
 
-def _write_tif(path: str | Path, values: np.ndarray) -> None:
+def _write_tif(path: str | Path, values: np.ndarray, *, nodata: float | None = None) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
         path,
@@ -23,6 +24,8 @@ def _write_tif(path: str | Path, values: np.ndarray) -> None:
         count=1,
         dtype=values.dtype,
         transform=from_origin(0.0, 100.0, 10.0, 10.0),
+        crs="EPSG:2154",
+        nodata=nodata,
     ) as dst:
         dst.write(values, 1)
 
@@ -37,72 +40,111 @@ def _crs(path: str | Path) -> str:
         return src.crs.to_string()
 
 
-def _memory_backend(widths: dict[str, int]) -> SimpleNamespace:
-    """A polygon is a width here, and clipping keeps that many rows and columns."""
+def _polygon(path: str | Path, geometry) -> None:
+    import geopandas as gpd
 
-    def read_raster(path: str) -> np.ndarray:
-        with rasterio.open(path) as src:
-            return src.read(1)
-
-    def clip(raster: np.ndarray, width: int, *, maintain_dimensions: bool) -> np.ndarray:
-        return raster[:width, :width]
-
-    return SimpleNamespace(
-        raster=SimpleNamespace(
-            read_raster=read_raster,
-            read_vector=widths.__getitem__,
-            clip_raster_to_polygon_raster=clip,
-            modify_no_data_value_raster=lambda raster, new_value: raster,
-            write_raster=lambda raster, path: _write_tif(path, raster),
-            vector_lines_to_raster_vector=lambda vector, base_raster: np.zeros_like(base_raster),
-        )
-    )
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    gpd.GeoDataFrame({"id": [1]}, geometry=[geometry], crs="EPSG:2154").to_file(path)
 
 
-def _build(tmp_path: Path, *, box: int, buffer: int, watershed: int):
+def _cut(tmp_path: Path, *, box_buff, buffered, watershed):
+    """Cut an 8 by 8 DEM of 10 m cells, origin (0, 100), by three polygons."""
     paths = build_geographic_paths(tmp_path / "out")
-    regional = np.arange(64.0, dtype="float32").reshape(8, 8)
-    for name in ("dem", "fill", "direc"):
-        _write_tif(tmp_path / f"{name}.tif", regional)
+    dem = np.arange(64.0, dtype="float32").reshape(8, 8)
+    dem[5, 5] = -9999.0
+    _write_tif(tmp_path / "dem.tif", dem, nodata=-9999.0)
+    fill = np.where(dem == -9999.0, -9999.0, dem.astype("float64") + 0.5)
+    _write_tif(tmp_path / "fill.tif", fill, nodata=-9999.0)
+    _write_tif(tmp_path / "direc.tif", np.full((8, 8), 4, "int16"), nodata=-32768)
+    _polygon(paths.box_buff, box_buff)
+    _polygon(tmp_path / "buffer.gpkg", buffered)
+    _polygon(tmp_path / "watershed.gpkg", watershed)
     products = build_domain_rasters(
         dem_path=tmp_path / "dem.tif",
         correc_path=tmp_path / "fill.tif",
         direc_path=tmp_path / "direc.tif",
-        watershed_shp="watershed.shp",
-        watershed_buff_shp="buffer.shp",
+        watershed_shp=tmp_path / "watershed.gpkg",
+        watershed_buff_shp=tmp_path / "buffer.gpkg",
         paths=paths,
         crs_project="EPSG:2154",
-        backend=_memory_backend(
-            {paths.box_buff: box, "buffer.shp": buffer, "watershed.shp": watershed}
-        ),
+        backend=_contour_backend(),
     )
-    return paths, products
+    return dem, products
 
 
-def test_rasters_of_one_shape(tmp_path: Path) -> None:
-    paths, products = _build(tmp_path, box=5, buffer=5, watershed=5)
+def _read(path: str | Path) -> tuple[np.ndarray, object, float]:
+    with rasterio.open(path) as src:
+        return src.read(1), src.transform, src.nodata
 
-    assert products.watershed_dem == paths.watershed_dem
-    assert products.watershed_contour_tif == paths.watershed_contour_tif
+
+def test_a_domain_inside_the_dem_keeps_the_cells_its_polygons_cover(tmp_path: Path) -> None:
+    dem, products = _cut(
+        tmp_path,
+        box_buff=box(10.0, 20.0, 70.0, 90.0),
+        buffered=box(10.0, 20.0, 70.0, 90.0),
+        watershed=box(20.0, 30.0, 60.0, 80.0),
+    )
+
+    values, transform, nodata = _read(products.watershed_dem)
+    assert values.shape == (7, 6)
+    assert (transform.c, transform.f) == (10.0, 90.0)
+    assert nodata == -9999.0
+    assert np.array_equal(
+        values[1:6, 1:5], np.where(dem[2:7, 2:6] == -9999.0, -9999.0, dem[2:7, 2:6])
+    )
+    assert np.all(values[0, :] == -9999.0)
+    fill, transform, _ = _read(products.watershed_fill)
+    assert fill.shape == (5, 4)
+    assert (transform.c, transform.f) == (20.0, 80.0)
+    assert fill[3, 3] == -9999.0
+    assert fill[0, 0] == dem[2, 2] + 0.5
     for field in vars(products).values():
-        assert _shape(field) == (5, 5)
         assert _crs(field) == "EPSG:2154"
 
 
-@pytest.mark.parametrize(
-    ("clipped", "box"),
-    [
-        ("watershed_dem", "watershed_box_buff_dem"),
-        ("watershed_buff_fill", "watershed_box_buff_fill"),
-        ("watershed_direc", "watershed_box_buff_direc"),
-    ],
-)
-def test_rasters_of_diverging_shapes(tmp_path: Path, clipped: str, box: str) -> None:
-    paths, _ = _build(tmp_path, box=6, buffer=5, watershed=4)
+def test_a_box_past_the_dem_keeps_its_last_row_and_column(tmp_path: Path) -> None:
+    dem, products = _cut(
+        tmp_path,
+        box_buff=box(-30.0, -30.0, 130.0, 130.0),
+        buffered=box(-20.0, -20.0, 120.0, 120.0),
+        watershed=box(30.0, 0.0, 80.0, 50.0),
+    )
 
-    assert _shape(getattr(paths, clipped)) == (6, 6)
-    with rasterio.open(getattr(paths, clipped)) as out, rasterio.open(getattr(paths, box)) as ref:
-        assert np.array_equal(out.read(1), ref.read(1))
+    for name in ("watershed_box_buff_dem", "watershed_buff_dem", "watershed_dem"):
+        assert _shape(getattr(products, name)) == (8, 8)
+    values, _, _ = _read(products.watershed_dem)
+    assert values[7, 7] == dem[7, 7]
+    direc, transform, _ = _read(products.watershed_direc)
+    assert direc.shape == (3, 5)
+    assert (transform.c, transform.f) == (30.0, 50.0)
+
+
+def test_a_polygon_off_the_pixel_edges_stays_on_the_grid_of_the_dem(tmp_path: Path) -> None:
+    dem, products = _cut(
+        tmp_path,
+        box_buff=box(13.0, 24.0, 67.0, 86.0),
+        buffered=box(13.0, 24.0, 67.0, 86.0),
+        watershed=box(23.0, 34.0, 57.0, 76.0),
+    )
+
+    for field in ("watershed_box_buff_dem", "watershed_dem", "watershed_fill", "watershed_direc"):
+        _, transform, _ = _read(getattr(products, field))
+        assert transform.c % 10.0 == 0.0
+        assert transform.f % 10.0 == 0.0
+    values, transform, _ = _read(products.watershed_dem)
+    assert (transform.c, transform.f) == (10.0, 90.0)
+    assert values.shape == (7, 6)
+    assert values[1, 1] == dem[2, 2]
+
+
+def test_a_polygon_outside_the_dem_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="holds no cell centre"):
+        _cut(
+            tmp_path,
+            box_buff=box(200.0, 200.0, 300.0, 300.0),
+            buffered=box(200.0, 200.0, 300.0, 300.0),
+            watershed=box(210.0, 210.0, 290.0, 290.0),
+        )
 
 
 def _contour_backend() -> SimpleNamespace:
