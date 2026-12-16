@@ -27,7 +27,6 @@ from hydromodpy.solver.base.registry import solvers
 from hydromodpy.workflow.steps.prepare_solver.facts import (
     PREPARE_SOLVER,
     collect_run_facts,
-    prepares_only,
     primary_run_for_simulation,
 )
 from hydromodpy.workflow.steps.prepare_solver.freeze import freeze_run_config
@@ -422,9 +421,9 @@ def _solver_path(
         return None
 
 
-def _primary_run(ctx: WorkflowContext) -> tuple[str | None, str]:
+def _primary_run(ctx: WorkflowContext, *, solves: bool) -> tuple[str | None, str]:
     """Return the process type and solver code the run records, none for a run that prepares."""
-    if prepares_only(ctx.cfg):
+    if not solves:
         return None, PREPARE_SOLVER
     return primary_run_for_simulation(ctx.execution.simulation_plan)
 
@@ -450,7 +449,9 @@ def _writes_face_flow(process_type: str | None, solver: str) -> bool | None:
     return FACE_FLOW in solvers.get(process_type, solver).writes
 
 
-def initial_facts(ctx: WorkflowContext, *, solution_key: str | None = None) -> RunFacts:
+def initial_facts(
+    ctx: WorkflowContext, *, solution_key: str | None = None, solves: bool = True
+) -> RunFacts:
     """Return the facts of the attempt as the context knows them at opening.
 
     *solution_key* is what the runner computed once the inputs were resolved
@@ -465,7 +466,7 @@ def initial_facts(ctx: WorkflowContext, *, solution_key: str | None = None) -> R
     outcome = read_outcome(ctx.run_dir)
     assert outcome is not None
     stored = read_facts(ctx.run_dir)
-    process_type, primary_solver = _primary_run(ctx)
+    process_type, primary_solver = _primary_run(ctx, solves=solves)
     facts = collect_run_facts(ctx)
     facts["solution_key"] = solution_key
     facts["request_id"] = outcome.request_id
@@ -511,7 +512,7 @@ def bind_window_source(
         ctx.lineage = store.facts.lineage
 
 
-def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
+def step_open_run(ctx: WorkflowContext, *, store: RunStore, solves: bool = True) -> None:
     """Record what the run was built from in its store.
 
     The store is the one of ``ctx.run_dir``, opened by the caller on the
@@ -519,7 +520,6 @@ def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
     """
     assert ctx.sim_id is not None
     # A run that only prepares has no engine to describe and no mesh to keep.
-    prepares = prepares_only(ctx.cfg)
     facts = store.facts
     cell_mesh = ctx.setup.cell_mesh
     if cell_mesh is not None and facts.n_layers is not None and not store.fields_path.exists():
@@ -535,7 +535,7 @@ def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
 
     try:
         _write_run_environment(
-            ctx, ctx.sim_id, None if prepares else _primary_run(ctx)[1], store=store
+            ctx, ctx.sim_id, _primary_run(ctx, solves=True)[1] if solves else None, store=store
         )
     except Exception:
         # Same as above: the environment note is provenance, the run goes on without it.
@@ -543,7 +543,7 @@ def step_open_run(ctx: WorkflowContext, *, store: RunStore) -> None:
 
     _register_tracked_input_files(ctx, store=store)
 
-    if not prepares:
+    if solves:
         step_persist_mesh(ctx, ctx.sim_id, store=store)
     step_persist_geographic(ctx, ctx.sim_id, store=store)
 

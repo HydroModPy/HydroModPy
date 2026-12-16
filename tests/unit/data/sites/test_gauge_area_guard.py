@@ -71,7 +71,7 @@ def test_the_data_step_runs_the_guard(monkeypatch, caplog):
     from hydromodpy.workflow.steps import data as data_step
 
     monkeypatch.setattr(mod, "published_catchment_area_km2", lambda _sid, **_kw: 64.45)
-    monkeypatch.setattr(data_step, "apply_structural_updates_from_data", lambda _state: None)
+    monkeypatch.setattr(data_step, "apply_structural_updates_from_data", lambda _state, **_kw: None)
     monkeypatch.setattr(
         data_step,
         "_build_data_runtime_loader",

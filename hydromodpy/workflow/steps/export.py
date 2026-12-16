@@ -41,7 +41,6 @@ from hydromodpy.results.storage.scratch import clear_scratch, drop_empty_scratch
 from hydromodpy.results.storage.sealing import seal_completed
 from hydromodpy.workflow.record.run_store import run_is_persisted, run_store
 from hydromodpy.workflow.state import PipelineState
-from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -86,15 +85,16 @@ def sealed_run_name(run_dir: Path) -> str | None:
     return manifest.run.name if manifest is not None else None
 
 
-def step_after_seal(ctx: WorkflowContext) -> list[Path]:
+def step_after_seal(ctx: WorkflowContext, *, card_page: bool = False) -> list[Path]:
     """Write the data exports, the metadata views and the page of the card, then the recap.
 
     Called right after the seal of the run. The data requests of the
     ``[[export]]`` blocks read the sealed run, as ``hmp export <run>`` does,
     and each file carries the identity block of the run labelled today. A run
     at the ``research`` level writes no data export. A view (STAC, RO-Crate,
-    PROV) renders ``manifest.json`` and reads the directory alone. A prepare run
-    with ``[overview]`` writes the page of its card, ``report/index.html``. The recap
+    PROV) renders ``manifest.json`` and reads the directory alone. With
+    ``card_page``, the seal of a prepare run, a run with ``[overview]`` writes
+    the page of its card, ``report/index.html``. The recap
     is read from the seal and printed once the enclosing phase has printed
     its checkmark, as the last lines of the run. Returns the files written.
     The data exports and the views are one ``export`` line each of
@@ -139,7 +139,7 @@ def step_after_seal(ctx: WorkflowContext) -> list[Path]:
         except Exception as exc:  # noqa: BLE001 - raised below with the data failure
             failures.append(exc)
     record_measure(run_dir, measure, attempt=ctx.attempt)
-    if prepares_only(ctx.cfg) and getattr(ctx.cfg, "overview", None) is not None:
+    if card_page and getattr(ctx.cfg, "overview", None) is not None:
         from hydromodpy.workflow.steps.overview import write_overview_page
 
         try:
@@ -456,13 +456,17 @@ class SealStep:
     ``completed`` and removes ``<run>/.hmp/`` when it finds the seal, also
     when an export or a figure raised after it. The seal names the attempt that
     writes it, the one ``outcome.json`` names, also when ``prepare_solver`` ran in
-    an earlier attempt of the run.
+    an earlier attempt of the run. ``card_page`` is true in the table of a prepare
+    run, which writes the page of the card drawn by ``overview``.
     """
 
     name = "seal"
     reads: ClassVar[tuple[str, ...]] = ("cfg", "ctx", "replay_of", "strict")
     writes: ClassVar[tuple[str, ...]] = ("ctx", "failed_after_seal")
     config_sections: ClassVar[tuple[str, ...]] = ()
+
+    def __init__(self, *, card_page: bool = False) -> None:
+        self._card_page = card_page
 
     def depends_on(self) -> tuple[str, ...]:
         return ("export",)
@@ -509,7 +513,7 @@ class SealStep:
                     )
             logger.info("Run %s sealed: %s", record.run.name, ctx.run_dir)
             try:
-                step_after_seal(ctx)
+                step_after_seal(ctx, card_page=self._card_page)
             except ExportError as exc:
                 # The figures read the sealed run, not the exports: they are drawn
                 # first, and the pipeline raises this error once they are.

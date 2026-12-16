@@ -267,7 +267,8 @@ def load_data(project: Project, *, types: list[str] | None = None) -> None:
     if project._phase == "uninitialized":
         build_geographic(project)
     with progress.phase("load_data"):
-        step_data_loading(project._ctx)
+        # A run that prepares builds no model, so its forcings stay on the data.
+        step_data_loading(project._ctx, binds_forcings=project._ctx.cfg.workflow.mode != "prepare")
         step_spatial_supports(
             project._ctx,
             phase="data",

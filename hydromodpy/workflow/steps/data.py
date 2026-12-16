@@ -96,7 +96,6 @@ from hydromodpy.workflow.steps.data_description import (
     read_data_description,
     write_data_description,
 )
-from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only
 
 if TYPE_CHECKING:
     from hydromodpy.config.hydromodpy_config import HydroModPyConfig
@@ -192,7 +191,7 @@ def log_data_plan(data_plan: DataLoadPlan) -> None:
 # ---------------------------------------------------------------------------
 
 
-def step_data_loading(ctx: WorkflowContext) -> None:
+def step_data_loading(ctx: WorkflowContext, *, binds_forcings: bool = True) -> None:
     """Load the external forcings shared by all process runs and bind them to the runtime.
 
     Runtime loading is delegated to ``DataLoader`` in the
@@ -248,7 +247,7 @@ def step_data_loading(ctx: WorkflowContext) -> None:
         getattr(ctx.setup.geographic, "catch_area", None),
         bounds=ctx.bounds if ctx.bounds is not None else Bounds(),
     )
-    apply_structural_updates_from_data(ctx)
+    apply_structural_updates_from_data(ctx, binds_forcings=binds_forcings)
     ctx.loaded_data.loaded_plan_types = tuple(getattr(data_plan, "types", ()) or ())
 
     soil = ctx.setup.soil_forcings
@@ -371,7 +370,7 @@ def ensure_flow(state: WorkflowContext) -> None:
         state.setup.flow = Flow(config=state.cfg.flow)
 
 
-def rebind_flow_if_stale(run_state: WorkflowContext) -> bool:
+def rebind_flow_if_stale(run_state: WorkflowContext, *, binds_forcings: bool = True) -> bool:
     """Rebuild ``setup.flow`` when another configuration built it, with its forcings.
 
     A Project builds its model phase once and drives several runs through it, so
@@ -394,7 +393,7 @@ def rebind_flow_if_stale(run_state: WorkflowContext) -> bool:
     if run_state.loaded_data.loaded_plan_types is None:
         ensure_flow(run_state)
     else:
-        apply_structural_updates_from_data(run_state)
+        apply_structural_updates_from_data(run_state, binds_forcings=binds_forcings)
     return True
 
 
@@ -536,7 +535,7 @@ def _catchment_digest(catchment, model_crs: str) -> str:
     return digest.hexdigest()
 
 
-def _bind_soil_recharge_etp(run_state: WorkflowContext, window):
+def _bind_soil_recharge_etp(run_state: WorkflowContext, window, *, binds_forcings: bool = True):
     """Compute or read the soil forcings, then bind recharge and ETP; return the soil."""
     setup_state = run_state.setup
     data_state = run_state.loaded_data
@@ -592,7 +591,7 @@ def _bind_soil_recharge_etp(run_state: WorkflowContext, window):
                 ),
             )
     setup_state.soil_forcings = soil
-    if prepares_only(run_state.cfg):
+    if not binds_forcings:
         # No model is built, so the forcings stay on the data and the soil.
         return soil
 
@@ -750,16 +749,20 @@ def _bind_runoff_and_sfr(run_state: WorkflowContext, window, soil) -> None:
 
 
 def apply_structural_updates_from_data(
-    run_state: WorkflowContext,
+    run_state: WorkflowContext, *, binds_forcings: bool = True
 ) -> None:
-    """Bind loaded data objects to runtime structures using explicit updaters."""
+    """Bind loaded data objects to runtime structures using explicit updaters.
+
+    ``binds_forcings`` is false for a run that builds no model: the recharge and
+    the ETP stay on the data and the soil, and the flow does not take them.
+    """
     setup_state = run_state.setup
     data_state = run_state.loaded_data
     apply_geology_to_domain(domain=setup_state.domain, geology=data_state.geology)
     ensure_flow(run_state)
     apply_oceanic_to_flow(flow=setup_state.flow, oceanic=data_state.oceanic)
     window = _resolved_window(run_state)
-    soil = _bind_soil_recharge_etp(run_state, window)
+    soil = _bind_soil_recharge_etp(run_state, window, binds_forcings=binds_forcings)
     _bind_lakes_and_structures(run_state, window)
     _bind_runoff_and_sfr(run_state, window, soil)
 
@@ -861,6 +864,9 @@ class LoadDataStep:
         "flow.sinks_sources.flow_barriers.*.line_path",
     )
 
+    def __init__(self, *, binds_forcings: bool = True) -> None:
+        self._binds_forcings = binds_forcings
+
     def depends_on(self) -> tuple[str, ...]:
         return ("build_geographic",)
 
@@ -869,7 +875,7 @@ class LoadDataStep:
         if ctx is None:
             raise ConfigError("LoadDataStep requires 'ctx' in state.data")
 
-        step_data_loading(ctx)
+        step_data_loading(ctx, binds_forcings=self._binds_forcings)
         self._describe(ctx, state)
 
         return state.advance(

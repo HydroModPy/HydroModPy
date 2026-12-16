@@ -247,7 +247,7 @@ def quiet(monkeypatch, calls: list, ctx) -> None:
     monkeypatch.setattr(step_module.RunStore, "open", lambda *a, **k: store)
     monkeypatch.setattr(step_module, "run_store", lambda c: store)
     monkeypatch.setattr(
-        step_module, "step_open_run", lambda c, store: calls.append(("open", c.setup.model))
+        step_module, "step_open_run", lambda c, store, **_kw: calls.append(("open", c.setup.model))
     )
     monkeypatch.setattr(step_module, "step_write_provenance", lambda c, store: None)
     monkeypatch.setattr(step_module, "step_persist_forcings", lambda c, store: None)

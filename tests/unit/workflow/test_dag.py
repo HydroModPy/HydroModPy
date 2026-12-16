@@ -63,3 +63,15 @@ REFUSED = [
 def test_refusals(steps) -> None:
     with pytest.raises(WorkflowDAGCycleError):
         WorkflowDAG(steps).topological_order()
+
+
+def test_the_prepare_table_tells_its_steps_what_they_do() -> None:
+    by_name = {step.name: step for step in prepare_steps()}
+    standard = {step.name: step for step in standard_steps()}
+
+    assert by_name["load_data"]._binds_forcings is False
+    assert by_name["prepare_solver"]._builds_model is False
+    assert by_name["seal"]._card_page is True
+    assert standard["load_data"]._binds_forcings is True
+    assert standard["prepare_solver"]._builds_model is True
+    assert standard["seal"]._card_page is False

@@ -27,7 +27,7 @@ from hydromodpy.workflow.steps.prepare_solver.dispatch import (
     initial_facts,
     step_open_run,
 )
-from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only, store_sim_artifacts
+from hydromodpy.workflow.steps.prepare_solver.facts import store_sim_artifacts
 from hydromodpy.workflow.steps.prepare_solver.forcings import step_persist_forcings
 from hydromodpy.workflow.steps.prepare_solver.model import step_build_model
 from hydromodpy.workflow.steps.prepare_solver.prepare import (
@@ -113,6 +113,8 @@ class PrepareSolverStep:
 
     ``after`` names the step it follows in its table: ``setup_process`` in a
     simulation, ``load_data`` in a run that prepares, which has no process.
+    ``builds_model`` is false in that table: the run opens without a ``Model``
+    and its seal names ``prepare`` as its solver. The step never reads the mode.
     """
 
     name = "prepare_solver"
@@ -133,8 +135,9 @@ class PrepareSolverStep:
         "solver",
     )
 
-    def __init__(self, after: str = "setup_process") -> None:
+    def __init__(self, after: str = "setup_process", *, builds_model: bool = True) -> None:
         self._after = after
+        self._builds_model = builds_model
 
     def depends_on(self) -> tuple[str, ...]:
         return (self._after,)
@@ -160,7 +163,9 @@ class PrepareSolverStep:
             write_products(ctx)
             workspace = ctx.setup.workspace
             persistence = ctx.cfg.simulation.results.persistence
-            facts = initial_facts(ctx, solution_key=state.get("solution_key"))
+            facts = initial_facts(
+                ctx, solution_key=state.get("solution_key"), solves=self._builds_model
+            )
             # A promoted run carries what its session says about it.
             promotion = state.get("promotion")
             if promotion is not None:
@@ -172,10 +177,10 @@ class PrepareSolverStep:
                 workspace=None if workspace is None else workspace.project_root,
             ) as store:
                 window_source = state.get("window_source")
-                step_open_run(ctx, store=store)
+                step_open_run(ctx, store=store, solves=self._builds_model)
                 if window_source is not None:
                     bind_window_source(ctx, store=store, window_source=window_source)
-                if not prepares_only(ctx.cfg):
+                if self._builds_model:
                     model = step_build_model(ctx, store=store, window_source=window_source)
                     if model is not None:
                         step_persist_params(
@@ -187,7 +192,7 @@ class PrepareSolverStep:
                     step_persist_topography(model, ctx.sim_id, store=store)
                 step_write_provenance(ctx, store=store)
                 step_persist_forcings(ctx, store=store)
-        elif not prepares_only(ctx.cfg):
+        elif self._builds_model:
             step_build_model(ctx, window_source=state.get("window_source"))
 
         return state.advance(
@@ -234,7 +239,7 @@ class PrepareSolverStep:
 
         if not run_is_persisted(ctx):
             _resolve_plan_and_results(ctx, prior_state.get("lineage"))
-            if not prepares_only(ctx.cfg):
+            if self._builds_model:
                 step_build_model(ctx, window_source=prior_state.get("window_source"))
         else:
             run_dir = prior_state.get("run_dir") or getattr(ctx, "run_dir", None)
@@ -252,7 +257,7 @@ class PrepareSolverStep:
             write_products(ctx)
             with run_store(ctx) as store:
                 _resolve_plan_and_results(ctx, prior_state.get("lineage"), store=store)
-                if not prepares_only(ctx.cfg):
+                if self._builds_model:
                     step_build_model(
                         ctx, store=store, window_source=prior_state.get("window_source")
                     )

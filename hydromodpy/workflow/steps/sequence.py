@@ -71,7 +71,10 @@ def prepare_steps() -> tuple:
     nothing without it. ``export`` cleans the scratch and ``seal`` seals the run,
     then writes the ``[[export]]`` blocks and the page of the card.
     ``prepare_solver`` and ``export`` are told the step they follow here, so the
-    table builds its own dependency graph.
+    table builds its own dependency graph. ``load_data``, ``prepare_solver`` and
+    ``seal`` are told what they do here: the first binds no forcing to the flow,
+    the second builds no ``Model``, the third writes the page of the card. No
+    step reads the mode.
     """
     from hydromodpy.workflow.steps.data import LoadDataStep
     from hydromodpy.workflow.steps.export import ExportStep, SealStep
@@ -85,11 +88,11 @@ def prepare_steps() -> tuple:
         ValidateStep(),
         ResolveStep(),
         BuildGeographicStep(),
-        LoadDataStep(),
-        PrepareSolverStep(after="load_data"),
+        LoadDataStep(binds_forcings=False),
+        PrepareSolverStep(after="load_data", builds_model=False),
         OverviewStep(),
         ExportStep(after="overview"),
-        SealStep(),
+        SealStep(card_page=True),
     )
 
 

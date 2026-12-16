@@ -571,7 +571,7 @@ def test_replay_seal_classes_the_values(
     monkeypatch.setattr(export_module, "read_outcome", lambda run_dir: last)
     monkeypatch.setattr(export_module, "run_is_persisted", lambda ctx: True)
     monkeypatch.setattr(export_module, "run_store", lambda ctx: _store_context(store))
-    monkeypatch.setattr(export_module, "step_after_seal", lambda ctx: [])
+    monkeypatch.setattr(export_module, "step_after_seal", lambda ctx, **_kw: [])
 
     def fake_seal(target, cfg, replay_of, *, strict: bool):
         seen.update(store=target, cfg=cfg, replay_of=replay_of, strict=strict)
@@ -607,7 +607,7 @@ def test_seal_holds_a_failed_export_for_the_pipeline(tmp_path: Path, monkeypatch
         lambda *a, **k: SimpleNamespace(run=SimpleNamespace(name="probe_v2")),
     )
 
-    def failing(ctx):
+    def failing(ctx, **_kw):
         raise error
 
     monkeypatch.setattr(export_module, "step_after_seal", failing)
@@ -652,19 +652,23 @@ def test_the_recap_counts_the_figures_of_the_run() -> None:
 
 def _card_ctx(run_dir: Path) -> SimpleNamespace:
     ctx = _requests_ctx(run_dir, [])
-    ctx.cfg.workflow = SimpleNamespace(mode="prepare")
     ctx.cfg.overview = SimpleNamespace(name="valley")
     return ctx
 
 
-def test_a_prepare_run_with_a_card_writes_its_page(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("card_page", "pages"), [(True, 1), (False, 0)])
+def test_only_the_seal_told_so_writes_the_page_of_the_card(
+    monkeypatch, tmp_path: Path, card_page: bool, pages: int
+) -> None:
     import hydromodpy.workflow.steps.overview as overview_module
 
     run_dir, _record = _sealed_run_dir(tmp_path)
     page = run_dir / "report" / "index.html"
     monkeypatch.setattr(overview_module, "write_overview_page", lambda directory: page)
 
-    assert export_module.step_after_seal(_card_ctx(run_dir)) == [page]
+    written = export_module.step_after_seal(_card_ctx(run_dir), card_page=card_page)
+
+    assert written == [page] * pages
 
 
 def test_a_page_that_fails_names_hmp_export(monkeypatch, tmp_path: Path) -> None:
@@ -678,4 +682,4 @@ def test_a_page_that_fails_names_hmp_export(monkeypatch, tmp_path: Path) -> None
     monkeypatch.setattr(overview_module, "write_overview_page", failing)
 
     with pytest.raises(ExportError, match=rf"run {record.run.name} is sealed.*disk full"):
-        export_module.step_after_seal(_card_ctx(run_dir))
+        export_module.step_after_seal(_card_ctx(run_dir), card_page=True)

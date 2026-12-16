@@ -731,7 +731,7 @@ class ProjectRunner:
         # trials run that step too, and a session says it once, at its preflight.
         log_experimental_keys(cfg_run)
         rebuild_domain_if_stale(project._ctx)
-        rebind_flow_if_stale(project._ctx)
+        rebind_flow_if_stale(project._ctx, binds_forcings=cfg_run.workflow.mode != "prepare")
 
         step_build_plan(project._ctx, name=name)
         project._ctx.setup.slot_request = None
