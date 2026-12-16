@@ -14,6 +14,7 @@ import pytest
 from shapely.geometry import box
 
 from hydromodpy.config.loading import load
+from hydromodpy.project.api import check
 from hydromodpy.project.request import read_request, workflow_of
 from hydromodpy.workflow.steps.sequence import prepare_steps
 
@@ -61,6 +62,7 @@ def test_a_minimal_request_reads_as_a_prepare_run(kind: str, tmp_path: Path) -> 
 
     request = read_request(path)
     cfg = load(request.config, base=tmp_path)
+    found = check(path, partial=False)
 
     assert workflow_of(request) == "prepare"
     assert cfg.workflow.mode == "prepare"
@@ -68,6 +70,19 @@ def test_a_minimal_request_reads_as_a_prepare_run(kind: str, tmp_path: Path) -> 
     assert [list(block.names) for block in cfg.export] == [
         ["watershed", "watershed_contour", "watershed_dem"],
         ["inputs"],
+    ]
+    assert [item for item in found if item.severity == "error"] == []
+
+
+def test_check_reads_a_request_as_run_reads_it(tmp_path: Path) -> None:
+    (tmp_path / "project.toml").write_text("[workspace]\n", encoding="utf-8")
+    path = tmp_path / "rectangle.json"
+    path.write_text(REQUESTS["bbox"].replace('"xmin": 138000.0, ', ""), encoding="utf-8")
+
+    found = check(path, partial=False)
+
+    assert [(item.path, item.severity) for item in found if item.severity == "error"] == [
+        ("geographic.catchment.bbox.xmin", "error")
     ]
 
 

@@ -2,11 +2,9 @@
 
 ``v2.0.0-pre/current`` holds a published copy and its ``published.jsonl``, two install
 indexes, a plan, a lockfile, three sidecars, two data cache databases, the trial series
-of a session, a sealed job with its chain report, and a site catalog. ``expected.json``
-holds what the raw files say, read without these readers when the tree was written by
-``python -m tools.freeze_documents``. No test writes under ``v2.0.0-pre/``: every test
-reads a copy. The sealed job and its chain stay in the tree, and nothing reads them
-since HydroModPy writes no job directory.
+of a session, and a site catalog. ``expected.json`` holds what the raw files say, read
+without these readers when the tree was written by ``python -m tools.freeze_documents``.
+No test writes under ``v2.0.0-pre/``: every test reads a copy.
 
 This version reads four of these forms no more, and the table ``REFUSALS`` holds
 one row for each. The lockfile is schema v1 and is refused with the sentence that

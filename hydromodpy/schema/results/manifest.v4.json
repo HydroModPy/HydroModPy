@@ -43,7 +43,7 @@
             }
           ],
           "default": null,
-          "description": "Media type a job capability declared for its output",
+          "description": "Media type of the entry; a run seal writes null",
           "title": "Media Type",
           "x-hmp-profile": "user"
         },
@@ -57,7 +57,7 @@
           "x-hmp-profile": "user"
         },
         "role": {
-          "description": "run: fields, config, table:<name>; job: document, output",
+          "description": "fields, config, table:<name>, document or output",
           "examples": [
             "example"
           ],

@@ -514,12 +514,7 @@ and ``published.jsonl``, ``plan.json``, ``PUBLICATION.json``, the ledgers ``inde
 ``launcher.lease``, ``hydromodpy.lock``), an integer (``manifest_version``, ``provenance_version``,
 ``annotations_version``), ``schema`` on the ``checks`` block of a manifest,
 ``zarr_schema_version`` on a store, ``hmp.schema_version`` on a Parquet table, or the
-``schema_version`` row of the index. The documents of a job directory carry a ``schema`` id of
-their own, such as ``hmp-outcome/v1`` (``inputset.json``, ``provenance.json``, ``outcome.json``,
-and ``chain-outcome.json`` at the root of a chain, which the annex writes), and follow the same
-rule. The seal of a job is the other profile of the run seal, at ``manifest_version`` 4 with
-``profile = "job"``, and its ``request_id`` is the content address of the request.
-``outcome.json`` keeps that value under its field ``job_id``.
+``schema_version`` row of the index.
 
 The rule is written once, in :mod:`hydromodpy.core.io.document_version`. Every later 2.x reads
 every 2.0.0 document. Each family of sealed documents declares a window next to its current
@@ -538,9 +533,7 @@ form of this version.
 A seal of a pre-release (``hmp-manifest/v2``) converts on read, one row per key that moved, and the file keeps its form.
 The seal of a run at ``manifest_version`` 3 loses ``identity.config_hash`` and ``config.hash`` in
 memory, and its ``inputs.json`` entry of role ``other`` reads as ``inputs``. The block
-``identity`` loses ``config_hash``. A seal of a job that wrote ``schema = "hmp-manifest/v2"``
-reads ``job_id`` as ``request_id`` and ``mediaType`` as ``media_type``, and its entries take the
-role a job gives them. ``read_manifest`` still returns the document as the file carries it, keys
+``identity`` loses ``config_hash``. ``read_manifest`` still returns the document as the file carries it, keys
 that left included. The ``provenance.json``, ``inputs.json`` and ``outcome.json`` of a run need
 no row. A seal of a pre-release, at ``manifest_version`` 1 or 2, is refused with its sentence,
 decided on the version of the format and never on the version of the code.

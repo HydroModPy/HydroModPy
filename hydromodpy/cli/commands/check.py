@@ -5,7 +5,8 @@ an error, or with ``--partial`` a ``to_fill`` that stops nothing. A calibration 
 read by its preflight and says which published method it runs and where it departs
 from it (``-v`` adds the stages and the references). A ``[sites]`` project is
 expanded and every case is checked. ``-v`` also says which workspace the file
-resolves to, with its folders. ``hydromodpy.project.api.check`` does the checking.
+resolves to, with its folders. A JSON run request is checked by its document, as
+``hmp run`` reads it. ``hydromodpy.project.api.check`` does the checking.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ def register(subparsers) -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("file", help="Path to the TOML configuration")
+    parser.add_argument("file", help="Path to the TOML configuration or to a JSON run request")
     parser.add_argument(
         "--partial",
         action="store_true",
@@ -115,7 +116,8 @@ def run(args: argparse.Namespace) -> None:
     if verbosity != "quiet":
         for line in _calibration_notes(path, verbose=verbose):
             print(line, file=sys.stderr)
-    where = probe_toml_workspace(path) if verbose or args.format != "table" else []
+    wanted = (verbose or args.format != "table") and path.suffix != ".json"
+    where = probe_toml_workspace(path) if wanted else []
     ok = not any(item.severity == "error" for item in diagnostics)
     experimental = [item.path for item in diagnostics if item.code == "experimental_key"]
     if experimental and verbosity != "quiet":

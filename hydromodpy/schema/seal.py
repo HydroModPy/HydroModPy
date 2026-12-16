@@ -1,23 +1,19 @@
-"""The one seal of a run and of a job: what a finished directory promises.
+"""The seal of a run: what a finished run directory promises.
 
-A run directory and a job directory are two profiles of one document. Both
-seal ``manifest.json`` last, atomically, and its presence is what *finished*
-means for the thing it covers. The block that says who produced it, when, what
-it derived from and which entries it inventories is written once, here. The
-run adds its site, its period, its checks and its score in
-:mod:`hydromodpy.results.record.manifest`; the job adds the request it
-answered, the process that answered it and the input set it read.
+A run seals ``manifest.json`` last, atomically, and its presence is what
+*finished* means for the run. The block that says who produced it, when, what
+it derived from and which entries it inventories is written here. The run adds
+its site, its period, its checks and its score in
+:mod:`hydromodpy.results.record.manifest`.
 
 Format
 ------
-``manifest_version`` is the integer 4 for both profiles, and ``profile`` says
-which one the document is. HydroModPy no longer writes or reads a job
-directory, and the job profile stays in this model for the seals already
-written. This module reads only ``core`` and ``schema.lineage``. ``artifacts``
-inventories every entry the seal certifies, with the digest of its bytes or of its directory tree. A job
-entry carries the ``media_type`` its capability declared; a run entry does
-not. ``values`` carries the digests of the values the seal compared, under one
-rule, or is absent for a seal that compared none.
+``manifest_version`` is the integer 4 and ``profile`` is ``run``. The job
+profile left in 2.0.3 with the process stack, and a seal of a job directory is
+refused. This module reads only ``core`` and ``schema.lineage``. ``artifacts``
+inventories every entry the seal certifies, with the digest of its bytes or of
+its directory tree. ``values`` carries the digests of the values the seal
+compared, under one rule, or is absent for a seal that compared none.
 
 A failed or aborted attempt writes no seal. The document is the promise
 another process acts on without opening the files, so it is written only once
@@ -47,10 +43,10 @@ from hydromodpy.core.io.value_digest import VALUES_RULE
 from hydromodpy.schema.lineage import Lineage
 
 SEAL_VERSION: Final[int] = 4
-"""The integer ``manifest_version`` a run seal and a job seal both write."""
+"""The integer ``manifest_version`` a run seal writes."""
 
-SealProfile = Annotated[str, Vocabulary("run", "job")]
-"""Which of the two directories the document seals."""
+SealProfile = Annotated[str, Vocabulary("run")]
+"""What the document seals: a run directory."""
 
 _TABLE_KEY: Final[str] = "tables/"
 
@@ -59,7 +55,7 @@ class ArtifactRecord(HydroModelBase):
     """One entry a seal certifies, by the path its directory spells."""
 
     path: str = Field(description="Relative path of the entry in its directory")
-    role: str = Field(description="run: fields, config, table:<name>; job: document, output")
+    role: str = Field(description="fields, config, table:<name>, document or output")
     format: str | None = Field(default=None, description="json, parquet, zarr, directory...")
     bytes: int | None = Field(default=None, ge=0, description="Size of a file, files under a tree")
     sha256: str | None = Field(
@@ -67,7 +63,7 @@ class ArtifactRecord(HydroModelBase):
         description="Digest of the file or of the directory tree; null when not sealed yet",
     )
     media_type: str | None = Field(
-        default=None, description="Media type a job capability declared for its output"
+        default=None, description="Media type of the entry; a run seal writes null"
     )
 
 
@@ -101,10 +97,10 @@ class ValueDigests(HydroModelBase):
 
 
 class Seal(HydroModelBase):
-    """What a finished run directory and a finished job directory both promise."""
+    """What a finished run directory promises."""
 
     manifest_version: int = Field(default=SEAL_VERSION, ge=1)
-    profile: SealProfile = Field(description="run or job: which directory the document seals")
+    profile: SealProfile = Field(description="run: the directory the document seals")
     sealed_at: datetime = Field(description="Instant the seal was written, UTC")
     lineage: Lineage = Field(default_factory=Lineage)
     artifacts: list[ArtifactRecord] = Field(default_factory=list)
@@ -114,7 +110,7 @@ class Seal(HydroModelBase):
 
 
 def render_document(payload: Any) -> str:
-    """Render *payload* as the exact text a job document carries, strict JSON.
+    """Render *payload* as the exact text a sealed document carries, strict JSON.
 
     A non-finite number raises ``ValueError``: ``Infinity`` or ``NaN`` is not
     JSON, and a reader in another language would refuse the seal.

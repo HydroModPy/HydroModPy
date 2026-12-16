@@ -27,6 +27,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- `hmp check` and `hydromodpy.check` read a JSON run request (`hydromodpy.request.v1`) as `hmp run` reads it: its `config`, its `set` applied, from the folder of the request. They read only TOML before.
 - A bisection stopped by `solve_time_limit_s` now says what to change. When one end of the bracket ran past the limit, the error (`HMPY.E602`) says to move that bound of K inward and run again. When every solve ran past it, it says that moving the bounds does not help, and that a smaller catchment, a coarser mesh or a higher limit does. The solver message no longer tells a calibration to raise the limit first.
 - With `kind = "from_polyg_shp"` and a DEM file larger than the domain, the DEM is cut to the box of the polygon grown by its buffer and 500 m before the fill and the routing, the same box a provider download uses. On a DEM of the Finistère at 250 m the run fell from 8.6 s to 4 s with the same `watershed_fill`. A depression that spilled more than 500 m outside the buffer now spills at the edge of the box.
 - A grid the data cache writes, such as SIM2 precipitation, now carries the CF attribute `units` of its variable (`mm/day`) and a global `crs` attribute, so a NetCDF handed out by `[[export]] variable = "inputs"` reads alone. A grid already in the cache keeps its bytes, and only a grid fetched from now on changes its sha256.
@@ -47,7 +48,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Removed
 
 - `hmp data get` is removed and refused with exit code 2. One verb now asks for data: `hmp run` on a document with `[workflow] mode = "prepare"`, and `[[export]] variable = "inputs"` copies the files the run read. A coarse DEM kept in the workspace, at 250 m for a département, makes such a request take a few seconds.
-- `hmp process` and its three processes, `catchment-delineate@1`, `data-request@1` and `domain-build@1`, are removed, with the job directory they sealed. `hmp process` is refused with exit code 2, and `hydromodpy.CapabilityVersionMismatchError` is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and `[[export]] variable = "inputs"` hands out the same forcing grids and station series. `domain-build@1` has no replacement. A job sealed before stays on disk and is no longer read. The verbs of `hmp data` on the cache move from `hydromodpy.data.request.cache_verbs` to `hydromodpy.data.provenance.cache_verbs`.
+- `hmp process` and its three processes, `catchment-delineate@1`, `data-request@1` and `domain-build@1`, are removed, with the job directory they sealed. `hmp process` is refused with exit code 2, and `hydromodpy.CapabilityVersionMismatchError` is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and `[[export]] variable = "inputs"` hands out the same forcing grids and station series. `domain-build@1` has no replacement. A job sealed before stays on disk and is no longer read, and a seal whose `profile` is `job` is refused. The verbs of `hmp data` on the cache move from `hydromodpy.data.request.cache_verbs` to `hydromodpy.data.provenance.cache_verbs`.
 
 ### Numbers
 

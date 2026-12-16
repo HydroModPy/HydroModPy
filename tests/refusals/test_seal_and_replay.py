@@ -75,7 +75,7 @@ def test_a_seal_is_strict_json() -> None:
 
 def _record(path: str, **fields: Any) -> Seal:
     record = ArtifactRecord(path=path, role="document", **fields)
-    return Seal(profile="job", sealed_at=SEALED_AT, artifacts=[record])
+    return Seal(profile="run", sealed_at=SEALED_AT, artifacts=[record])
 
 
 def test_a_sealed_file_that_is_absent_is_named(tmp_path: Path) -> None:
@@ -99,8 +99,8 @@ def test_a_sealed_file_that_changed_gives_its_size_and_its_digest(tmp_path: Path
 def test_a_sealed_entry_outside_the_directory_is_refused(tmp_path: Path) -> None:
     (tmp_path.parent / "elsewhere.json").write_text("{}\n", encoding="utf-8")
 
-    assert verify_artifacts(tmp_path / "job", _record("../elsewhere.json")) == (
-        "../elsewhere.json is sealed and lies outside " + str(tmp_path / "job"),
+    assert verify_artifacts(tmp_path / "run", _record("../elsewhere.json")) == (
+        "../elsewhere.json is sealed and lies outside " + str(tmp_path / "run"),
     )
 
 

@@ -14,9 +14,8 @@ network.
 
 The script writes no data cache database and no job directory. This version keeps the
 cache in the sidecars and refuses the database of a pre-release of 2.0 by name, so no
-current code can write one, and HydroModPy no longer writes a job. The two databases and
-the sealed job with its chain report in ``v2.0.0-pre/current`` were written by a
-pre-release of 2.0 and stay as they are. The folder holds the documents written before
+current code can write one, and HydroModPy no longer writes a job. The two databases in
+``v2.0.0-pre/current`` were written by a pre-release of 2.0 and stay as they are. The folder holds the documents written before
 the 2.0.0 tag and is written again at the tag only, so the script refuses to write it.
 
 The script restarts itself in a throwaway HOME, state and cache, with the solver

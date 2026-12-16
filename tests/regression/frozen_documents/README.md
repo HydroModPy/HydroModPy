@@ -1,8 +1,7 @@
 # Frozen documents
 
-`v2.0.0-pre/current/` keeps documents written before the 2.0.0 tag that `tests/regression/frozen_runs/` does not hold. They are the `published.jsonl` of a run, a published copy with its `PUBLICATION.json` and `INSTALL.toml`, an install index with a station row, the plan of a `[sites]` project, a lockfile, three sidecars, the data cache database of the island and the one of a launched case, the trial series of a session, a sealed job with its chain report, and a site catalog.
+`v2.0.0-pre/current/` keeps documents written before the 2.0.0 tag that `tests/regression/frozen_runs/` does not hold. They are the `published.jsonl` of a run, a published copy with its `PUBLICATION.json` and `INSTALL.toml`, an install index with a station row, the plan of a `[sites]` project, a lockfile, three sidecars, the data cache database of the island and the one of a launched case, the trial series of a session, and a site catalog.
 `python -m tools.freeze_documents` writes them with their real writers on a synthetic island, with no network, in about 40 seconds.
-The sealed job and its chain report were written by a pre-release of 2.0 through a capability `demo` that the generator then declared. HydroModPy no longer writes or reads a job directory, so no test reads them, and they stay as they are.
 The tree weighs about 990 kB, and the two DuckDB files take 893 kB of it.
 `v2.0.0-pre/expected.json` holds what the raw files say, read without the readers of HydroModPy, with the DuckDB and pyarrow versions that wrote them and one digest of the tree.
 `test_frozen_documents.py` reads each document with the readers of today, on a copy outside the repository, so the digest fails if anything writes here.

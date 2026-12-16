@@ -381,7 +381,9 @@ def check(
     Parameters
     ----------
     source
-        A path to a TOML file, or the document as a mapping of sections.
+        A path to a TOML file or to a JSON run request, or the document as a
+        mapping of sections. A request is checked by its ``config``, its ``set``
+        applied, from the folder ``hmp run`` reads it from.
     base
         The folder relative paths are read from. A mapping needs it.
     partial

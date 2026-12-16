@@ -103,7 +103,17 @@ def check_file(
 
     *overlays* and *changes* are merged over the chain as ``hmp run --overlay`` and
     ``--set`` merge them, so a file and the overlay it runs with are checked together.
+    A JSON run request is checked by its document, its ``set`` applied, from the
+    folder ``hmp run`` reads it from.
     """
+    if target.suffix == ".json":
+        from hydromodpy.project.request import base_of, changed_document, read_request
+
+        document = changed_document(read_request(target))
+        layered = bool(overlays or changes)
+        return check_mapping(
+            document, partial, inputs, base or base_of(target), bounds, layered=layered
+        )
     try:
         # As written: the check says the old forms it finds, and does not rewrite them.
         chain = read_toml_chain(target, root=None)

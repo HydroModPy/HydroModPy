@@ -222,42 +222,6 @@
       }
     ]
   },
-  "job": {
-    "chain": {
-      "schema": "hmp-chain-outcome/v1",
-      "status": "successful",
-      "steps": 1
-    },
-    "directory": "01-first",
-    "request": {
-      "process": {
-        "id": "demo"
-      },
-      "inputs": {
-        "value": 1
-      }
-    },
-    "inputset": "hmp-inputset/v1",
-    "provenance": "hmp-provenance/v1",
-    "outcome": {
-      "schema": "hmp-outcome/v1",
-      "status": "successful",
-      "job_id": "sha256:9c243fccb904e0e46747009d961f07f4d24d42757e6fcc317d1df8d0ff7929bd",
-      "outputs": [
-        "outputs/value.json"
-      ]
-    },
-    "manifest": {
-      "schema": "hmp-manifest/v2",
-      "profile": "job",
-      "artifacts": [
-        "inputset.json",
-        "outcome.json",
-        "outputs/value.json",
-        "provenance.json"
-      ]
-    }
-  },
   "sites_catalog": {
     "header": [
       "site",
@@ -274,5 +238,5 @@
       "beta"
     ]
   },
-  "digest": "d77677327edfd28c9c41cb6df3e12c448387b2fbf65d333e4f045cb7bc8a2c6c"
+  "digest": "692fb11455d4b3d8ce935c2814098e2fd995b4822a8a099fccc58ceb820a3060"
 }

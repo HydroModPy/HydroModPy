@@ -1,4 +1,4 @@
-"""The seal model shared by a run and a job, and the check of what it lists.
+"""The seal model of a run, and the check of what it lists.
 
 A seal lists artifacts with their digests. It must stay inside its directory and
 it is strict JSON, so a number that is not finite is refused.
@@ -20,13 +20,13 @@ def test_entry_outside_the_directory(tmp_path: Path) -> None:
     outside = tmp_path.parent / "elsewhere.json"
     outside.write_text("{}\n", encoding="utf-8")
     seal = Seal(
-        profile="job",
+        profile="run",
         sealed_at=SEALED_AT,
         artifacts=[ArtifactRecord(path="../elsewhere.json", role="output")],
     )
 
-    assert verify_artifacts(tmp_path / "job", seal) == (
-        "../elsewhere.json is sealed and lies outside " + str(tmp_path / "job"),
+    assert verify_artifacts(tmp_path / "run", seal) == (
+        "../elsewhere.json is sealed and lies outside " + str(tmp_path / "run"),
     )
 
 
