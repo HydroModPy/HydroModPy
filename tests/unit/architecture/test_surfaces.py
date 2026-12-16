@@ -543,7 +543,6 @@ def _namespace() -> dict[str, Any]:
     from hydromodpy.project.spinup import SpinupResult
     from hydromodpy.results.export.publish import PublishedProject
     from hydromodpy.results.publication import PublishedLine
-    from hydromodpy.workflow.overview import OverviewResult
 
     names = {
         "pd": pd,
@@ -561,7 +560,6 @@ def _namespace() -> dict[str, Any]:
         "SpinupResult": SpinupResult,
         "PublishedProject": PublishedProject,
         "PublishedLine": PublishedLine,
-        "OverviewResult": OverviewResult,
     }
     return {**vars(api), **names}
 
@@ -694,13 +692,11 @@ def _instances() -> list[Any]:
     from hydromodpy.project.spinup import SpinupCycle, SpinupResult
     from hydromodpy.results.export.publish import PublishedProject
     from hydromodpy.results.publication import PublishedLine
-    from hydromodpy.workflow.overview import OverviewResult
 
     here = Path("project")
     start, end = pd.Timestamp("2020-01-01"), pd.Timestamp("2020-12-31")
     return [
         RunOutcome("a", here / "runs/a", "abc", "req", "completed", None, here),
-        OverviewResult(None, None, None, (), None),
         CalibrationReport("s1", "nelder_mead", 3, 0.5, 1.0, "best", 1),
         CalibrationPlan([{"name": "one"}], {"method": "nelder_mead"}, None, None),
         SpinupResult(True, [SpinupCycle(0, "a", "a.zarr", None, None)], "a.zarr"),

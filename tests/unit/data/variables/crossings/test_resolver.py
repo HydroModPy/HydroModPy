@@ -6,13 +6,18 @@ bounds, grown by its buffer.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import geopandas as gpd
 import pytest
 from shapely.geometry import box
 
+from hydromodpy.catchment.preprocess.geographic_config import GeographicConfig
+from hydromodpy.core.exceptions import ConfigError
 from hydromodpy.data.variables.crossings import resolver
+from hydromodpy.data.variables.crossings.resolver import fill_crossings_path
+from tests._helpers.geographic_cases import BENCH_RIVER, outlet_document
 
 BASIN_M = (498000.0, 6798000.0, 503000.0, 6803000.0)
 
@@ -97,3 +102,64 @@ def test_a_polygon_domain_reaches_as_far_as_its_buffer(tmp_path):
     assert bounds == pytest.approx((495000.0, 6795000.0, 506000.0, 6806000.0))
     bbox = resolver._bootstrap_bbox(cfg, "EPSG:2154", domain_bounds=bounds)
     assert bbox[2] - bbox[0] == pytest.approx(11_000.0 + 2 * resolver.DOMAIN_MARGIN_M)
+
+
+# [geographic.crossings] reads the file of [[data.crossings.sources]] when it has no path.
+# It is resolved when the notch or the bed regularization is on, and never over a
+# declared path.
+
+_RESOLVER = "hydromodpy.data.variables.crossings.resolver.resolve_crossings_path_from_data_sources"
+
+
+_ROE = [SimpleNamespace(source="roe")]
+
+
+def _geographic(section: str = "crossings", **crossings) -> GeographicConfig:
+    sections = {
+        "crossings": {"crossings": {"enabled": True, **crossings}},
+        "bed": {"bed_regularization": {"enabled": True}},
+        "off": {},
+    }[section]
+    return outlet_document(river_network=BENCH_RIVER, **sections)
+
+
+def _cfg(geographic: GeographicConfig, sources: list | None) -> SimpleNamespace:
+    crossings = None if sources is None else SimpleNamespace(sources=sources)
+    return SimpleNamespace(geographic=geographic, data=SimpleNamespace(crossings=crossings))
+
+
+def _resolve(cfg: SimpleNamespace, tmp_path: Path) -> None:
+    fill_crossings_path(cfg, config_path=tmp_path / "project.toml", data_path=None)
+
+
+@pytest.mark.parametrize("section", ["crossings", "bed"])
+def test_crossings_path_from_sources(section, monkeypatch, tmp_path):
+    merged = tmp_path / "crossings_ground_roe_12345678.gpkg"
+    calls: list[Path] = []
+
+    def resolve(cfg, *, config_path, cache_dir=None, dem_path=None):
+        calls.append(config_path)
+        return merged
+
+    monkeypatch.setattr(_RESOLVER, resolve)
+    cfg = _cfg(_geographic(section), _ROE)
+    _resolve(cfg, tmp_path)
+    assert cfg.geographic.crossings.path == merged
+    assert cfg.geographic.crossings.enabled is (section == "crossings")
+    assert calls == [tmp_path / "project.toml"]
+
+
+def test_crossings_path_left_alone(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(_RESOLVER, lambda *a, **k: pytest.fail("resolved a path"))
+    own = _cfg(_geographic(path=tmp_path / "mine.gpkg"), _ROE)
+    others = [_cfg(_geographic("off"), _ROE)] + [_cfg(_geographic("bed"), s) for s in (None, [])]
+    for cfg in (own, *others):
+        _resolve(cfg, tmp_path)
+    assert own.geographic.crossings.path == tmp_path / "mine.gpkg"
+    assert [cfg.geographic.crossings.path for cfg in others] == [None, None, None]
+
+
+@pytest.mark.parametrize("sources", [None, []])
+def test_crossings_refusals(sources, tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"crossings"):
+        _resolve(_cfg(_geographic(), sources), tmp_path)

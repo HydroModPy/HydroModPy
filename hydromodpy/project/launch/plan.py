@@ -103,7 +103,7 @@ from hydromodpy.results.storage.contract import PLAN_FILENAME
 from hydromodpy.results.storage.json_io import readable
 from hydromodpy.results.storage.kept import at_least
 
-CaseKind = Literal["simulation", "calibration", "overview"]
+CaseKind = Literal["simulation", "calibration"]
 
 CASE_SEPARATOR = "-"
 PLAN_HASH_LENGTH = 16

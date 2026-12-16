@@ -957,11 +957,12 @@ def _measured(cls: ast.ClassDef, helpers: dict[str, _Helper]) -> tuple[set[str],
     return reads, writes
 
 
-def test_the_steps_package_holds_the_thirteen_known_steps() -> None:
+def test_the_steps_package_holds_the_known_steps() -> None:
+    """The thirteen steps of a simulation, and ``OverviewStep``, which only a prepare run plays."""
     assert set(_step_classes()) == {
         "BuildGeographicStep", "BuildMeshStep", "DeriveStep", "DisplayStep", "ExportStep",
-        "ExtractStep", "LoadDataStep", "PrepareSolverStep", "ResolveStep", "RunSolverStep",
-        "SealStep", "SetupProcessStep", "ValidateStep",
+        "ExtractStep", "LoadDataStep", "OverviewStep", "PrepareSolverStep", "ResolveStep",
+        "RunSolverStep", "SealStep", "SetupProcessStep", "ValidateStep",
     }  # fmt: skip
 
 
@@ -979,12 +980,12 @@ def test_a_step_declares_the_payload_keys_it_touches(step_name: str) -> None:
 
 
 def test_every_step_but_the_first_reads_the_one_key_that_remains() -> None:
-    """Twelve of thirteen steps read ``ctx`` and write it back: lower the number when one stops."""
+    """Thirteen of fourteen steps read ``ctx`` and write it back: lower the number when one stops."""
     measured = {name: _measured(cls, _helpers()) for name, cls in _step_classes().items()}
     readers = {n for n, (r, _) in measured.items() if "ctx" in r}
     writers = {n for n, (_, w) in measured.items() if "ctx" in w}
     assert "ValidateStep" not in readers
-    assert (len(readers), len(writers)) == (12, 12), (sorted(readers), sorted(writers))
+    assert (len(readers), len(writers)) == (13, 13), (sorted(readers), sorted(writers))
 
 
 _S = "def f(state: PipelineState):\n"

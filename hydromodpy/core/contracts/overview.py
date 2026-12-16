@@ -1,8 +1,8 @@
-"""Runtime state threaded through the data-overview pipeline phases.
+"""What the panels of the catchment card read of a prepare run.
 
-Lives in ``core`` to break the inverse coupling that previously had
-``display.overview`` import from ``workflow.overview``. Sibling layer
-types (``CatchmentDelineation``, ``GeographicDerivedFeatures``,
+The ``overview`` step of a prepare run fills it from the context of the run, and
+``display.overview`` draws from it. It lives in ``core`` so ``display`` does not
+read ``workflow``. Sibling layer types (``CatchmentDelineation``, ``GeographicDerivedFeatures``,
 ``DomainGeographicContext``) are kept as ``Any`` so ``core`` stays a leaf
 of the import DAG.
 """
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class DataOverviewState:
-    """Runtime state threaded through the overview pipeline phases.
+    """The catchment, the derived features and the loaded data the card is drawn from.
 
     ``cfg`` is the root :class:`HydroModPyConfig` instance. It is typed
     ``Any`` so this module stays in the ``core`` leaf layer (the architecture

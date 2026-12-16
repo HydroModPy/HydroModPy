@@ -1,9 +1,10 @@
-"""The canonical order of the thirteen steps of a run, and the seven of a run that prepares.
+"""The canonical order of the thirteen steps of a run, and the eight of a run that prepares.
 
 ``standard_steps`` names the thirteen steps of a full simulation in the order
 the phase contract fixes, under the names of :data:`hydromodpy.core.pipeline_steps.STEP_NAMES`.
-``prepare_steps`` keeps the head of that table, the geographic and the data, and
-seals the run right after it, with no mesh and no solver. ``steps_of`` picks the
+``prepare_steps`` keeps the head of that table, the geographic and the data, draws
+the catchment card when ``[overview]`` asks for it, and seals the run, with no mesh
+and no solver. ``steps_of`` picks the
 table of a workflow mode.
 
 The run phase itself belongs to the steps: :class:`PrepareSolverStep` opens
@@ -60,14 +61,19 @@ def prepare_steps() -> tuple:
     """Return the steps of ``[workflow] mode = "prepare"``: delineate, load, then seal.
 
     The same step objects as a simulation, in the same order, without the mesh,
-    the process, the solve, the extraction, the derived fields and the figures.
+    the process, the solve, the extraction, the derived fields and the figures,
+    plus ``overview``, the one step a simulation does not play. Its name is not
+    in :data:`~hydromodpy.core.pipeline_steps.STEP_NAMES`, so ``--from`` and
+    ``--until`` do not name it.
     ``prepare_solver`` opens the run on a plan that runs no process, so it writes
-    the geographic layers and the inputs and builds no ``Model``. ``export``
-    cleans the scratch and ``seal`` seals the run, then writes the ``[[export]]``
-    blocks.
+    the geographic layers and the inputs and builds no ``Model``. ``overview``
+    writes the data inventory and draws the panels of ``[overview]``, and does
+    nothing without it. ``export`` cleans the scratch and ``seal`` seals the run,
+    then writes the ``[[export]]`` blocks and the page of the card.
     """
     from hydromodpy.workflow.steps.data import LoadDataStep
     from hydromodpy.workflow.steps.export import ExportStep, SealStep
+    from hydromodpy.workflow.steps.overview import OverviewStep
     from hydromodpy.workflow.steps.prepare_solver.step import PrepareSolverStep
     from hydromodpy.workflow.steps.resolve import ResolveStep
     from hydromodpy.workflow.steps.setup import BuildGeographicStep
@@ -79,6 +85,7 @@ def prepare_steps() -> tuple:
         BuildGeographicStep(),
         LoadDataStep(),
         PrepareSolverStep(),
+        OverviewStep(),
         ExportStep(),
         SealStep(),
     )

@@ -31,7 +31,7 @@ from hydromodpy.core.exceptions import (
 from hydromodpy.core.logging import get_logger
 from hydromodpy.core.runtime.bounds import Bounds
 from hydromodpy.core.state.scratch import preprocessing_dir
-from hydromodpy.core.time.window import resolve_simulation_time_window_dates
+from hydromodpy.core.time.window import data_window_dates
 from hydromodpy.core.workspace.path_registry import WorkspacePathRegistry
 from hydromodpy.data.contracts.load_result import LoadResult
 from hydromodpy.data.loading._dispatch import VARIABLE_SPECS, VariableSpec
@@ -258,16 +258,10 @@ class DataLoader:
         if date_start and date_end:
             return (dt.fromisoformat(date_start), dt.fromisoformat(date_end))
         if spec.period_source == "simulation_or_overview":
-            period = self._resolve_simulation_time_window_dates(result)
+            period = self._data_window_dates(result)
             if period is not None:
                 start, end = period
                 return (dt.fromisoformat(start), dt.fromisoformat(end))
-            overview = getattr(result.cfg, "overview", None)
-            if overview is not None:
-                ds = getattr(overview, "date_start", None)
-                de = getattr(overview, "date_end", None)
-                if ds and de:
-                    return (dt.fromisoformat(ds), dt.fromisoformat(de))
         return None
 
     def _load_dem_data(self, result: WorkflowContext) -> None:
@@ -457,30 +451,31 @@ class DataLoader:
         return None
 
     @staticmethod
-    def _resolve_simulation_time_window_dates(
+    def _data_window_dates(
         result: WorkflowContext,
     ) -> tuple[str, str] | None:
-        return resolve_simulation_time_window_dates(result.cfg)
+        return data_window_dates(result.cfg)
 
     def _apply_simulation_window_dates(
         self,
         section: dict[str, Any],
         result: WorkflowContext,
     ) -> None:
-        """Inject date_start/date_end from [simulation.time] when not declared.
+        """Inject date_start/date_end from [simulation.time], else [overview], when not declared.
 
         This is what makes [simulation.time] the single date declaration of a
         TOML file: a [data.<type>] section that declares no window inherits it,
-        and one that declares a window keeps it. ``BaseVariableConfig`` rejects
-        a half-declared window, so the two bounds are always both absent or
-        both present here.
+        and one that declares a window keeps it. A prepare run without
+        [simulation.time] that draws a card takes the window of [overview].
+        ``BaseVariableConfig`` rejects a half-declared window, so the two bounds
+        are always both absent or both present here.
         """
         if section.get("date_start") or section.get("date_end"):
             return
-        simulation_dates = self._resolve_simulation_time_window_dates(result)
-        if simulation_dates is None:
+        dates = self._data_window_dates(result)
+        if dates is None:
             return
-        section["date_start"], section["date_end"] = simulation_dates
+        section["date_start"], section["date_end"] = dates
 
     def _workspace_paths(self, result: WorkflowContext) -> WorkspacePathRegistry:
         workspace = result.setup.workspace

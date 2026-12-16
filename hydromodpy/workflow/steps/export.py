@@ -41,6 +41,7 @@ from hydromodpy.results.storage.scratch import clear_scratch, drop_empty_scratch
 from hydromodpy.results.storage.sealing import seal_completed
 from hydromodpy.workflow.record.run_store import run_is_persisted, run_store
 from hydromodpy.workflow.state import PipelineState
+from hydromodpy.workflow.steps.prepare_solver.facts import prepares_only
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -86,13 +87,14 @@ def sealed_run_name(run_dir: Path) -> str | None:
 
 
 def step_after_seal(ctx: WorkflowContext) -> list[Path]:
-    """Write the data exports, then the metadata views, then schedule the recap.
+    """Write the data exports, the metadata views and the page of the card, then the recap.
 
     Called right after the seal of the run. The data requests of the
     ``[[export]]`` blocks read the sealed run, as ``hmp export <run>`` does,
     and each file carries the identity block of the run labelled today. A run
     at the ``research`` level writes no data export. A view (STAC, RO-Crate,
-    PROV) renders ``manifest.json`` and reads the directory alone. The recap
+    PROV) renders ``manifest.json`` and reads the directory alone. A prepare run
+    with ``[overview]`` writes the page of its card, ``report/index.html``. The recap
     is read from the seal and printed once the enclosing phase has printed
     its checkmark, as the last lines of the run. Returns the files written.
     The data exports and the views are one ``export`` line each of
@@ -137,6 +139,15 @@ def step_after_seal(ctx: WorkflowContext) -> list[Path]:
         except Exception as exc:  # noqa: BLE001 - raised below with the data failure
             failures.append(exc)
     record_measure(run_dir, measure, attempt=ctx.attempt)
+    if prepares_only(ctx.cfg) and getattr(ctx.cfg, "overview", None) is not None:
+        from hydromodpy.workflow.steps.overview import write_overview_page
+
+        try:
+            page = write_overview_page(run_dir)
+        except Exception as exc:  # noqa: BLE001 - raised below with the export failures
+            failures.append(exc)
+        else:
+            written.extend([page] if page is not None else [])
     _announce_exports(written)
     if failures:
         name = sealed_run_name(run_dir) or run_dir.name

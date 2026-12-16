@@ -353,16 +353,13 @@ def test_a_run_writes_no_lockfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     data_root, _ = _seed(tmp_path)
     workspace = data_root.parent
-    config_path = workspace / "overview.toml"
+    config_path = workspace / "card.toml"
     config_path.write_text(
-        f'[workflow]\nmode = "overview"\n\n[workspace]\nroot = "{workspace.as_posix()}"\n',
+        f'[workflow]\nmode = "prepare"\n\n[workspace]\nroot = "{workspace.as_posix()}"\n'
+        '\n[overview]\nname = "card"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        project_workflow,
-        "run_overview",
-        lambda path, **_: SimpleNamespace(to_dict=lambda: {"sim_id": "stub", "name": "stub"}),
-    )
+    monkeypatch.setattr(project_workflow, "run_simulation", lambda *a, **k: None)
     monkeypatch.chdir(workspace)
     args = argparse.Namespace(
         config=str(config_path), credentials=None, allow_host=None, max_download_bytes=None

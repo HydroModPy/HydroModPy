@@ -150,9 +150,10 @@ that names ``hmp show <run> --figure <figure>`` or ``hmp export <run>``.
 ``report/`` holds what ``hmp show RUN --report`` writes from a sealed run. Its pages and its
 ``report.json`` are described in :doc:`how-to/add-a-block-html-report`.
 
-The seal of a data overview writes ``tables.parquet/data_inventory.parquet``, with the columns of
-``DATA_INVENTORY_SCHEMA`` in ``hydromodpy/results/storage/parquet_schemas.py``, and lists the loaded
-inputs in ``inputs.json``. Its page is written after the seal, in ``runs/<overview>/report/``.
+A prepare run with ``[overview]`` draws the catchment card. Its seal holds
+``tables.parquet/data_inventory.parquet``, with the columns of ``DATA_INVENTORY_SCHEMA`` in
+``hydromodpy/results/storage/parquet_schemas.py``, its panels are in ``figures/`` and its page is
+written after the seal, in ``runs/<run>/report/``.
 
 ``mesh/`` holds the product ``mesh`` of a run whose engine caches one, copied at the seal from
 the product store into the run, as ``mesh.json`` and ``mesh.npz`` and certified by the digest of

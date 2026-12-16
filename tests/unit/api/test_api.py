@@ -21,7 +21,6 @@ from hydromodpy.project.facade import Project
 from hydromodpy.project.request import RunOutcome, request_of
 from hydromodpy.results.catalog.discovery import SimulationNotFoundError
 from hydromodpy.results.errors import RunNotSealedError
-from hydromodpy.workflow.overview import OverviewResult
 from tests._helpers.sealed_runs import (
     make_project,
     seal_run,
@@ -32,9 +31,6 @@ from tests._helpers.sealed_runs import (
 pytestmark = pytest.mark.fast
 
 WORKFLOW = "hydromodpy.project.dispatch.workflow"
-RESULT = OverviewResult(
-    name="ov", run_dir=None, catchment_area_km2=1.0, report_paths=(), web_report=None
-)
 
 
 def test_doctor_report_keys() -> None:
@@ -145,9 +141,6 @@ def test_report_of_an_unknown_session(monkeypatch, tmp_path: Path) -> None:
 
 
 WORKFLOW = "hydromodpy.project.dispatch.workflow"
-RESULT = OverviewResult(
-    name="ov", run_dir=None, catchment_area_km2=1.0, report_paths=(), web_report=None
-)
 
 
 def _toml(tmp_path: Path, mode: str, extra: str = "") -> Path:
@@ -190,22 +183,6 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> dict:
         lambda root: asked["indexed"].append(root),
     )
     return asked
-
-
-def test_overview_result(monkeypatch, tmp_path: Path) -> None:
-    config = _toml(tmp_path, "overview")
-    monkeypatch.setattr(
-        f"{WORKFLOW}.run_overview", lambda request, *, base, environment=None: RESULT
-    )
-
-    assert api.run(config) is RESULT
-    assert api.run(str(config)) is RESULT
-
-
-@pytest.mark.parametrize("option", [{"name": "x"}, {"set": {"K": 1.0}}, {"until_step": "seal"}])
-def test_overview_refusals(tmp_path: Path, option: dict) -> None:
-    with pytest.raises(ConfigError, match=next(iter(option))):
-        api.run(_toml(tmp_path, "overview"), **option)
 
 
 @pytest.mark.parametrize("from_a_file", [True, False])

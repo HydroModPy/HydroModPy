@@ -6207,7 +6207,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -6224,7 +6224,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -14183,7 +14183,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -14200,7 +14200,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -14703,7 +14703,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -14720,7 +14720,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -15229,7 +15229,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -15246,7 +15246,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -15760,7 +15760,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -15777,7 +15777,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -16028,7 +16028,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -16045,7 +16045,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -16296,7 +16296,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -16313,7 +16313,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -16697,7 +16697,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -16714,7 +16714,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -19806,7 +19806,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -19823,7 +19823,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -21455,7 +21455,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -21472,7 +21472,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -21854,7 +21854,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -21871,7 +21871,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -22421,7 +22421,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -22438,7 +22438,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -22914,7 +22914,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -22931,7 +22931,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -24174,7 +24174,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -24191,7 +24191,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -26014,7 +26014,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -26031,7 +26031,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -27322,7 +27322,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -27339,7 +27339,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -29125,7 +29125,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -29142,7 +29142,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -29485,7 +29485,7 @@
             }
           ],
           "default": null,
-          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, or [overview].date_start in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
+          "description": "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: when neither bound is declared, the loader inherits [simulation.time].start_datetime, else [overview].date_start in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_end.",
           "examples": [
             "2019-01-01"
           ],
@@ -29502,7 +29502,7 @@
             }
           ],
           "default": null,
-          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, or [overview].date_end in overview mode. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
+          "description": "End of the data window (ISO date, e.g. '2025-12-31'). Optional: when neither bound is declared, the loader inherits [simulation.time].end_datetime, else [overview].date_end in a prepare run. Declare it only to fetch a window WIDER than the simulation, typically a cache shared by several runs. Must be declared together with date_start.",
           "examples": [
             "2025-12-31"
           ],
@@ -29790,7 +29790,6 @@
               "enum": [
                 "simulation",
                 "calibration",
-                "overview",
                 "prepare"
               ],
               "type": "string"
@@ -29800,12 +29799,11 @@
             }
           ],
           "default": null,
-          "description": "What `hmp run` does with the file. Every file that is run writes it, so no section chooses the workflow. A file written before 2.0.1 that leaves it out reads the mode its sections imply, with a warning: [calibration] calibrates, [overview] without [simulation] draws the overview, anything else simulates.",
+          "description": "What `hmp run` does with the file. Every file that is run writes it, so no section chooses the workflow. A file written before 2.0.1 that leaves it out reads the mode its sections imply, with a warning: [calibration] calibrates, [overview] without [simulation] prepares and draws the catchment card, anything else simulates.",
           "title": "Mode",
           "value_docs": {
             "calibration": "Repeatedly proposes parameters, runs candidate simulations, and records the calibration history.",
-            "overview": "Loads geographic and data context and renders review maps without running a solver.",
-            "prepare": "Delineates the catchment, loads the data and seals the run without a solve. A DEM alone needs no [simulation] block, a forcing takes its window from [simulation.time].",
+            "prepare": "Delineates the catchment, loads the data and seals the run without a solve. A DEM alone needs no [simulation] block, a forcing takes its window from [simulation.time], else from [overview]. With [overview], the run draws the catchment card.",
             "simulation": "Runs one forward simulation and writes its run directory."
           },
           "x-hmp-profile": "user"
@@ -30262,7 +30260,7 @@
     },
     "workflow": {
       "$ref": "#/$defs/WorkflowConfig",
-      "description": "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or 'overview'), the console verbosity and the profiler. Every file that is run writes its mode.",
+      "description": "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or 'prepare'), the console verbosity and the profiler. Every file that is run writes its mode.",
       "examples": [
         {
           "mode": "simulation"
@@ -30438,7 +30436,7 @@
         }
       ],
       "default": null,
-      "description": "Optional overview report settings loaded from the [overview] section.  When present without [simulation], triggers the data-overview (watershed identity card) workflow.",
+      "description": "The catchment card a prepare run draws: its name, its window and its panels. A run that simulates or calibrates draws no card.",
       "x-hmp-profile": "user"
     },
     "mesh": {

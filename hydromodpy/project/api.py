@@ -67,7 +67,6 @@ if TYPE_CHECKING:
     from hydromodpy.project.spinup import SpinupResult
     from hydromodpy.results.export.publish import PublishedProject
     from hydromodpy.results.publication import PublishedLine
-    from hydromodpy.workflow.overview import OverviewResult
 
 PathLike = str | os.PathLike[str]
 """A file or a folder, as text or as a path object."""
@@ -187,14 +186,13 @@ def run(
     no_display: bool = False,
     headless: bool = False,
     environment: Environment | None = None,
-) -> RunOutcome | PlanDraft | OverviewResult | None:
-    """Run a simulation or an overview.
+) -> RunOutcome | PlanDraft | None:
+    """Run a simulation, or a run that prepares the data.
 
     What comes back follows the workflow of the configuration:
 
     - a simulation gives its :class:`~hydromodpy.project.request.RunOutcome`,
       whose ``open()`` gives the run, or ``None`` when no directory was claimed;
-    - an overview gives a :class:`~hydromodpy.workflow.overview.OverviewResult`;
     - ``dry_run=True`` gives a :class:`~hydromodpy.project.launch.plan.PlanDraft`,
       with nothing run and nothing written.
 
@@ -240,7 +238,7 @@ def run(
 
     Returns
     -------
-    RunOutcome or PlanDraft or OverviewResult or None
+    RunOutcome or PlanDraft or None
         See above.
 
     Raises
@@ -267,7 +265,6 @@ def run(
     from hydromodpy.config.sites import is_sites_project
     from hydromodpy.project.dispatch.workflow import (
         draft_of_a_file_or_config,
-        run_overview,
         run_simulation,
     )
     from hydromodpy.project.request import (
@@ -325,24 +322,6 @@ def run(
     request = request.model_copy(update={"dry_run": False})
     if is_sites_project(request.config):
         refuse_a_sites_project(file)
-    if workflow == "overview":
-        asked = {
-            "set": request.set,
-            "name": request.name,
-            "force": request.force,
-            "fresh": request.fresh,
-            "resume": request.resume,
-            "from_step": request.from_step,
-            "until_step": request.until_step,
-            "frozen": request.frozen,
-        }
-        written = sorted(key for key, value in asked.items() if value)
-        if written:
-            raise ConfigError(
-                f"An overview takes none of {', '.join(written)}: they steer a simulation."
-            )
-        return run_overview(request, base=run_base, environment=environment)
-
     _refuse_combinations(request)
     outcome = run_simulation(request, base=run_base, environment=environment)
     if outcome is None:

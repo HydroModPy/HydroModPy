@@ -1179,9 +1179,9 @@ def test_the_doctor_writes_a_switch_first_in_its_table(tmp_path: Path) -> None:
     [
         ("[flow]\nflow_regime = 'steady'\n", "simulation"),
         ("[calibration]\nmethod = 'lhs'\n", "calibration"),
-        ("[overview]\n", "overview"),
+        ("[overview]\n", "prepare"),
     ],
-    ids=["simulation", "calibration", "overview"],
+    ids=["simulation", "calibration", "card"],
 )
 def test_a_file_without_a_mode_reads_the_one_its_sections_imply(
     tmp_path: Path, body: str, mode: str

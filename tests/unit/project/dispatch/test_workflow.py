@@ -1,4 +1,4 @@
-"""Dispatch of a workflow name to its adapter (simulation, overview, calibration).
+"""Dispatch of a workflow name to its adapter (simulation, prepare, calibration).
 
 A plain run identical to a completed run gives that run back, found by its sealed
 solution key in the manifests under runs/. A run is delivered to its destinations
@@ -108,7 +108,6 @@ def test_dispatch_table() -> None:
     assert wf.DISPATCH == {
         "simulation": wf.run_simulation,
         "prepare": wf.run_simulation,
-        "overview": wf.run_overview,
         "calibration": wf.run_calibration,
     }
 
@@ -783,100 +782,6 @@ def test_sites_file_drafts_its_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     )
     assert draft == "PLAN"
     assert seen == [("plan", path, {"flow": {"recharge": 2}})]
-
-
-def test_overview_drafts_one_case(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import hydromodpy.display.overview.location as display_overview
-
-    seen = _draft_collaborators(monkeypatch, is_sites=False)
-    monkeypatch.setattr(display_overview, "overview_name", lambda site, name: f"{site}/{name}")
-    cfg = SimpleNamespace(site=SimpleNamespace(name="alpha"), overview=SimpleNamespace(name="ov"))
-    monkeypatch.setattr(run_overrides, "load_with_set", lambda source, base, changes: source)
-    assert wf.draft_of_a_file_or_config(cfg, workflow="overview") == "ONE"
-    _kind, got_cfg, kwargs = seen[0]
-    assert got_cfg is cfg
-    assert kwargs == {
-        "name": "alpha/ov",
-        "config_path": None,
-        "steps": (),
-        "kind": "overview",
-    }
-
-
-def test_overview_launcher_gets_bounds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from hydromodpy.core.runtime.bounds import Bounds
-    from hydromodpy.project.environment import Environment
-    from hydromodpy.workflow import overview as overview_module
-
-    seen: dict[str, Any] = {}
-
-    class _Spy:
-        def __init__(self, cfg: Any, *, base: Any, source: Any = None, bounds: Any = None) -> None:
-            seen.update(cfg=cfg, base=base, source=source, bounds=bounds)
-            raise ConfigError("captured")
-
-    cfg = _cfg(tmp_path)
-    monkeypatch.setattr(overview_module, "DataOverviewLauncher", _Spy)
-    monkeypatch.setattr(wf, "_loaded", lambda request, base: cfg)
-    monkeypatch.setattr(wf, "_checked_environment", lambda environment, root: environment)
-    environment = Environment(bounds=Bounds(allowed_hosts=frozenset({"data.geopf.fr"})))
-
-    with pytest.raises(ConfigError):
-        wf.run_overview(
-            _request(source="overview.toml", form="toml"), base=tmp_path, environment=environment
-        )
-
-    assert seen["cfg"] is cfg
-    assert seen["base"] == tmp_path.resolve()
-    assert seen["source"] == tmp_path.resolve() / "overview.toml"
-    assert seen["bounds"] == environment.bounds
-
-
-_OVERVIEW = """\
-[site]
-name = "nancon"
-
-[workflow]
-mode = "overview"
-
-[geographic]
-crs_project = "EPSG:2154"
-
-[geographic.catchment]
-kind = "from_outlet_coord"
-x_outlet = 389285.9
-y_outlet = 6816518.7
-snap_dist = "150 m"
-buff_area = "10%"
-
-[overview]
-name = "identity card"
-"""
-
-
-def test_overview_applies_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from hydromodpy.project.request import request_of
-    from hydromodpy.workflow import overview as overview_module
-
-    seen: dict[str, Any] = {}
-
-    class _Spy:
-        def __init__(self, cfg: Any, **kwargs: Any) -> None:
-            seen["name"] = cfg.overview.name
-            raise ConfigError("captured")
-
-    (tmp_path / "project.toml").write_text("", encoding="utf-8")
-    source = tmp_path / "overview.toml"
-    source.write_text(_OVERVIEW, encoding="utf-8")
-    monkeypatch.setattr(overview_module, "DataOverviewLauncher", _Spy)
-    request = request_of(source, base=tmp_path, set={"overview.name": "winter card"})
-
-    with pytest.raises(ConfigError, match="captured"):
-        wf.run_overview(request, base=tmp_path)
-
-    assert seen["name"] == "winter card"
 
 
 def test_simulation_drafts_by_dry_run(

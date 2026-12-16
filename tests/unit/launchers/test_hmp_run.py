@@ -47,7 +47,7 @@ def fake_simulation(monkeypatch, captured: dict, outcome: RunOutcome | None = No
 
 
 def fake_runner(captured: dict, result):
-    """A runner for the overview and calibration workflows."""
+    """A runner for the calibration workflow."""
 
     def fake_run(request, *, base, environment=None):
         captured.update(request=request, base=Path(base), environment=environment, called=True)
@@ -169,21 +169,19 @@ def test_mesh_summary_in_json_result(monkeypatch, tmp_path, capsys) -> None:
     assert (result["engine"], result["product_key"], result["name"]) == ("gmsh", "k1", "test")
 
 
-def test_overview_workflow(monkeypatch, tmp_path) -> None:
+def test_a_card_is_a_prepare_run(monkeypatch, tmp_path) -> None:
     config = write_toml(
-        tmp_path / "overview.toml",
-        '[workflow]\nmode = "overview"\n[workspace]\n[overview]\nname = "test"\n',
+        tmp_path / "card.toml",
+        '[workflow]\nmode = "prepare"\n[workspace]\n[overview]\nname = "test"\n',
     )
     captured: dict = {}
-    result = SimpleNamespace(to_dict=lambda: {"mode": "data_overview"})
-    monkeypatch.setattr(project_workflow, "run_overview", fake_runner(captured, result))
+    fake_simulation(monkeypatch, captured)
     monkeypatch.setattr("sys.argv", ["hmp", "run", str(config)])
 
     main()
 
-    assert captured["request"].source.endswith("overview.toml")
+    assert captured["request"].source.endswith("card.toml")
     assert captured["base"] == tmp_path.resolve()
-    assert captured["called"] is True
     assert captured["environment"] is not None
 
 

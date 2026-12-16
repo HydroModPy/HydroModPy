@@ -642,6 +642,21 @@ def resolve_simulation_time_window_dates(
     return window.to_date_bounds()
 
 
+def data_window_dates(cfg: Any) -> tuple[str, str] | None:
+    """Return the window a data section without its own inherits, as ``YYYY-MM-DD`` strings.
+
+    It is the window of ``[simulation.time]``, else the one of ``[overview]`` in a
+    prepare run that draws the catchment card, else None.
+    """
+    dates = resolve_simulation_time_window_dates(cfg)
+    if dates is not None:
+        return dates
+    overview = getattr(cfg, "overview", None)
+    start = getattr(overview, "date_start", None)
+    end = getattr(overview, "date_end", None)
+    return (start, end) if start and end else None
+
+
 def _handle_recharge_coverage_violation(policy: str, message: str) -> None:
     """Apply configured coverage policy to one validation failure message."""
     if policy == "warn":

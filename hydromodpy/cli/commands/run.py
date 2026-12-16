@@ -1,7 +1,7 @@
 """``hmp run`` - execute the workflow of a TOML file or of a JSON run request.
 
 Single CLI entry point. The file names its workflow with ``[workflow] mode``
-(``simulation``, ``calibration`` or ``overview``) or leaves it to its sections
+(``simulation``, ``calibration`` or ``prepare``) or leaves it to its sections
 (:func:`hydromodpy.project.request.workflow_of`). A ``.json`` file is a run
 request, the serialized form of :class:`~hydromodpy.project.request.RunRequest`,
 and a Docker image runs it with the same command.
@@ -28,7 +28,7 @@ phase, then one worker per case (:mod:`hydromodpy.project.launch`).
 A run identical to a completed one is not computed again: ``hmp run`` and ``hmp
 calibrate`` give back the completed run and name it, and ``--force`` computes anyway. A
 resume, a partial window and a replay never skip. ``hmp run`` calls the verb ``run`` for
-a simulation and an overview, and ``dispatch_workflow`` of
+a simulation and a prepare run, and ``dispatch_workflow`` of
 ``project/dispatch/workflow.py`` for a calibration. A ``[sites]`` child is a ``hmp
 run``. Docker holds the same program, so ``docker run <image> run /project/request.json
 --base /project`` plays a request found in a mounted project folder.
@@ -90,7 +90,7 @@ HELP: str = "Run a workflow from a TOML config or a JSON run request"
 REQUEST_SUFFIXES = (".toml", ".json")
 """The files ``hmp run`` reads: a TOML configuration, or a JSON run request."""
 
-INDEXED_WORKFLOWS = (*RUN_TABLE_MODES, "overview")
+INDEXED_WORKFLOWS = RUN_TABLE_MODES
 """Workflows whose run directory the command indexes once the worker has returned."""
 
 
@@ -207,8 +207,8 @@ def register(subparsers) -> argparse.ArgumentParser:
             "completed run with an identical resolved config and the same name already "
             "exists, and claim a stale case whose process cannot be proven dead. Without it "
             "an identical run is not recomputed: the command stops and names it. A "
-            "calibration searches again instead of giving back its completed session. Not "
-            "for an overview. On a [sites] project it also lifts the budget ceilings (parallel, "
+            "calibration searches again instead of giving back its completed session. "
+            "On a [sites] project it also lifts the budget ceilings (parallel, "
             "prepare_parallel, calibrations, cores), takes over the lease of a launcher still "
             "alive and plans over a running case."
         ),
@@ -477,8 +477,7 @@ def _checked(request: RunRequest, config_path: Path) -> None:
     takes the options its launcher reads whatever its sections imply. A run then
     asks the request of its own document the same question
     :func:`~hydromodpy.project.request.request_of` asks of a file, which refuses
-    ``--from`` on a calibration or ``--force`` on an overview with the words of
-    ``hmp run``.
+    ``--from`` on a calibration with the words of ``hmp run``.
     """
     from hydromodpy.project.request import request_of
 
@@ -626,10 +625,6 @@ def _run_request(
                 # The command keeps the outcome of the run: the "identical run
                 # skipped" message and the name of the run it gave back.
                 summary = _summary_of(run_verb(request, base=run_base, environment=environment))
-            elif workflow == "overview":
-                from hydromodpy.project.api import run as run_verb
-
-                summary = run_verb(request, base=run_base, environment=environment).to_dict()
             else:
                 from hydromodpy.project.dispatch.workflow import dispatch_workflow
 
@@ -681,12 +676,6 @@ def _run_request(
     # of a run three screens of the same fact; the recap stays for the other
     # workflows, which have no epilogue of their own, and for --verbose.
     if workflow in RUN_TABLE_MODES and verbosity in ("quiet", "normal"):
-        return
-    # An overview ends on what a reader opens next, not on the list of every
-    # PNG it wrote; --verbose keeps the full recap.
-    if workflow == "overview" and verbosity in ("quiet", "normal"):
-        if verbosity == "normal" and isinstance(summary, Mapping):
-            _print_overview_recap(summary)
         return
     # A calibration ends on what it found and where to read it, one line per
     # phase; the full dict of phases, protocol and deviations is --verbose.
@@ -790,21 +779,6 @@ def _config_of(request: RunRequest, config_path: Path, run_base: Path) -> Any:
         request.set,
         source_path=config_path if config_path.suffix == ".toml" else None,
     )
-
-
-def _print_overview_recap(summary: Mapping[str, Any]) -> None:
-    """Name the catchment, then the web page and the figures folder."""
-    head = f"Overview of {summary.get('name') or 'the catchment'} ready"
-    area = summary.get("catchment_area_km2")
-    if area is not None:
-        head += f" ({float(area):.1f} km²)"
-    print(head, file=sys.stderr)
-    if summary.get("web_report"):
-        print(f"  Report:  {display_path(summary['web_report'])}", file=sys.stderr)
-    figures = summary.get("report_paths") or []
-    if figures:
-        folder = display_path(Path(figures[0]).parent)
-        print(f"  Figures: {folder}/ ({len(figures)})", file=sys.stderr)
 
 
 def _print_calibration_recap(summary: Mapping[str, Any], config_path: Path) -> None:

@@ -694,9 +694,9 @@ ROOT_REFUSALS = [
         id="raster depth without a substratum",
     ),
     pytest.param(
-        {"workflow": {"mode": "overview"}},
-        r"needs an \[overview\] section",
-        id="overview without its section",
+        {"workflow": {"mode": "overview"}, "overview": {}},
+        r"Write mode = 'prepare' and keep the \[overview\] section",
+        id="the overview mode",
     ),
 ]
 

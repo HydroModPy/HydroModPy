@@ -24,27 +24,6 @@ from tests.unit.project._helpers import DEM, PROJECT_TOML
 from ._hmp import run_main as _run
 
 
-@pytest.mark.fast
-def test_overview_recap(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    figures = tmp_path / "runs" / "overview" / "figures"
-    summary = {
-        "mode": "data_overview",
-        "name": "Nançon",
-        "catchment_area_km2": 64.6325,
-        "report_paths": [str(figures / "map_dem.png"), str(figures / "stats_card.png")],
-        "web_report": str(tmp_path / "runs" / "overview" / "report" / "index.html"),
-    }
-
-    run_command._print_overview_recap(summary)
-
-    assert capsys.readouterr().err.splitlines() == [
-        "Overview of Nançon ready (64.6 km²)",
-        "  Report:  runs/overview/report/index.html",
-        "  Figures: runs/overview/figures/ (2)",
-    ]
-
-
 def test_head_only_window(monkeypatch, tmp_path: Path, capsys) -> None:
     config = tmp_path / "run.toml"
     config.write_text('[workflow]\nmode = "simulation"\n', encoding="utf-8")
@@ -69,18 +48,16 @@ def test_window_reaching_the_model(monkeypatch, tmp_path: Path, capsys) -> None:
     assert HEAD_ONLY_MESSAGE not in capsys.readouterr().err
 
 
-def test_until_on_an_overview(monkeypatch, tmp_path, capsys) -> None:
+def test_the_overview_mode_is_refused_with_prepare(monkeypatch, tmp_path, capsys) -> None:
     config_path = tmp_path / "overview.toml"
-    config_path.write_text('[workflow]\nmode = "overview"\n', encoding="utf-8")
+    config_path.write_text('[workflow]\nmode = "overview"\n[overview]\n', encoding="utf-8")
 
-    code = _run(monkeypatch, ["hmp", "run", str(config_path), "--until", "load_data"])
+    code = _run(monkeypatch, ["hmp", "run", str(config_path)])
 
     from hydromodpy.cli.exit_codes import EXIT_CONFIG
 
     assert code == EXIT_CONFIG
-    err = capsys.readouterr().err
-    assert "detected 'overview'" in err
-    assert "workflow.mode=simulation" not in err
+    assert "mode = 'prepare'" in capsys.readouterr().err
 
 
 CASE = "declared_name"  # [simulation] name of the project TOML, which names the case

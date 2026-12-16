@@ -586,7 +586,6 @@ ORDER = (
     "refuse_a_station_other_than_the_gauge",
     "refuse_site_and_sites_together",
     "refuse_a_metrics_window_outside_the_run",
-    "refuse_an_overview_without_its_section",
     "refuse_strict_inference_without_types",
     "refuse_conditioning_choices_on_a_conditioned_dem",
     "refuse_a_raster_depth_without_its_substratum",
@@ -698,12 +697,6 @@ ROWS: list[tuple[str, str, Any, str]] = [
         "[metrics] window runs from 2001-01-01 to 2001-02-01 and shares no day with "
         "[simulation.time], which runs from 2015-01-01 to 2016-01-01: the run would be "
         "scored on nothing",
-    ),
-    (
-        "refuse_an_overview_without_its_section",
-        "overview",
-        lambda d: _document(d.plain, workflow=_ns(mode="overview"), overview=None),
-        "workflow.mode = 'overview' needs an [overview] section",
     ),
     (
         "refuse_strict_inference_without_types",

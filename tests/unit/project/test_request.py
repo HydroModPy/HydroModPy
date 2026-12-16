@@ -132,7 +132,7 @@ def test_overrides_and_overlays(tmp_path: Path) -> None:
         pytest.param(
             {"calibration": {}}, {"workflow.mode": "simulation"}, "simulation", id="a set mode"
         ),
-        pytest.param({"overview": {}}, {}, "overview", id="an overview"),
+        pytest.param({"overview": {}}, {}, "prepare", id="a card"),
     ],
 )
 def test_workflow_of_a_request(document: dict, changes: dict, workflow: str) -> None:
@@ -292,7 +292,6 @@ def _rows(root: Path) -> dict[str, Any]:
     (root / "script.py").write_text("x = 1\n", encoding="utf-8")
     (root / "over.toml").write_text("", encoding="utf-8")
     calibration = {"calibration": {}}
-    overview = {"overview": {}}
     return {
         "a request file without schema": lambda: request_of(bare),
         "a request file of another schema": lambda: request_of(other),
@@ -310,11 +309,8 @@ def _rows(root: Path) -> dict[str, Any]:
         "an unknown suffix": lambda: request_of(root / "notes.txt"),
         "a refused run name": lambda: request_of({}, name="Island Run"),
         "a reserved run name": lambda: request_of({}, name="aux"),
-        "--resume of an overview": lambda: request_of(overview, resume="x"),
         "--resume REF of a calibration": lambda: request_of(calibration, resume="x"),
         "--until of a calibration": lambda: request_of(calibration, until_step="load_data"),
-        "--from of an overview": lambda: request_of(overview, from_step="setup"),
-        "--force of an overview": lambda: request_of(overview, force=True),
     }
 
 
@@ -332,15 +328,12 @@ REFUSALS: list[tuple[str, type[BaseException], str]] = [
     ("an unknown suffix", ConfigError, "Unsupported file type: .txt (expected .toml or .json)"),
     ("a refused run name", ConfigValidationError, "Write 'island_run'"),
     ("a reserved run name", ConfigValidationError, "Windows reserves"),
-    ("--resume of an overview", ConfigError, "--resume is only supported for the 'simulation'"),
     (
         "--resume REF of a calibration",
         ConfigError,
         "pass a bare --resume, not --resume x",
     ),
     ("--until of a calibration", ConfigError, "--set workflow.mode=simulation"),
-    ("--from of an overview", ConfigError, "(detected 'overview')"),
-    ("--force of an overview", ConfigError, "the ones that give back identical completed work"),
 ]
 
 

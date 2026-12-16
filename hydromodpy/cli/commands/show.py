@@ -49,8 +49,8 @@ engine, and with it ``matplotlib``. A test keeps the two lists equal.
 """
 
 REFUSED_REPORT_FILE = (
-    "hmp show --report reads a sealed run: play the overview and the simulation with "
-    "hmp run, then hmp show <run> --report [--overview <run>]."
+    "hmp show --report reads a sealed run: play the prepare run that draws the card and "
+    "the simulation with hmp run, then hmp show <run> --report [--overview <run>]."
 )
 
 _EPILOG = """\
@@ -192,7 +192,10 @@ def register(subparsers) -> argparse.ArgumentParser:
         "--overview",
         default=None,
         metavar="RUN",
-        help="The sealed overview of the site. Default: the overview of the same site.",
+        help=(
+            "The sealed prepare run that drew the card of the site. Default: the latest "
+            "run named after the site."
+        ),
     )
     report.add_argument(
         "--preset",

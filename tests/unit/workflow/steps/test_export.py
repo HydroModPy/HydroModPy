@@ -648,3 +648,34 @@ def test_the_recap_counts_the_figures_of_the_run() -> None:
     assert hint.startswith("next: hmp show steady_v3")
     no_start = export_module._Epilogue(name="x", sim_id="abcdef012", started_at=None, metric="")
     assert no_start.lines(start)[0] == "Run completed: x [abcdef01]"
+
+
+def _card_ctx(run_dir: Path) -> SimpleNamespace:
+    ctx = _requests_ctx(run_dir, [])
+    ctx.cfg.workflow = SimpleNamespace(mode="prepare")
+    ctx.cfg.overview = SimpleNamespace(name="valley")
+    return ctx
+
+
+def test_a_prepare_run_with_a_card_writes_its_page(monkeypatch, tmp_path: Path) -> None:
+    import hydromodpy.workflow.steps.overview as overview_module
+
+    run_dir, _record = _sealed_run_dir(tmp_path)
+    page = run_dir / "report" / "index.html"
+    monkeypatch.setattr(overview_module, "write_overview_page", lambda directory: page)
+
+    assert export_module.step_after_seal(_card_ctx(run_dir)) == [page]
+
+
+def test_a_page_that_fails_names_hmp_export(monkeypatch, tmp_path: Path) -> None:
+    import hydromodpy.workflow.steps.overview as overview_module
+
+    run_dir, record = _sealed_run_dir(tmp_path)
+
+    def failing(directory):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(overview_module, "write_overview_page", failing)
+
+    with pytest.raises(ExportError, match=rf"run {record.run.name} is sealed.*disk full"):
+        export_module.step_after_seal(_card_ctx(run_dir))

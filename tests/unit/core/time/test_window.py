@@ -15,6 +15,7 @@ from hydromodpy.core.time.window import (
     ResolvedSteadySimulationTimeGrid,
     build_simulation_time_boundaries,
     chain_windows,
+    data_window_dates,
     has_flow_simulation_process,
     nominal_step_days,
     parse_step_spec,
@@ -158,6 +159,30 @@ def test_dates_of_a_bad_window():
 
 def test_dates_are_iso_strings():
     assert resolve_simulation_time_window_dates(_cfg()) == ("2020-01-01", "2020-01-10")
+
+
+# The window a data section inherits: [simulation.time] first, else [overview].
+CARD = SimpleNamespace(date_start="1999-01-01", date_end="1999-12-31")
+DATA_WINDOWS = [
+    pytest.param(_cfg(), ("2020-01-01", "2020-01-10"), id="the simulation window"),
+    pytest.param(
+        SimpleNamespace(**vars(_cfg()), overview=CARD),
+        ("2020-01-01", "2020-01-10"),
+        id="the simulation window before the card",
+    ),
+    pytest.param(SimpleNamespace(overview=CARD), ("1999-01-01", "1999-12-31"), id="the card"),
+    pytest.param(
+        SimpleNamespace(overview=SimpleNamespace(date_start=None, date_end=None)),
+        None,
+        id="a card without dates",
+    ),
+    pytest.param(SimpleNamespace(), None, id="no window"),
+]
+
+
+@pytest.mark.parametrize(("cfg", "dates"), DATA_WINDOWS)
+def test_the_window_a_data_section_inherits(cfg, dates):
+    assert data_window_dates(cfg) == dates
 
 
 def test_monthly_period_lengths():

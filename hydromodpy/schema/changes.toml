@@ -1536,3 +1536,10 @@ since = "2.0.3"
 effect = "refusal"
 quantities = []
 text = "hmp process and its three processes (catchment-delineate@1, data-request@1, domain-build@1) are removed, with the job directory they sealed, the capability declarations, the data request engine and the chain of jobs of the annex. hmp process is refused with exit code 2, and hydromodpy.CapabilityVersionMismatchError (HMPY.E1101) is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and [[export]] variable = \"inputs\" hands out the same forcing grids and station series, with their unit, CRS and licence. domain-build@1 has no replacement. A sealed job written before stays on disk and HydroModPy no longer reads it. The cache verbs of hmp data move from hydromodpy.data.request.cache_verbs to hydromodpy.data.provenance.cache_verbs."
+
+[[recipe]]
+id = "overview_mode_into_prepare"
+since = "2.0.3"
+effect = "refusal"
+quantities = []
+text = "workflow.mode = \"overview\" is refused, and the refusal names mode = \"prepare\". A run in prepare mode with an [overview] section draws the catchment card: the step overview, between prepare_solver and export, seals the table data_inventory and draws the panels into runs/<run>/figures/, and the page is written into runs/<run>/report/ after the seal. A file without a mode that has [overview] and no [simulation] reads as prepare. A data section without a window of its own takes the one of [simulation.time], else the one of [overview], and the seal carries that window as its period. The run is named like any run, a card identical to a completed one is given back and --force draws it again, and hmp show --report finds the card of a site as the latest sealed run of that site that holds data_inventory. On the same catchment and data the inventory and the ten panels are identical to those of the mode. hydromodpy.run no longer returns an OverviewResult, and a run sealed by the mode keeps solver = \"overview\" and is still read."

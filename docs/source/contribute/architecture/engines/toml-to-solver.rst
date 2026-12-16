@@ -17,9 +17,10 @@ The chain
    ``hydromodpy/project/api.py`` builds the same request from Python, and a server or a Docker
    container hands over the same JSON.
 2. ``DISPATCH`` in ``hydromodpy/project/dispatch/workflow.py`` selects the launcher:
-   ``simulation``, ``overview`` or ``calibration``. ``[workflow].mode`` names it. When it is
+   ``simulation``, ``prepare`` or ``calibration``. ``[workflow].mode`` names it. When it is
    unwritten, the sections say it: ``[calibration]`` calibrates, ``[overview]`` without
-   ``[simulation]`` draws the overview, and anything else simulates.
+   ``[simulation]`` prepares the data and draws the catchment card, and anything else
+   simulates.
 3. For ``simulation``, ``run_simulation`` loads the document into a ``HydroModPyConfig``
    (``hydromodpy/config/loading.py``), claims the run folder, resolves the inputs and opens
    ``Project`` (``hydromodpy/project/facade.py``), which calls ``Project.simulate``. The next

@@ -129,6 +129,10 @@ RETIRED_WORKFLOW_MODES: dict[str, str] = {
         "one site in [sites.recipes]. Run them with hmp run, then compare the runs with "
         "hmp diff <run> <run> --to DIR."
     ),
+    "overview": (
+        "workflow.mode = 'overview' is gone: the catchment card is drawn by a run that "
+        "prepares. Write mode = 'prepare' and keep the [overview] section."
+    ),
 }
 
 
@@ -141,8 +145,8 @@ class WorkflowConfig(HydroModelBase):
             "What `hmp run` does with the file. Every file that is run writes it, so "
             "no section chooses the workflow. A file written before 2.0.1 that leaves "
             "it out reads the mode its sections imply, with a warning: [calibration] "
-            "calibrates, [overview] without [simulation] draws the overview, anything "
-            "else simulates."
+            "calibrates, [overview] without [simulation] prepares and draws the "
+            "catchment card, anything else simulates."
         ),
         json_schema_extra={
             "value_docs": {
@@ -151,14 +155,11 @@ class WorkflowConfig(HydroModelBase):
                     "Repeatedly proposes parameters, runs candidate simulations, "
                     "and records the calibration history."
                 ),
-                "overview": (
-                    "Loads geographic and data context and renders review maps "
-                    "without running a solver."
-                ),
                 "prepare": (
                     "Delineates the catchment, loads the data and seals the run "
                     "without a solve. A DEM alone needs no [simulation] block, a "
-                    "forcing takes its window from [simulation.time]."
+                    "forcing takes its window from [simulation.time], else from "
+                    "[overview]. With [overview], the run draws the catchment card."
                 ),
             }
         },
@@ -287,7 +288,7 @@ class HydroModPyConfig(HydroModelBase):
         default_factory=WorkflowConfig,
         description=(
             "Workflow configuration: `workflow.mode` ('simulation', 'calibration' or "
-            "'overview'), the console verbosity and the profiler. Every file that is "
+            "'prepare'), the console verbosity and the profiler. Every file that is "
             "run writes its mode."
         ),
         examples=[{"mode": "simulation"}],
@@ -426,13 +427,11 @@ class HydroModPyConfig(HydroModelBase):
         ),
     )
 
-    # Lightweight workflows (without simulation)
     overview: Annotated[OverviewConfig | None, Profile.USER] = Field(
         default=None,
         description=(
-            "Optional overview report settings loaded from the [overview] "
-            "section.  When present without [simulation], triggers the "
-            "data-overview (watershed identity card) workflow."
+            "The catchment card a prepare run draws: its name, its window and its "
+            "panels. A run that simulates or calibrates draws no card."
         ),
     )
     mesh: Annotated[MeshConfig | None, Profile.USER] = Field(

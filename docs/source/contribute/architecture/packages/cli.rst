@@ -18,7 +18,7 @@ A command calls a verb. ``commands/*.py`` parse arguments, call one verb of
 to exit codes. Reusable behaviour belongs in ``hydromodpy.project.api`` or in its domain
 package. Work that a Python user needs too is a verb first, which the command then calls.
 
-``hmp run`` calls the verb ``run`` for a simulation and an overview, and ``dispatch_workflow``
+``hmp run`` calls the verb ``run`` for a simulation and a prepare run, and ``dispatch_workflow``
 of ``project/dispatch/workflow.py`` for a calibration. This package never calls
 ``fill_trial_pipeline``. Each library entry that reads the pipeline fills it.
 

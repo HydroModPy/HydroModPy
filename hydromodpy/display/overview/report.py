@@ -1,14 +1,10 @@
-"""Draw the panels of the data-overview report, one PNG per enabled panel.
+"""Draw the panels of the catchment card, one PNG per enabled panel.
 
-The panels are drawn before the seal from the state in memory and from the
-rows of the data inventory, which the seal then writes. The page is written
-after the seal by ``display.report``, from the sealed directory.
-
-The seal writes the inventory to ``tables.parquet/data_inventory.parquet``
-(``DATA_INVENTORY_SCHEMA``) and lists the loaded inputs in ``inputs.json``, so every
-count of the page can be read from the sealed run. The page is written after the seal by
-``display.report`` into ``runs/<overview>/report/``, and the level pages are always
-written.
+A prepare run with ``[overview]`` draws them before its seal, from the run in
+memory and from the rows of the data inventory, which the seal certifies in
+``tables.parquet/data_inventory.parquet`` (``DATA_INVENTORY_SCHEMA``). The page
+is written after the seal by ``display.report`` into ``runs/<run>/report/``, from
+the sealed directory, so every count of the page can be read from the sealed run.
 """
 
 from __future__ import annotations
@@ -20,10 +16,6 @@ import numpy as np
 
 from hydromodpy.core.logging import get_logger
 from hydromodpy.display import static
-from hydromodpy.display.overview.location import (
-    overview_figures_dir,
-    overview_run_dir_of,
-)
 from hydromodpy.display.overview.panels import (
     render_climatic_summary,
     render_dem_map,
@@ -70,20 +62,20 @@ REGIONAL_PANEL_FILE: Final = "map_regional_context.png"
 
 
 def generate_overview_report(
-    state: DataOverviewState, inventory: list[dict[str, Any]]
+    state: DataOverviewState, inventory: list[dict[str, Any]], *, output_dir: Path
 ) -> list[Path]:
-    """Draw the panels of the overview and return their paths.
+    """Draw the panels of the overview into *output_dir* and return their paths.
 
     *inventory* is the list of rows of ``data_inventory`` (see
-    :func:`hydromodpy.workflow.overview.inventory_rows`): the stats card and
-    the station table read their counts from it.
+    :func:`hydromodpy.workflow.steps.overview.inventory_rows`): the stats card and
+    the station table read their counts from it. *output_dir* is the
+    ``figures/`` folder of the run that draws the card.
     """
     if state.cfg.overview is None:
         logger.info("[overview] No [overview] section - skipping report generation.")
         return []
 
     panels_cfg = state.cfg.overview.panels
-    output_dir = _resolve_output_dir(state)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     summary = compute_overview_summary(state, inventory)
@@ -300,11 +292,6 @@ def generate_overview_report(
 # ---------------------------------------------------------------------------
 # Helpers - output dir, figure plumbing
 # ---------------------------------------------------------------------------
-
-
-def _resolve_output_dir(state: DataOverviewState) -> Path:
-    """Return the panels folder of the overview: ``runs/<overview>/figures/``."""
-    return overview_figures_dir(overview_run_dir_of(state))
 
 
 def _render_panel(

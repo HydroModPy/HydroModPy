@@ -206,8 +206,9 @@ def test_report_writes_enabled_panels(tmp_path) -> None:
         workspace=SimpleNamespace(project_root=tmp_path),
     )
 
-    paths = report.generate_overview_report(state, [])
+    figures = tmp_path / "runs" / "card" / "figures"
+    paths = report.generate_overview_report(state, [], output_dir=figures)
 
     assert [path.name for path in paths] == ["timeseries_discharge.png", "stats_card.png"]
-    assert all(path.parent == tmp_path / "runs" / "Naizin" / "figures" for path in paths)
+    assert all(path.parent == figures for path in paths)
     assert all(path.exists() and path.stat().st_size > 0 for path in paths)

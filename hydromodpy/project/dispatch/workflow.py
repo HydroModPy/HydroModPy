@@ -1,6 +1,6 @@
 """Workflow dispatch adapters that bind launchers to ``Project``.
 
-Wires the user-facing entry points (``run_simulation``, ``run_overview``,
+Wires the user-facing entry points (``run_simulation``
 ``run_calibration``) to the matching workflow launchers. Each takes a
 :class:`~hydromodpy.project.request.RunRequest` and the ``base`` its relative
 paths are read from, and loads it through :func:`hydromodpy.config.loading.load`.
@@ -39,61 +39,7 @@ if TYPE_CHECKING:
     from hydromodpy.results.exporters.export_spec import ExportRequest
     from hydromodpy.results.publication import PublishedLine
     from hydromodpy.results.run.view import Run
-    from hydromodpy.workflow.overview import OverviewResult
     from hydromodpy.workflow.steps.prepare_solver.restart import WindowSource
-
-
-def run_overview(
-    request: RunRequest, *, base: str | Path, environment: Environment | None = None
-) -> OverviewResult:
-    """Generate a watershed identity card from a request, as a run of the project.
-
-    The overview claims ``runs/<name>/`` through the attempt protocol like any
-    run (``<name>`` is ``[site] name``, else ``[overview] name``): outcome,
-    pulse and run log from the first act, its panels and pages in the run
-    directory, a seal without solver tables, and a completed outcome. A run
-    of the same name already sealed takes the next version. ``environment`` is the
-    Environment of the call, ``None`` the default of the machine: it is checked
-    against *base*, and its bounds reach the launcher. An overview is never
-    skipped, so its key is only what the seal records.
-    """
-    from hydromodpy.core.config_kit.written import log_experimental_keys
-    from hydromodpy.core.state.names import check_name
-    from hydromodpy.core.state.result_dirs import refuse_a_sealed_run_as_project
-    from hydromodpy.display.overview.location import overview_name
-    from hydromodpy.project.request import write_request_file
-    from hydromodpy.results.storage.attempt import record_request_id
-    from hydromodpy.workflow.overview import DataOverviewLauncher
-    from hydromodpy.workflow.record.attempt import run_attempt
-
-    root = Path(base).expanduser().resolve()
-    environment = _checked_environment(environment, root)
-    cfg = _loaded(request, root)
-    launcher = DataOverviewLauncher(
-        cfg, base=root, source=_source_path(request, root), bounds=environment.bounds
-    )
-    site = cfg.site.name if getattr(cfg, "site", None) is not None else None
-    overview = getattr(cfg, "overview", None)
-    name = request.name or overview_name(
-        site, getattr(overview, "name", None) if overview is not None else None
-    )
-    check_name(name, what="run")
-    project_root = Path(cfg.workspace.project_root)
-    refuse_a_sealed_run_as_project(project_root)
-    request_id, key = _overview_identity(cfg)
-    simulation = getattr(cfg, "simulation", None)
-    log_experimental_keys(cfg)
-    with run_attempt(
-        project_root,
-        name,
-        case_id=name,
-        project=project_root.name,
-        site=site,
-        if_exists=getattr(simulation, "if_exists", "version"),
-    ) as handle:
-        write_request_file(handle.run_dir, request)
-        record_request_id(handle.run_dir, request_id)
-        return launcher.run(handle.claim, solution_key=key)
 
 
 def declared_calibration_phases(config_path: str | Path) -> list[str]:
@@ -364,21 +310,6 @@ def identical_run_message(name: str | None, sim_id: str, run_dir: Path | None = 
     if run_dir is not None and effective_status(run_dir) == "partial":
         return f"Run '{label}' already reached {read_outcome(run_dir).step}; nothing to do."
     return f"Config identical to completed run '{label}' [{sim_id[:8]}]; nothing to do."
-
-
-def _overview_identity(cfg: HydroModPyConfig) -> tuple[str, str]:
-    """Return the request id and the key an overview of *cfg* records."""
-    from hydromodpy.data.loading.inputs import ResolvedInputs
-    from hydromodpy.workflow.solution_key import (
-        planned_request_id,
-        request_id_of,
-        solution_key_of,
-    )
-
-    request_id = planned_request_id(cfg, search=True)
-    if request_id is None:
-        request_id = request_id_of(cfg, ResolvedInputs(), search=True)
-    return request_id, solution_key_of(cfg, request_id, binaries={})
 
 
 def _source_path(request: RunRequest, base: Path) -> Path | None:
@@ -740,7 +671,7 @@ def draft_of_a_file_or_config(
     """Return the plan of a TOML file or a configuration, with nothing run or written.
 
     A ``[sites]`` file gives every case of its plan. Any other gives one case: the
-    steps of a simulation, none for an overview, which is one piece. *base* is the
+    steps of its run. *base* is the
     folder the relative paths of a file are read from, the project root above it when
     not given.
     """
@@ -748,7 +679,7 @@ def draft_of_a_file_or_config(
     from hydromodpy.core.state.result_dirs import resolve_project_root
     from hydromodpy.core.toml_io.overrides import nested_changes
     from hydromodpy.project.facade import Project
-    from hydromodpy.project.launch.plan import expand_plan, single_case_draft
+    from hydromodpy.project.launch.plan import expand_plan
     from hydromodpy.project.request import is_a_path
     from hydromodpy.project.run_overrides import load_with_set
     from hydromodpy.workflow.dispatch import load_raw_toml
@@ -760,14 +691,6 @@ def draft_of_a_file_or_config(
             path,
             set_overrides=nested_changes(set_changes or {}),
         )
-    if workflow == "overview":
-        from hydromodpy.display.overview.location import overview_name
-
-        cfg = load_with_set(source, base, set_changes or {})
-        site = cfg.site.name if getattr(cfg, "site", None) is not None else None
-        overview = getattr(cfg, "overview", None)
-        label = overview_name(site, getattr(overview, "name", None))
-        return single_case_draft(cfg, name=label, config_path=path, steps=(), kind="overview")
     cfg = load_with_set(source, base, set_changes or {})
     with Project(cfg, base=base, source=path) as project:
         return project.simulate(
@@ -782,7 +705,6 @@ def draft_of_a_file_or_config(
 DISPATCH: dict[str, Callable[..., Any]] = {
     "simulation": run_simulation,
     "prepare": run_simulation,
-    "overview": run_overview,
     "calibration": run_calibration,
 }
 
@@ -808,6 +730,5 @@ __all__ = [
     "mesh_summary_of",
     "no_such_phase",
     "run_calibration",
-    "run_overview",
     "run_simulation",
 ]

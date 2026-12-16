@@ -197,3 +197,30 @@ def test_run_facts_carry_the_volume_closure_of_the_setup() -> None:
 
     assert "volume_closure" not in without
     assert carried["volume_closure"] == VolumeClosureCheck(factor=1.12, source="written")
+
+
+@pytest.mark.parametrize(
+    ("time_grid", "period"),
+    [
+        pytest.param(None, ("2018-01-01", "2019-12-31"), id="the card window"),
+        pytest.param(
+            SimpleNamespace(boundaries=("2020-01-01", "2020-01-02")),
+            ("2020-01-01", "2020-01-02"),
+            id="the time grid first",
+        ),
+    ],
+)
+def test_a_prepare_run_seals_the_window_of_its_card(tmp_path: Path, time_grid, period) -> None:
+    cfg = DumpableConfig({})
+    cfg.overview = SimpleNamespace(date_start="2018-01-01", date_end="2019-12-31")
+    ctx = SimpleNamespace(
+        config_path=tmp_path / "card.toml",
+        cfg=cfg,
+        setup=SimpleNamespace(cell_mesh=None, time_grid=time_grid, domain=None),
+    )
+
+    facts = facts_module.collect_run_facts(ctx)
+
+    start, end = period
+    assert facts["period_start"].date().isoformat() == start
+    assert facts["period_end"].date().isoformat() == end

@@ -43,8 +43,8 @@ class BaseVariableConfig(HydroModelBase):
         description=(
             "Start of the data window (ISO date, e.g. '2019-01-01'). Optional: "
             "when neither bound is declared, the loader inherits "
-            "[simulation.time].start_datetime, or [overview].date_start in "
-            "overview mode. Declare it only to fetch a window WIDER than the "
+            "[simulation.time].start_datetime, else [overview].date_start in a "
+            "prepare run. Declare it only to fetch a window WIDER than the "
             "simulation, typically a cache shared by several runs. Must be "
             "declared together with date_end."
         ),
@@ -55,8 +55,8 @@ class BaseVariableConfig(HydroModelBase):
         description=(
             "End of the data window (ISO date, e.g. '2025-12-31'). Optional: "
             "when neither bound is declared, the loader inherits "
-            "[simulation.time].end_datetime, or [overview].date_end in "
-            "overview mode. Declare it only to fetch a window WIDER than the "
+            "[simulation.time].end_datetime, else [overview].date_end in a "
+            "prepare run. Declare it only to fetch a window WIDER than the "
             "simulation, typically a cache shared by several runs. Must be "
             "declared together with date_start."
         ),

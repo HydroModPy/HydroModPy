@@ -33,8 +33,8 @@ Four rules hold for the user.
 
 ``display`` never imports ``schema``, so ``project/report.py`` gathers the texts and the pages
 of a report and hands ``display.report`` the texts and the ``Block`` objects. ``report/pages.py``
-builds blocks from a sealed run, a data overview or a calibration session, and
-``report/engine.py`` writes the HTML pages. The engine knows no run, so the overview and the
+builds blocks from a sealed run, the catchment card of a prepare run or a calibration session,
+and ``report/engine.py`` writes the HTML pages. The engine knows no run, so the card and the
 session report use it too.
 
 The import rules are in ``tests/unit/architecture/display_layout.yaml`` and the generated

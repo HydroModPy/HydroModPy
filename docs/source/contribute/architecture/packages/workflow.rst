@@ -72,5 +72,4 @@ Where to add what
   rebuilt on read and never written by a step.
 - A workflow mode is a name in ``KNOWN_WORKFLOWS`` and its adapter in
   ``project/dispatch/workflow.py``.
-- A standalone launcher is a class next to ``overview.py``, built on the steps it needs. A
-  check at replay is a function of ``replay_checks.py``.
+- A check at replay is a function of ``replay_checks.py``.

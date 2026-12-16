@@ -93,6 +93,7 @@ def test_a_prepare_run_stops_after_the_data() -> None:
         "build_geographic",
         "load_data",
         "prepare_solver",
+        "overview",
         "export",
         "seal",
     ]

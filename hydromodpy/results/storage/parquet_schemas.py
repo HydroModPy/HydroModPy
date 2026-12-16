@@ -508,9 +508,9 @@ DATA_INVENTORY_SCHEMA: Final[pa.Schema] = _schema(
         _col("unit", _STR, True, "Unit of mean_value"),
     ],
 )
-"""What a data overview loaded: one row per family, per station and per well.
+"""What a prepare run that draws the catchment card loaded: one row per family, per station and per well.
 
-Only the overview seal writes it. Its page and its counts are read from
+Only the ``overview`` step of a prepare run with ``[overview]`` writes it. Its page and its counts are read from
 this view, so the sealed directory holds every figure the page shows.
 """
 

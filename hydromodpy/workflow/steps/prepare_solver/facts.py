@@ -135,6 +135,11 @@ def collect_run_facts(ctx: WorkflowContext) -> dict[str, Any]:
         time_cfg = getattr(ctx.cfg.simulation, "time", None)
         if time_cfg is not None:
             facts["time_unit"] = getattr(time_cfg, "step_unit", None)
+    overview = getattr(ctx.cfg, "overview", None)
+    if "period_start" not in facts and getattr(overview, "date_start", None):
+        # A prepare run without [simulation.time] seals the window of its card.
+        facts["period_start"] = _utc(overview.date_start)
+        facts["period_end"] = _utc(overview.date_end)
 
     site = site_block(ctx)
     if site is not None:

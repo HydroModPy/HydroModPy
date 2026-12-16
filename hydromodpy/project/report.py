@@ -24,7 +24,7 @@ from pathlib import Path
 from hydromodpy.core.exceptions import ConfigError, DisplayError, ResultsError
 from hydromodpy.core.logging import get_logger
 from hydromodpy.display.output import write
-from hydromodpy.display.overview.location import overview_run_dir
+from hydromodpy.display.overview.location import card_run_dir
 from hydromodpy.display.presets import PRESETS as FIGURE_PRESETS
 from hydromodpy.display.render import render
 from hydromodpy.display.report.engine import write_pages
@@ -125,8 +125,8 @@ def report_run(
     ``research`` writes ``report/`` with three levels. ``management`` writes the
     one-page sheet ``report/sheet/index.html``. Figures the preset names
     and the run lacks are drawn with the theme the run sealed. The view of
-    the data is the overview of the same site, looked for next to the run unless
-    *overview_dir* names it.
+    the data is the card of the same site, the latest run of the project that
+    drew it, unless *overview_dir* names a run.
 
     Raises
     ------
@@ -244,13 +244,13 @@ def report_session(session_dir: str | Path, *, today: date | None = None) -> Pat
 
 
 def _overview_of(run: object, run_dir: Path, overview_dir: str | Path | None) -> object | None:
-    """Return the overview run of the same site, or None when there is none."""
+    """Return the run that drew the card of the same site, or None when there is none."""
     site = getattr(run, "site", None)
     if overview_dir is None:
         if site is None or run_dir.parent.name != "runs":
             return None
-        found = overview_run_dir(run_dir.parent.parent, str(site))
-        return open_run_dir(found) if is_sealed(found) else None
+        found = card_run_dir(run_dir.parent.parent, str(site))
+        return open_run_dir(found) if found is not None else None
     chosen = Path(overview_dir)
     if not is_sealed(chosen):
         raise ConfigError(f"overview {chosen.name} is not sealed; give the run of hmp run")

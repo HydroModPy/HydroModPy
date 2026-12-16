@@ -170,15 +170,6 @@ def refuse_a_metrics_window_outside_the_run(cfg: Any, *, sealed: bool) -> list[s
     )
 
 
-def refuse_an_overview_without_its_section(cfg: Any, *, sealed: bool) -> None:
-    """Refuse ``workflow.mode = "overview"`` without an ``[overview]`` section."""
-    if cfg.workflow.mode == "overview" and (cfg.overview is None):
-        raise ValueError(
-            "workflow.mode = 'overview' needs an [overview] section: it names the card and "
-            "holds its window and panels. Add the section, with at least a name."
-        )
-
-
 def refuse_strict_inference_without_types(cfg: Any, *, sealed: bool) -> None:
     """Refuse ``data.inference_mode = "strict"`` with no explicit data type."""
     if cfg.data.inference_mode == "strict" and not cfg.data.types:
@@ -1095,7 +1086,6 @@ CROSS_RULES: dict[str, CrossRule] = {
         CrossRule(refuse_a_station_other_than_the_gauge, _reads("site", "metrics")),
         CrossRule(refuse_site_and_sites_together, _reads("site", "sites")),
         CrossRule(refuse_a_metrics_window_outside_the_run, _reads("metrics", "simulation")),
-        CrossRule(refuse_an_overview_without_its_section, _reads("workflow", "overview")),
         CrossRule(refuse_strict_inference_without_types, _reads("data")),
         CrossRule(refuse_conditioning_choices_on_a_conditioned_dem, _reads("data", "geographic")),
         CrossRule(refuse_a_raster_depth_without_its_substratum, _reads("domain", "data")),
@@ -1258,7 +1248,6 @@ __all__ = [
     "refuse_a_volume_closure_the_run_cannot_take",
     "refuse_an_angle_with_a_depth_profile",
     "refuse_an_export_that_cannot_be_written",
-    "refuse_an_overview_without_its_section",
     "refuse_conditioning_choices_on_a_conditioned_dem",
     "refuse_layer_bases_that_do_not_match",
     "refuse_property_maps_that_do_not_match",

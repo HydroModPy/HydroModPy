@@ -60,7 +60,7 @@ def _failing_loader(
 
 def _windowed_loader(tmp_path: Path, window: tuple[str, str] | None) -> DataLoader:
     loader = _loader(tmp_path)
-    loader._resolve_simulation_time_window_dates = lambda result: window  # noqa: ARG005
+    loader._data_window_dates = lambda result: window  # noqa: ARG005
     return loader
 
 
@@ -165,14 +165,15 @@ def test_a_failed_step_exits_with_the_code_of_its_cause():
     assert exit_code_for(wrapped) == EXIT_VALIDATION
 
 
-# The section keeps what it declares, or inherits the simulation window as strings.
+# The section keeps what it declares, or inherits the data window as strings
+# (core.time.window.data_window_dates says which).
 SECTION_WINDOWS = [
     pytest.param(
         SIM_WINDOW,
         {"sources": [], "date_start": "2020-01-01", "date_end": "2020-01-31"},
-        id="inherits the simulation window",
+        id="inherits the data window",
     ),
-    pytest.param(None, {"sources": []}, id="no simulation window"),
+    pytest.param(None, {"sources": []}, id="no data window"),
 ]
 
 
@@ -186,33 +187,34 @@ def test_dates_of_a_section(tmp_path: Path, window, section) -> None:
     assert given == section
 
 
-# Variable spec, overview window of the context (or None), simulation window, period read.
+def test_a_declared_window_is_kept(tmp_path: Path) -> None:
+    loader = _windowed_loader(tmp_path, SIM_WINDOW)
+    given: dict[str, Any] = {"date_start": "2010-01-01", "date_end": "2019-12-31"}
+
+    loader._apply_simulation_window_dates(given, _ctx())
+
+    assert given == {"date_start": "2010-01-01", "date_end": "2019-12-31"}
+
+
+# Variable spec, data window, period read.
 PERIODS = [
     pytest.param(
         "water_quality",
-        None,
         SIM_WINDOW,
         (datetime(2020, 1, 1), datetime(2020, 1, 31)),
-        id="simulation window first",
+        id="the data window",
     ),
-    pytest.param(
-        "water_quality",
-        SimpleNamespace(date_start="1999-01-01", date_end="1999-12-31"),
-        None,
-        (datetime(1999, 1, 1), datetime(1999, 12, 31)),
-        id="overview window last",
-    ),
-    pytest.param("recharge", None, SIM_WINDOW, None, id="config spec without dates"),
+    pytest.param("water_quality", None, None, id="no data window"),
+    pytest.param("recharge", SIM_WINDOW, None, id="config spec without dates"),
 ]
 
 
-@pytest.mark.parametrize(("spec", "overview", "window", "period"), PERIODS)
-def test_period_of_a_spec(tmp_path: Path, spec, overview, window, period) -> None:
+@pytest.mark.parametrize(("spec", "window", "period"), PERIODS)
+def test_period_of_a_spec(tmp_path: Path, spec, window, period) -> None:
     loader = _windowed_loader(tmp_path, window)
     cfg = SimpleNamespace(date_start=None, date_end=None)
-    context = _ctx(cfg=SimpleNamespace(overview=overview) if overview else SimpleNamespace())
 
-    assert loader._resolve_period_for_spec(cfg, VARIABLE_SPECS[spec], context) == period
+    assert loader._resolve_period_for_spec(cfg, VARIABLE_SPECS[spec], _ctx()) == period
 
 
 DOMAIN_SUPPORT = object()

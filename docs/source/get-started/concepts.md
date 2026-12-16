@@ -67,7 +67,7 @@ commands. Deleting a run moves it to `trash/`; a deleted name is never given out
 
 ## Reading a TOML file
 
-- {toml}`workflow.mode` says what `hmp run` does: `simulation`, `calibration` or `overview`.
+- {toml}`workflow.mode` says what `hmp run` does: `simulation`, `calibration` or `prepare`.
   Every file that is run writes it, and a calibration file that inherits a project file
   writes its own.
 - Each section is a request: what to model or produce, when, where. The

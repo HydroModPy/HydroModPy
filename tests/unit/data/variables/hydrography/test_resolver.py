@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import LineString
@@ -121,3 +122,9 @@ def test_a_file_source_after_an_api_source_wins(tmp_path):
     )
 
     assert resolved == network
+
+
+@pytest.mark.parametrize("sources", [[], [SimpleNamespace(source="file")]])
+def test_no_network_map_without_source_or_config_path(sources) -> None:
+    cfg = SimpleNamespace(data=SimpleNamespace(hydrography=SimpleNamespace(sources=sources)))
+    assert resolve_network_map_path(cfg, config_path=None) is None
