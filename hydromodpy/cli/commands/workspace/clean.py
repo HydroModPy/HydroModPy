@@ -79,7 +79,7 @@ def run(args: argparse.Namespace) -> None:
     if not selected:
         refuse("Select at least one cleanup group, or pass --all.", EXIT_CONFIG)
     applied = bool(args.yes) and not args.dry_run
-    workspace = resolve_workspace(args.workspace)
+    workspace = _root_to_clean(args.workspace)
 
     plan: list[Path] = []
     indexes: list[Path] = []
@@ -121,6 +121,22 @@ def run(args: argparse.Namespace) -> None:
         },
         table=table,
     )
+
+
+def _root_to_clean(workspace_arg: str | None) -> Path:
+    """Return the workspace to clean, else the lone project folder named by ``-w`` or the cwd.
+
+    A job folder written by ``hmp run --base`` outside any workspace is cleaned as
+    its own root.
+    """
+    from hydromodpy.core.workspace.resolve import find_workspace
+    from hydromodpy.data.workspace.folders import is_lone_project
+
+    if find_workspace(workspace_arg) is None:
+        start = Path(workspace_arg).expanduser().resolve() if workspace_arg else Path.cwd()
+        if is_lone_project(start):
+            return start.resolve()
+    return resolve_workspace(workspace_arg)
 
 
 def _trash_results(workspace: Path, *, applied: bool, force: bool) -> tuple[list[Path], list[Path]]:

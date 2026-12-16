@@ -269,18 +269,24 @@ def load_calibration_document(
 
 
 def describe_dry_run(
-    cfg: CalibrationConfig, cfg_path: Path, *, workspace: Path | str | None = None
+    cfg: CalibrationConfig,
+    cfg_path: Path,
+    *,
+    workspace: Path | str | None = None,
+    case: str | None = None,
 ) -> dict[str, Any]:
     """Return what the calibration of ``cfg`` would do, without writing anything.
 
     The version is the one the session would reserve now
     (:func:`~hydromodpy.results.catalog.registration.next_version_dirname`); the
-    promoted run takes the same directory name under ``runs/``.
+    promoted run takes the same directory name under ``runs/``. Without *case*,
+    the TOML file *cfg_path* names it.
     """
     from hydromodpy.results.catalog.registration import next_version_dirname
 
     project_root = project_root_for(cfg_path, workspace)
-    case = calibration_case_name(cfg_path)
+    if case is None:
+        case = calibration_case_name(cfg_path)
     dirname = next_version_dirname(project_root, case)
     phases = [
         {

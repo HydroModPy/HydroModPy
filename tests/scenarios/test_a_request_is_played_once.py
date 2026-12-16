@@ -9,7 +9,9 @@ One project folder, played in order:
 3. ``hmp.run`` on the same document as a dict with ``base=``, then on the same
    document written as ``island.toml``: both give back the run of step 1.
 4. ``hmp run island.json --base . --set ...``: another request, so a new version.
-5. ``hmp run broken.json --base .`` whose source is a URL nobody serves: the claim
+5. ``hmp.run`` on ``island.toml`` with an overlay, as ``hmp run --overlay``: its dry
+   run plans the run, then the run is a new version that holds the overlay.
+6. ``hmp run broken.json --base .`` whose source is a URL nobody serves: the claim
    came first, so the failed attempt leaves its outcome.
 """
 
@@ -98,6 +100,7 @@ def test_a_request_is_played_once(
             "island.json": _request(island),
             "island.toml": _island_toml(),
             "broken.json": _request(_broken_document()),
+            "k.toml": '[flow.param.K.field]\nvalue = "3e-5 m/s"\n',
         },
         argv=("run", "island.json", "--base", "."),
         needs=MF6_FILES,
@@ -165,7 +168,28 @@ def test_a_request_is_played_once(
     played_set = json.loads((root / "runs" / "island_v2" / "request.json").read_text("utf-8"))
     assert played_set["set"] == {"flow.param.K.field.value": "2e-5 m/s"}
 
-    # 5. The claim comes before the inputs: a source that fails leaves its outcome.
+    # 5. An overlay given to hmp.run is merged over the file, dry run included.
+    overlaid = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import hydromodpy as hmp\n"
+            "plan = hmp.run('island.toml', overlays=['k.toml'], dry_run=True)\n"
+            "assert type(plan).__name__ == 'PlanDraft', plan\n"
+            "hmp.run('island.toml', overlays=['k.toml'])\n",
+        ],
+        cwd=root,
+        env=dict(scenario_env),
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert overlaid.returncode == 0, overlaid.stderr[-3000:]
+    assert _runs(root) == ["island", "island_v2", "island_v3"]
+    sealed = tomllib.loads((root / "runs" / "island_v3" / "config.toml").read_text("utf-8"))
+    assert sealed["flow"]["param"]["K"]["field"]["value"] == 3e-5
+
+    # 6. The claim comes before the inputs: a source that fails leaves its outcome.
     broken = _hmp(
         root, scenario_env, "run", "broken.json", "--base", ".", "--allow-host", "127.0.0.1"
     )

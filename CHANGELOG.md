@@ -26,6 +26,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[[export]] variable = "inputs"`, or `hmp export <run> inputs`, copies the files a run read, such as the DEM and the forcing grids, to `exports/inputs/`. A file moved or rewritten since the run is refused. Each copy keeps the cache sidecar beside it, as `<file>.json`, which gives the unit, the station code and position and the CRS of the box that the file itself may not carry.
 - `--allow-root DIR` on `hmp run`, `calibrate`, `spinup`, `replay`, `export` and `campaign array` confines a call to its folders, repeatable. The project, the configuration and every file the document names must sit under one, or the call is refused before any step. A launched case receives the same roots. A portal that plays a request a user wrote passes the project folder.
 
+- `hmp.run` takes `overlays`, the TOML files merged over a TOML source in order, as `hmp run --overlay` does. Its dry run plans the merged document. Only `hmp.check` took them before.
+
 ### Changed
 
 - `hmp check` and `hydromodpy.check` read a JSON run request (`hydromodpy.request.v1`) as `hmp run` reads it: its `config`, its `set` applied, from the folder of the request. They read only TOML before.
@@ -36,6 +38,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- `hmp run request.json --dry-run` on a calibration request in JSON stopped on HMPY.E000, because the plan read the JSON file as TOML to name its case. The plan now takes the case and the project root the launch takes, from the `[simulation] name` and the project of the configuration.
+- A calibration did not bring the index of its project up to date, so `hmp ls` in its folder did not list the promoted run. It is indexed once the session reports are written, by `hmp run`, `hmp calibrate` and `hmp.calibrate`.
+- `hmp ls` in a project without an index listed the other projects of the workspace above it, or stopped and pointed to `--disk`. A project, or a folder that holds `runs/` or `sessions/`, has its index built from those folders and is listed, by `-w` or from the cwd.
+- `hmp workspace clean` refused a job folder written by `hmp run --base` outside any workspace (HMPY.E002). Such a folder is now cleaned as its own root, never the folder above it.
 - With `kind = "dem"` and `kind = "bbox"`, the watershed rasters are cut by one mask of the valid DEM cells instead of six polygon clips. The clips dropped the last row and column of the DEM, so an 8 by 7 km rectangle at 25 m now keeps 280 by 320 cells where it kept 279 by 319, with the same values on the cells both hold. On a 40 by 40 km box the cut fell from 152 s to under a second, and the whole prepare run from 174 s to 7 s. A delineated catchment does not change.
 - A calibration given as a document in memory, to `hmp.calibrate`, in a project folder without `project.toml` took `sessions/` for its project. Its scratch stayed in `sessions/.hmp/`, which `status` then listed as an unreadable session, and the promoted run said it belonged to the project `sessions`. A folder made by `mkdir` now works like one made by `hmp project new`.
 - A `vertical_profile` mapping handed to `FieldParam` in Python now refuses a key it does not know. The old key `mode`, renamed `kind` in 2.0.0, used to fall back to no profile at all, so K stayed constant with depth without a word. The TOML already refused it. Figure 23 of the groundwater flow theory page drew that flat profile and now shows the exponential decay.

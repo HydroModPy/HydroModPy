@@ -116,23 +116,50 @@ def register(subparsers) -> argparse.ArgumentParser:
 def _resolve_workspace(workspace_arg: str | None) -> Path:
     """Resolve what to list: an explicit root, the enclosing project, or the workspace.
 
-    Nothing found stops with :data:`EXIT_NOT_FOUND`: the listing never falls
-    back on a default folder.
+    A project, or a folder that holds ``runs/`` or ``sessions/``, is listed even
+    before it has an index: the index is derived, so it is built here from those
+    folders. Nothing found stops with :data:`EXIT_NOT_FOUND`: the listing never
+    falls back on a default folder.
     """
     from hydromodpy.core.state.layout import catalog_path_for
     from hydromodpy.core.state.result_dirs import resolve_project_root
 
     if workspace_arg:
-        return Path(workspace_arg).expanduser().resolve()
+        return _indexed(Path(workspace_arg).expanduser().resolve())
     ws_override = os.environ.get("HMP_WORKSPACE")
     start = Path(ws_override).expanduser().resolve() if ws_override else Path.cwd()
     project_root = resolve_project_root(start)
-    if catalog_path_for(project_root).is_file():
-        return project_root
+    if catalog_path_for(project_root).is_file() or _holds_runs(project_root):
+        return _indexed(project_root)
     found = find_workspace_root(start)
     if (found / "projects").is_dir() or (found / "data").is_dir():
         return found
     refuse(f"No project index or workspace at or above {start}. Name one with -w.", EXIT_NOT_FOUND)
+
+
+def _holds_runs(root: Path) -> bool:
+    """Whether *root* is a project: ``project.toml``, ``runs/`` or ``sessions/``."""
+    from hydromodpy.core.state.layout import (
+        PROJECT_MARKER_FILENAME,
+        runs_dir_for,
+        sessions_dir_for,
+    )
+
+    return (
+        (root / PROJECT_MARKER_FILENAME).is_file()
+        or runs_dir_for(root).is_dir()
+        or sessions_dir_for(root).is_dir()
+    )
+
+
+def _indexed(root: Path) -> Path:
+    """Return *root*, its index built first when it is a project that has none."""
+    from hydromodpy.core.state.layout import catalog_path_for
+    from hydromodpy.results.catalog.indexer import index_after_run
+
+    if not catalog_path_for(root).is_file() and _holds_runs(root):
+        index_after_run(root)
+    return root
 
 
 def run(args: argparse.Namespace) -> None:

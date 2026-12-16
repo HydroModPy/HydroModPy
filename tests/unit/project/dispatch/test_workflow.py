@@ -453,7 +453,7 @@ def test_a_file_calibration_draws_its_session_figures(
     asked: list[tuple[dict, bool]] = []
     monkeypatch.setattr(
         calibrate,
-        "write_session_reports",
+        "close_sessions",
         lambda result, *, report: asked.append((result.to_dict(), report)) or result,
     )
 

@@ -125,7 +125,7 @@ def run_calibration(
     ``hmp calibrate`` does. The session report is left to ``hmp calibrate`` and to
     ``hmp show SESSION --report``.
     """
-    from hydromodpy.project.calibrate import route_calibration, write_session_reports
+    from hydromodpy.project.calibrate import close_sessions, route_calibration
 
     root = Path(base).expanduser().resolve()
     path = _source_path(request, root)
@@ -160,7 +160,7 @@ def run_calibration(
         from hydromodpy.calibration.runners.cli_runner import run_calibration_cli
 
         result = run_calibration_cli(target, **runner_options)
-    write_session_reports(result, report=False)
+    close_sessions(result, report=False)
     return _with_deliveries(result.to_dict(), export_requests, environment, project_root=root)
 
 

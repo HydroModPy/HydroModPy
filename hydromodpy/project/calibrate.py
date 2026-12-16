@@ -164,26 +164,26 @@ def _plan_of_held(
 ) -> dict[str, Any]:
     """Return what the calibration held in memory would write, anchored to the file *source*.
 
-    The session of a case the user names is the next version of that case.
+    The case and the project root are the ones the launch takes: the case the
+    user names, else the one a TOML *source* declares, else the
+    ``[simulation] name`` of the configuration. A request in JSON is never read
+    as TOML, and its project root is the one of its configuration.
     """
     from hydromodpy.calibration.preflight import preflight_launch
     from hydromodpy.calibration.runners.document import describe_dry_run
-    from hydromodpy.core.state.result_dirs import run_dir_rel, session_dir_rel
-    from hydromodpy.results.catalog.registration import next_version_dirname
+    from hydromodpy.calibration.runners.session import calibration_case_name, case_named_by
 
     held = config if hasattr(config, "model_copy") else None
     preflight_launch(source, config=held, calibration=section)
-    plan = describe_dry_run(section, source, workspace=workspace)
-    if case is None or case == plan["case"]:
-        return plan
-    dirname = next_version_dirname(Path(plan["project_root"]), case)
-    return {
-        **plan,
-        "case": case,
-        "session_dir": session_dir_rel(dirname),
-        "run_dir": run_dir_rel(dirname),
-        "version": dirname,
-    }
+    if source.suffix != ".toml":
+        if case is None:
+            document = config.model_dump(mode="json", exclude_none=True, exclude_unset=True)
+            case = case_named_by(document, "calibration_base")
+        if workspace is None:
+            workspace = config.workspace.project_root
+    elif case is None:
+        case = calibration_case_name(source)
+    return describe_dry_run(section, source, workspace=workspace, case=case)
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,7 +327,7 @@ def calibrate_a_file(
         # Same descent for the search of a calibration without phases: its trials
         # load their data under the bounds of the call, never through os.environ.
         result = run_calibration_cli(target, bounds=route.environment.bounds, **options)
-    return write_session_reports(result, report=report)
+    return close_sessions(result, report=report)
 
 
 def calibrate_project(
@@ -411,16 +411,20 @@ def calibrate_project(
         )
     else:
         result = run(_declared_calibration(proj, parameters, python_mode, phase=phase))
-    return result if dry_run else write_session_reports(result, report=report)
+    return result if dry_run else close_sessions(result, report=report)
 
 
-def write_session_reports(result: Any, *, report: bool = True) -> Any:
-    """Write the report (if *report*) and the session figures of each session directory.
+def close_sessions(result: Any, *, report: bool = True) -> Any:
+    """Write the report (if *report*) and the figures of each session, then index its project.
 
     The figures come last, so a figure of the user wins over the report's. A render that
-    fails warns and does not fail the calibration.
+    fails warns and does not fail the calibration. The index is brought up to date last,
+    so ``hmp ls`` lists the promoted run and the session; an index that cannot be
+    written warns too.
     """
+    from hydromodpy.core.state.result_dirs import resolve_project_root
     from hydromodpy.project.report import report_session
+    from hydromodpy.results.catalog.indexer import index_after_run
     from hydromodpy.results.session.descriptor import session_descriptor_path
 
     directories: list[Path] = []
@@ -440,6 +444,8 @@ def write_session_reports(result: Any, *, report: bool = True) -> Any:
             draw_session_figures(directory)
         except Exception as exc:  # a render never fails a finished search
             logger.warning("session report of %s not written: %s", directory.name, exc)
+    for root in dict.fromkeys(resolve_project_root(directory) for directory in directories):
+        index_after_run(root)
     return result
 
 

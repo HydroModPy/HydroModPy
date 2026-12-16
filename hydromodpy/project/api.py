@@ -174,6 +174,7 @@ def run(
     source: Source,
     *,
     base: PathLike | None = None,
+    overlays: Sequence[PathLike] = (),
     set: Mapping[str, Any] | None = None,  # noqa: A002 - the name of `--set`
     name: str | None = None,
     force: bool = False,
@@ -212,6 +213,9 @@ def run(
         The folder the relative paths of the document are read from, and the
         project the run is written in. A file reads them from the project root
         above it. A mapping, JSON text or a request object is refused without one.
+    overlays
+        TOML files merged over a TOML *source*, in order, as ``hmp run
+        --overlay``. Any other source refuses them. Sealed in ``lineage.overrides``.
     set
         Changes of the configuration, by dotted path (``--set``) or by a name
         of ``hmp config targets``. Sealed in ``lineage.overrides``.
@@ -282,6 +286,7 @@ def run(
     request = request_of(
         given,
         base=base,
+        overlays=overlays,
         set=set,
         name=name,
         force=force,
@@ -306,13 +311,16 @@ def run(
     if workflow == "calibration":
         refuse_a_calibration(file.name if file is not None else "This configuration")
     if dry_run:
-        document, changes = source, set
+        document, changes, draft_base = source, set, base
         if isinstance(document, RunRequest):
             document, changes = document.config, {**document.set, **(set or {})}
+        elif overlays:
+            # The file is read once with its overlays: the draft is the merged document.
+            document, changes, draft_base = request.config, request.set, run_base
         return draft_of_a_file_or_config(
-            given if is_path else document,
+            given if is_path and not overlays else document,
             workflow=workflow,
-            base=base,
+            base=draft_base,
             set_changes=changes,
             name=request.name,
             resume=request.resume,

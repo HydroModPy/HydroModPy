@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from hydromodpy.core.io.filesystem import path_size
-from hydromodpy.core.state.layout import PROJECT_MARKER_FILENAME
+from hydromodpy.core.state.layout import (
+    PROJECT_MARKER_FILENAME,
+    PROJECTS_DIRNAME,
+    internal_dir,
+    is_workspace_root,
+    runs_dir_for,
+    sessions_dir_for,
+)
 from hydromodpy.core.state.scratch import scratch_root_for
 from hydromodpy.core.workspace.resolve import find_workspace_root
 from hydromodpy.core.workspace.workspace_toml import write_workspace_toml
@@ -117,6 +124,27 @@ def init_workspace(
     return {"path": str(result), "workspace_toml": str(workspace_toml)}
 
 
+def is_lone_project(folder: Path) -> bool:
+    """Whether *folder* is a project of its own, outside any ``projects/`` of a workspace.
+
+    A job folder that ``hmp run --base`` wrote into is one: it holds ``project.toml``,
+    ``.hmp/``, ``runs/`` or ``sessions/``, and it is neither a workspace nor one of
+    its projects.
+    """
+    root = Path(folder)
+    if is_workspace_root(root) or root.parent.name == PROJECTS_DIRNAME:
+        return False
+    return any(
+        path.exists()
+        for path in (
+            root / PROJECT_MARKER_FILENAME,
+            internal_dir(root),
+            runs_dir_for(root),
+            sessions_dir_for(root),
+        )
+    )
+
+
 def clean_workspace(
     workspace: Any,
     *,
@@ -130,10 +158,11 @@ def clean_workspace(
     ``scratch`` (``.hmp/scratch``). Runs and sessions are
     never removed here: ``hmp workspace clean --results`` moves them to the
     trash. Default is empty (the caller passes at least one group, or
-    ``{"all"}``).
+    ``{"all"}``). A lone project (:func:`is_lone_project`) is cleaned as its own
+    root, never the folder above it.
     """
     start = Path(workspace).expanduser().resolve() if workspace else Path.cwd().resolve()
-    workspace_root = find_workspace_root(start)
+    workspace_root = start if is_lone_project(start) else find_workspace_root(start)
     if not workspace_root.is_dir():
         raise FileNotFoundError(f"Workspace not found: {workspace_root}")
 

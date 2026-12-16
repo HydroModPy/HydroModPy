@@ -49,8 +49,27 @@ def test_disk_listing_of_an_empty_project(monkeypatch, capsys, tmp_path: Path) -
     assert "(no run or session under" in capsys.readouterr().out
 
 
-def test_no_index_names_the_disk_flag(monkeypatch, capsys, project: Path) -> None:
-    code = run_hmp(monkeypatch, "ls", "-w", str(project))
+@pytest.mark.parametrize("named", [True, False], ids=["with -w", "from the cwd"])
+def test_a_project_without_index_is_indexed_then_listed(
+    monkeypatch, capsys, project: Path, named: bool
+) -> None:
+    from hydromodpy.core.state.layout import catalog_path_for
+
+    monkeypatch.delenv("HMP_WORKSPACE", raising=False)
+    monkeypatch.chdir(project)
+    args = ("-w", str(project)) if named else ()
+    code = run_hmp(monkeypatch, "ls", *args, "--format", "json")
+
+    assert code == 0
+    assert catalog_path_for(project).is_file()
+    assert "alpha" in {row["name"] for row in json.loads(capsys.readouterr().out)["data"]}
+
+
+def test_a_workspace_without_index_names_the_disk_flag(monkeypatch, capsys, tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    seal_run(make_project(workspace / "projects" / "demo"), "alpha")
+
+    code = run_hmp(monkeypatch, "ls", "-w", str(workspace))
 
     assert code == 10
     assert "hmp ls --disk" in capsys.readouterr().err

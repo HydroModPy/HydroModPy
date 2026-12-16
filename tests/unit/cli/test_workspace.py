@@ -102,3 +102,35 @@ def test_list(monkeypatch, capsys, tmp_path) -> None:
 
     assert code == 0
     assert "alpha" in capsys.readouterr().out
+
+
+def test_clean_scratch_of_a_lone_job_folder(monkeypatch, capsys, tmp_path) -> None:
+    # A job folder written by hmp run --base, outside any workspace, is cleaned as
+    # its own root, by -w or from the cwd, and never the folder above it.
+    job = tmp_path / "job_44"
+    (job / "runs").mkdir(parents=True)
+    (job / ".hmp" / "scratch" / "a").mkdir(parents=True)
+    (tmp_path / ".hmp" / "scratch").mkdir(parents=True)
+    monkeypatch.delenv("HMP_WORKSPACE", raising=False)
+
+    code = _run(monkeypatch, ["hmp", "workspace", "clean", "--scratch", "-w", str(job)])
+    assert code == 0
+    assert str(job / ".hmp" / "scratch") in capsys.readouterr().out
+
+    monkeypatch.chdir(job)
+    code = _run(monkeypatch, ["hmp", "workspace", "clean", "--scratch", "-y"])
+
+    assert code == 0
+    assert not (job / ".hmp" / "scratch").exists()
+    assert (job / "runs").is_dir()
+    assert (tmp_path / ".hmp" / "scratch").is_dir()
+
+
+def test_clean_of_an_empty_folder_names_no_workspace(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("HMP_WORKSPACE", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    code = _run(monkeypatch, ["hmp", "workspace", "clean", "--scratch"])
+
+    assert code == 10
+    assert "No HydroModPy workspace" in capsys.readouterr().err

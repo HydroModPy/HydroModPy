@@ -9,11 +9,13 @@ from types import SimpleNamespace
 import pytest
 
 from hydromodpy.core.exceptions import ConfigError
+from hydromodpy.core.state.layout import catalog_path_for
+from hydromodpy.core.state.result_dirs import resolve_project_root
 from hydromodpy.project.calibrate import (
     CalibrationPlan,
     calibration_plan,
+    close_sessions,
     route_calibration,
-    write_session_reports,
 )
 
 pytestmark = pytest.mark.fast
@@ -153,21 +155,36 @@ def test_plan_of_held_config(monkeypatch, tmp_path: Path) -> None:
         "hydromodpy.calibration.preflight.preflight_launch",
         lambda target, **_kw: preflighted.append(Path(target)),
     )
-    monkeypatch.setattr(
-        "hydromodpy.calibration.runners.document.describe_dry_run",
-        lambda cfg, path, **kw: {"case": "own", "project_root": str(tmp_path)},
-    )
     held = SimpleNamespace(calibration=_staged_config())
     source = tmp_path / "c.toml"
 
     same = calibration_plan(held, source=source, case="own").plan
     other = calibration_plan(held, source=source, case="other").plan
 
-    assert same == {"case": "own", "project_root": str(tmp_path)}
+    assert (same["case"], same["project_root"]) == ("own", str(tmp_path))
     assert other["case"] == "other"
     assert other["version"] == next_version_dirname(tmp_path, "other")
     assert other["run_dir"] == run_dir_rel(other["version"])
     assert preflighted == [source, source]
+
+
+def test_plan_of_a_request_in_json(monkeypatch, tmp_path: Path) -> None:
+    # A request in JSON is never read as TOML: its case is the [simulation] name of
+    # the configuration, its project root the one of the configuration, as the launch.
+    monkeypatch.setattr("hydromodpy.calibration.preflight.preflight_launch", lambda *_a, **_k: None)
+    source = tmp_path / "job" / "request.json"
+    source.parent.mkdir()
+    source.write_text('{"schema": "hydromodpy.request.v1", "config": {}}', encoding="utf-8")
+    project = tmp_path / "project"
+    held = SimpleNamespace(
+        calibration=_staged_config(),
+        workspace=SimpleNamespace(project_root=str(project)),
+        model_dump=lambda **_kw: {"simulation": {"name": "bv"}},
+    )
+
+    plan = calibration_plan(held, source=source).plan
+
+    assert (plan["case"], plan["project_root"]) == ("bv", str(project))
 
 
 @pytest.mark.parametrize(("enabled", "count"), [(True, 1), (False, 0)])
@@ -184,5 +201,7 @@ def test_session_figures_follow_display(tmp_path: Path, enabled: bool, count: in
         encoding="utf-8",
     )
     result = SimpleNamespace(session_dir=session.dir, phases=())
-    assert write_session_reports(result, report=False) is result
+    assert close_sessions(result, report=False) is result
     assert len(list((session.dir / "figures").glob("*.png"))) == count
+    # The index of the project is brought up to date, so hmp ls lists the session.
+    assert catalog_path_for(resolve_project_root(session.dir)).is_file()
