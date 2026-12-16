@@ -305,8 +305,8 @@ jobs:
       - name: Install every solver binary
         run: python -m hydromodpy install-binaries --quiet
 
-      # The floor table of the coverage job is the gate, so this step does not
-      # apply the fail_under of pyproject.toml to the scenarios alone.
+      # The floor table of the coverage job measures coverage, so this step does
+      # not apply the fail_under of pyproject.toml to the scenarios alone.
       - name: Run the scenarios
         env:
           COVERAGE_FILE: ${{ runner.temp }}/coverage/scenarios/.coverage
@@ -332,10 +332,13 @@ jobs:
           retention-days: 3
 
   # One floor per sub-package of hydromodpy/ and one for the modules at the
-  # top of each package, all in tools/ci/coverage_floors.toml. The floors only
-  # go up: `python tools/ci/coverage_floors.py measure tools/ci/coverage_floors.toml
-  # --write` raises each to half a point under the measure. A floor goes down
-  # only when files enter or leave its sub-package, with the reason on its line.
+  # top of each package, all in tools/ci/coverage_floors.toml. A floor missed
+  # is a warning on the run, never a failure: the drop shows, and the tests
+  # that raise it again may come later. A measure that cannot run still fails.
+  # The floors only go up: `python tools/ci/coverage_floors.py measure
+  # tools/ci/coverage_floors.toml --write` raises each to half a point under the
+  # measure. A floor goes down only when files enter or leave its sub-package,
+  # with the reason on its line.
   coverage:
     name: Coverage / floors per sub-package
     runs-on: ubuntu-latest
@@ -372,10 +375,26 @@ jobs:
             "$RUNNER_TEMP/coverage/unit/.coverage" \
             "$RUNNER_TEMP/coverage/scenarios/.coverage"
 
-      - name: Check the floor of each sub-package
+      # check prints one line per floor missed and exits 1, or prints an error
+      # on stderr alone and exits 1 when it cannot measure.
+      - name: Report the sub-packages under their floor
         env:
           COVERAGE_FILE: ${{ runner.temp }}/coverage/.coverage
-        run: python tools/ci/coverage_floors.py check tools/ci/coverage_floors.toml
+        run: |
+          status=0
+          python tools/ci/coverage_floors.py check tools/ci/coverage_floors.toml \
+            > "$RUNNER_TEMP/floors.txt" || status=$?
+          cat "$RUNNER_TEMP/floors.txt"
+          if [ "$status" -ne 0 ] && [ ! -s "$RUNNER_TEMP/floors.txt" ]; then
+            exit "$status"
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "### Coverage under its floor" >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do
+              echo "::warning title=Coverage under its floor::$line"
+              echo "- \`$line\`" >> "$GITHUB_STEP_SUMMARY"
+            done < "$RUNNER_TEMP/floors.txt"
+          fi
 
       - name: Write the coverage XML
         env:

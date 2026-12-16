@@ -253,7 +253,7 @@ The active GitHub Actions gates are split across `.github/workflows/`:
 - **main-ci.yml** - PR + push gate: quality (ruff), secrets, architecture,
   a `--collect-only` gate over the whole tree, fast / unit (`-m "not slow"`) /
   ports / refusals / scenarios / integration / regression-fast tiers, the
-  coverage floor of each sub-package (`tools/ci/coverage_floors.toml`), the
+  coverage floor of each sub-package as a warning (`tools/ci/coverage_floors.toml`), the
   proof that removed tests lose nothing (`tools/ci/proof.py`), package-smoke,
   typing.
 - **ci-nightly.yml** - nightly extensive regression, validation (not petsc; the

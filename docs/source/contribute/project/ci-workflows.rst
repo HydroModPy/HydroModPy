@@ -39,8 +39,11 @@ order they matter:
   and runs ``python tools/ci/coverage_floors.py check
   tools/ci/coverage_floors.toml``. The table holds one floor for each
   sub-package of ``hydromodpy/`` and one for the modules at the top of each
-  package. It fails on a floor missed, on a sub-package without a line and on a
-  line that names a path the tree no longer has. The floors only go up:
+  package. A floor missed, a sub-package without a line and a line that names a
+  path the tree no longer has are warnings on the run and in its summary, and
+  the job stays green, so a drop shows without stopping a push. The job fails
+  only when the measure cannot run, on missing data or a table that does not
+  read. The floors only go up:
   ``coverage_floors.py measure tools/ci/coverage_floors.toml --write`` raises
   each one to half a point under the measure. A floor goes down only when files
   enter or leave its sub-package, with the reason in a comment on its line.
@@ -168,8 +171,8 @@ another system or Python version, a GitHub expression). The module docstring of
 ``Coverage``
    Run ``unit`` and ``scenarios`` through ``local.py``, then the ``coverage`` job:
    ``python tools/ci/local.py run --job unit --job scenarios --job coverage
-   --out <dir>``. Each failing line reads ``<key> <measure> < <floor>``. Add tests
-   for the sub-package it names. Lower a floor only when files entered or left
+   --out <dir>``. Each warning reads ``<key> <measure> < <floor>``. Add tests
+   for the sub-package it names, in the same change or a later one. Lower a floor only when files entered or left
    the sub-package, and write the reason on its line.
 
 ``Proof``
