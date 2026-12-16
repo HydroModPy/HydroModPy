@@ -110,6 +110,9 @@ class PrepareSolverStep:
 
     Every write goes through a store this step opens and closes itself, so
     the handle is gone by the time the next step starts.
+
+    ``after`` names the step it follows in its table: ``setup_process`` in a
+    simulation, ``load_data`` in a run that prepares, which has no process.
     """
 
     name = "prepare_solver"
@@ -130,8 +133,11 @@ class PrepareSolverStep:
         "solver",
     )
 
+    def __init__(self, after: str = "setup_process") -> None:
+        self._after = after
+
     def depends_on(self) -> tuple[str, ...]:
-        return ("setup_process",)
+        return (self._after,)
 
     def run(self, state: PipelineState) -> PipelineState:
         ctx = state.get("ctx")

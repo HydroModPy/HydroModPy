@@ -335,6 +335,9 @@ class ExportStep:
     Everything the store does happens inside one scope this step opens and
     closes; the scratch is cleaned after it, when no handle is left to pin a
     file.
+
+    ``after`` names the step it follows in its table: ``derive`` in a
+    simulation, ``overview`` in a run that prepares.
     """
 
     name = "export"
@@ -350,8 +353,11 @@ class ExportStep:
     )
     config_sections: ClassVar[tuple[str, ...]] = ()
 
+    def __init__(self, after: str = "derive") -> None:
+        self._after = after
+
     def depends_on(self) -> tuple[str, ...]:
-        return ("derive",)
+        return (self._after,)
 
     def run(self, state: PipelineState) -> PipelineState:
         ctx = state.get("ctx")

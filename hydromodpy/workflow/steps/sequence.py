@@ -70,6 +70,8 @@ def prepare_steps() -> tuple:
     writes the data inventory and draws the panels of ``[overview]``, and does
     nothing without it. ``export`` cleans the scratch and ``seal`` seals the run,
     then writes the ``[[export]]`` blocks and the page of the card.
+    ``prepare_solver`` and ``export`` are told the step they follow here, so the
+    table builds its own dependency graph.
     """
     from hydromodpy.workflow.steps.data import LoadDataStep
     from hydromodpy.workflow.steps.export import ExportStep, SealStep
@@ -84,9 +86,9 @@ def prepare_steps() -> tuple:
         ResolveStep(),
         BuildGeographicStep(),
         LoadDataStep(),
-        PrepareSolverStep(),
+        PrepareSolverStep(after="load_data"),
         OverviewStep(),
-        ExportStep(),
+        ExportStep(after="overview"),
         SealStep(),
     )
 

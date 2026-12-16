@@ -12,7 +12,7 @@ import pytest
 
 from hydromodpy.core.exceptions import WorkflowDAGCycleError
 from hydromodpy.workflow.dag import WorkflowDAG
-from hydromodpy.workflow.steps.sequence import standard_steps
+from hydromodpy.workflow.steps.sequence import prepare_steps, standard_steps
 
 
 class FakeStep:
@@ -39,6 +39,16 @@ def test_the_renders_follow_the_seal() -> None:
     cohorts = WorkflowDAG(standard_steps()).topological_order()
     order = [cohort[0].name for cohort in cohorts]
     assert order[-4:] == ["derive", "export", "seal", "display"]
+
+
+@pytest.mark.parametrize("table", [standard_steps, prepare_steps], ids=lambda f: f.__name__)
+def test_each_table_builds_its_graph_in_its_own_order(table) -> None:
+    # A step that names a predecessor the table lacks would break the graph, and the
+    # pipeline would fall back to one step at a time without a word.
+    steps = table()
+    cohorts = WorkflowDAG(steps).topological_order()
+    assert [len(cohort) for cohort in cohorts] == [1] * len(steps)
+    assert [cohort[0].name for cohort in cohorts] == [step.name for step in steps]
 
 
 REFUSED = [

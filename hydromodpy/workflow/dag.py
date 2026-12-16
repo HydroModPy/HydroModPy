@@ -6,9 +6,9 @@ exposes ``depends_on() -> tuple[str, ...]`` referencing the names of
 predecessor steps. Cycles raise :class:`WorkflowDAGCycleError`.
 
 A cohort is a tuple of steps that can be executed concurrently because
-all their predecessors live in earlier cohorts. The default
-``standard_steps()`` declaration produces 11 cohorts (only
-``build_geographic`` and ``load_data`` form a 2-step cohort today).
+all their predecessors live in earlier cohorts. Both tables of
+:mod:`hydromodpy.workflow.steps.sequence` are chains today: each step depends on
+the one before it, so every cohort holds one step.
 """
 
 from __future__ import annotations
