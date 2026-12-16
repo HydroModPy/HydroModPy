@@ -38,6 +38,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The Docker image installed HydroModPy with `pip --user` under the home of its uid 999, so a container started with another uid (`docker run --user`, `podman run --userns=keep-id`) could not run `hmp`, and a mounted folder had to belong to 999. The package is now installed for every uid under `/usr/local`, `HOME` is `/home/hmp` and open to every uid, the default user is uid 1000 and the working folder is `/project`. A run and its strict replay give the same numbers to the bit under uid 1000, under 4242 and with keep-id.
+- The Docker image lacked eight libraries that gmsh loads (libGL, Xrender, Xcursor, Xfixes, Xft, fontconfig, Xinerama, and libgomp), so `import gmsh` failed in the container and `hmp doctor`, which is the HEALTHCHECK of the image, stopped with code 1. They are installed, and the CI now requires `hmp doctor` to pass in the image.
 - `hmp run request.json --dry-run` on a calibration request in JSON stopped on HMPY.E000, because the plan read the JSON file as TOML to name its case. The plan now takes the case and the project root the launch takes, from the `[simulation] name` and the project of the configuration.
 - A calibration did not bring the index of its project up to date, so `hmp ls` in its folder did not list the promoted run. It is indexed once the session reports are written, by `hmp run`, `hmp calibrate` and `hmp.calibrate`.
 - `hmp ls` in a project without an index listed the other projects of the workspace above it, or stopped and pointed to `--disk`. A project, or a folder that holds `runs/` or `sessions/`, has its index built from those folders and is listed, by `-w` or from the cwd.

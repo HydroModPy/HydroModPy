@@ -60,24 +60,25 @@ jobs:
           docker run --rm hydromodpy:ci --help
           docker run --rm hydromodpy:ci --version
 
-      - name: Run hmp doctor inside image (advisory)
-        continue-on-error: true
-        run: docker run --rm hydromodpy:ci doctor --format json
+      # The HEALTHCHECK of the image runs the same doctor, under a uid that is
+      # not the one of the image, as --user gives it.
+      - name: Run hmp doctor inside image
+        run: docker run --rm --user 4242:4242 hydromodpy:ci doctor --format json
 
       # The nwt island of tests/scenarios/factory.py: no network, no data file,
       # a few seconds. The run seals the digest it was given, then a strict
-      # replay in the same image must come out bit for bit. The image user is
-      # not the runner user, so the mounted folder is opened to every user.
+      # replay in the same image must come out bit for bit. The container runs
+      # under the uid of the runner, 1001, not the uid 1000 of the image, as a
+      # user who mounts a folder of their own with --user does.
       - name: Play and replay a small run in the image
         env:
           IMAGE: hydromodpy:ci
           DIGEST: ${{ steps.build.outputs.imageid }}
         run: |
           python3 -c "import sys; from pathlib import Path; from tests.scenarios.factory import island_files, write_project; write_project(Path(sys.argv[1]), island_files('nwt'))" "$RUNNER_TEMP/island"
-          chmod -R a+rwX "$RUNNER_TEMP/island"
-          docker run --rm -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" run project.toml
+          docker run --rm --user "$(id -u):$(id -g)" -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" run project.toml
           python3 -c "import json, sys; sealed = json.load(open(sys.argv[1]))['environment']['image']; sys.exit(0 if sealed.get('digest') == sys.argv[2] else f'provenance.json seals {sealed}, expected {sys.argv[2]}')" "$RUNNER_TEMP/island/runs/nwt/provenance.json" "$DIGEST"
-          docker run --rm -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" replay runs/nwt --strict --format json > "$RUNNER_TEMP/replay.json"
+          docker run --rm --user "$(id -u):$(id -g)" -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" replay runs/nwt --strict --format json > "$RUNNER_TEMP/replay.json"
           python3 -c "import json, sys; c = json.load(open(sys.argv[1]))['data']['class']; sys.exit(0 if c == 'bit' else f'the replay in the same image is {c}, expected bit')" "$RUNNER_TEMP/replay.json"
 
   # On a version tag only. The image goes to ghcr.io under the owner of the
@@ -164,8 +165,7 @@ jobs:
         run: |
           docker pull "$IMAGE"
           python3 -c "import sys; from pathlib import Path; from tests.scenarios.factory import island_files, write_project; write_project(Path(sys.argv[1]), island_files('nwt'))" "$RUNNER_TEMP/island"
-          chmod -R a+rwX "$RUNNER_TEMP/island"
-          docker run --rm -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" run project.toml
+          docker run --rm --user "$(id -u):$(id -g)" -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" run project.toml
           python3 -c "import json, sys; sealed = json.load(open(sys.argv[1]))['environment']['image']; sys.exit(0 if sealed.get('digest') == sys.argv[2] else f'provenance.json seals {sealed}, expected {sys.argv[2]}')" "$RUNNER_TEMP/island/runs/nwt/provenance.json" "$DIGEST"
-          docker run --rm -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" replay runs/nwt --strict --format json > "$RUNNER_TEMP/replay.json"
+          docker run --rm --user "$(id -u):$(id -g)" -e HMP_IMAGE_DIGEST="$DIGEST" -v "$RUNNER_TEMP/island:/project" -w /project "$IMAGE" replay runs/nwt --strict --format json > "$RUNNER_TEMP/replay.json"
           python3 -c "import json, sys; c = json.load(open(sys.argv[1]))['data']['class']; sys.exit(0 if c == 'bit' else f'the replay in the same image is {c}, expected bit')" "$RUNNER_TEMP/replay.json"

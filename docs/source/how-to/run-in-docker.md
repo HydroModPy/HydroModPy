@@ -26,7 +26,19 @@ from a project folder you mount, and `--base` names the folder its relative path
 docker run --rm -v "$PWD/project:/project" hydromodpy:2.0.0 run /project/request.json --base /project
 ```
 
-The run folder, `request.json` included, is written under `/project/runs/`. The request itself
+The run folder, `request.json` included, is written under `/project/runs/`. The container runs
+as uid 1000 by default, the first user of most Linux hosts, so a folder of that user needs no
+option. Under another uid, start the container with that uid, and the files it writes belong to
+you. Docker takes it with `--user`. Podman without root maps `--user` to another uid of the host,
+so it takes `--userns=keep-id` instead:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/project:/project" hydromodpy:2.0.0 run /project/request.json --base /project
+podman run --rm --userns=keep-id -v "$PWD/project:/project" hydromodpy:2.0.0 run /project/request.json --base /project
+```
+
+HydroModPy is installed for every uid and `HOME` is `/home/hmp`, open to every uid, so any of them
+imports the package and keeps its caches there. The working folder is `/project`. The request itself
 is described in {doc}`../contribute/architecture/how-to/build-a-frontend`. An image cannot hold its
 own digest, so pass it with `-e HMP_IMAGE_DIGEST=sha256:<digest>`. For a pulled image, take the
 part after `@` of the `RepoDigests` line above. For an image built here,

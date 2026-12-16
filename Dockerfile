@@ -23,35 +23,45 @@ FROM python:3.12-slim AS runtime
 # the image, so the operator passes it at start: docker run -e HMP_IMAGE_DIGEST=...
 ARG HMP_IMAGE_TAG=dev
 
+# HOME is open to every uid: a container started with --user or with podman
+# --userns=keep-id writes its caches there under the uid of the host.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PATH="/home/hmp/.local/bin:${PATH}" \
+    HOME=/home/hmp \
+    HMP_BIN=/opt/hmp/bin \
     HMP_IMAGE_TAG=${HMP_IMAGE_TAG}
 
-# libglu1-mesa is needed by gmsh at import time.
-# libexpat1 is needed by rasterio's runtime libraries.
+# gmsh loads the GL, X and fontconfig libraries below at import time, and
+# libgomp1 serves gmsh and the OpenMP pool of numba. libexpat1 is needed by
+# rasterio's runtime libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libglu1-mesa libexpat1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -r hmp \
-    && useradd -r -g hmp -m -d /home/hmp -s /usr/sbin/nologin hmp \
-    && mkdir -p /opt/hmp/bin /project \
-    && chown -R hmp:hmp /opt/hmp /project
-
-USER hmp
-WORKDIR /home/hmp
+    && apt-get install -y --no-install-recommends \
+        libglu1-mesa libgl1 libxrender1 libxcursor1 libxfixes3 libxft2 \
+        libfontconfig1 libxinerama1 libgomp1 libexpat1 \
+    && rm -rf /var/lib/apt/lists/*
 
 # The wheel comes with every extra, so the image serves runs and calibration
-# alike. The solver binaries go to /opt/hmp/bin at build time.
-# `hmp install-binaries` checks each one against the sha256 it pins.
-ENV HMP_BIN=/opt/hmp/bin
-
-COPY --from=builder --chown=hmp:hmp /build/dist/*.whl /tmp/
-RUN pip install --no-cache-dir --user "$(ls /tmp/*.whl)[all]" \
+# alike. It is installed by root under /usr/local, so any uid imports it. The
+# solver binaries go to /opt/hmp/bin at build time, and `hmp install-binaries`
+# checks each one against the sha256 it pins.
+COPY --from=builder /build/dist/*.whl /tmp/
+RUN mkdir -p /opt/hmp/bin \
+    && pip install --no-cache-dir --root-user-action=ignore "$(ls /tmp/*.whl)[all]" \
     && rm /tmp/*.whl \
     && hmp install-binaries \
-    && pip freeze > /opt/hmp/constraints.txt
+    && pip freeze > /opt/hmp/constraints.txt \
+    && rm -rf /root/.cache
+
+# The default user is uid 1000, the first user of most Linux hosts, so a
+# folder of that user mounts without --user.
+RUN groupadd -g 1000 hmp \
+    && useradd -u 1000 -g hmp -d /home/hmp -s /usr/sbin/nologin hmp \
+    && mkdir -p /home/hmp /project \
+    && chmod 1777 /home/hmp /project
+
+USER hmp
+WORKDIR /project
 
 VOLUME /project
 
