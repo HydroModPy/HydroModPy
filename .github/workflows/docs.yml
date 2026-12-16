@@ -164,7 +164,7 @@ jobs:
 
       - name: Install Vale
         run: |
-          curl -sSLo vale.tar.gz https://github.com/errata-ai/vale/releases/download/v3.24.0/vale_3.24.0_Linux_64-bit.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors -o vale.tar.gz https://github.com/errata-ai/vale/releases/download/v3.24.0/vale_3.24.0_Linux_64-bit.tar.gz
           echo "867534ddb678abca7f214bc4706ead0922bd5252ffe8035fc227013f66c8b214  vale.tar.gz" | sha256sum -c -
           tar xzf vale.tar.gz vale
 

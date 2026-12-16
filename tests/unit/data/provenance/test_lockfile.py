@@ -362,7 +362,11 @@ def test_a_run_writes_no_lockfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(project_workflow, "run_simulation", lambda *a, **k: None)
     monkeypatch.chdir(workspace)
     args = argparse.Namespace(
-        config=str(config_path), credentials=None, allow_host=None, max_download_bytes=None
+        config=str(config_path),
+        credentials=None,
+        allow_host=None,
+        allow_root=None,
+        max_download_bytes=None,
     )
     run_cmd.run(args)
 
