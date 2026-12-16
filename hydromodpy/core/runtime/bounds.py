@@ -53,8 +53,8 @@ class Bounds:
     machine in an office; an empty set declares the call offline. Named sets
     are exact host names, compared after lower case and IDNA with the port
     removed, no glob. ``allowed_roots`` of ``None`` bounds nothing, the same
-    default; a caller that hosts other people's projects names the roots a path
-    may sit under.
+    default; a caller that plays other people's documents names the roots a
+    path may sit under, ``--allow-root`` on the command line.
 
     The object is pickled to worker processes and is part of neither ``config``
     nor ``request.json``: it says where and with what rights a call plays, not
@@ -169,8 +169,8 @@ class Bounds:
         roots = ", ".join(str(root) for root in (self.allowed_roots or ()))
         raise BoundsError(
             f"{why}: the path {Path(path)} is outside the roots this call allows "
-            f"({roots or 'none'}). Name the root that holds it in "
-            "Bounds(allowed_roots=...)."
+            f"({roots or 'none'}). Allow the folder that holds it with --allow-root, or "
+            "name it in Bounds(allowed_roots=...)."
         )
 
 

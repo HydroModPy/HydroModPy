@@ -120,16 +120,14 @@ class Environment:
                 continue
 
     def flags(self) -> tuple[str, ...]:
-        """Return this environment as the ``--credentials``, ``--allow-host`` and
-        ``--max-download-bytes`` options a launched case reads on its own
-        command line.
+        """Return this environment as the ``--credentials``, ``--allow-host``,
+        ``--allow-root`` and ``--max-download-bytes`` options a launched case
+        reads on its own command line.
 
         Only what a command line can say crosses: the credentials file, the
-        named hosts and a ceiling away from its default. A credentials file
-        equal to the one of :meth:`default` emits no option, because the
-        worker builds the same default when it reads none. ``allowed_roots``
-        has no option and does not cross: a caller that names roots launches
-        its cases under its own object.
+        named hosts, the named roots and a ceiling away from its default. A
+        credentials file equal to the one of :meth:`default` emits no option,
+        because the worker builds the same default when it reads none.
         """
         from hydromodpy.core.runtime.bounds import DEFAULT_MAX_DOWNLOAD_BYTES
 
@@ -141,6 +139,8 @@ class Environment:
                 out += ["--credentials", str(credentials.resolve())]
         for host in sorted(self.bounds.allowed_hosts or ()):
             out += ["--allow-host", host]
+        for root in self.bounds.allowed_roots or ():
+            out += ["--allow-root", str(root)]
         if self.bounds.max_download_bytes != DEFAULT_MAX_DOWNLOAD_BYTES:
             out += ["--max-download-bytes", str(self.bounds.max_download_bytes)]
         return tuple(out)

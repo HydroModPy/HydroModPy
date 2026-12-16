@@ -136,8 +136,12 @@ Submission flow
 1. The frontend builds the document from the form values, keeps the section structure, and
    puts it under ``config`` of a request.
 2. A thin service you write writes the request into the project folder. It calls
-   ``hmp run request.json --base <project>``, or ``hmp.run(document, base=<project>)``. In a
-   container the command is ``docker run <image> run /project/request.json --base /project``.
+   ``hmp run request.json --base <project> --allow-root <project>``, or
+   ``hmp.run(document, base=<project>)`` with an ``Environment`` whose bounds name the same
+   root. ``--allow-root`` refuses, before any step, a document that names a file outside the
+   project, so a user who writes the request cannot read another project or the machine. In
+   a container the command is
+   ``docker run <image> run /project/request.json --base /project --allow-root /project``.
 3. The service returns the run name and its ``request_id``, and the frontend polls the
    ``outcome.json`` of the run.
 4. Results come back through the verbs. ``hmp.status`` lists the outcomes,

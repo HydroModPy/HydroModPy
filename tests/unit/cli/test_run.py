@@ -271,6 +271,7 @@ def _args(**kw) -> argparse.Namespace:
         "dry_run": True,
         "credentials": None,
         "allow_host": [],
+        "allow_root": [],
         "max_download_bytes": None,
     }
     base.update(kw)

@@ -3,6 +3,7 @@ hmp --version,-V	nargs=0
 hmp --workspace,-w	
 hmp calibrate	command
 hmp calibrate --allow-host	default=[]
+hmp calibrate --allow-root	default=[]
 hmp calibrate --case	
 hmp calibrate --credentials	
 hmp calibrate --debug	nargs=0
@@ -25,6 +26,7 @@ hmp calibrate <config>	required
 hmp campaign	command
 hmp campaign array	command
 hmp campaign array --allow-host	default=[]
+hmp campaign array --allow-root	default=[]
 hmp campaign array --credentials	
 hmp campaign array --debug	nargs=0
 hmp campaign array --format	choices=['csv', 'json', 'table'] default='table'
@@ -357,6 +359,7 @@ hmp example show --workspace,-w
 hmp example show <example_id>	required
 hmp export	command
 hmp export --allow-host	default=[]
+hmp export --allow-root	default=[]
 hmp export --as	
 hmp export --credentials	
 hmp export --crs	
@@ -499,6 +502,7 @@ hmp publish --workspace,-w
 hmp publish <ref>	nargs=?
 hmp replay	command
 hmp replay --allow-host	default=[]
+hmp replay --allow-root	default=[]
 hmp replay --credentials	
 hmp replay --debug	nargs=0
 hmp replay --format	choices=['csv', 'json', 'table'] default='table'
@@ -511,6 +515,7 @@ hmp replay --workspace,-w
 hmp replay <ref>	required
 hmp run	command
 hmp run --allow-host	default=[]
+hmp run --allow-root	default=[]
 hmp run --base	
 hmp run --case	
 hmp run --credentials	
@@ -611,6 +616,7 @@ hmp site show --workspace,-w
 hmp site show <name>	required
 hmp spinup	command
 hmp spinup --allow-host	default=[]
+hmp spinup --allow-root	default=[]
 hmp spinup --credentials	
 hmp spinup --debug	nargs=0
 hmp spinup --dry-run	nargs=0
