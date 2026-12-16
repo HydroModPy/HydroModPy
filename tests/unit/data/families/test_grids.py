@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -16,6 +17,7 @@ import xarray as xr
 from hydromodpy.data.contracts.spatial_field import FieldRecord
 from hydromodpy.data.families.grids import GridVariable
 from hydromodpy.data.provenance.sidecars import CacheIndex, scan
+from hydromodpy.data.source.port import FetchResult
 from tests._helpers.data_climatic_builders import _make_field_record
 
 PERIOD = (datetime(2020, 1, 1), datetime(2020, 12, 31))
@@ -175,3 +177,47 @@ def test_outside_file_is_no_row(data_root: Path, tmp_path: Path) -> None:
     assert scan(data_root).rows == ()
     assert record.metadata["source_path"] == str(outside)
     assert outside.is_file()
+
+
+class _Download:
+    """A field source cut to a box: the grid cache keys its answers."""
+
+    payload_kind = "fields"
+    selectors = ("extent",)
+    variables = ("recharge",)
+
+    def __init__(self) -> None:
+        self.requests: list = []
+
+    def fetch(self, request):
+        self.requests.append(request)
+        return FetchResult(
+            source_id="sim2", kind="fields", variables=self.variables, fields=(_grid(BIG),)
+        )
+
+
+def _box_mask(tmp_path: Path) -> Path:
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import box
+
+    path = tmp_path / "watershed.gpkg"
+    gpd.GeoDataFrame(geometry=[box(*BIG)], crs="EPSG:2154").to_file(path)
+    return path
+
+
+@pytest.mark.parametrize(("force_refresh", "asked"), [(False, 1), (True, 2)])
+def test_a_downloaded_grid_is_read_again_from_the_cache(
+    data_root: Path, tmp_path: Path, force_refresh: bool, asked: int
+) -> None:
+    source = _Download()
+    section = SimpleNamespace(
+        source="sim2", force_refresh=force_refresh, path=None, mask_path=_box_mask(tmp_path)
+    )
+
+    first = _variable(data_root)._fetch_listed_source(source, section)
+    second = _variable(data_root)._fetch_listed_source(source, section)
+
+    assert len(source.requests) == asked
+    assert source.requests[0].extent is not None
+    assert [r.bbox for r in first] == [r.bbox for r in second] == [BIG]
+    assert len(scan(data_root).rows) == 1

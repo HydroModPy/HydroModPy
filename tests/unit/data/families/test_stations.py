@@ -22,6 +22,7 @@ from hydromodpy.data.families.common import VariableBase
 from hydromodpy.data.families.stations import StationVariable, station_of_site
 from hydromodpy.data.provenance.lockfile import read_locked_inputs, write_lockfile
 from hydromodpy.data.provenance.sidecars import CacheIndex, scan
+from hydromodpy.data.source.port import FetchResult
 from hydromodpy.data.variables.piezometry.config import PiezometrySourceConfig
 from hydromodpy.data.variables.piezometry.variable import PiezometryVariable
 from tests._helpers.data_climatic_builders import _make_point_record
@@ -338,3 +339,30 @@ def test_a_site_code_answered_by_its_station_is_not_empty(data_root: Path) -> No
 )
 def test_station_of_a_site(station, site, of_site) -> None:
     assert station_of_site(station, site) is of_site
+
+
+def test_a_named_station_is_asked_by_its_id_alone(data_root: Path, tmp_path: Path) -> None:
+    requests: list = []
+
+    class _Hubeau:
+        def fetch(self, request):
+            requests.append(request)
+            record = _record("IN", "2020-01-01", "2020-01-31", location=True)
+            return FetchResult(
+                source_id="hubeau", kind="points", variables=("discharge",), points=(record,)
+            )
+
+    section = SimpleNamespace(
+        source="hubeau",
+        station_ids=["IN"],
+        force_refresh=False,
+        product=None,
+        mask_path=_mask(tmp_path),
+    )
+
+    records = _variable(data_root)._fetch_listed_source(_Hubeau(), section)
+
+    assert [r.station_id for r in records] == ["IN"]
+    (request,) = requests
+    assert request.station_ids == ("IN",)
+    assert request.extent is None

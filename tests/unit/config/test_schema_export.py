@@ -30,7 +30,6 @@ from hydromodpy.model.transport.transport_config import (
 )
 from hydromodpy.schema.config_schema import (
     export_schema,
-    extract_property_schema,
     schema_urn,
     write_schema,
 )
@@ -83,12 +82,6 @@ def test_a_path_with_an_empty_segment_is_refused_rather_than_normalised(section:
     """Dropping the empty segment would mint two identities for one document."""
     with pytest.raises(ValueError, match="empty segment"):
         export_schema(HydroModPyConfig, section=section)
-
-
-def test_extracting_an_absent_property_names_what_is_there() -> None:
-    root = export_schema(HydroModPyConfig, section="simulation")
-    with pytest.raises(KeyError, match="is not a property of this schema"):
-        extract_property_schema(root, "no_such_property")
 
 
 def _properties(schema: dict) -> dict:

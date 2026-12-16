@@ -288,41 +288,6 @@ def _resolve_section_model(section: str, root: type[BaseModel] | RootConfig) -> 
     return model
 
 
-def extract_property_schema(schema: dict[str, Any], name: str) -> dict[str, Any]:
-    """Return one top-level property of *schema* as a document of its own.
-
-    The returned document carries the ``$defs`` entries its ``$ref`` members
-    reach, and only those, so it validates without the schema it came from.
-    """
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or name not in properties:
-        available = ", ".join(sorted(properties)) if isinstance(properties, dict) else "none"
-        raise KeyError(f"{name!r} is not a property of this schema (has: {available})")
-
-    node: dict[str, Any] = json.loads(json.dumps(properties[name]))
-    defs = schema.get("$defs")
-    if not isinstance(defs, dict):
-        return node
-
-    reachable: set[str] = set()
-    _collect_referenced_defs(node, reachable)
-    frontier = list(reachable)
-    while frontier:
-        target = defs.get(frontier.pop())
-        if target is None:
-            continue
-        nested: set[str] = set()
-        _collect_referenced_defs(target, nested)
-        for extra in nested - reachable:
-            reachable.add(extra)
-            frontier.append(extra)
-
-    carried = {key: json.loads(json.dumps(defs[key])) for key in sorted(reachable) if key in defs}
-    if carried:
-        node["$defs"] = carried
-    return node
-
-
 @cache
 def cached_full_schema(model_cls: type) -> dict[str, Any]:
     return model_cls.model_json_schema()
@@ -879,7 +844,6 @@ __all__ = [
     "editor_schema",
     "export_full_schema",
     "export_schema",
-    "extract_property_schema",
     "model_scope",
     "schema_sha256",
     "schema_urn",
