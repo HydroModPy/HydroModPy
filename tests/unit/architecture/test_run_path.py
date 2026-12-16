@@ -1391,7 +1391,7 @@ def _retired_names(t: ast.Module, path: str) -> list[str]:
 
 
 def test_the_one_injection_site_and_its_caller_exist() -> None:
-    roots = ("hydromodpy", "hydromodpy_annex", "hydromodpy_server")
+    roots = ("hydromodpy", "hydromodpy_annex")
     found = {(rel(p), n) for p in _scan.scoped_files(roots) for n in injection_sites(_scan.tree(p))}
     assert found == {INSTALL_SITE}
     callers = [
@@ -1514,7 +1514,7 @@ RUN_PATH_MODULES = (
     "hydromodpy.cli.commands.run",
 )
 SLURM_MODULES = frozenset({"slurm", "sacct", "slurm_script"})
-WINDOWS_SCOPE = ("hydromodpy/", "hydromodpy_server/", "validation_cases/")
+WINDOWS_SCOPE = ("hydromodpy/", "validation_cases/")
 ALLOWED_HOST_NAME = {"hydromodpy/core/state/host.py": "the one reader of the host name"}
 ALLOWED_HARD_LINKS = {
     "hydromodpy/core/io/filesystem.py": "link_or_copy falls back to a copy that never overwrites"
@@ -1888,14 +1888,14 @@ RULES = (
     ),
     Rule(
         "only_install_trial_pipeline_writes_a_parameter_into_a_global",
-        ("hydromodpy/", "hydromodpy_annex/", "hydromodpy_server/"),
+        ("hydromodpy/", "hydromodpy_annex/"),
         _injection_offences,
         "_G = None\n\ndef register_something(value):\n    global _G\n    _G = value\n",
         "hydromodpy/fake.py",
     ),
     Rule(
         "install_trial_pipeline_is_called_from_project_only",
-        ("hydromodpy/", "hydromodpy_annex/", "hydromodpy_server/"),
+        ("hydromodpy/", "hydromodpy_annex/"),
         _install_callers,
         "install_trial_pipeline(x)\n",
         "hydromodpy/mesh/x.py",

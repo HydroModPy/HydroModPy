@@ -1,7 +1,6 @@
 # Builds the HydroModPy Docker image on every push or pull request touching the
-# Dockerfile, the package source or the HTTP server, and checks the hmp entry
-# point, the server and one small run played then replayed at the bit inside the
-# image. On a version tag the publish job pushes the image to ghcr.io.
+# Dockerfile or the package source, and checks the hmp entry point and one
+# small run played then replayed at the bit inside the image. On a version tag the publish job pushes the image to ghcr.io.
 
 name: Docker / Build Smoke
 
@@ -14,7 +13,6 @@ on:
       - "Dockerfile"
       - "pyproject.toml"
       - "hydromodpy/**"
-      - "hydromodpy_server/**"
       - ".github/workflows/docker-build.yml"
   pull_request:
     branches: [main, dev]
@@ -22,7 +20,6 @@ on:
       - "Dockerfile"
       - "pyproject.toml"
       - "hydromodpy/**"
-      - "hydromodpy_server/**"
       - ".github/workflows/docker-build.yml"
   workflow_dispatch:
 
@@ -62,9 +59,6 @@ jobs:
         run: |
           docker run --rm hydromodpy:ci --help
           docker run --rm hydromodpy:ci --version
-
-      - name: Smoke test the HTTP server inside image
-        run: docker run --rm --entrypoint python hydromodpy:ci -m hydromodpy_server --help
 
       - name: Run hmp doctor inside image (advisory)
         continue-on-error: true

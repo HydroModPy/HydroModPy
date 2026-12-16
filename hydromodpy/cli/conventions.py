@@ -134,8 +134,8 @@ _FORMS_REFUSED_AT_2_0: tuple[tuple[str, str], ...] = (
     ("hmp dev test", "python -m tools.dev test"),
     ("hmp dev run-script", "python -m tools.dev run-script SCRIPT"),
     ("hmp dev examples", "python -m tools.dev examples manifest"),
-    # The browser of runs became a server beside the wheel, in a source checkout.
-    ("hmp dev manage", "python -m hydromodpy_server --root ROOT"),
+    # The browser of runs is gone: hmp ls lists the runs of a project.
+    ("hmp dev manage", "hmp ls"),
     ("hmp data check", "hmp data ls"),
     # The lockfile belongs to the data cache, and a user file is named by a source, not added.
     ("hmp lock", "hmp data lock"),

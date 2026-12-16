@@ -16,7 +16,7 @@ a worker must not crash on that.
 A stop can also be asked without a signal, by a file: ``request_stop`` of
 ``results/storage/attempt.py`` writes ``.hmp/stop.json`` in the run or session
 folder, and the loops of a run call ``raise_if_stop_requested`` between two
-steps, two runs of a plan or two time steps. A server can then stop a run
+steps, two runs of a plan or two time steps. ``hmp stop`` can then stop a run
 without a process id that may be its own. ``StopRequested`` inherits
 KeyboardInterrupt for the same reason ``TerminationRequested`` does.
 

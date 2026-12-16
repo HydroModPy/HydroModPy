@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hydromodpy.core.exceptions import ConfigError
-from hydromodpy.core.runtime.image import DIGEST_FORM, image_of
+from hydromodpy.core.runtime.image import image_of
 
 DIGEST = "sha256:" + "ab12" * 16
 
@@ -21,12 +20,8 @@ DIGEST = "sha256:" + "ab12" * 16
         "sha256:" + "ab12" * 17,
     ],
 )
-def test_a_malformed_digest_is_refused_with_the_form(monkeypatch, digest) -> None:
+def test_a_malformed_digest_is_sealed_apart(monkeypatch, digest) -> None:
     monkeypatch.setenv("HMP_IMAGE_TAG", "3.0.0")
     monkeypatch.setenv("HMP_IMAGE_DIGEST", digest)
 
-    with pytest.raises(ConfigError, match="sha256:<64 lowercase hex") as caught:
-        image_of()
-
-    assert DIGEST_FORM in str(caught.value)
-    assert image_of(refuse=False) == {"tag": "3.0.0", "digest_refused": digest.strip()}
+    assert image_of() == {"tag": "3.0.0", "digest_refused": digest.strip()}

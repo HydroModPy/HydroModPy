@@ -1,19 +1,17 @@
-"""Two runs of one project are played by two processes of one server, then replayed together.
+"""Two runs of one project are played by two ``hmp run`` processes, then replayed together.
 
-The root of the server is short and the project name is padded, so the project folder is
-99 characters long, the longest root a project keeps below the Windows path limit. One
-server, one project, played in order:
-1. The server prints its address.
-2. Two documents of the steady island that differ by their recharge are posted as two
-   ``run`` requests, one after the other without waiting. Both answer 202 and both jobs
-   end ``done``.
-3. Two runs completed under ``runs/``, each sealed in version 4 with nothing to repair,
+The root is short and the project name is padded, so the project folder is 99 characters
+long, the longest root a project keeps below the Windows path limit. One project, played in
+order:
+1. Two documents of the steady island that differ by their recharge are written as two
+   JSON run requests and played by two ``hmp run`` processes started together. Both exit 0.
+2. Two runs completed under ``runs/``, each sealed in version 4 with nothing to repair,
    two different request ids, ``status`` lists both, the index lock and the temporary
    files of the project are gone, the mesh sits once in the product store and both runs
    cite its key, and no path of the project is longer than the Windows limit.
-4. Both runs are posted to ``replay`` together. Both jobs end ``done`` and each replay is
-   class ``bit`` in its lineage.
-5. The server is stopped by a signal, and killed if it has not ended after 10 s.
+3. Both runs are replayed by two ``hmp replay`` processes started together. Both exit 0
+   and each replay is class ``bit`` in its lineage.
+4. A process still alive when the test ends is stopped by a signal, then killed after 10 s.
 """
 
 from __future__ import annotations
@@ -24,14 +22,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import tomllib
-import urllib.error
-import urllib.request
-from collections.abc import Callable
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import hydromodpy as hmp
 from hydromodpy.core.io.filesystem import PROJECT_TREE_DEPTH, WINDOWS_PATH_LIMIT
 from hydromodpy.results.products.cited import read_cited
 from hydromodpy.results.products.store import ProductStore, products_root
@@ -43,68 +39,38 @@ from tests.scenarios.launcher import link_binaries
 SCHEMA = "hydromodpy.request.v1"
 PROJECT_PATH_LENGTH = WINDOWS_PATH_LIMIT - PROJECT_TREE_DEPTH
 RECHARGES = {"one": 1.0, "two": 2.0}
+TIMEOUT_S = 240
 
 
-def _ask(url: str, method: str, path: str, body: Any = None) -> tuple[int, Any]:
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(url + path, data, method=method)
+def _together(
+    commands: Mapping[str, Sequence[str]], env: Mapping[str, str], logs: Path
+) -> dict[str, dict[str, Any]]:
+    """Start one ``hmp`` process per key at once, wait for all, and return the data each printed."""
+    processes: dict[str, subprocess.Popen[str]] = {}
     try:
-        with urllib.request.urlopen(request, timeout=120) as answer:
-            return answer.status, json.loads(answer.read())
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read())
-
-
-def _until(check: Callable[[], Any], seconds: float, what: str) -> Any:
-    """Return the first truthy answer of ``check()``, or fail when ``what`` takes too long."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        found = check()
-        if found:
-            return found
-        time.sleep(0.2)
-    raise AssertionError(f"{what} did not happen in {seconds:.0f} s")
-
-
-def _removed(path: Path) -> Callable[[], bool]:
-    """Return a check that removes ``path`` and tells whether it is gone."""
-
-    def check() -> bool:
-        try:
-            path.unlink(missing_ok=True)
-        except PermissionError:
-            return False
-        return True
-
-    return check
-
-
-def _post_together(url: str, project: str, verb: str, bodies: dict[str, dict]) -> dict[str, str]:
-    """Post one call per key without waiting, and return the job of each."""
-    jobs = {}
-    for key, body in bodies.items():
-        status, started = _ask(url, "POST", f"{project}/{verb}", body)
-        assert status == 202, started
-        jobs[key] = started["job"]
-    return jobs
-
-
-def _jobs_end(url: str, project: str, jobs: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Wait for every job to leave ``running`` and return what each said, all ``done``."""
-    said: dict[str, dict[str, Any]] = {}
-
-    def ended() -> bool:
-        for key, job in jobs.items():
-            if key not in said:
-                status, answer = _ask(url, "GET", f"{project}/jobs/{job}")
-                assert status == 200
-                if answer["state"] != "running":
-                    said[key] = answer
-        return len(said) == len(jobs)
-
-    _until(ended, 240, f"the jobs {sorted(jobs)} ending")
-    assert {key: found["state"] for key, found in said.items()} == dict.fromkeys(jobs, "done"), said
-    return said
+        for key, args in commands.items():
+            argv = [sys.executable, "-m", "hydromodpy", *args, "--format", "json", "-q"]
+            err = (logs / f"{key}.{args[0]}.err").open("w", encoding="utf-8")
+            processes[key] = subprocess.Popen(
+                argv, env=dict(env), stdout=subprocess.PIPE, stderr=err, text=True
+            )
+            err.close()
+        printed = {}
+        for key, process in processes.items():
+            out, _ = process.communicate(timeout=TIMEOUT_S)
+            err_text = (logs / f"{key}.{commands[key][0]}.err").read_text(encoding="utf-8")
+            assert process.returncode == 0, f"{key}: exit {process.returncode}\n{err_text[-4000:]}"
+            printed[key] = json.loads(out)["data"]
+        return printed
+    finally:
+        for process in processes.values():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
 
 def _documents() -> dict[str, dict[str, Any]]:
@@ -137,8 +103,7 @@ def _project_name(root: Path) -> str:
 def test_two_runs_in_two_processes(scenario_env: dict[str, str], scenario_cache: Path) -> None:
     link_binaries(scenario_cache, tuple(exe_filename(s) for s in ("mf6", "libmf6")))
     root = Path(tempfile.mkdtemp(prefix="h", dir=tempfile.gettempdir())).resolve()
-    log = root.with_name(root.name + ".log")
-    server = None
+    logs = Path(tempfile.mkdtemp(prefix="hmp-logs-")).resolve()
     try:
         name = _project_name(root)
         project = write_project(
@@ -146,78 +111,54 @@ def test_two_runs_in_two_processes(scenario_env: dict[str, str], scenario_cache:
             {"project.toml": island_files("calage")["project.toml"]},
         )
         assert len(str(project)) == PROJECT_PATH_LENGTH
-        route = f"/v1/acme/{name}"
-        argv = [sys.executable, "-m", "hydromodpy_server", "--root", str(root), "--port", "0"]
-        with log.open("w", encoding="utf-8") as sink:
-            server = subprocess.Popen(argv, env=scenario_env, stdout=sink, stderr=sink)
 
-            # 1. The address comes first.
-            def address() -> str | None:
-                lines = log.read_text(encoding="utf-8").splitlines()
-                found = [row for row in lines if row.startswith("serving on http://")]
-                assert server.poll() is None, "\n".join(lines[-20:])
-                return found[0].split()[-1] if found else None
-
-            url = _until(address, 60, "the server printing its address")
-
-            # 2. Two runs asked for together, in two processes.
-            requests = {
-                key: {"source": {"schema": SCHEMA, "config": document, "name": key}}
-                for key, document in _documents().items()
-            }
-            ran = _jobs_end(url, route, _post_together(url, route, "run", requests))
-            outcomes = {key: found["result"] for key, found in ran.items()}
-            assert {key: (o["status"], o["run_dir"]) for key, o in outcomes.items()} == {
-                key: ("completed", f"runs/{key}") for key in RECHARGES
-            }
-
-            # 3. What both runs left in the project.
-            seals = {key: read_seal(project / outcomes[key]["run_dir"]) for key in RECHARGES}
-            assert {seal.manifest_version for seal in seals.values()} == {4}
-            for key in RECHARGES:
-                assert seal_problems(project / "runs" / key) == [], key
-            assert len({seal.identity.request_id for seal in seals.values()}) == 2
-            status, listed = _ask(url, "POST", f"{route}/status", {})
-            assert status == 200
-            assert {item["name"]: item["status"] for item in listed} == dict.fromkeys(
-                RECHARGES, "completed"
+        # 1. Two runs asked for together, in two processes.
+        commands = {}
+        for key, document in _documents().items():
+            request = logs / f"{key}.json"
+            request.write_text(
+                json.dumps({"schema": SCHEMA, "config": document, "name": key}), encoding="utf-8"
             )
-            left = [
-                path.relative_to(project).as_posix()
-                for pattern in ("*.lock", "*.part")
-                for path in (project / ".hmp").rglob(pattern)
-            ]
-            assert left == []
-            stored = ProductStore(products_root(project)).entries()
-            meshes = {entry.key for entry in stored if entry.kind == "mesh"}
-            assert len(meshes) == 1, stored
-            for key in RECHARGES:
-                cited = {p.key for p in read_cited(project / "runs" / key) if p.kind == "mesh"}
-                assert cited == meshes, key
-            longest = max(len(str(path)) for path in project.rglob("*"))
-            assert longest <= WINDOWS_PATH_LIMIT, longest
+            commands[key] = ("run", str(request), "--base", str(project), "--no-display")
+        outcomes = {k: o["result"] for k, o in _together(commands, scenario_env, logs).items()}
+        assert {key: (o["status"], Path(o["run_dir"])) for key, o in outcomes.items()} == {
+            key: ("completed", project / "runs" / key) for key in RECHARGES
+        }
 
-            # 4. Both replayed together, each reproduces its source to the bit.
-            replays = {key: {"ref": key} for key in RECHARGES}
-            replayed = _jobs_end(url, route, _post_together(url, route, "replay", replays))
-            for key, found in replayed.items():
-                assert found["result"]["run_dir"] == f"runs/{key}_v2"
-                replay_dir = project / found["result"]["run_dir"]
-                replay = read_seal(replay_dir).lineage.replay
-                assert replay is not None
-                assert replay.of == seals[key].identity.sim_id
-                assert replay.class_ == "bit", replay.model_dump(mode="json", by_alias=True)
-                assert seal_problems(replay_dir) == []
+        # 2. What both runs left in the project.
+        seals = {key: read_seal(Path(outcomes[key]["run_dir"])) for key in RECHARGES}
+        assert {seal.manifest_version for seal in seals.values()} == {4}
+        for key in RECHARGES:
+            assert seal_problems(project / "runs" / key) == [], key
+        assert len({seal.identity.request_id for seal in seals.values()}) == 2
+        listed = hmp.status(workspace=project)
+        assert {item.name: item.status for item in listed} == dict.fromkeys(RECHARGES, "completed")
+        left = [
+            path.relative_to(project).as_posix()
+            for pattern in ("*.lock", "*.part")
+            for path in (project / ".hmp").rglob(pattern)
+        ]
+        assert left == []
+        stored = ProductStore(products_root(project)).entries()
+        meshes = {entry.key for entry in stored if entry.kind == "mesh"}
+        assert len(meshes) == 1, stored
+        for key in RECHARGES:
+            cited = {p.key for p in read_cited(project / "runs" / key) if p.kind == "mesh"}
+            assert cited == meshes, key
+        longest = max(len(str(path)) for path in project.rglob("*"))
+        assert longest <= WINDOWS_PATH_LIMIT, longest
+
+        # 3. Both replayed together, each reproduces its source to the bit.
+        replays = {key: ("replay", key, "-w", str(project)) for key in RECHARGES}
+        replayed = _together(replays, scenario_env, logs)
+        for key, found in replayed.items():
+            assert found["rel_dir"] == f"runs/{key}_v2"
+            replay_dir = project / found["rel_dir"]
+            replay = read_seal(replay_dir).lineage.replay
+            assert replay is not None
+            assert replay.of == seals[key].identity.sim_id
+            assert replay.class_ == "bit", replay.model_dump(mode="json", by_alias=True)
+            assert seal_problems(replay_dir) == []
     finally:
-        # 5. The server ends on a signal, and by force when it does not.
-        if server is not None and server.poll() is None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait()
         shutil.rmtree(root, ignore_errors=True)
-        # Windows may hold the log a moment after the server ended. A process
-        # that outlives the server keeps it open and fails here.
-        _until(_removed(log), 30, "the server releasing its log")
+        shutil.rmtree(logs, ignore_errors=True)

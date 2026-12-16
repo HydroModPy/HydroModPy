@@ -39,7 +39,6 @@ allowed:
 # and hydromodpy never reads them. "*" lets a sibling read any public path.
 siblings:
   hydromodpy_annex: "*"
-  hydromodpy_server: ["<root>", core, project]
 
 transitional:
   # Imports of today that no row grants, each with its files and why. The

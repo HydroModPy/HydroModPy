@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-PACKAGES = ("hydromodpy", "hydromodpy_server", "hydromodpy_annex")
+PACKAGES = ("hydromodpy", "hydromodpy_annex")
 REPO_ROOTS = (*PACKAGES, "tools", "tests", "validation_cases")
 PROCESS_WORDS = ("subprocess", "sys.executable", "ProcessPoolExecutor", "multiprocessing")
 READ_SUFFIXES = {".toml", ".yml", ".yaml", ".json", ".py", ".md", ".rst", ".txt", ".cfg", ".ini"}

@@ -83,7 +83,7 @@ These run when their inputs change, on a schedule, or on demand.
 - ``Performance / Benchmarks`` compares pairwise benchmark ratios to the committed
   baseline.
 - ``Docker / Build Smoke`` builds the image with the tag ``ci`` and checks the entry points:
-  ``hmp --help``, ``hmp --version`` and ``python -m hydromodpy_server --help``.
+  ``hmp --help`` and ``hmp --version``.
   Then it writes the ``nwt`` island of ``tests/scenarios/factory.py``, runs it in
   the image, checks that ``provenance.json`` seals the image digest, and replays
   it with ``hmp replay <run> --strict`` in the same image. The replay must be
@@ -113,11 +113,10 @@ These run when their inputs change, on a schedule, or on demand.
   days that removes tests is proved against its parent at the package scope,
   300 minutes in all. A commit that also edits ``hydromodpy/`` is listed as
   changed, a commit past the budget as left.
-  ``Weekly / Windows server path and two processes`` runs on ``windows-latest``
+  ``Weekly / Windows proofs and two processes`` runs on ``windows-latest``
   with ``HMP_REQUIRE_WINDOWS`` set. It runs every test marked ``windows``, so a
-  Windows proof that skips fails the job. Then it runs the server tests, the
-  process tests, the HTTP scenario, the scenario of two runs in two processes
-  and the two-thread gate.
+  Windows proof that skips fails the job. Then it runs the process tests, the
+  scenario of two runs in two processes and the two-thread gate.
 - ``Weekly / dependencies`` installs the direct dependencies at their lower bounds
   and with no upper cap, and runs the tiers that read stored files.
 - ``Weekly / Install`` installs the wheel and the source tree on each Python and

@@ -220,7 +220,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 include = ["hydromodpy*"]
-exclude = ["hydromodpy_annex*", "hydromodpy_server*"]
+exclude = ["hydromodpy_annex*"]
 
 [tool.setuptools.package-data]
 hydromodpy = ["py.typed"]
@@ -266,7 +266,7 @@ source = [
     "hydromodpy.cli",
 ]
 parallel = true
-# Measure every Python child a test starts: scenario, pool worker, server.
+# Measure every Python child a test starts: scenario and pool worker.
 patch = ["subprocess"]
 omit = [
     "examples/*",
@@ -363,7 +363,7 @@ ignore = [
 "hydromodpy/solver/modflow_nwt/**" = ["E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["hydromodpy", "hydromodpy_annex", "hydromodpy_server"]
+known-first-party = ["hydromodpy", "hydromodpy_annex"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 # Force every module-level logger to go through hydromodpy.core.logging.get_logger

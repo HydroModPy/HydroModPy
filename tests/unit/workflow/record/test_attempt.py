@@ -153,7 +153,7 @@ def test_render_failure_after_the_seal(
 
 
 class _AsksToStop:
-    """A step that asks its own run to stop, as a server would from another process."""
+    """A step that asks its own run to stop, as ``hmp stop`` would from another process."""
 
     name = "asks_to_stop"
 

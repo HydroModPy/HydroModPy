@@ -1,8 +1,6 @@
 # Multi-stage build for HydroModPy.
 # Stage 1 builds a wheel from the current source tree.
 # Stage 2 is a slim runtime image that runs as a non-root user and exposes hmp.
-# The server starts with: docker run --entrypoint python <image> -m hydromodpy_server
-#   --root /project --host 0.0.0.0, with -e HMP_IMAGE_DIGEST=<digest>.
 
 # ---- Stage 1: build wheel ---------------------------------------------------
 FROM python:3.12-slim AS builder
@@ -44,11 +42,10 @@ RUN apt-get update \
 USER hmp
 WORKDIR /home/hmp
 
-# The wheel comes with every extra, so the image serves runs, calibration and
-# the HTTP server alike. The solver binaries go to /opt/hmp/bin at build time.
+# The wheel comes with every extra, so the image serves runs and calibration
+# alike. The solver binaries go to /opt/hmp/bin at build time.
 # `hmp install-binaries` checks each one against the sha256 it pins.
-ENV HMP_BIN=/opt/hmp/bin \
-    PYTHONPATH=/opt/hmp
+ENV HMP_BIN=/opt/hmp/bin
 
 COPY --from=builder --chown=hmp:hmp /build/dist/*.whl /tmp/
 RUN pip install --no-cache-dir --user "$(ls /tmp/*.whl)[all]" \
@@ -56,10 +53,7 @@ RUN pip install --no-cache-dir --user "$(ls /tmp/*.whl)[all]" \
     && hmp install-binaries \
     && pip freeze > /opt/hmp/constraints.txt
 
-COPY --chown=hmp:hmp hydromodpy_server /opt/hmp/hydromodpy_server
-
 VOLUME /project
-EXPOSE 8765
 
 LABEL org.opencontainers.image.title="HydroModPy" \
       org.opencontainers.image.description="Catchment-scale shallow groundwater modeling toolbox" \

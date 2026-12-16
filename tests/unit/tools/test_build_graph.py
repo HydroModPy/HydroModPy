@@ -339,15 +339,13 @@ def test_the_sibling_direction_is_still_reported(pkg_root: pathlib.Path) -> None
 
 def test_siblings_are_found_on_disk(pkg_root: pathlib.Path) -> None:
     """A folder ``hydromodpy_*`` that holds Python is a sibling, with or without ``__init__``."""
-    server = pkg_root.parent / "hydromodpy_server"
-    server.mkdir()
-    (server / "app.py").write_text("import hydromodpy_server.app\n", encoding="utf-8")
+    extra = pkg_root.parent / "hydromodpy_extra"
+    extra.mkdir()
+    (extra / "app.py").write_text("import hydromodpy_extra.app\n", encoding="utf-8")
     (pkg_root.parent / "hydromodpy_notes").mkdir()
     (pkg_root.parent / "hydromodpy_notes" / "README.md").write_text("", encoding="utf-8")
-    (pkg_root / "spatial" / "grid.py").write_text(
-        "import hydromodpy_server.app\n", encoding="utf-8"
-    )
-    assert build_graph.sibling_packages(pkg_root) == {"hydromodpy_annex", "hydromodpy_server"}
+    (pkg_root / "spatial" / "grid.py").write_text("import hydromodpy_extra.app\n", encoding="utf-8")
+    assert build_graph.sibling_packages(pkg_root) == {"hydromodpy_annex", "hydromodpy_extra"}
     edges = build_graph.scan_package(pkg_root)
     assert [(e.src_pkg, e.tgt_pkg) for e in edges] == [("spatial", "<sibling>")]
 

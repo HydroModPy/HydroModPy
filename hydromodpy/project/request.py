@@ -1,10 +1,10 @@
-"""The request of a run: one form for a TOML file, a dict, JSON, a server and Docker.
+"""The request of a run: one form for a TOML file, a dict, JSON and Docker.
 
 A :class:`RunRequest` holds the document a run is given and the options that
 steer it, and nothing about where it runs. The base of its relative paths is an
 argument of the runner (:func:`base_of`), and so is the
 :class:`~hydromodpy.project.environment.Environment`, which is never written. A
-server fills a request by ``model_dump`` and ``hmp run x.json`` reads the same
+service fills a request by ``model_dump`` and ``hmp run x.json`` reads the same
 form, so ``request.json`` in a run directory is a request that can be played
 again.
 

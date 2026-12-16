@@ -30,7 +30,7 @@ pytestmark = pytest.mark.fast
 
 HERE = Path(__file__).resolve().parent
 
-# The thirty-two scenarios, in the order of what they cover. A new scenario
+# The thirty-one scenarios, in the order of what they cover. A new scenario
 # file gets its line here.
 SCENARIOS: tuple[str, ...] = (
     "test_backends_write_what_they_declare.py",
@@ -61,7 +61,6 @@ SCENARIOS: tuple[str, ...] = (
     "test_a_sites_plan_and_a_two_layer_budget.py",
     "test_a_run_holds_on_a_shared_install.py",
     "test_the_read_verbs_play_a_basin.py",
-    "test_a_run_over_http.py",
     "test_two_runs_in_two_processes.py",
     "test_a_run_follows_its_short_path.py",
     "test_a_lab_run_is_the_run_of_its_file.py",
@@ -114,9 +113,9 @@ REGISTRIES = {
 }
 
 
-def test_the_scenarios_are_the_thirty_two_named():
+def test_the_scenarios_are_the_thirty_one_named():
     found = {p.name for p in HERE.glob("test_*.py")} - {Path(__file__).name}
-    assert len(SCENARIOS) == 32
+    assert len(SCENARIOS) == 31
     assert len(set(SCENARIOS)) == len(SCENARIOS)
     assert found == set(SCENARIOS)
 

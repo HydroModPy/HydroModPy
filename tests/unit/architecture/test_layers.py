@@ -250,7 +250,7 @@ def test_committed_layer_matrix_page_matches_the_contract() -> None:
 
 
 def test_siblings_one_way() -> None:
-    """``hydromodpy/`` never imports a folder beside it, such as the annex or the server."""
+    """``hydromodpy/`` never imports a folder beside it, such as the annex."""
     siblings = _judgement().siblings
     assert siblings == [], "\n".join(
         f"{e.src_file}:{e.lineno} imports {e.target_module}" for e in siblings

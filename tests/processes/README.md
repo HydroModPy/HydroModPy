@@ -10,7 +10,7 @@ only a real kernel decides, such as a rename over an open file, a lock whose hol
 was killed and a worker tree that must die with its worker. The assertion that
 depends on the kernel is written once per platform.
 
-The folders follow the packages they exercise (`data/`, `results/`, `server/`).
+The folders follow the packages they exercise (`data/`, `results/`).
 `tests/conftest.py` tags each test `processes` by its path and gives it 300 seconds.
 The push job plays the tier on Linux, and the weekly job plays it on Linux, macOS
 and `windows-latest`.

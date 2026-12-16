@@ -12,5 +12,4 @@ with `python -m tools.dev`.
 | `regen.py` | `regen`: write again the surface snapshots, the JSON Schemas, the Numbers block of the changelog and the layer-matrix page; `regen --check` lists the stale ones |
 
 The old `hmp dev` group named the same commands. `hmp dev` still answers, with the line
-that gives the new form, and `hmp dev manage` names the HTTP server,
-`python -m hydromodpy_server --root ROOT`.
+that gives the new form, and `hmp dev manage` names `hmp ls`.

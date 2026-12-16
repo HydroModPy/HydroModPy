@@ -49,7 +49,7 @@ Quality ladder
      - ``pytest tests/regression/frozen_replay -q``
    * - ``processes``
      - Do several processes on one folder leave it whole?
-     - Locks, version claims, stores and server jobs tried by real
+     - Locks, version claims and stores tried by real
        ``spawn`` children, on Linux and Windows.
      - ``pytest tests/processes -q``
    * - ``validation`` (analytical)

@@ -290,11 +290,10 @@ def capture_environment(
 def _image() -> dict[str, str]:
     """Return the image of the process without stopping the run on a bad digest.
 
-    The server refuses a malformed ``HMP_IMAGE_DIGEST`` when it starts. A run
-    started from the command line finds it only here, after the mesh and the
-    data, so it seals the value under ``digest_refused`` and says so.
+    A malformed ``HMP_IMAGE_DIGEST`` is found here, after the mesh and the data,
+    so the run seals the value under ``digest_refused`` and says so.
     """
-    image = image_of(refuse=False)
+    image = image_of()
     if "digest_refused" in image:
         logger.warning(
             "HMP_IMAGE_DIGEST is %r, expected %s: sealed under image.digest_refused.",

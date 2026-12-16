@@ -5,7 +5,7 @@ or write, and how many bytes and seconds a download may take. It is carried
 by :class:`hydromodpy.project.environment.Environment` and by every
 :class:`~hydromodpy.data.source.port.FetchRequest`; the fetch client applies
 it. The class reads no environment variable and writes none: a caller builds
-it, from the command line or from the server, and passes it along.
+it, from the command line or in Python, and passes it along.
 """
 
 from __future__ import annotations
@@ -53,7 +53,8 @@ class Bounds:
     machine in an office; an empty set declares the call offline. Named sets
     are exact host names, compared after lower case and IDNA with the port
     removed, no glob. ``allowed_roots`` of ``None`` bounds nothing, the same
-    default; on a server the caller names the roots a path may sit under.
+    default; a caller that hosts other people's projects names the roots a path
+    may sit under.
 
     The object is pickled to worker processes and is part of neither ``config``
     nor ``request.json``: it says where and with what rights a call plays, not

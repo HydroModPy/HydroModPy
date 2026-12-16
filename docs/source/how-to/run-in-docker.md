@@ -3,8 +3,7 @@
 The `Dockerfile` of the repository builds a slim image whose entry point is `hmp`, so a container
 runs the same program as the command line. The image holds HydroModPy with every extra, the
 solver binaries, which `hmp install-binaries` fetched under `/opt/hmp/bin` at the build and
-checked against their pinned sha256, and the HTTP server of the repository. The versions of the
-build are kept in `/opt/hmp/constraints.txt`. Each version tag publishes the image on the GitHub
+checked against their pinned sha256. The versions of the build are kept in `/opt/hmp/constraints.txt`. Each version tag publishes the image on the GitHub
 container registry, tagged with the version, and as `latest` when the version is not a
 pre-release. Pull it by its tag:
 
@@ -36,12 +35,4 @@ and the digest of the image in its `provenance.json`. A replay of the run with
 `hmp replay <run> --strict` gives the same numbers to the bit only in the same image, on the same
 family of processor and with the number of BLAS threads fixed, for example with
 `-e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1`. The CI plays such a replay in each image it
-builds. The server needs the digest to start:
-
-```bash
-docker run -d --hostname hmp-server -p 8765:8765 -v /srv/hmp:/project \
-  -e HMP_IMAGE_DIGEST=sha256:<digest> \
-  --entrypoint python hydromodpy:2.0.0 -m hydromodpy_server --root /project --host 0.0.0.0
-```
-
-{doc}`../contribute/architecture/how-to/serve-over-http` describes its routes.
+builds.

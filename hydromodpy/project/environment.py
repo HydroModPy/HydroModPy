@@ -1,7 +1,7 @@
 """The environment of one verb call: its credentials file and its bounds.
 
 A verb that launches, downloads or delivers receives an ``Environment``, built
-by the command line or by the server, and the library reads no environment
+by the command line or by the Python caller, and the library reads no environment
 variable for it. The object is passed by argument the whole way down, is part
 of neither ``request.json`` nor the seal, because it says where and with what
 rights a call plays, not what the call computes.
@@ -128,7 +128,7 @@ class Environment:
         named hosts and a ceiling away from its default. A credentials file
         equal to the one of :meth:`default` emits no option, because the
         worker builds the same default when it reads none. ``allowed_roots``
-        has no option and does not cross: a server that names roots launches
+        has no option and does not cross: a caller that names roots launches
         its cases under its own object.
         """
         from hydromodpy.core.runtime.bounds import DEFAULT_MAX_DOWNLOAD_BYTES

@@ -128,7 +128,7 @@ def load_credentials(
             raise CredentialsError(
                 f"the credentials file {resolved} is under {root}, a project or a "
                 "workspace. Credentials live outside every project and workspace, "
-                "named from the command line or by the server."
+                "named from the command line or by the caller."
             )
     _check_private(resolved, "the credentials file")
     try:

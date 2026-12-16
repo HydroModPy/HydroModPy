@@ -12,7 +12,7 @@ of reference are checked, in every file git tracks:
 - a link to ``docs.hydromodpy.fr/<version>/<page>.html`` must name a page whose
   source exists under ``docs/source``;
 - in a README of ``hydromodpy*/`` or a page of ``docs/source/contribute``, a
-  repository path between backticks (``hydromodpy/``, ``hydromodpy_server/``,
+  repository path between backticks (``hydromodpy/``,
   ``hydromodpy_annex/``, ``tests/``, ``tools/``) must exist, a folder included.
   A name that starts with ``my`` is a placeholder of a recipe and is not read.
 
@@ -73,7 +73,7 @@ STATIC_LINK = re.compile(
 NOT_A_PATH = re.compile(r"[*<>{}$]|\.\.\.")
 # A repository path between backticks, read in the files that describe the code.
 REPO_PATH = re.compile(
-    r"(?<![\w/.~-])((?:hydromodpy|hydromodpy_server|hydromodpy_annex|tests|tools)/"
+    r"(?<![\w/.~-])((?:hydromodpy|hydromodpy_annex|tests|tools)/"
     r"[A-Za-z0-9_./-]*[A-Za-z0-9_/-])(?=`)"
 )
 

@@ -1196,7 +1196,7 @@ def open_project(path: str | Path, *, environment: Environment | None = None) ->
     its sessions from the disk, and reads ``project.toml`` only when a model
     verb (``simulate``, ``prepare``, ``config`` ...) needs a configuration.
     ``environment`` is the :class:`~hydromodpy.project.environment.Environment`
-    the caller (the command line, or the server) built; ``None`` keeps the
+    the caller (the command line, or Python code) built; ``None`` keeps the
     default of the machine, which allows every host.
     """
     from hydromodpy.core.workspace.resolve import find_data_workspace

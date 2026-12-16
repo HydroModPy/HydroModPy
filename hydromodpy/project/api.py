@@ -6,8 +6,8 @@ number, a boolean, a path, a mapping or a sequence of those, plus three Python
 conveniences: a :class:`~hydromodpy.config.hydromodpy_config.HydroModPyConfig` or a
 :class:`~hydromodpy.project.request.RunRequest` as a source, the object itself
 as a reference, and the :class:`~hydromodpy.project.environment.Environment`
-a server builds. A value returned carries ``to_dict()``, or is a path, a list
-of paths or a list of diagnostics, so a server sends it as JSON.
+the caller builds. A value returned carries ``to_dict()``, or is a path, a list
+of paths or a list of diagnostics, so a program reads it as JSON.
 
 A reference (``Ref``) is a directory, a name read in ``workspace``, or the
 object itself. The library never looks for a project above the working
@@ -1024,7 +1024,7 @@ def show(
 
     With ``save`` the value is written to that file, by its suffix, and its
     path comes back; a figure is written as PNG, a report where reports go.
-    A server always calls ``show`` with ``save``.
+    A program that reads no terminal calls ``show`` with ``save``.
 
     Parameters
     ----------

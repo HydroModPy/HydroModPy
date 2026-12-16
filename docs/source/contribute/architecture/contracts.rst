@@ -17,7 +17,7 @@ the fifteen verbs of ``hydromodpy/project/api.py`` (``open``, ``run``, ``check``
 and return (``Project``, ``Run``, ``RunSet``, ``Session``, ``HydroModPyConfig``), the
 categories of the exception hierarchy and ``__version__``, all listed in
 ``hydromodpy.__all__``. A verb takes text, numbers, paths or mappings and returns a
-value with ``to_dict()``, a path or diagnostics, so a server sends it as JSON. A
+value with ``to_dict()``, a path or diagnostics, so a program reads it as JSON. A
 command of ``hmp`` calls its verb, and nothing else at the top level reads a lower
 package. ``tests/unit/architecture/test_surfaces.py`` holds this. The generated :doc:`/reference/python/index` documents every
 name, so this page does not repeat them. Everything else, the config section of a

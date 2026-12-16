@@ -83,7 +83,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "user",
         "Digest of the container image, as ``sha256:`` and 64 hex characters. The operator "
         "sets it when the container starts. A run inside the image seals it in "
-        "``provenance.json``, and the server refuses to start without it.",
+        "``provenance.json``.",
     ),
     EnvVar(
         "HMP_IMAGE_TAG",

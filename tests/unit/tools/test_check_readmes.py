@@ -25,7 +25,7 @@ allowed:
   "<root>": ["<root>", core]
   "<main>": ["<main>", core]
 siblings:
-  hydromodpy_server: ["<root>", core]
+  hydromodpy_extra: ["<root>", core]
 """
 
 FILES = {
@@ -70,7 +70,7 @@ ALLOWED = {
     "hydromodpy/solver/base/README.md": "port",
     "hydromodpy/solver/alpha/README.md": "port",
     "hydromodpy/solver/beta/README.md": "port",
-    "hydromodpy_server/README.md": "sibling",
+    "hydromodpy_extra/README.md": "sibling",
 }
 
 GOOD = "# Title\n\nOne short paragraph in English that says what the folder does.\n"
@@ -112,9 +112,8 @@ def test_the_real_set_holds_the_packages_the_registries_and_the_backends() -> No
         "model/boundaries",
     ):
         assert got[f"hydromodpy/{folder}/README.md"] == "port"
-    assert got["hydromodpy_server/README.md"] == "sibling"
     assert got["hydromodpy_annex/README.md"] == "sibling"
-    assert len(got) == 28
+    assert len(got) == 27
 
 
 def test_the_real_registries_are_the_eight_of_the_code() -> None:

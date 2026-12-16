@@ -671,11 +671,11 @@ def test_every_parameter_of_a_verb_is_serializable(name: str) -> None:
     hints = _hints(name)
     hints.pop("return")
     wrong = {key: hint for key, hint in hints.items() if not _serializable_parameter(hint)}
-    assert not wrong, f"hmp.{name} takes what a server cannot send: {wrong}"
+    assert not wrong, f"hmp.{name} takes what a JSON request cannot carry: {wrong}"
 
 
 @pytest.mark.parametrize("name", sorted(set(VERBS) - EXEMPT_RETURNS))
-def test_every_verb_returns_what_a_server_can_send(name: str) -> None:
+def test_every_verb_returns_what_json_can_carry(name: str) -> None:
     hint = _hints(name)["return"]
     assert _serializable_return(hint), f"hmp.{name} returns {hint}"
 

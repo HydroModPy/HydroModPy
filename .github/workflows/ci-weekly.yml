@@ -75,7 +75,7 @@ jobs:
       # The only marker filter is `whitebox` on purpose: the push gate runs
       # `-m "not slow"`, so this weekly job is the only place the `slow` unit
       # tests execute. This job does not set HMP_REQUIRE_WINDOWS: a Windows
-      # proof fails once a week, in the windows-server job that names it.
+      # proof fails once a week, in the windows-processes job that names it.
       # xdist hangs at the end of a session that lost a worker under loadgroup,
       # so a lost worker ends the session and names its test. On windows-latest
       # -v names each test that ended, and the stacks are dumped at 50 s, before
@@ -378,11 +378,10 @@ jobs:
           if-no-files-found: ignore
 
   # Every test marked `windows` runs here or fails: HMP_REQUIRE_WINDOWS turns a
-  # skipped Windows proof into a failure. Then the server path and two runs in
-  # two processes, on the system where file locks and paths differ most.
-  # PYTHONPATH lets hydromodpy_server import from the checkout.
-  windows-server:
-    name: Weekly / Windows server path and two processes
+  # skipped Windows proof into a failure. Then two runs in two processes, on the
+  # system where file locks and paths differ most.
+  windows-processes:
+    name: Weekly / Windows proofs and two processes
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -414,12 +413,9 @@ jobs:
       - name: Run every Windows proof
         run: python -m pytest -m windows tests/ -q --basetemp "$RUNNER_TEMP/p"
 
-      - name: Run the server and two-process tests
-        env:
-          PYTHONPATH: ${{ github.workspace }}
+      - name: Run the two-process tests
         run: |
-          python -m pytest tests/unit/server tests/processes \
-            tests/scenarios/test_a_run_over_http.py \
+          python -m pytest tests/processes \
             tests/scenarios/test_two_runs_in_two_processes.py \
             tests/unit/architecture/test_two_runs_in_two_threads.py \
             -q --basetemp "$RUNNER_TEMP/p"

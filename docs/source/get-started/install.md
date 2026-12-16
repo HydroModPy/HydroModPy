@@ -131,7 +131,7 @@ print(hydromodpy.__version__)
 ## In a container
 
 The repository builds a Docker image whose entry point is `hmp`.
-{doc}`../how-to/run-in-docker` says how to pull it, run a request and start the server.
+{doc}`../how-to/run-in-docker` says how to pull it and run a request.
 
 ## On a Windows server
 

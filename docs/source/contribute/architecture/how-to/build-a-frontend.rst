@@ -1,10 +1,9 @@
 Build a frontend
 ================
 
-HydroModPy is a Python library. Its wheel ships no HTTP server, no FastAPI binding and no
-websocket. A source checkout carries a thin HTTP layer beside the wheel,
-``hydromodpy_server``, which :doc:`serve-over-http` describes. Any frontend (Angular,
-React, a Jupyter widget, a desktop app) can use three pieces without importing the package.
+HydroModPy is a Python library. It ships no HTTP server, no FastAPI binding and no
+websocket. Any frontend (Angular, React, a Jupyter widget, a desktop app) can use three
+pieces without importing the package.
 
 1. A JSON Schema export of the whole configuration.
 2. A check of the document the form holds, which may still be incomplete.
@@ -107,7 +106,7 @@ The run request
 ---------------
 
 A request is the unit of work of a run, whether it comes from a TOML file, a Python call, a
-server or a container. It is a JSON object of the schema ``hydromodpy.request.v1``. The site
+service or a container. It is a JSON object of the schema ``hydromodpy.request.v1``. The site
 publishes it as ``_static/hydromodpy-request-schema.json``, and the fields are the model
 below.
 
@@ -140,9 +139,7 @@ Submission flow
    ``hmp run request.json --base <project>``, or ``hmp.run(document, base=<project>)``. In a
    container the command is ``docker run <image> run /project/request.json --base /project``.
 3. The service returns the run name and its ``request_id``, and the frontend polls the
-   ``outcome.json`` of the run. The server of :doc:`serve-over-http` does steps 2 and 3. The
-   frontend posts the request to ``/v1/<org>/<project>/run``, and the job gives the
-   ``RunOutcome`` once the run ends.
+   ``outcome.json`` of the run.
 4. Results come back through the verbs. ``hmp.status`` lists the outcomes,
    ``hmp.show(name, what=..., save=path)`` writes a summary, a table, a figure or a report,
    and ``hmp.export`` writes the files.
@@ -150,9 +147,8 @@ Submission flow
 What HydroModPy does not ship
 -----------------------------
 
-The wheel has no HTTP server. The repository keeps ``hydromodpy_server`` beside it, on the
-Python standard library only, with no authentication of its own. There is no FastAPI,
-uvicorn or websocket dependency, no OpenAPI endpoint (the JSON Schemas are the contract) and
+HydroModPy has no HTTP server. The service of step 2 is yours, with its own authentication.
+There is no FastAPI, uvicorn or websocket dependency, no OpenAPI endpoint (the JSON Schemas are the contract) and
 no server-sent events.
 
 Tests to add
@@ -166,6 +162,5 @@ Tests to add
 See also
 --------
 
-- :doc:`serve-over-http` for the HTTP layer of the repository.
 - :doc:`../packages/schema` for the schema package map.
 - :doc:`/reference/parameters/explorer` for the interactive browser of the same models.

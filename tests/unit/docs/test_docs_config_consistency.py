@@ -5,7 +5,7 @@ frontend reads to check a configuration file. It is exported from
 ``HydroModPyConfig``; this module checks that it is a valid JSON Schema
 2020-12 document and that the committed copy is the one the code exports.
 ``hydromodpy-request-schema.json`` is the schema of a run request, the body
-of ``hmp run request.json`` and of a run over HTTP. Its copy is the one
+of ``hmp run request.json``. Its copy is the one
 ``RunRequest`` gives.
 """
 
