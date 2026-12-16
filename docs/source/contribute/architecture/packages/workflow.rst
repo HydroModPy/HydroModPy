@@ -70,6 +70,8 @@ Where to add what
   ``results/storage/sealing.py``.
 - A derived field is a row of ``VIRTUAL_FIELD_ROWS`` in ``results/derive/virtual_fields.py``,
   rebuilt on read and never written by a step.
-- A workflow mode is a name in ``KNOWN_WORKFLOWS`` and its adapter in
-  ``project/dispatch/workflow.py``.
+- A workflow mode is an entry of ``WORKFLOW_MODES`` in ``config/workflow_mode.py``, its step
+  table in ``STEP_TABLES`` of ``steps/sequence.py`` and its adapter in ``DISPATCH`` of
+  ``project/dispatch/workflow.py``. A test holds the three key sets equal. A step never reads
+  the mode, and a table tells its steps at construction what they do.
 - A check at replay is a function of ``replay_checks.py``.

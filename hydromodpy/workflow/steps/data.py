@@ -865,7 +865,7 @@ class LoadDataStep:
     )
 
     def __init__(self, *, binds_forcings: bool = True) -> None:
-        self._binds_forcings = binds_forcings
+        self.binds_forcings = binds_forcings
 
     def depends_on(self) -> tuple[str, ...]:
         return ("build_geographic",)
@@ -875,7 +875,7 @@ class LoadDataStep:
         if ctx is None:
             raise ConfigError("LoadDataStep requires 'ctx' in state.data")
 
-        step_data_loading(ctx, binds_forcings=self._binds_forcings)
+        step_data_loading(ctx, binds_forcings=self.binds_forcings)
         self._describe(ctx, state)
 
         return state.advance(

@@ -42,9 +42,10 @@ Where to add what
 ~~~~~~~~~~~~~~~~~
 
 A new verb is a function of ``api.py``, and the command line calls it (see
-:doc:`../how-to/add-a-cli-command`). A workflow name is a ``run_*`` function and an entry of
-``DISPATCH`` in ``dispatch/workflow.py``, with the name in ``KNOWN_WORKFLOWS`` of
-``workflow/dispatch.py``. A kind of file that a published run carries goes to
+:doc:`../how-to/add-a-cli-command`). A workflow name is an entry of ``WORKFLOW_MODES`` in
+``config/workflow_mode.py``, a ``run_*`` function with its entry of ``DISPATCH`` in
+``dispatch/workflow.py``, and a step table in ``STEP_TABLES`` of ``workflow/steps/sequence.py``.
+A kind of file that a published run carries goes to
 ``exchange/share.py``, a check when installing to ``exchange/install.py`` and a check before a
 replay to ``exchange/replay.py``. In the launcher, a table format or a binding rule of the plan
 goes to ``plan.py``, a variable of a case environment to ``env.py``, a state that a case can be in

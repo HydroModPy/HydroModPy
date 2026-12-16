@@ -4,8 +4,8 @@
 the phase contract fixes, under the names of :data:`hydromodpy.core.pipeline_steps.STEP_NAMES`.
 ``prepare_steps`` keeps the head of that table, the geographic and the data, draws
 the catchment card when ``[overview]`` asks for it, and seals the run, with no mesh
-and no solver. ``steps_of`` picks the
-table of a workflow mode.
+and no solver. ``STEP_TABLES`` gives
+the table of each workflow mode and ``steps_of`` picks it.
 
 The run phase itself belongs to the steps: :class:`PrepareSolverStep` opens
 what a run writes to and :class:`SealStep` seals it. What renders the run, the
@@ -14,6 +14,9 @@ drives a solver.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Final
 
 
 def standard_steps() -> tuple:
@@ -96,9 +99,18 @@ def prepare_steps() -> tuple:
     )
 
 
+STEP_TABLES: Final[dict[str, Callable[[], tuple]]] = {
+    "simulation": standard_steps,
+    "calibration": standard_steps,
+    "prepare": prepare_steps,
+}
+"""The step table of each mode of ``WORKFLOW_MODES``, under its key. A calibration
+plays slices of the simulation table: the head once, the trials, the promotion."""
+
+
 def steps_of(mode: str | None) -> tuple:
-    """Return the step table of a workflow mode: the prepare table, else the simulation one."""
-    return prepare_steps() if mode == "prepare" else standard_steps()
+    """Return the step table of a workflow mode, the simulation one when the mode is unwritten."""
+    return STEP_TABLES[mode or "simulation"]()
 
 
-__all__ = ("prepare_steps", "standard_steps", "steps_of")
+__all__ = ("STEP_TABLES", "prepare_steps", "standard_steps", "steps_of")

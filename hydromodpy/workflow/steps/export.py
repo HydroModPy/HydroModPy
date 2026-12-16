@@ -466,7 +466,7 @@ class SealStep:
     config_sections: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, *, card_page: bool = False) -> None:
-        self._card_page = card_page
+        self.card_page = card_page
 
     def depends_on(self) -> tuple[str, ...]:
         return ("export",)
@@ -513,7 +513,7 @@ class SealStep:
                     )
             logger.info("Run %s sealed: %s", record.run.name, ctx.run_dir)
             try:
-                step_after_seal(ctx, card_page=self._card_page)
+                step_after_seal(ctx, card_page=self.card_page)
             except ExportError as exc:
                 # The figures read the sealed run, not the exports: they are drawn
                 # first, and the pipeline raises this error once they are.

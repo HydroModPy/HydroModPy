@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hydromodpy.config.workflow_mode import mode_solves
 from hydromodpy.core.console import progress
 from hydromodpy.core.exceptions import ConfigError, ConfigMissingError
 from hydromodpy.core.logging import get_logger
@@ -268,7 +269,7 @@ def load_data(project: Project, *, types: list[str] | None = None) -> None:
         build_geographic(project)
     with progress.phase("load_data"):
         # A run that prepares builds no model, so its forcings stay on the data.
-        step_data_loading(project._ctx, binds_forcings=project._ctx.cfg.workflow.mode != "prepare")
+        step_data_loading(project._ctx, binds_forcings=mode_solves(project._ctx.cfg.workflow.mode))
         step_spatial_supports(
             project._ctx,
             phase="data",
@@ -387,7 +388,7 @@ def _ensure_simulation_block(project: Project) -> None:
     A draft may lack both, since the lab asks for [simulation] before the step that reads it.
     A run of ``[workflow] mode = "prepare"`` solves nothing, so it gets no process.
     """
-    if project._cfg.simulation.has_processes() or project._cfg.workflow.mode == "prepare":
+    if project._cfg.simulation.has_processes() or not mode_solves(project._cfg.workflow.mode):
         return
 
     from hydromodpy.solver.base.simulation_config import (

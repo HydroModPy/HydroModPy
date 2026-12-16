@@ -704,9 +704,10 @@ def draft_of_a_file_or_config(
 
 DISPATCH: dict[str, Callable[..., Any]] = {
     "simulation": run_simulation,
-    "prepare": run_simulation,
     "calibration": run_calibration,
+    "prepare": run_simulation,
 }
+"""The adapter of each mode of ``WORKFLOW_MODES``, under its key and in its order."""
 
 
 def dispatch_workflow(

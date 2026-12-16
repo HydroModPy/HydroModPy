@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
+from hydromodpy.config.workflow_mode import mode_solves
 from hydromodpy.core.config_kit.written import log_experimental_keys
 from hydromodpy.core.exceptions import (
     CatalogError,
@@ -731,7 +732,7 @@ class ProjectRunner:
         # trials run that step too, and a session says it once, at its preflight.
         log_experimental_keys(cfg_run)
         rebuild_domain_if_stale(project._ctx)
-        rebind_flow_if_stale(project._ctx, binds_forcings=cfg_run.workflow.mode != "prepare")
+        rebind_flow_if_stale(project._ctx, binds_forcings=mode_solves(cfg_run.workflow.mode))
 
         step_build_plan(project._ctx, name=name)
         project._ctx.setup.slot_request = None

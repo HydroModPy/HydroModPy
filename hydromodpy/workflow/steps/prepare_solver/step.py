@@ -137,7 +137,7 @@ class PrepareSolverStep:
 
     def __init__(self, after: str = "setup_process", *, builds_model: bool = True) -> None:
         self._after = after
-        self._builds_model = builds_model
+        self.builds_model = builds_model
 
     def depends_on(self) -> tuple[str, ...]:
         return (self._after,)
@@ -164,7 +164,7 @@ class PrepareSolverStep:
             workspace = ctx.setup.workspace
             persistence = ctx.cfg.simulation.results.persistence
             facts = initial_facts(
-                ctx, solution_key=state.get("solution_key"), solves=self._builds_model
+                ctx, solution_key=state.get("solution_key"), solves=self.builds_model
             )
             # A promoted run carries what its session says about it.
             promotion = state.get("promotion")
@@ -177,10 +177,10 @@ class PrepareSolverStep:
                 workspace=None if workspace is None else workspace.project_root,
             ) as store:
                 window_source = state.get("window_source")
-                step_open_run(ctx, store=store, solves=self._builds_model)
+                step_open_run(ctx, store=store, solves=self.builds_model)
                 if window_source is not None:
                     bind_window_source(ctx, store=store, window_source=window_source)
-                if self._builds_model:
+                if self.builds_model:
                     model = step_build_model(ctx, store=store, window_source=window_source)
                     if model is not None:
                         step_persist_params(
@@ -192,7 +192,7 @@ class PrepareSolverStep:
                     step_persist_topography(model, ctx.sim_id, store=store)
                 step_write_provenance(ctx, store=store)
                 step_persist_forcings(ctx, store=store)
-        elif self._builds_model:
+        elif self.builds_model:
             step_build_model(ctx, window_source=state.get("window_source"))
 
         return state.advance(
@@ -239,7 +239,7 @@ class PrepareSolverStep:
 
         if not run_is_persisted(ctx):
             _resolve_plan_and_results(ctx, prior_state.get("lineage"))
-            if self._builds_model:
+            if self.builds_model:
                 step_build_model(ctx, window_source=prior_state.get("window_source"))
         else:
             run_dir = prior_state.get("run_dir") or getattr(ctx, "run_dir", None)
@@ -257,7 +257,7 @@ class PrepareSolverStep:
             write_products(ctx)
             with run_store(ctx) as store:
                 _resolve_plan_and_results(ctx, prior_state.get("lineage"), store=store)
-                if self._builds_model:
+                if self.builds_model:
                     step_build_model(
                         ctx, store=store, window_source=prior_state.get("window_source")
                     )

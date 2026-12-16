@@ -73,7 +73,7 @@ from hydromodpy.config.section_loader import (
 )
 from hydromodpy.config.sites import SitesConfig
 from hydromodpy.config.solver_supports import deduce_the_mesh_engine
-from hydromodpy.config.workflow_mode import WorkflowMode
+from hydromodpy.config.workflow_mode import WORKFLOW_MODES, WorkflowMode
 from hydromodpy.core.config_kit.base import HydroModelBase, off_as_absent
 from hydromodpy.core.config_kit.field_metadata import field_metadata
 from hydromodpy.core.config_kit.introspect import (
@@ -148,21 +148,7 @@ class WorkflowConfig(HydroModelBase):
             "calibrates, [overview] without [simulation] prepares and draws the "
             "catchment card, anything else simulates."
         ),
-        json_schema_extra={
-            "value_docs": {
-                "simulation": ("Runs one forward simulation and writes its run directory."),
-                "calibration": (
-                    "Repeatedly proposes parameters, runs candidate simulations, "
-                    "and records the calibration history."
-                ),
-                "prepare": (
-                    "Delineates the catchment, loads the data and seals the run "
-                    "without a solve. A DEM alone needs no [simulation] block, a "
-                    "forcing takes its window from [simulation.time], else from "
-                    "[overview]. With [overview], the run draws the catchment card."
-                ),
-            }
-        },
+        json_schema_extra={"value_docs": {name: spec.doc for name, spec in WORKFLOW_MODES.items()}},
     )
 
     @field_validator("mode", mode="before")
