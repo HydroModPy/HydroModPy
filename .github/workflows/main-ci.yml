@@ -414,12 +414,12 @@ jobs:
   # killed mutant of the modules those tests stood for. proof.py picks the
   # removed functions and the tests that import their modules, then
   # tools/ci/removal_proof.py check measures both sides on the same library
-  # code. A change that also edits hydromodpy/ is refused: remove the tests in a
-  # change of their own. A pull request is proved as one change against its
-  # base. A push is proved commit by commit against each parent, so a push that
-  # removes tests and edits hydromodpy/ in separate commits passes. Exit 0
-  # proved, 1 a loss named in proof/report.json, 2 a refusal. Almost every push
-  # removes no test and ends in under a minute.
+  # code. A pull request that also edits hydromodpy/ is refused. A push is
+  # proved commit by commit against each parent, and a commit that removes tests
+  # and edits hydromodpy/ is a warning, not a failure: it cannot be proved, and
+  # removing dead code with its tests is ordinary work. Exit 0 proved, 1 a loss
+  # named in proof/report.json, 2 a refusal. Almost every push removes no test
+  # and ends in under a minute.
   proof:
     name: Proof / tests removed lose nothing
     runs-on: ubuntu-latest
@@ -474,6 +474,8 @@ jobs:
             python tools/ci/proof.py range --base "$BASE" --head "$GITHUB_SHA" \
               --work "$RUNNER_TEMP/proof" --out proof/report.json \
               --budget-minutes 45 --processes 4 --workers 4
+            jq -r '.changed[] | "::warning title=Removed tests not proved::\(.commit[0:12]) \(.subject): it removes tests and edits hydromodpy/, so the proof cannot compare the two sides"' \
+              proof/report.json
           fi
 
       - name: Keep the selection and the report

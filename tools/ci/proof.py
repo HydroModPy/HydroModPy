@@ -14,8 +14,8 @@ It measures no coverage and plays no mutant itself. Exit code 0 means proved, 1 
 selection and no export, which is the case of almost every push. ``prove`` compares the
 same library code only, so a change that also edits ``hydromodpy/`` is refused. A push
 holds many commits, so ``range`` proves each commit against its parent: a commit that
-both removes tests and edits ``hydromodpy/`` is refused, while a push that does the two
-in separate commits passes.
+both removes tests and edits ``hydromodpy/`` is listed as changed without a proof and
+does not fail the push, because removing dead code with its tests is ordinary work.
 
 The proof answers for the modules of the removed tests (their packages in the package
 scope). The tests measured on each side are the importers of those modules, so a line
@@ -517,11 +517,11 @@ def week(repo: Path, since: str, head: str, work: Path, options: dict) -> tuple[
 def push_range(repo: Path, base: str, head: str, work: Path, options: dict) -> tuple[int, dict]:
     """Prove each commit of a push, against its parent, in one budget.
 
-    A commit that removes tests and edits ``hydromodpy/`` is refused with exit 2. A
-    commit past the budget is listed as left and does not fail the push.
+    A commit that removes tests and edits ``hydromodpy/`` is listed as changed without a
+    proof, and a commit past the budget as left. Neither fails the push.
     """
     base, head = resolve(repo, base), resolve(repo, head)
-    worst, result = prove_commits(repo, commits_between(repo, base, head), work, options, True)
+    worst, result = prove_commits(repo, commits_between(repo, base, head), work, options, False)
     return worst, {"format": RANGE_FORMAT, "base": base, "head": head, **result}
 
 
@@ -668,9 +668,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             for entry in report["lost"]:
                 print(f"{entry['commit'][:12]} {entry['subject']}", *entry["losses"], sep="\n  ")
-            for entry in report["changed"] + report["refused"]:
-                if entry.get("refusal"):
-                    print(f"{entry['commit'][:12]} {entry['refusal']}", file=sys.stderr)
+            for entry in report["changed"]:
+                print(f"{entry['commit'][:12]} not proved: it removes tests and edits hydromodpy/")
+            for entry in report["refused"]:
+                print(f"{entry['commit'][:12]} {entry['refusal']}", file=sys.stderr)
             return code
         for line in report["losses"]:
             print(line)

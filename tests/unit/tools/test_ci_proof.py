@@ -791,29 +791,30 @@ def test_a_push_that_removes_tests_and_edits_the_library_apart_is_proved(
     assert (report["base"], report["head"]) == (base, removing)
 
 
-def test_a_commit_of_a_push_that_does_both_is_refused_with_exit_2(repo, tmp_path, monkeypatch):
+def test_a_commit_of_a_push_that_does_both_is_listed_and_passes(repo, tmp_path, monkeypatch):
     base = repo.git("rev-parse", "HEAD")
     removing = repo.commit({AGAIN_FILE: None}, "remove the copy")
     both = repo.commit({OTHER_FILE: None, OTHER_LIBRARY: OTHER + "\n"}, "both")
     ScriptedTool(monkeypatch, check=check_json())
     code, report = proof.push_range(repo.path, base, both, tmp_path / "work", OPTIONS)
-    assert code == 2
+    assert code == 0
     assert [e["commit"] for e in report["proved"]] == [removing]
-    assert report["changed"] == [
-        {"commit": both, "subject": "both", "files": [OTHER_FILE], "refusal": rp.PHRASES["differs"]}
-    ]
+    assert report["changed"] == [{"commit": both, "subject": "both", "files": [OTHER_FILE]}]
 
 
-def test_range_writes_its_report_and_names_each_refusal(repo, tmp_path, monkeypatch, capsys):
+def test_range_writes_its_report_and_names_each_commit_not_proved(
+    repo, tmp_path, monkeypatch, capsys
+):
     base = repo.git("rev-parse", "HEAD")
     both = repo.commit({OTHER_FILE: None, OTHER_LIBRARY: OTHER + "\n"}, "both")
     ScriptedTool(monkeypatch, check=check_json())
     out = tmp_path / "range.json"
     argv = ["range", "--repo", str(repo.path), "--base", base, "--work", str(tmp_path / "w")]
-    assert proof.main([*argv, "--out", str(out)]) == 2
+    assert proof.main([*argv, "--out", str(out)]) == 0
     printed = capsys.readouterr()
     assert printed.out.startswith("range: 1 commits, 0 proved, 0 lost, 1 changed")
-    assert printed.err.strip() == f"{both[:12]} {rp.PHRASES['differs']}"
+    assert f"{both[:12]} not proved: it removes tests and edits hydromodpy/" in printed.out
+    assert printed.err == ""
     assert json.loads(out.read_text(encoding="utf-8"))["format"] == proof.RANGE_FORMAT
 
 

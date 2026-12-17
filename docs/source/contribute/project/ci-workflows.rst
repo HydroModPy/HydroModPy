@@ -55,11 +55,12 @@ order they matter:
   killed mutant of those modules is lost. A loss in another module is listed as
   outside the bound and does not fail, because a test outside the measure may
   run that line. Exit code 0 means proved, 1 a loss
-  named in ``proof/report.json``, 2 a refusal. It refuses a change that also
-  edits ``hydromodpy/``, because the proof compares the same library code: remove
-  the tests in a change of their own. A pull request is one change against its
-  base. A push is proved commit by commit with ``proof.py range``, so a commit
-  that only removes tests passes beside a commit that only edits the library.
+  named in ``proof/report.json``, 2 a refusal. The proof compares the same
+  library code, so it refuses a pull request that also edits ``hydromodpy/``. A
+  push is proved commit by commit with ``proof.py range``. There a commit that
+  removes tests and edits ``hydromodpy/`` cannot be proved, and it is a warning
+  on the run rather than a failure, because removing dead code with its tests is
+  ordinary work. A commit that only removes tests is proved as before.
   It also refuses a proof whose mutants
   would take more than 45 minutes: split the change, and the weekly package
   proof takes the rest. A push that removes no test ends in under a minute.
