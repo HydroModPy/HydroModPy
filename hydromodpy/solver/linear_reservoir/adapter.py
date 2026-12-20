@@ -127,7 +127,8 @@ def pieces_of_native_series(
     ``starts`` carries the edges of every native step, one more edge than
     values, so the length of a step never has to repeat the one before. A
     step a period boundary crosses is cut there, so every piece belongs to
-    one period: the one its end falls in. ``time_grid_start`` is the start
+    one period: the one its own end falls in, and repeats the rate of its step.
+    ``time_grid_start`` is the start
     of the time grid; when given, the native edges lose it first, so the
     compare against the cumulative bounds of the periods reads the same
     clock the grid uses, and not the epoch of the reading.
@@ -143,17 +144,18 @@ def pieces_of_native_series(
     starts_s = edges.asi8.astype(float) / 1e9
     ends_s = starts_s[1:]
     bounds = np.cumsum(np.asarray(period_lengths_s, dtype=float))
-    owner = np.minimum(np.searchsorted(bounds, ends_s, side="left"), len(bounds) - 1)
     cut = np.sort(np.unique(np.concatenate(([0.0], bounds))))
     pieces: list[float] = []
+    piece_rates: list[float] = []
     owners: list[int] = []
-    for start, end, period in zip(starts_s[:-1], ends_s, owner, strict=True):
+    for start, end, rate in zip(starts_s[:-1], ends_s, rates, strict=True):
         inside = cut[(cut > start) & (cut < end)]
         edges_of_piece = np.concatenate(([start], inside, [end]))
         for left, right in zip(edges_of_piece[:-1], edges_of_piece[1:], strict=True):
             pieces.append(float(right - left))
-            owners.append(int(period))
-    return rates, tuple(pieces), tuple(owners)
+            piece_rates.append(rate)
+            owners.append(int(min(np.searchsorted(bounds, right, side="left"), len(bounds) - 1)))
+    return tuple(piece_rates), tuple(pieces), tuple(owners)
 
 
 def steady_rate_m_per_s(model: Any) -> float:
