@@ -71,6 +71,30 @@ def test_pieces_of_a_native_series() -> None:
     assert len(owners) == 20
 
 
+def test_native_step_crossing_period_bounds_repeats_its_rate() -> None:
+    # Steps end at days 1.5, 4.5 and 5 on periods of 1, 2 and 2 days: the
+    # first step crosses day 1 and the second crosses day 3.
+    day = 86400.0
+    starts = pd.DatetimeIndex(["2024-01-01", "2024-01-02 12:00", "2024-01-05 12:00", "2024-01-06"])
+    series = NativeSeries(starts=starts, values=np.array([1.0e-8, 2.0e-8, 3.0e-8]))
+    rates, durations, owners = pieces_of_native_series(
+        series, (day, 2 * day, 2 * day), time_grid_start=starts[0]
+    )
+    assert rates == (1.0e-8, 1.0e-8, 2.0e-8, 2.0e-8, 3.0e-8)
+    assert durations == (day, 0.5 * day, 1.5 * day, 1.5 * day, 0.5 * day)
+    assert len(owners) == len(durations)
+    # One step crossing two bounds gives three pieces of one rate.
+    one = NativeSeries(
+        starts=pd.DatetimeIndex(["2024-01-01", "2024-01-06"]), values=np.array([4.0e-8])
+    )
+    rates, durations, owners = pieces_of_native_series(
+        one, (day, 2 * day, 2 * day), time_grid_start=one.starts[0]
+    )
+    assert rates == (4.0e-8,) * 3
+    assert durations == (day, 2 * day, 2 * day)
+    assert owners == (2, 2, 2)
+
+
 def test_steady_period_closes_on_tau_r(tmp_path) -> None:
     # A steady period closes on s = tau * R and Q = A * R.
     model = make_model(
