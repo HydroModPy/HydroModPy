@@ -1,1 +1,5 @@
-"""Terrain: the DEM of a site, synthetic or cut from a raster, and the Whitebox engine."""
+"""Terrain: the DEM of a site, its conditioning, D8 routing and delineation, on two engines."""
+
+from . import numpy_d8, whitebox
+
+TERRAIN_ENGINES = whitebox.TERRAIN_ENGINES | numpy_d8.TERRAIN_ENGINES

@@ -1,8 +1,8 @@
-"""Mesh engines: each one turns a site into a Grid. `ENGINES[name](options, site)`."""
+"""Mesh engines: each one turns a mesh plan into a Grid. `ENGINES[name](options, plan)`."""
 
-from . import catchment, regular
+from . import catchment, regular, triangle, voronoi
 from .options import MeshOptions
 
-ENGINES = regular.ENGINES | catchment.ENGINES
+ENGINES = regular.ENGINES | triangle.ENGINES | voronoi.ENGINES | catchment.ENGINES
 
 __all__ = ["ENGINES", "MeshOptions"]

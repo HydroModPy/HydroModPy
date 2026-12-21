@@ -188,7 +188,7 @@ include = ["hydromodpy*"]
 exclude = ["hydromodpy_annex*"]
 
 [tool.setuptools.package-data]
-hydromodpy = ["py.typed"]
+hydromodpy = ["py.typed", "data/departement.gpkg"]
 
 [tool.coverage.run]
 source = ["hydromodpy"]

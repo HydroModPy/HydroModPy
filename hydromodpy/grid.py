@@ -7,17 +7,59 @@ and the faces between cells. A structured grid also keeps its (rows, columns) sh
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
+
+from hydromodpy.errors import MeshError
 
 CELL_TYPES = {3: "triangle", 4: "quadrilateral"}
 """Cell type by number of nodes; any other count is a polygon."""
 
+VERTEX_MERGE_M = 1.0e-3
+"""Two cell vertices closer than this [m] are one vertex."""
+
+BOX_SIDES = ("west", "east", "south", "north")
+"""The sides of the vertex box, in the order a boundary edge on two sides takes them."""
+
+
+@dataclass(frozen=True)
+class FaceTable:
+    """Faces of the mesh that follow a line family (rivers, lakes, barriers, sides...).
+
+    One row per face, oriented along its line: `cell_a` lies left of the line and
+    `cell_b` right of it, -1 on the domain boundary. `family` indexes `names`, and the
+    zones index `Grid.zone_names`, -1 when unknown. Dtypes are the ones the v2 stores.
+    """
+
+    names: tuple[str, ...]
+    family: np.ndarray  # (n,) int16, index into names
+    cell_a: np.ndarray  # (n,) int64
+    cell_b: np.ndarray  # (n,) int64, -1 on the boundary
+    node_a: np.ndarray  # (n,) int64
+    node_b: np.ndarray  # (n,) int64
+    zone_left: np.ndarray  # (n,) int32, -1 unknown
+    zone_right: np.ndarray  # (n,) int32, -1 unknown
+
+
+@dataclass(frozen=True)
+class Chain:
+    """Cells a line family crosses, upstream to downstream (a river reach)."""
+
+    family: str
+    chain_id: int
+    cells: np.ndarray  # (k,) int64; a cell repeats only at a confluence
+    offset_m: np.ndarray | None = None  # (k,) float64, distance along the line, or None
+
 
 @dataclass(frozen=True)
 class Grid:
-    """Cells of a mesh. `cells` rows list node indices counter-clockwise or clockwise, -1 padded."""
+    """Cells of a mesh. `cells` rows list node indices, -1 padded after the last node.
+
+    `cells` keeps the dtype the v2 stores: int64 for triangles and quadrilaterals, int32
+    padded with -1 for polygons. `faces` and `chains` carry the line families the engine
+    followed, `cell_zone` the zone of each cell. `seed` is the seed of a generated mesh.
+    """
 
     vertices: np.ndarray  # (n_nodes, 2) float64, x and y in metres
     cells: np.ndarray  # (n_cells, max_nodes) integer node indices, -1 after the last node
@@ -25,8 +67,14 @@ class Grid:
     engine: str  # the mesh engine that built it, "regular", "catchment", ...
     shape: tuple[int, int] | None = None  # (rows, columns) of a structured grid, row 0 north
     crs: str | None = None  # the projected CRS, "EPSG:2154"
-    center_kind: str = "cell_center"
+    center_kind: str = "cell_center"  # cell_center, generator, vertex_mean, interior_point
     families: dict[str, np.ndarray] = field(default_factory=dict)  # name -> cell indices
+    faces: FaceTable | None = None
+    chains: tuple[Chain, ...] = ()
+    cell_zone: np.ndarray | None = None  # (n_cells,) int32, -1 unknown
+    zone_names: tuple[str, ...] = ()
+    seed: int | None = None
+    notes: tuple[str, ...] = ()
 
     @property
     def n_cells(self) -> int:
@@ -39,17 +87,15 @@ class Grid:
 
     @property
     def face_cells(self) -> np.ndarray:
-        """(n_interior_faces, 2): the two cells of each face shared by two cells."""
-        cells, _ = faces(self)
-        return cells[cells[:, 1] >= 0]
+        """(n_interior_faces, 2): the two cells of each face shared by two cells, smaller id first."""
+        geo = geometry(self)
+        return geo.edge_cells[geo.edge_cells[:, 1] >= 0]
 
     @property
     def face_length(self) -> np.ndarray:
         """Length of each interior face, in the order of `face_cells`."""
-        cells, nodes = faces(self)
-        inner = cells[:, 1] >= 0
-        a, b = self.vertices[nodes[inner, 0]], self.vertices[nodes[inner, 1]]
-        return np.hypot(*(b - a).T)
+        geo = geometry(self)
+        return geo.edge_length[geo.edge_cells[:, 1] >= 0]
 
     @property
     def face_distance(self) -> np.ndarray:
@@ -59,49 +105,307 @@ class Grid:
         return np.hypot(*d.T)
 
     def family(self, name: str) -> np.ndarray:
-        """Cell indices of a named family (rivers, lakes...), empty when the grid has none."""
-        return self.families.get(name, np.zeros(0, dtype=np.int64))
+        """Cell indices of a named family: its chain cells and both sides of its faces."""
+        parts = [np.asarray(self.families.get(name, np.zeros(0, dtype=np.int64)))]
+        parts += [c.cells for c in self.chains if c.family == name]
+        if self.faces is not None and name in self.faces.names:
+            rows = self.faces.family == self.faces.names.index(name)
+            parts += [self.faces.cell_a[rows], self.faces.cell_b[rows]]
+        cells = np.concatenate([np.asarray(p, dtype=np.int64) for p in parts])
+        return np.unique(cells[cells >= 0])
+
+
+@dataclass(frozen=True)
+class Geometry:
+    """Areas, area centroids, edge table and CSR adjacency of a grid, from `geometry(grid)`.
+
+    `edge_nodes` rows hold `node_a < node_b` and are sorted by that pair. `edge_cells` rows
+    hold `cell_a < cell_b` on an interior edge and `(cell, -1)` on the domain boundary. The
+    adjacency is the CSR graph of the interior edges, neighbours sorted ascending.
+    """
+
+    padded: np.ndarray  # (n_cells, k) int32, node indices, -1 after the last node
+    areas: np.ndarray  # (n_cells,) float64
+    area_centroids: np.ndarray  # (n_cells, 2) float64
+    edge_nodes: np.ndarray  # (n_edges, 2) int64
+    edge_cells: np.ndarray  # (n_edges, 2) int64, -1 outside
+    edge_length: np.ndarray  # (n_edges,) float64
+    edge_midpoint: np.ndarray  # (n_edges, 2) float64
+    adjacency_indptr: np.ndarray  # (n_cells + 1,) int64
+    adjacency_indices: np.ndarray  # (n_adjacent,) int64
+    n_nodes: int
+
+    @property
+    def n_cells(self) -> int:
+        return int(self.areas.size)
+
+
+def geometry(grid: Grid) -> Geometry:
+    """Padded rows, areas, area centroids, edges and adjacency of a grid, derived once.
+
+    Raises E300 when an edge is shared by more than two cells or a cell uses one edge twice.
+    The result is kept on the grid, so a second call is free.
+    """
+    kept = grid.__dict__.get("_geometry")
+    if kept is not None:
+        return kept
+    xy = np.asarray(grid.vertices, dtype=np.float64)[:, :2]
+    table = np.asarray(grid.cells).astype(np.int64)
+    rows = np.where((table >= 0) & (table < xy.shape[0]), table, -1)
+    next_col = _next_corner(rows)
+    areas, centroids = _areas_and_centroids(xy, rows, next_col)
+    edge_nodes, edge_cells = _edge_table(rows, next_col, xy.shape[0])
+    start, stop = xy[edge_nodes[:, 0]], xy[edge_nodes[:, 1]]
+    delta = stop - start
+    indptr, indices = _csr_adjacency(edge_cells, int(rows.shape[0]))
+    arrays = Geometry(
+        padded=rows.astype(np.int32),
+        areas=areas,
+        area_centroids=centroids,
+        edge_nodes=edge_nodes,
+        edge_cells=edge_cells,
+        edge_length=np.hypot(delta[:, 0], delta[:, 1]),
+        edge_midpoint=start + 0.5 * delta,
+        adjacency_indptr=indptr,
+        adjacency_indices=indices,
+        n_nodes=int(xy.shape[0]),
+    )
+    for array in vars(arrays).values():
+        if isinstance(array, np.ndarray):
+            array.flags.writeable = False
+    grid.__dict__["_geometry"] = arrays
+    return arrays
+
+
+def _next_corner(padded: np.ndarray) -> np.ndarray:
+    """For each padded slot, the column of the next corner of its cell."""
+    lengths = (padded >= 0).sum(axis=1)
+    cols = np.arange(padded.shape[1])[None, :]
+    return np.where(cols + 1 < lengths[:, None], cols + 1, 0)
+
+
+def _corner_crosses(
+    vertices: np.ndarray, padded: np.ndarray, next_col: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """First corner, each corner and the next one relative to it, and their cross product.
+
+    Coordinates are taken relative to the first corner of each cell: in Lambert-93 the raw
+    cross products reach 1e12 m2 and lose the last digits.
+    """
+    valid = padded >= 0
+    rows = np.arange(padded.shape[0])[:, None]
+    nxt = padded[rows, next_col]
+    origin = vertices[padded[:, 0]]
+    p = np.where(valid[..., None], vertices[np.where(valid, padded, 0)], 0.0) - origin[:, None]
+    q = np.where(valid[..., None], vertices[np.where(valid, nxt, 0)], 0.0) - origin[:, None]
+    cross = np.where(valid, p[..., 0] * q[..., 1] - q[..., 0] * p[..., 1], 0.0)
+    return origin, p, q, cross
 
 
 def polygon_areas(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
-    """Area of each cell polygon (shoelace), whatever its orientation.
-
-    The sum is taken relative to the first corner of each cell, as the v2 does: in
-    Lambert-93 the raw cross products reach 1e12 m2 and lose the last digits.
-    """
-    nodes = np.asarray(cells)
-    valid = nodes >= 0
-    idx = np.where(valid, nodes, 0)
-    origin = vertices[idx[:, 0]]
-    x = vertices[idx, 0] - origin[:, None, 0]
-    y = vertices[idx, 1] - origin[:, None, 1]
-    count = valid.sum(axis=1)
-    nxt = (np.arange(nodes.shape[1])[None, :] + 1) % np.maximum(count[:, None], 1)
-    rows = np.arange(nodes.shape[0])[:, None]
-    x2, y2 = x[rows, nxt], y[rows, nxt]
-    cross = np.where(valid, x * y2 - x2 * y, 0.0)
+    """Area of each cell polygon (shoelace), whatever its orientation."""
+    rows = np.asarray(cells, dtype=np.int64)
+    if rows.ndim != 2 or rows.shape[1] == 0:
+        return np.zeros(len(rows))
+    xy = np.asarray(vertices, dtype=np.float64)[:, :2]
+    cross = _corner_crosses(xy, rows, _next_corner(rows))[3]
     return 0.5 * np.abs(cross.sum(axis=1))
 
 
+def _areas_and_centroids(
+    vertices: np.ndarray, padded: np.ndarray, next_col: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    origin, p, q, cross = _corner_crosses(vertices, padded, next_col)
+    signed_double = cross.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cx = ((p[..., 0] + q[..., 0]) * cross).sum(axis=1) / (3.0 * signed_double)
+        cy = ((p[..., 1] + q[..., 1]) * cross).sum(axis=1) / (3.0 * signed_double)
+    return 0.5 * np.abs(signed_double), origin + np.column_stack([cx, cy])
+
+
+def _edge_table(
+    padded: np.ndarray, next_col: np.ndarray, n_nodes: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """`edge_nodes` and `edge_cells` from the padded rows.
+
+    A corner repeated in a row gives a zero-length side with no face. It is dropped.
+    """
+    rows = np.arange(padded.shape[0])[:, None]
+    node_a = padded
+    node_b = padded[rows, next_col]
+    keep = (node_a >= 0) & (node_a != node_b)
+    owner = np.broadcast_to(rows, padded.shape)[keep]
+    lo = np.minimum(node_a, node_b)[keep]
+    hi = np.maximum(node_a, node_b)[keep]
+    keys = lo * np.int64(n_nodes) + hi
+    unique_keys, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    if counts.size and counts.max() > 2:
+        bad = unique_keys[counts > 2][0]
+        raise MeshError(
+            f"edge ({bad // n_nodes}, {bad % n_nodes}) is shared by {int(counts.max())} cells, "
+            "a planar edge has at most two: fix the mesh"
+        )
+    order = np.argsort(inverse, kind="stable")
+    owners = owner[order]
+    starts = np.cumsum(counts) - counts
+    first = owners[starts]
+    second = np.where(counts == 2, owners[np.minimum(starts + 1, owners.size - 1)], -1)
+    twice = (counts == 2) & (first == second)
+    if np.any(twice):
+        raise MeshError(f"cell {int(first[twice][0])} uses one edge twice: fix the mesh")
+    interior = second >= 0
+    cell_a = np.where(interior, np.minimum(first, second), first)
+    cell_b = np.where(interior, np.maximum(first, second), -1)
+    edge_nodes = np.column_stack([unique_keys // n_nodes, unique_keys % n_nodes])
+    return edge_nodes, np.column_stack([cell_a, cell_b]).astype(np.int64)
+
+
+def _csr_adjacency(edge_cells: np.ndarray, n_cells: int) -> tuple[np.ndarray, np.ndarray]:
+    inner = edge_cells[edge_cells[:, 1] >= 0]
+    src = np.concatenate([inner[:, 0], inner[:, 1]])
+    dst = np.concatenate([inner[:, 1], inner[:, 0]])
+    keys = np.unique(src * np.int64(n_cells) + dst)
+    rows = keys // n_cells
+    indptr = np.zeros(n_cells + 1, dtype=np.int64)
+    np.cumsum(np.bincount(rows, minlength=n_cells), out=indptr[1:])
+    return indptr, (keys % n_cells).astype(np.int64)
+
+
+def amend(grid: Grid, **changes) -> Grid:
+    """The grid with other families, zones, notes or seed, its derived geometry carried over.
+
+    `vertices` and `cells` cannot change here, because the geometry would no longer fit.
+    """
+    if "vertices" in changes or "cells" in changes:
+        raise ValueError("amend keeps the nodes and the cells, build a new Grid to change them")
+    new = replace(grid, **changes)
+    kept = grid.__dict__.get("_geometry")
+    if kept is not None:
+        new.__dict__["_geometry"] = kept
+    return new
+
+
 def faces(grid: Grid) -> tuple[np.ndarray, np.ndarray]:
-    """Every face of the grid: (cells (nf, 2), -1 outside; nodes (nf, 2)), in first-seen order."""
-    seen: dict[tuple[int, int], int] = {}
-    cell_pairs: list[list[int]] = []
-    node_pairs: list[tuple[int, int]] = []
-    for c, row in enumerate(grid.cells):
-        ring = [int(v) for v in row if v >= 0]
-        for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
-            key = (a, b) if a < b else (b, a)
-            f = seen.get(key)
-            if f is None:
-                seen[key] = len(cell_pairs)
-                cell_pairs.append([c, -1])
-                node_pairs.append((a, b))
-            else:
-                cell_pairs[f][1] = c
-    return np.asarray(cell_pairs, dtype=np.int64).reshape(-1, 2), np.asarray(
-        node_pairs, dtype=np.int64
-    ).reshape(-1, 2)
+    """Every face of the grid: (cells (nf, 2), -1 outside; nodes (nf, 2)), sorted by node pair."""
+    geo = geometry(grid)
+    return geo.edge_cells, geo.edge_nodes
+
+
+def edge_ids(grid: Grid, node_a: np.ndarray, node_b: np.ndarray) -> np.ndarray:
+    """Id of the edge joining each pair of nodes, -1 where none does, either node order."""
+    geo = geometry(grid)
+    a = np.asarray(node_a, dtype=np.int64)
+    b = np.asarray(node_b, dtype=np.int64)
+    low, high = np.minimum(a, b), np.maximum(a, b)
+    keys = geo.edge_nodes[:, 0] * np.int64(geo.n_nodes) + geo.edge_nodes[:, 1]
+    if keys.size == 0:
+        return np.full(low.shape, -1, dtype=np.int64)
+    probe = low * np.int64(geo.n_nodes) + high
+    position = np.minimum(np.searchsorted(keys, probe), keys.size - 1)
+    found = (keys[position] == probe) & (low >= 0) & (high < geo.n_nodes)
+    return np.where(found, position, -1)
+
+
+def edge_between(grid: Grid, cell_a: np.ndarray, cell_b: np.ndarray) -> np.ndarray:
+    """Id of the interior edge two cells share, -1 where they share none, either cell order.
+
+    Two cells that share several edges give the one with the smallest id.
+    """
+    geo = geometry(grid)
+    a = np.asarray(cell_a, dtype=np.int64)
+    b = np.asarray(cell_b, dtype=np.int64)
+    interior = np.flatnonzero(geo.edge_cells[:, 1] >= 0)
+    keys = geo.edge_cells[interior, 0] * np.int64(geo.n_cells) + geo.edge_cells[interior, 1]
+    order = np.argsort(keys, kind="stable")
+    keys, edges = keys[order], interior[order]
+    if keys.size == 0:
+        return np.full(a.shape, -1, dtype=np.int64)
+    probe = np.minimum(a, b) * np.int64(geo.n_cells) + np.maximum(a, b)
+    position = np.minimum(np.searchsorted(keys, probe), keys.size - 1)
+    found = (
+        (keys[position] == probe)
+        & (a != b)
+        & (np.minimum(a, b) >= 0)
+        & (np.maximum(a, b) < geo.n_cells)
+    )
+    return np.where(found, edges[position], -1)
+
+
+def neighbours(grid: Grid, cell: int) -> np.ndarray:
+    """Sorted ids of the cells that share a face with `cell`."""
+    geo = geometry(grid)
+    return geo.adjacency_indices[geo.adjacency_indptr[cell] : geo.adjacency_indptr[cell + 1]]
+
+
+def box_side_of_edges(vertices: np.ndarray, node_a: np.ndarray, node_b: np.ndarray) -> np.ndarray:
+    """Per edge, the index in `BOX_SIDES` of the side of the vertex box it lies on, else -1.
+
+    An edge lies on a side when its midpoint is within 1e-8 of the larger span of the box
+    (1e-9 m at least) from that side's line. An edge on two sides, at a corner, takes the
+    first in `BOX_SIDES`. The caller picks the boundary edges.
+    """
+    xy = np.asarray(vertices, dtype=np.float64)[:, :2]
+    low, high = xy.min(axis=0), xy.max(axis=0)
+    tolerance = max(1.0e-9, 1.0e-8 * max(*(high - low), 1.0))
+    middle = 0.5 * (xy[np.asarray(node_a)] + xy[np.asarray(node_b)])
+    sides = np.full(middle.shape[0], -1, dtype=np.int64)
+    for index, (axis, value) in enumerate(((0, low[0]), (0, high[0]), (1, low[1]), (1, high[1]))):
+        sides[(sides < 0) & (np.abs(middle[:, axis] - value) <= tolerance)] = index
+    return sides
+
+
+def cell_polygons(vertices: np.ndarray, cells: np.ndarray, *, keep_invalid: bool = False):
+    """One shapely polygon per cell row, None where the cell is degenerate.
+
+    A negative or out-of-range node is dropped and the others keep their order. A cell of
+    fewer than three nodes is None. An invalid or empty polygon is None too, unless
+    `keep_invalid`.
+    """
+    import shapely
+
+    points = np.asarray(vertices, dtype=float)[:, :2]
+    table = np.asarray(cells).astype(np.int64)
+    rows = np.where((table >= 0) & (table < points.shape[0]), table, -1)
+    rows = np.take_along_axis(rows, np.argsort(rows < 0, axis=1, kind="stable"), axis=1)
+    sizes = (rows >= 0).sum(axis=1)
+    polygons = np.full(rows.shape[0], None, dtype=object)
+    # One shapely call per node count: cell by cell is thirty times slower on 240 000 cells.
+    for size in np.unique(sizes[sizes >= 3]):
+        picked = np.flatnonzero(sizes == size)
+        polygons[picked] = shapely.polygons(points[rows[picked, :size]])
+    if not keep_invalid:
+        polygons[~shapely.is_valid(polygons) | shapely.is_empty(polygons)] = None
+    return polygons
+
+
+def vertex_keys(xy: np.ndarray) -> np.ndarray:
+    """One int64 key per point on a grid of `VERTEX_MERGE_M`: equal keys are one vertex.
+
+    Coordinates are rounded half to even. A point 2^31 steps or more from the origin is
+    refused, since keys would collide there.
+    """
+    steps = np.rint(np.asarray(xy, dtype=float).reshape(-1, 2) / VERTEX_MERGE_M)
+    if np.abs(steps).max(initial=0.0) >= 2.0**31:
+        raise MeshError(
+            "the local frame spans more than 2^31 mm along an axis, shift the origin", code="E301"
+        )
+    cells = steps.astype(np.int64)
+    return cells[:, 0] * np.int64(1 << 32) + (cells[:, 1] + np.int64(1 << 31))
+
+
+def polygon_rings(*geometries) -> list:
+    """Every ring of the polygons as lines, exterior first, part after part. None is skipped."""
+    import shapely
+    from shapely.geometry import LineString
+
+    rings = []
+    for geometry in geometries:
+        if geometry is None:
+            continue
+        for part in shapely.get_parts(geometry):
+            rings.append(LineString(part.exterior.coords))
+            rings.extend(LineString(ring.coords) for ring in part.interiors)
+    return rings
 
 
 def cell_type(grid: Grid) -> str:
@@ -111,32 +415,39 @@ def cell_type(grid: Grid) -> str:
 
 
 def locate(grid: Grid, points) -> np.ndarray:
-    """The cell holding each (x, y) point, -1 outside the grid."""
+    """The cell holding each (x, y) point, -1 outside the grid.
+
+    A point on a shared edge or node belongs to the cell of smallest id on an unstructured
+    grid. On a regular grid it belongs to the cell east or south of it, and a point on the
+    east or south border to the last column or row.
+    """
     pts = np.atleast_2d(np.asarray(points, dtype=float))
     if grid.shape is not None and grid.engine == "regular":
         return _locate_structured(grid, pts)
-    from shapely import Polygon, STRtree
-    from shapely import points as shapely_points
+    import shapely
+    from shapely.strtree import STRtree
 
-    polygons = [Polygon(grid.vertices[[v for v in row if v >= 0]]) for row in grid.cells]
-    tree = STRtree(polygons)
-    hit = tree.query(shapely_points(pts), predicate="intersects")
-    out = np.full(len(pts), -1, dtype=np.int64)
-    for p, c in zip(hit[0], hit[1], strict=True):
-        if out[p] < 0 or c < out[p]:
-            out[p] = c
+    polygons = cell_polygons(grid.vertices, grid.cells)
+    point_index, cell_index = STRtree(polygons).query(shapely.points(pts), predicate="covered_by")
+    out = np.full(len(pts), np.iinfo(np.int64).max, dtype=np.int64)
+    np.minimum.at(out, point_index, cell_index)
+    out[out == np.iinfo(np.int64).max] = -1
     return out
 
 
 def _locate_structured(grid: Grid, pts: np.ndarray) -> np.ndarray:
-    rows, cols = grid.shape
-    x0, y1 = grid.vertices[:, 0].min(), grid.vertices[:, 1].max()
-    dx = (grid.vertices[:, 0].max() - x0) / cols
-    dy = (y1 - grid.vertices[:, 1].min()) / rows
-    c = np.floor((pts[:, 0] - x0) / dx).astype(np.int64)
-    r = np.floor((y1 - pts[:, 1]) / dy).astype(np.int64)
-    inside = (c >= 0) & (c < cols) & (r >= 0) & (r < rows)
-    return np.where(inside, r * cols + c, -1)
+    nrow, ncol = grid.shape
+    xmin, ymin = grid.vertices[:, 0].min(), grid.vertices[:, 1].min()
+    xmax, ymax = grid.vertices[:, 0].max(), grid.vertices[:, 1].max()
+    dx, dy = (xmax - xmin) / ncol, (ymax - ymin) / nrow
+    x, y = pts[:, 0], pts[:, 1]
+    inside = (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+    with np.errstate(invalid="ignore"):
+        col = np.minimum(np.trunc((x - xmin) / dx), ncol - 1)
+        row = np.minimum(np.trunc((ymax - y) / dy), nrow - 1)
+    out = np.full(len(pts), -1, dtype=np.int64)
+    out[inside] = row[inside].astype(np.int64) * ncol + col[inside].astype(np.int64)
+    return out
 
 
 def cells_in(grid: Grid, polygon) -> np.ndarray:

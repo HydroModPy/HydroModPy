@@ -143,8 +143,14 @@ def process_state() -> dict:
 @pytest.mark.parametrize("solver", sorted(PROJECTS))
 def test_two_threads_give_equal_tables(scratch, solver):
     # flopy appends its bin folder to PATH when first imported (flopy/mbase.py), once per
-    # process and before any run. That import is not a run, so it happens before the snapshot.
+    # process and before any run. rasterio sets the GDAL and PROJ certificate paths and
+    # geopandas its warning filters the same way. These imports are not a run, so they
+    # happen before the snapshot.
     import flopy  # noqa: F401
+    import geopandas  # noqa: F401
+    import rasterio  # noqa: F401
+    import rasterio.features  # noqa: F401
+    import zarr  # noqa: F401
 
     before = process_state()
     results, errors = {}, {}

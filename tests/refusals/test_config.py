@@ -8,27 +8,31 @@ from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError
 
 # (project text, --set values, code, start of the sentence after "HMPY.<code>: ").
-# A "{path}" in the start is the project file.
+# A "{path}" in the start is the project file. Each text but the first follows a synthetic site.
+SITE = '[geographic]\nsource_mode = "synthetic"\n'
 ROWS = [
-    pytest.param("a = ", (), "E101", "{path} is not valid TOML", id="toml_does_not_parse"),
-    pytest.param("[site]\nbogus = 1\n", (), "E101", "site.bogus: Extra inputs", id="unknown_key"),
+    pytest.param("", (), "E101", "geographic: Field required", id="no_site"),
+    pytest.param(SITE + "a = ", (), "E101", "{path} is not valid TOML", id="toml_does_not_parse"),
     pytest.param(
-        "[flow]\nflow_regime = 'banana'\n",
+        SITE + "[site]\nbogus = 1\n", (), "E101", "site.bogus: Extra inputs", id="unknown_key"
+    ),
+    pytest.param(
+        SITE + "[flow]\nflow_regime = 'banana'\n",
         (),
         "E101",
         "flow.flow_regime: Input should be 'steady' or 'transient'",
         id="bad_literal",
     ),
     pytest.param(
-        "[mesh]\nengine = 3\n",
+        SITE + "[mesh]\nengine = 3\n",
         (),
         "E101",
         "mesh.engine: Input should be a valid string",
         id="bad_type",
     ),
-    pytest.param("", ("flow.x",), "E101", "--set 'flow.x' has no '='", id="set_without_equal"),
+    pytest.param(SITE, ("flow.x",), "E101", "--set 'flow.x' has no '='", id="set_without_equal"),
     pytest.param(
-        "", ("site.bogus=1",), "E101", "site.bogus: Extra inputs", id="set_of_an_unknown_key"
+        SITE, ("site.bogus=1",), "E101", "site.bogus: Extra inputs", id="set_of_an_unknown_key"
     ),
 ]
 

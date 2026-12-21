@@ -14,7 +14,9 @@ from hydromodpy.call import Call
 from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model.initial import SteadyStart
-from hydromodpy.pipeline.run import mesh_of, model_of, site_of, solver_of
+from hydromodpy.pipeline.mesh import mesh_of
+from hydromodpy.pipeline.run import model_of, solver_of
+from hydromodpy.pipeline.site import site_of
 from hydromodpy.solvers import SOLVERS, solve
 
 PROJECTS = Path(__file__).parents[1] / "scenarios" / "projects"
@@ -24,8 +26,8 @@ def demo_model(scratch: Path):
     shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
     config = load(scratch / "project.toml")
     call = Call.local(scratch)
-    site = site_of(config.geographic, call)
-    grid = mesh_of(config.mesh, site)
+    site = site_of(config.geographic, config.data, call)
+    grid = mesh_of(config.mesh, config.geographic, site, call)
     name, options = solver_of(config)
     return model_of(config, call, site, grid, name), options, call
 
@@ -104,11 +106,12 @@ def test_a_missing_solver_section_is_refused_by_name(scratch):
 def test_a_dem_site_without_a_dem_is_refused(scratch):
     project = scratch / "project.toml"
     shutil.copy(PROJECTS / "demo_mf6.toml", project)
-    config = load(project, sets=('geographic.source_mode="dem"',))
+    sets = ('geographic.source_mode="standard"', 'geographic.catchment.kind="dem"')
+    config = load(project, sets=sets)
     with pytest.raises(ConfigError) as caught:
-        site_of(config.geographic, Call.local(scratch))
+        site_of(config.geographic, config.data, Call.local(scratch))
     assert caught.value.code == "E102"
-    assert "needs dem_path" in str(caught.value)
+    assert "needs a DEM, add a [[data.dem.sources]] entry" in str(caught.value)
 
 
 @pytest.mark.parametrize(

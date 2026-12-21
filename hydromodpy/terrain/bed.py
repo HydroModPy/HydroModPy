@@ -1,0 +1,802 @@
+"""Regularisation of the channel bed along the D8 tree, [geographic.bed_regularization].
+
+A raw DEM read along its own channel rises downstream at many pixels. The least-squares
+isotonic regression on the tree of channel pixels moves the bed as little as possible, up and
+down, so that it never rises downstream (Pardalos and Xue, 1999, Algorithmica 23). A flat run
+of the fit then gets a minimum drop `min_slope` per metre, centred on its mean.
+
+Gap nodes (pixels a crossing notch lowered) carry no measurement: they are interpolated along
+the chain and weigh `GAP_WEIGHT`. Cut nodes (declared weirs and dams) do not constrain the
+edge to their receiver. The v2 files are `bed_regularization.py`, `channel_bed_fit.py` and
+`ground_bed.py`.
+
+The pipeline calls it after the domain rasters, on the ground G (the notched DEM when the
+notch is on, else the DEM): channel = the stream-link raster of the river network A (else its
+streams) cut by `window_channel`, pointer = the D8 pointer of the routing DEM, gap = the notch
+footprint, barriers = `barriers_of(crossings)`, lakes = `read_lakes(...)`. The fitted ground
+is what the model top and the stream bed read. The routing DEM, the network, the catchment
+and the mesh never read it.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from hydromodpy.errors import TerrainError
+from hydromodpy.terrain.dem import Raster
+from hydromodpy.terrain.engine import D8_WBT
+
+GAP_WEIGHT = 1.0e-6
+"""Weight of a gap node in the fit. Non-zero so a block of gaps keeps its interpolated value."""
+
+CHANGE_TOL_M = 0.01
+"""Below this change (m) a node counts neither as raised nor as lowered."""
+
+FLAT_TOL_M = 1.0e-4
+"""Two pooled values this close belong to one flat run: round-off, not a drop."""
+
+WINDOW_MARGIN_M = 2_000.0
+"""Margin around the domain extent inside which the bed is fitted, in m."""
+
+_POOL_TOL = 1.0e-9
+_CHECK_TOL = 1.0e-9
+
+
+class BedRegularization(BaseModel):
+    """[geographic.bed_regularization] a monotone channel bed fitted with the least change."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = Field(False, description="Regularise the channel bed.")
+    min_slope: float = Field(1.0e-4, ge=0, description="Smallest bed slope kept, in m/m.")
+
+
+def _bad(message: str) -> TerrainError:
+    return TerrainError(message, code="E1003")
+
+
+@dataclass(frozen=True, slots=True)
+class PooledBlock:
+    """A set of connected nodes the fit pooled to one value."""
+
+    nodes: np.ndarray
+    holds_confluence: bool
+    max_raise_m: float
+    max_lowering_m: float
+
+    @property
+    def amplitude_m(self) -> float:
+        return max(self.max_raise_m, self.max_lowering_m)
+
+
+@dataclass(frozen=True, slots=True)
+class BedFit:
+    """The fitted bed and what the fit changed (v2 `BedRegularization` result).
+
+    Change figures compare the fitted bed to the input on measured nodes only.
+    `violations_before` counts edges that rise downstream in the input with its gaps
+    interpolated, `rises_after_fit` those that still rise after the fit (0 when the pooling is
+    right), `violations_after` those short of the minimum drop before the closing pass.
+    """
+
+    values: np.ndarray
+    raised: int
+    lowered: int
+    median_change_m: float
+    max_change_m: float
+    mean_bias_m: float
+    violations_before: int
+    rises_after_fit: int
+    violations_after: int
+    min_drop_max_lift_m: float
+    closing_raised: int
+    closing_max_raise_m: float
+    climbs_at_cuts: int
+    blocks: tuple[PooledBlock, ...]
+
+
+def fit_bed_on_tree(
+    values: np.ndarray,
+    receiver: np.ndarray,
+    edge_length: np.ndarray,
+    *,
+    gap: np.ndarray | None = None,
+    cut: np.ndarray | None = None,
+    min_slope: float = 1.0e-4,
+) -> BedFit:
+    """Fit a bed that never rises downstream and drops `min_slope` per metre.
+
+    `receiver` is the index of the downstream node, -1 at a root. `gap` marks nodes whose raw
+    value is not a measurement, `cut` nodes whose edge to the receiver is not constrained.
+    """
+    z, recv, length, is_gap, is_cut, slope = _validated(
+        values, receiver, edge_length, gap, cut, min_slope
+    )
+    n = z.size
+    order = _topo_order(recv)
+    down = np.where(is_cut, -1, recv)
+    length = np.where(down >= 0, length, 0.0)
+    givers = _givers(down)
+
+    reference = _fill_gaps(z, down, length, is_gap, givers, order)
+    weight = np.where(is_gap, GAP_WEIGHT, 1.0)
+    pooled, block_of = _isotonic_pool(reference, weight, order, givers)
+    outlet_first = order[::-1]
+    sloped = _flat_fix(pooled, outlet_first, down, length, weight, slope)
+    fitted = _close_min_drop(sloped, outlet_first, down, length, slope)
+
+    edges = np.flatnonzero(down >= 0)
+    rise_before = reference[down[edges]] - reference[edges]
+    rise_after_fit = pooled[down[edges]] - pooled[edges]
+    shortfall = slope * length[edges] - (sloped[edges] - sloped[down[edges]])
+    lift = sloped - pooled
+    closing = fitted - sloped
+    cut_edges = np.flatnonzero(is_cut & (recv >= 0))
+    climb = fitted[recv[cut_edges]] - fitted[cut_edges]
+
+    measured = ~is_gap
+    dz = np.where(measured, fitted - z, 0.0)
+    dz_measured = dz[measured]
+    changed = np.abs(dz_measured) > CHANGE_TOL_M
+    return BedFit(
+        values=fitted,
+        raised=int(np.count_nonzero(dz_measured > CHANGE_TOL_M)),
+        lowered=int(np.count_nonzero(dz_measured < -CHANGE_TOL_M)),
+        median_change_m=float(np.median(np.abs(dz_measured[changed]))) if changed.any() else 0.0,
+        max_change_m=float(np.abs(dz_measured).max()) if dz_measured.size else 0.0,
+        mean_bias_m=float(dz_measured.mean()) if dz_measured.size else 0.0,
+        violations_before=int(np.count_nonzero(rise_before > _CHECK_TOL)),
+        rises_after_fit=int(np.count_nonzero(rise_after_fit > _CHECK_TOL)),
+        violations_after=int(np.count_nonzero(shortfall > _CHECK_TOL)),
+        min_drop_max_lift_m=float(max(lift.max(initial=0.0), 0.0)),
+        closing_raised=int(np.count_nonzero(closing > _CHECK_TOL)),
+        closing_max_raise_m=float(max(closing.max(initial=0.0), 0.0)),
+        climbs_at_cuts=int(np.count_nonzero(climb > _CHECK_TOL)),
+        blocks=_pooled_blocks(block_of, down, dz, measured, n),
+    )
+
+
+def _validated(
+    values: np.ndarray,
+    receiver: np.ndarray,
+    edge_length: np.ndarray,
+    gap: np.ndarray | None,
+    cut: np.ndarray | None,
+    min_slope: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    z = np.array(values, dtype=float)
+    if z.ndim != 1:
+        raise _bad(f"values must be one-dimensional, got shape {z.shape}: give a 1-D array")
+    n = z.size
+    recv = np.asarray(receiver)
+    if recv.shape != (n,):
+        raise _bad(f"receiver must have shape ({n},), got {recv.shape}: give one per node")
+    if n and not np.issubdtype(recv.dtype, np.integer):
+        raise _bad(f"receiver must hold integer indices, got dtype {recv.dtype}: cast it")
+    recv = recv.astype(np.int64)
+    out_of_range = np.flatnonzero((recv < -1) | (recv >= n))
+    if out_of_range.size:
+        node = int(out_of_range[0])
+        raise _bad(f"receiver of node {node} is {int(recv[node])}, outside [-1, {n - 1}]")
+    length = np.array(edge_length, dtype=float)
+    if length.shape != (n,):
+        raise _bad(f"edge_length must have shape ({n},), got {length.shape}: give one per node")
+    bad_length = np.flatnonzero((recv >= 0) & ~(np.isfinite(length) & (length >= 0.0)))
+    if bad_length.size:
+        node = int(bad_length[0])
+        raise _bad(
+            f"edge length of node {node} must be finite and non-negative, got {length[node]}"
+        )
+    is_gap = _mask(gap, n, "gap")
+    is_cut = _mask(cut, n, "cut")
+    bad_value = np.flatnonzero(~is_gap & ~np.isfinite(z))
+    if bad_value.size:
+        node = int(bad_value[0])
+        raise _bad(f"value of measured node {node} is not finite: {z[node]}, mark it as a gap")
+    slope = float(min_slope)
+    if not (np.isfinite(slope) and slope >= 0.0):
+        raise _bad(f"min_slope must be finite and non-negative, got {min_slope}")
+    return z, recv, length, is_gap, is_cut, slope
+
+
+def _mask(mask: np.ndarray | None, n: int, name: str) -> np.ndarray:
+    if mask is None:
+        return np.zeros(n, dtype=bool)
+    arr = np.asarray(mask)
+    if arr.shape != (n,):
+        raise _bad(f"{name} must have shape ({n},), got {arr.shape}: give one per node")
+    if arr.dtype != np.bool_:
+        raise _bad(f"{name} must be a boolean mask, got dtype {arr.dtype}: cast it")
+    return arr.copy()
+
+
+def _topo_order(down: np.ndarray) -> np.ndarray:
+    """Topological order, headwaters first, roots last. Raises on a cycle."""
+    n = down.size
+    pending = np.bincount(down[down >= 0], minlength=n)
+    stack = list(np.flatnonzero(pending == 0))
+    order: list[int] = []
+    while stack:
+        node = int(stack.pop())
+        order.append(node)
+        d = down[node]
+        if d >= 0:
+            pending[d] -= 1
+            if pending[d] == 0:
+                stack.append(d)
+    if len(order) < n:
+        # Nodes left with pending givers are exactly the nodes of the cycles.
+        node = int(np.flatnonzero(pending > 0)[0])
+        raise _bad(f"receiver holds a cycle through node {node}: break it")
+    return np.asarray(order, dtype=np.int64)
+
+
+def _givers(down: np.ndarray) -> list[list[int]]:
+    givers: list[list[int]] = [[] for _ in range(down.size)]
+    for node in np.flatnonzero(down >= 0):
+        givers[down[node]].append(int(node))
+    return givers
+
+
+def _fill_gaps(
+    z: np.ndarray,
+    down: np.ndarray,
+    length: np.ndarray,
+    is_gap: np.ndarray,
+    givers: list[list[int]],
+    order: np.ndarray,
+) -> np.ndarray:
+    """Replace each gap value by the chain interpolation of its measured neighbors.
+
+    Downstream is the receiver chain; upstream follows, at each confluence,
+    the branch holding the most nodes (lowest index on a tie), the pixel
+    analogue of the largest accumulation. A gap with a measured node on one
+    side only takes that value. A gap with none on its chain takes the value
+    of the nearest measured node of its part along the tree, and a part with
+    no measured node at all keeps its raw values.
+    """
+    reference = z.copy()
+    if not is_gap.any():
+        return reference
+    size = np.ones(z.size, dtype=np.int64)
+    for node in order:
+        d = down[node]
+        if d >= 0:
+            size[d] += size[node]
+    main_giver = np.full(z.size, -1, dtype=np.int64)
+    for node, ups in enumerate(givers):
+        if ups:
+            main_giver[node] = min(ups, key=lambda u: (-size[u], u))
+
+    for g in np.flatnonzero(is_gap):
+        below = _first_measured_below(int(g), down, length, is_gap)
+        above = _first_measured_above(int(g), main_giver, length, is_gap)
+        if below is not None and above is not None:
+            (node_b, dist_b), (node_a, dist_a) = below, above
+            total = dist_a + dist_b
+            share = dist_b / total if total > 0.0 else 0.5
+            reference[g] = z[node_b] + (z[node_a] - z[node_b]) * share
+        elif below is not None or above is not None:
+            reference[g] = z[(below or above)[0]]
+        else:
+            nearest = _nearest_measured(int(g), down, givers, length, is_gap)
+            if nearest is not None:
+                reference[g] = z[nearest]
+            elif not np.isfinite(z[g]):
+                raise _bad(f"gap node {g} has no measured node in its part and no finite raw value")
+    return reference
+
+
+def _first_measured_below(
+    g: int, down: np.ndarray, length: np.ndarray, is_gap: np.ndarray
+) -> tuple[int, float] | None:
+    node, dist = g, 0.0
+    while down[node] >= 0:
+        dist += length[node]
+        node = int(down[node])
+        if not is_gap[node]:
+            return node, dist
+    return None
+
+
+def _first_measured_above(
+    g: int, main_giver: np.ndarray, length: np.ndarray, is_gap: np.ndarray
+) -> tuple[int, float] | None:
+    node, dist = g, 0.0
+    while main_giver[node] >= 0:
+        node = int(main_giver[node])
+        dist += length[node]
+        if not is_gap[node]:
+            return node, dist
+    return None
+
+
+def _nearest_measured(
+    g: int, down: np.ndarray, givers: list[list[int]], length: np.ndarray, is_gap: np.ndarray
+) -> int | None:
+    """Nearest measured node of the part of ``g``, by distance along the tree."""
+    best: dict[int, float] = {g: 0.0}
+    heap = [(0.0, g)]
+    while heap:
+        dist, node = heapq.heappop(heap)
+        if dist > best[node]:
+            continue
+        if not is_gap[node]:
+            return node
+        steps = [(int(down[node]), length[node])] if down[node] >= 0 else []
+        steps += [(u, length[u]) for u in givers[node]]
+        for nxt, step in steps:
+            candidate = dist + step
+            if candidate < best.get(nxt, np.inf):
+                best[nxt] = candidate
+                heapq.heappush(heap, (candidate, nxt))
+    return None
+
+
+def _isotonic_pool(
+    z: np.ndarray, weight: np.ndarray, order: np.ndarray, givers: list[list[int]]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Weighted least-squares fit non-increasing downstream, by bottom-up pooling.
+
+    Pardalos and Xue (1999). Each node starts as its own block. While the
+    lowest unmerged upstream block has a mean below the node's block mean,
+    the two are pooled. When a block is absorbed, its own still-unmerged
+    upstream blocks are handed to the absorbing block as new candidates
+    (the frontier): a block that stayed separate at its own turn can need
+    pooling later, once its receiver's block is pulled up by a merge further
+    downstream. This is the tree analogue of the backward cascade of the 1-D
+    pool-adjacent-violators algorithm. Without it, two independent local
+    violations pooled separately cross over and leave a residual violation
+    between them (97 edges out of 4203 on the Flume, 0 with it).
+
+    A candidate block is final when it enters a frontier, so its mean is
+    stored once in a heap. Frontiers are merged small into large.
+
+    Returns the pooled value and the block root of every node.
+    """
+    n = z.size
+    parent = np.arange(n)
+    block_sum = weight * z
+    block_weight = weight.astype(float).copy()
+    frontier: dict[int, list[tuple[float, int]]] = {}
+    for p in order:
+        active = [(block_sum[c] / block_weight[c], c) for c in givers[p]]
+        heapq.heapify(active)
+        while active:
+            best_mean, best = active[0]
+            if best_mean >= block_sum[p] / block_weight[p] - _POOL_TOL:
+                break
+            heapq.heappop(active)
+            block_sum[p] += block_sum[best]
+            block_weight[p] += block_weight[best]
+            parent[best] = p
+            inherited = frontier.pop(best, [])
+            if len(inherited) > len(active):
+                active, inherited = inherited, active
+            for item in inherited:
+                heapq.heappush(active, item)
+        frontier[p] = active
+
+    root = parent.copy()
+    for node in order[::-1]:  # a block root is downstream of its members
+        root[node] = root[parent[node]]
+    return block_sum[root] / block_weight[root], root
+
+
+def _flat_fix(
+    v: np.ndarray,
+    outlet_first: np.ndarray,
+    down: np.ndarray,
+    length: np.ndarray,
+    weight: np.ndarray,
+    min_slope: float,
+) -> np.ndarray:
+    """Give every flat run the minimum drop, centered on the run's mean.
+
+    A flat run is the set of nodes that reach the same exit (the nearest
+    point where the pooled value actually drops) without a drop. Each node
+    gets ``min_slope * (d - mean d)``, ``d`` its distance to the exit and the
+    mean weighted as in the fit, so the run keeps its weighted mean: a
+    10 km flat or a hydro-flattened river is tilted about its level, never
+    lifted by its length. A node alone in its run is left untouched.
+    """
+    run_exit = np.arange(v.size)
+    run_dist = np.zeros(v.size)
+    for i in outlet_first:
+        d = down[i]
+        if d >= 0 and abs(v[i] - v[d]) < FLAT_TOL_M:
+            run_exit[i] = run_exit[d]
+            run_dist[i] = run_dist[d] + length[i]
+    run_weight = np.bincount(run_exit, weights=weight, minlength=v.size)
+    run_moment = np.bincount(run_exit, weights=weight * run_dist, minlength=v.size)
+    mean_dist = run_moment[run_exit] / run_weight[run_exit]
+    return v[run_exit] + min_slope * (run_dist - mean_dist)
+
+
+def _close_min_drop(
+    v: np.ndarray, outlet_first: np.ndarray, down: np.ndarray, length: np.ndarray, min_slope: float
+) -> np.ndarray:
+    """Raise a node just enough to keep the minimum drop to its fitted receiver.
+
+    The centered minimum drop lifts the head of a flat run by half its length
+    times ``min_slope`` and lowers its exit as much, so the node just above a
+    run, or the exit of a run just above a smaller drop, can be left short.
+    """
+    out = v.copy()
+    for i in outlet_first:
+        d = down[i]
+        if d >= 0:
+            out[i] = max(out[i], out[d] + min_slope * length[i])
+    return out
+
+
+def _pooled_blocks(
+    root: np.ndarray, down: np.ndarray, dz: np.ndarray, measured: np.ndarray, n: int
+) -> tuple[PooledBlock, ...]:
+    if n == 0:
+        return ()
+    edges = np.flatnonzero(down >= 0)
+    all_givers = np.bincount(down[edges], minlength=n)
+    inner = edges[root[edges] == root[down[edges]]]
+    inner_givers = np.bincount(down[inner], minlength=n)
+    # At a confluence: a node with two givers or more, one of them in its block.
+    at_confluence = (all_givers >= 2) & (inner_givers >= 1)
+
+    by_root = np.argsort(root, kind="stable")
+    starts = np.flatnonzero(np.r_[True, root[by_root][1:] != root[by_root][:-1]])
+    stops = np.r_[starts[1:], n]
+    blocks: list[PooledBlock] = []
+    for start, stop in zip(starts, stops, strict=True):
+        if stop - start < 2:
+            continue
+        nodes = np.sort(by_root[start:stop])
+        changes = dz[nodes][measured[nodes]]
+        blocks.append(
+            PooledBlock(
+                nodes=nodes,
+                holds_confluence=bool(at_confluence[nodes].any()),
+                max_raise_m=float(max(changes.max(initial=0.0), 0.0)),
+                max_lowering_m=float(max(-changes.min(initial=0.0), 0.0)),
+            )
+        )
+    blocks.sort(key=lambda b: (-b.amplitude_m, int(b.nodes[0])))
+    return tuple(blocks)
+
+
+@dataclass(frozen=True)
+class PixelTree:
+    """The channel pixels of a grid as a tree: one receiver per pixel, -1 at a root."""
+
+    rows: np.ndarray
+    cols: np.ndarray
+    receiver: np.ndarray
+    edge_length: np.ndarray
+
+    @property
+    def size(self) -> int:
+        return int(self.rows.size)
+
+
+def pixel_tree(
+    channel: np.ndarray, pointer: np.ndarray, *, res_x: float, res_y: float
+) -> PixelTree:
+    """The tree of the `channel` pixels along the D8 `pointer` (Whitebox codes).
+
+    A pixel whose pointer leaves the channel, the grid, or carries no code is a root. Receivers
+    are found by a search on the sorted flat indices of the channel pixels.
+    """
+    n_rows, n_cols = channel.shape
+    rows, cols = np.nonzero(channel)
+    flat = rows.astype(np.int64) * n_cols + cols
+    receiver = np.full(rows.size, -1, dtype=np.int64)
+    length = np.zeros(rows.size)
+    codes = pointer[rows, cols]
+    for code, (d_row, d_col) in D8_WBT.items():
+        sel = np.flatnonzero(codes == code)
+        if sel.size == 0:
+            continue
+        to_row, to_col = rows[sel] + d_row, cols[sel] + d_col
+        inside = (to_row >= 0) & (to_row < n_rows) & (to_col >= 0) & (to_col < n_cols)
+        to_flat = to_row.astype(np.int64) * n_cols + to_col
+        pos = np.minimum(np.searchsorted(flat, to_flat), max(flat.size - 1, 0))
+        found = inside & (flat[pos] == to_flat)
+        receiver[sel] = np.where(found, pos, -1)
+        length[sel] = math.hypot(d_row * res_y, d_col * res_x)
+    length[receiver < 0] = 0.0
+    return PixelTree(rows, cols, receiver, length)
+
+
+@dataclass(frozen=True)
+class Barrier:
+    """A declared weir or dam: kind, name, drop in m (NaN when unknown) and geometry."""
+
+    kind: str
+    name: str
+    drop_m: float
+    geometry: Any
+
+
+def barriers_of(crossings: Any) -> list[Barrier]:
+    """The weirs and dams of a crossings frame in the CRS of the DEM (v2 `_barriers_from_config`)."""
+    kinds = crossings["kind"].astype(str).str.strip().str.lower()
+    names = crossings["name"].astype(str) if "name" in crossings.columns else None
+    drops = crossings["drop_m"] if "drop_m" in crossings.columns else None
+    barriers: list[Barrier] = []
+    for position, (kind, geometry) in enumerate(zip(kinds, crossings.geometry, strict=True)):
+        if kind not in ("weir", "dam") or geometry is None or geometry.is_empty:
+            continue
+        name = "" if names is None else str(names.iloc[position])
+        drop = math.nan if drops is None else _float_or_nan(drops.iloc[position])
+        barriers.append(Barrier(kind, name, drop, geometry))
+    return barriers
+
+
+def _float_or_nan(value: object) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def window_channel(
+    channel: np.ndarray,
+    transform: tuple[float, float, float, float, float, float],
+    bounds: tuple[float, float, float, float],
+    margin_m: float = WINDOW_MARGIN_M,
+) -> np.ndarray:
+    """A copy of `channel` kept only inside `bounds` (xmin, ymin, xmax, ymax) widened by a margin.
+
+    A channel far from the model never enters it, so fitting it only costs time.
+    """
+    xmin, ymin, xmax, ymax = bounds
+    res_x, res_y, x0, y0 = float(transform[0]), -float(transform[4]), transform[2], transform[5]
+    col0 = int(math.floor((xmin - margin_m - x0) / res_x))
+    col1 = int(math.ceil((xmax + margin_m - x0) / res_x))
+    row0 = int(math.floor((y0 - (ymax + margin_m)) / res_y))
+    row1 = int(math.ceil((y0 - (ymin - margin_m)) / res_y))
+    col0, col1 = max(col0, 0), min(col1, channel.shape[1])
+    row0, row1 = max(row0, 0), min(row1, channel.shape[0])
+    kept = np.zeros_like(channel)
+    if col0 < col1 and row0 < row1:
+        kept[row0:row1, col0:col1] = channel[row0:row1, col0:col1]
+    return kept
+
+
+@dataclass
+class BedReport:
+    """What the fit found and did. `bed_document` gives the JSON form."""
+
+    parameters: dict[str, Any] = field(default_factory=dict)
+    channel_pixels: int = 0
+    lake_pixels: int = 0
+    gap_pixels: int = 0
+    cuts: list[dict[str, Any]] = field(default_factory=list)
+    barriers_skipped: dict[str, int] = field(default_factory=dict)
+    raised: int = 0
+    lowered: int = 0
+    median_change_m: float = 0.0
+    max_change_m: float = 0.0
+    mean_bias_m: float = 0.0
+    violations_before: int = 0
+    rises_after_fit: int = 0
+    violations_after: int = 0
+    min_drop_max_lift_m: float = 0.0
+    closing_raised: int = 0
+    closing_max_raise_m: float = 0.0
+    climbs_at_cuts: int = 0
+    confluence_blocks: list[dict[str, Any]] = field(default_factory=list)
+
+
+def bed_document(report: BedReport) -> dict[str, Any]:
+    """The JSON form of a report, the keys of the v2 `dem_ground_bed.json`."""
+    return {
+        "parameters": report.parameters,
+        "channel_pixels": report.channel_pixels,
+        "lake_pixels": report.lake_pixels,
+        "gap_pixels": report.gap_pixels,
+        "cut_pixels": len(report.cuts),
+        "cuts": report.cuts,
+        "barriers_skipped": report.barriers_skipped,
+        "raised": report.raised,
+        "lowered": report.lowered,
+        "median_change_m": report.median_change_m,
+        "max_change_m": report.max_change_m,
+        "mean_bias_m": report.mean_bias_m,
+        "violations_before": report.violations_before,
+        "rises_after_fit": report.rises_after_fit,
+        "violations_after": report.violations_after,
+        "min_drop_max_lift_m": report.min_drop_max_lift_m,
+        "closing_raised": report.closing_raised,
+        "closing_max_raise_m": report.closing_max_raise_m,
+        "climbs_at_cuts": report.climbs_at_cuts,
+        "confluence_blocks": report.confluence_blocks,
+    }
+
+
+def regularize_bed(
+    dem: Raster,
+    pointer: Raster,
+    channel: np.ndarray,
+    options: BedRegularization,
+    barriers: Sequence[Barrier] = (),
+    lakes: Sequence = (),
+    gap: np.ndarray | None = None,
+    snap_radius: float = 30.0,
+) -> tuple[Raster, BedReport]:
+    """The ground with its channel pixels regularised, and the report (v2 `regularize_channel_bed`).
+
+    `channel` is the boolean mask of the tree, `gap` the notch footprint, `snap_radius` the
+    `[geographic.crossings]` radius that snaps a barrier to the channel. Only pixels that are
+    channel, valid and outside every lake enter the tree. The result is the ground itself
+    off the tree, on its grid and in its dtype.
+    """
+    from rasterio.features import geometry_mask
+    from rasterio.transform import Affine, xy
+
+    transform = Affine(*dem.transform)
+    top = dem.values
+    valid = np.isfinite(top)
+    if dem.nodata is not None:
+        valid &= top != dem.nodata
+    report = BedReport(parameters={"min_slope": float(options.min_slope)})
+    res_x, res_y = abs(float(transform.a)), abs(float(transform.e))
+    on_tree = channel & valid
+    if lakes:
+        in_lake = geometry_mask(lakes, out_shape=top.shape, transform=transform, invert=True)
+        report.lake_pixels = int(np.count_nonzero(on_tree & in_lake))
+        on_tree &= ~in_lake
+    pointer_codes = np.where(np.isfinite(pointer.values), pointer.values, 0).astype(int)
+    tree = pixel_tree(on_tree, pointer_codes, res_x=res_x, res_y=res_y)
+    out = np.array(top, copy=True)
+    report.channel_pixels = tree.size
+    if tree.size == 0:
+        return replace(dem, values=out), report
+
+    node_values = top[tree.rows, tree.cols].astype(float)
+    is_gap = (
+        np.zeros(tree.size, dtype=bool)
+        if gap is None
+        else np.asarray(gap[tree.rows, tree.cols], dtype=bool)
+    )
+    xs, ys = xy(transform, tree.rows, tree.cols)
+    xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+    cut, cut_rows = _cuts(xs, ys, tree.receiver, barriers, lakes, snap_radius, report)
+    fit = fit_bed_on_tree(
+        node_values,
+        tree.receiver,
+        tree.edge_length,
+        gap=is_gap,
+        cut=cut,
+        min_slope=options.min_slope,
+    )
+    out[tree.rows, tree.cols] = fit.values.astype(out.dtype)
+
+    report.gap_pixels = int(is_gap.sum())
+    for name in (
+        "raised",
+        "lowered",
+        "median_change_m",
+        "max_change_m",
+        "mean_bias_m",
+        "violations_before",
+        "rises_after_fit",
+        "violations_after",
+        "min_drop_max_lift_m",
+        "closing_raised",
+        "closing_max_raise_m",
+        "climbs_at_cuts",
+    ):
+        setattr(report, name, getattr(fit, name))
+    report.cuts = [
+        {
+            **row,
+            "climb_m": (
+                None
+                if tree.receiver[node] < 0
+                else max(float(fit.values[tree.receiver[node]] - fit.values[node]), 0.0)
+            ),
+        }
+        for node, row in cut_rows
+    ]
+    report.confluence_blocks = _confluence_blocks(fit, tree, cut, xs, ys)
+    return replace(dem, values=out), report
+
+
+def _cuts(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    receiver: np.ndarray,
+    barriers: Sequence[Barrier],
+    lakes: Sequence,
+    snap_radius_m: float,
+    report: BedReport,
+) -> tuple[np.ndarray, list[tuple[int, dict[str, Any]]]]:
+    """Cut the tree around the channel pixel nearest each barrier within the snap radius.
+
+    Both edges of the snapped pixel are cut, the one into it and the one out of it, so a snap on
+    the crest or on the pond-side foot leaves the pond its own tree and the crest its own value.
+    """
+    import shapely
+
+    cut = np.zeros(xs.size, dtype=bool)
+    rows: list[tuple[int, dict[str, Any]]] = []
+    if not barriers:
+        return cut, rows
+    centres = shapely.points(xs, ys)
+    snapped: set[int] = set()
+    skipped = report.barriers_skipped
+    for barrier in barriers:
+        geometry = barrier.geometry
+        if any(lake.contains(geometry) for lake in lakes):
+            skipped["in_lake"] = skipped.get("in_lake", 0) + 1
+            continue
+        x0, y0, x1, y1 = geometry.bounds
+        near = np.flatnonzero(
+            (xs >= x0 - snap_radius_m)
+            & (xs <= x1 + snap_radius_m)
+            & (ys >= y0 - snap_radius_m)
+            & (ys <= y1 + snap_radius_m)
+        )
+        distance = shapely.distance(centres[near], geometry) if near.size else np.empty(0)
+        if near.size == 0 or float(distance.min()) > snap_radius_m:
+            skipped["off_channel"] = skipped.get("off_channel", 0) + 1
+            continue
+        node = int(near[int(np.argmin(distance))])
+        if node in snapped:
+            skipped["same_pixel"] = skipped.get("same_pixel", 0) + 1
+            continue
+        snapped.add(node)
+        cut[node] = True
+        cut[receiver == node] = True
+        drop = barrier.drop_m
+        rows.append(
+            (
+                node,
+                {
+                    "kind": barrier.kind,
+                    "name": barrier.name,
+                    "drop_m": None if not math.isfinite(drop) else float(drop),
+                    "x": float(xs[node]),
+                    "y": float(ys[node]),
+                },
+            )
+        )
+    return cut, rows
+
+
+def _confluence_blocks(
+    fit: BedFit, tree: PixelTree, cut: np.ndarray, xs: np.ndarray, ys: np.ndarray
+) -> list[dict[str, Any]]:
+    """The pooled blocks at a confluence, largest change first, with their position."""
+    blocks: list[dict[str, Any]] = []
+    down = np.where(cut, -1, tree.receiver)
+    edges = np.flatnonzero(down >= 0)
+    all_givers = np.bincount(down[edges], minlength=tree.size)
+    for block in fit.blocks:
+        if not block.holds_confluence:
+            continue
+        nodes = block.nodes
+        member = np.zeros(tree.size, dtype=bool)
+        member[nodes] = True
+        inner = nodes[(down[nodes] >= 0) & member[np.maximum(down[nodes], 0)]]
+        inner_givers = np.bincount(down[inner], minlength=tree.size)
+        confluences = nodes[(all_givers[nodes] >= 2) & (inner_givers[nodes] >= 1)]
+        exits = nodes[(down[nodes] < 0) | ~member[np.maximum(down[nodes], 0)]]
+        exit_node = int(exits[0]) if exits.size else int(nodes[0])
+        blocks.append(
+            {
+                "pixels": int(nodes.size),
+                "amplitude_m": block.amplitude_m,
+                "max_raise_m": block.max_raise_m,
+                "max_lowering_m": block.max_lowering_m,
+                "exit": [float(xs[exit_node]), float(ys[exit_node])],
+                "confluences": [[float(xs[n]), float(ys[n])] for n in confluences],
+            }
+        )
+    return blocks

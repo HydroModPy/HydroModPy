@@ -19,15 +19,26 @@ from hydromodpy.call import Call
 from hydromodpy.data import recharge
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid
-from hydromodpy.mesh import ENGINES, MeshOptions
+from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
 from hydromodpy.model import DrainRule, Model, build
 from hydromodpy.model.column import ConstantThickness, modflow_column
 from hydromodpy.model.properties import KINDS
-from hydromodpy.runs.record import RunFolder, fail, keep_solver, open_run, seal, write_mesh
+from hydromodpy.pipeline.mesh import mesh_of
+from hydromodpy.pipeline.site import site_of
+from hydromodpy.runs.record import (
+    RunFolder,
+    fail,
+    keep_solver,
+    open_run,
+    seal,
+    write_layers,
+    write_mesh,
+)
 from hydromodpy.runs.zarr_store import FolderStore
 from hydromodpy.solvers import SOLVERS, Sim, read, solve
+from hydromodpy.terrain.delineate import geographic_tables
 from hydromodpy.terrain.dem import Site
-from hydromodpy.terrain.site import GeographicOptions, build_site
+from hydromodpy.terrain.streams import network_table, table_name
 from hydromodpy.time import TimeAxis, axis_of
 from hydromodpy.units import SI_SPELLING
 
@@ -45,20 +56,6 @@ class Result:
     sim: Sim
 
 
-def site_of(geographic: GeographicOptions, call: Call) -> Site:
-    """The site of the run."""
-    return build_site(geographic, call.data_root, call.root / ".hmp" / "terrain")
-
-
-def mesh_of(mesh: MeshOptions, site: Site) -> Grid:
-    """The grid of the mesh engine the section names."""
-    if mesh.engine not in ENGINES:
-        raise ConfigError(
-            f"[mesh] engine {mesh.engine!r} is not one of {sorted(ENGINES)}", code="E101"
-        )
-    return ENGINES[mesh.engine](mesh, site)
-
-
 def time_of(config) -> TimeAxis:
     """The period axis of the run."""
     flow = config.flow
@@ -74,7 +71,7 @@ def time_of(config) -> TimeAxis:
 
 def recharge_record(config, call: Call, time: TimeAxis) -> recharge.Record | None:
     """The recharge record of [data.recharge]. An undated run reads one sample at its start."""
-    if not config.flow.sinks_sources.recharge.enabled:
+    if not config.flow.sinks_sources.recharge.enabled or config.data.recharge is None:
         return None
     t = config.simulation.time
     start, end = (t.start_datetime, t.end_datetime) if t is not None else (time.start, time.start)
@@ -153,6 +150,10 @@ def record(run: RunFolder, config, model: Model, sim: Sim, solver: str) -> Sim:
     )
     read(sim, store)
     store.write_table("parameters", parameters(model, config))
+    if model.grid.faces is not None:
+        store.write_table("mesh_face_families", face_family_rows(model.grid))
+    if model.grid.chains:
+        store.write_table("mesh_cell_families", cell_family_rows(model.grid))
     kept = keep_solver(run, sim.folder, keep=results.keep_solver_files)
     return dataclasses.replace(sim, folder=kept)
 
@@ -163,13 +164,18 @@ def run(
     """Run a project: build the site, the mesh and the Model, solve, write the run folder."""
     call = call or Call.local(root)
     solver, options = solver_of(config)
-    site = site_of(config.geographic, call)
-    grid = mesh_of(config.mesh, site)
+    site = site_of(config.geographic, config.data, call)
+    grid = mesh_of(config.mesh, config.geographic, site, call)
     model = model_of(config, call, site, grid, solver)
     folder = open_run(call.root, config.simulation.name, config_text)
     work = None
     try:
         write_mesh(folder, grid)
+        layers = geographic_tables(site, config.geographic.terrain_engine)
+        generated = network_table(site)
+        if generated is not None:
+            layers[table_name("generated")] = generated
+        write_layers(folder, layers)
         built = solve(model, solver, options, call, build_only=True)
         work = built.folder
         with call.clock.span("solve"):

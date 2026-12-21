@@ -11,8 +11,10 @@ and ``.``, so ``"m^2/s"``, ``"M2/S"`` and ``"m2 / s"`` are one spelling. A year 
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
 import numpy as np
+from pydantic import BeforeValidator
 
 _MIN, _H, _DAY, _WEEK = 60.0, 3600.0, 86400.0, 604800.0
 _YEAR = 365.25 * _DAY
@@ -84,6 +86,15 @@ def read_si(value: float | str, kind: str) -> float:
         number, unit = parse(value)
         return float(to_si(number, unit, kind))
     return float(to_si(value, None, kind))
+
+
+def as_length(value: float | str) -> float:
+    """A length in metres from a number or a text such as "50 m" or "0.05 km"."""
+    return read_si(value, "length")
+
+
+Length = Annotated[float, BeforeValidator(as_length)]
+"""A length field of an options class: a number in metres or a text with its unit."""
 
 
 # text -> (kind, factor to SI). SI units: m, s, m2, m3, m/s, m3/s, m2/s, 1/m, 1/s, W/m2.

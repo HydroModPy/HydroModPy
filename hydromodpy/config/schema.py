@@ -12,7 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from hydromodpy.data.recharge import RechargeData
+from hydromodpy.data import SECTIONS
+from hydromodpy.data.climate import VolumeClosureOptions
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import DomainOptions, FlowOptions
 from hydromodpy.runs.record import ResultsOptions
@@ -28,16 +29,25 @@ class SiteOptions(BaseModel):
     name: str | None = None
 
 
-class DataOptions(BaseModel):
-    """[data] the data sources of the run."""
-
-    model_config = ConfigDict(extra="forbid")
-    types: list[str] = Field(default_factory=list, description="Kinds of data the run loads.")
-    inference_mode: Literal["warn", "strict"] = Field(
-        "warn", description="What a data type the run needs but does not list does."
+@cache
+def data_class() -> type[BaseModel]:
+    """[data]: the kinds of data a run loads, then one optional section per kind of `SECTIONS`."""
+    sections = {
+        name: (cls | None, Field(None, description=(cls.__doc__ or "").split("\n")[0]))
+        for name, cls in SECTIONS.items()
+    }
+    return create_model(
+        "DataOptions",
+        __config__=ConfigDict(extra="forbid"),
+        __doc__="[data] the data sources of the run.",
+        types=(list[str], Field(default_factory=list, description="Kinds of data the run loads.")),
+        inference_mode=(
+            Literal["warn", "strict"],
+            Field("warn", description="What a data type the run needs but does not list does."),
+        ),
+        volume_closure=(VolumeClosureOptions | None, Field(None)),
+        **sections,
     )
-    oceanic: dict = Field(default_factory=dict, description="Sea level sources (later lot).")
-    recharge: RechargeData = Field(default_factory=RechargeData)
 
 
 class SimulationOptions(BaseModel):
@@ -66,9 +76,9 @@ def project_class() -> type[BaseModel]:
         export=(list, Field(default_factory=list, description="Read by a later lot.")),
         workflow=raw,
         site=(SiteOptions, Field(default_factory=SiteOptions)),
-        geographic=(GeographicOptions, Field(default_factory=GeographicOptions)),
+        geographic=(GeographicOptions, Field(description="The site of the model.")),
         domain=(DomainOptions, Field(default_factory=DomainOptions)),
-        data=(DataOptions, Field(default_factory=DataOptions)),
+        data=(data_class(), Field(default_factory=data_class())),
         flow=(FlowOptions, Field(default_factory=FlowOptions)),
         transport=raw,
         simulation=(SimulationOptions, Field(default_factory=SimulationOptions)),

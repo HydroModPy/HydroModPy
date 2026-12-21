@@ -1,0 +1,448 @@
+"""Refusals of the data layer: the lockfile of a frozen run, hosts, URLs, requests, sidecars.
+
+One input per row with its error class, code and sentence. No test opens the network:
+a refusal comes before any connection.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hydromodpy.call import Call
+from hydromodpy.data import cache, http, lock
+from hydromodpy.data.source import (
+    FileOptions,
+    Loaded,
+    Request,
+    UrlOptions,
+    fetch_url,
+    source,
+    url_source,
+)
+from hydromodpy.errors import ConfigError, DataError, StoreError
+from hydromodpy.io import sha256_file
+
+
+class Spec(FileOptions):
+    product: str | None = None
+
+
+# -- a frozen run ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def frozen(scratch: Path):
+    """A project whose lockfile pins station A and the user file `inputs/dem.tif`."""
+    project = scratch / "project"
+    root = project / "data"
+    folder = root / "hydrometry"
+    folder.mkdir(parents=True)
+    chronicle = folder / "hydrometry_hubeau_A_2000.csv"
+    chronicle.write_text("datetime,value\n2000-01-01,1.0\n")
+    cache.record(root, chronicle, variable="hydrometry", source="hubeau", station_id="A")
+    mine = project / "inputs" / "dem.tif"
+    mine.parent.mkdir()
+    mine.write_bytes(b"dem")
+    user = lock.user_file_input(mine, variable="dem", project_root=project)
+    pin = lock.lock_project(lock.lockfile_path(project), root, user_files=[user])
+    call = Call(**{**Call.local(project, data_root=root).__dict__, "lock": pin})
+    return root, lock.locked_of(call)
+
+
+def find(root: Path, locked, station: str):
+    return cache.find(cache.scan(root), "hydrometry", "hubeau", station_id=station, locked=locked)
+
+
+def record(root: Path, locked, station: str) -> None:
+    path = root / "hydrometry" / f"hydrometry_hubeau_{station}_2000.csv"
+    path.write_text("datetime,value\n")
+    cache.record(
+        root, path, variable="hydrometry", source="hubeau", station_id=station, locked=locked
+    )
+
+
+def row_not_pinned(root, locked):
+    record(root, None, "B")
+    find(root, locked, "B")
+
+
+def other_bytes(root, locked):
+    path = root / "hydrometry" / "hydrometry_hubeau_A_2000.csv"
+    path.write_text("datetime,value\n2000-01-01,2.0\n")
+    side = cache.read_sidecar(path)
+    cache.write_sidecar(path, side.model_copy(update={"sha256": sha256_file(path)}))
+    find(root, locked, "A")
+
+
+def empty_answer(root, locked):
+    cache.record_empty(
+        root,
+        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_C"),
+        variable="hydrometry",
+        source="hubeau",
+        station_id="C",
+        locked=locked,
+    )
+
+
+def user_file_other_bytes(root, locked):
+    mine = root.parent / "inputs" / "dem.tif"
+    mine.write_bytes(b"other dem")
+    lock.reject_frozen_user_file(locked, variable="dem", path=mine)
+
+
+def user_file_nobody_pinned(root, locked):
+    other = root.parent / "inputs" / "other.tif"
+    other.write_bytes(b"other")
+    lock.reject_frozen_user_file(locked, variable="dem", path=other)
+
+
+def empty_where_file_is_pinned(root, locked):
+    lock.reject_frozen_empty(locked, variable="hydrometry", source="hubeau", station_id="A")
+
+
+def empty_nobody_pinned(root, locked):
+    lock.reject_frozen_empty(locked, variable="hydrometry", source="hubeau", station_id="Q")
+
+
+FROZEN = [
+    pytest.param(
+        lambda r, k: find(r, k, "Z"),
+        "Frozen data mode forbids cache misses: hydrometry/hubeau/Z is absent from the data cache",
+        id="a miss",
+    ),
+    pytest.param(
+        row_not_pinned, "forbids data cache rows absent from hydromodpy.lock", id="a row not pinned"
+    ),
+    pytest.param(
+        other_bytes, "detected a SHA-256 mismatch for hydrometry/hubeau/A", id="other bytes"
+    ),
+    pytest.param(
+        lambda r, k: record(r, k, "B"),
+        "forbids registering a downloaded artefact absent from hydromodpy.lock",
+        id="a new record",
+    ),
+    pytest.param(
+        empty_answer,
+        "forbids registering a downloaded artefact absent from hydromodpy.lock",
+        id="a new empty answer",
+    ),
+    pytest.param(
+        lambda r, k: lock.reject_frozen_download(
+            k, variable="hydrometry", source="hubeau", station_id="A", detail="is asked"
+        ),
+        "Frozen data mode forbids a download: hydrometry/hubeau/A is asked",
+        id="a download",
+    ),
+    pytest.param(
+        user_file_other_bytes,
+        "forbids a user file whose SHA-256 does not match",
+        id="user file bytes",
+    ),
+    pytest.param(
+        user_file_nobody_pinned,
+        "forbids a user file absent from hydromodpy.lock: dem/file/",
+        id="user file not pinned",
+    ),
+    pytest.param(
+        empty_where_file_is_pinned,
+        "found an empty answer for hydrometry/hubeau/A, and hydromodpy.lock pins the file",
+        id="empty where a file is pinned",
+    ),
+    pytest.param(
+        empty_nobody_pinned, r"hydrometry/hubeau/Q \(an empty answer\)", id="empty not pinned"
+    ),
+]
+
+
+@pytest.mark.parametrize(("act", "said"), FROZEN)
+def test_a_frozen_run_refuses_what_its_lockfile_does_not_pin(
+    frozen, act: Callable[[Path, lock.LockedInputs], object], said: str
+):
+    root, locked = frozen
+    with pytest.raises(DataError, match=said) as raised:
+        act(root, locked)
+    assert raised.value.code == "E210"
+    assert str(raised.value).startswith("HMPY.E210: ")
+
+
+def test_a_file_found_where_the_lockfile_pins_an_empty_answer_is_refused(scratch):
+    root = scratch / "data"
+    path = root / "h" / "h_s_A_2000.csv"
+    path.parent.mkdir(parents=True)
+    path.write_text("x")
+    cache.record_empty(
+        root, cache.empty_path_for(path.parent, "h_s_A"), variable="h", source="s", station_id="A"
+    )
+    pin = lock.lock_project(scratch / "hydromodpy.lock", root)
+    cache.record(root, path, variable="h", source="s", station_id="A")
+    locked = lock.LockedInputs(scratch, pin, tuple(lock.read_inputs(pin)))
+    with pytest.raises(DataError, match="pins an empty answer for it") as raised:
+        cache.find(cache.scan(root), "h", "s", station_id="A", locked=locked)
+    assert raised.value.code == "E210"
+
+
+def test_a_frozen_call_without_its_lockfile_is_refused(scratch):
+    call = Call(**{**Call.local(scratch).__dict__, "lock": scratch / "hydromodpy.lock"})
+    with pytest.raises(DataError, match="requires an existing lockfile") as raised:
+        lock.locked_of(call)
+    assert raised.value.code == "E210"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ('schema = "hydromodpy.lock.v3"\n', "hydromodpy.lock.v3"),
+        ('schema = "hydromodpy.lock.v1"\n', "hydromodpy.lock.v1"),
+        ("input = []\n", "has schema None"),
+    ],
+)
+def test_a_lockfile_of_another_version_is_refused(scratch, text, said):
+    path = scratch / "hydromodpy.lock"
+    path.write_text(text)
+    with pytest.raises(StoreError, match=said) as raised:
+        lock.read_inputs(path)
+    assert raised.value.code == "E824"
+    assert "Write it again with `hmp data lock`." in str(raised.value)
+
+
+# -- hosts and URLs ---------------------------------------------------------------------------------
+
+
+def request(root: Path, **kw) -> Request:
+    return Request("hydrometry", root / "hydrometry", **kw)
+
+
+def test_a_host_outside_the_bounds_is_refused_before_the_source_runs(scratch):
+    ran: list = []
+
+    @source("hydrometry", "hubeau", hosts=("hubeau.eaufrance.fr", "other.example"), kind="files")
+    def hubeau(spec, request, call):
+        ran.append(1)
+        return Loaded("hydrometry")
+
+    call = Call.bounded(scratch, hosts={"geo.example"})
+    with pytest.raises(
+        ConfigError, match="asking hydrometry_hubeau: the host 'hubeau.eaufrance.fr'"
+    ) as e:
+        hubeau(Spec(), request(scratch), call)
+    assert e.value.code == "E107" and "--allow-host" in str(e.value) and ran == []
+    offline = Call.bounded(scratch, hosts=())
+    with pytest.raises(ConfigError, match="none: this call is offline"):
+        hubeau(Spec(), request(scratch), offline)
+
+
+def test_the_host_table_serves_a_source_that_names_none(scratch):
+    @source("hydrometry", "hubeau", kind="files")
+    def hubeau(spec, request, call):
+        raise AssertionError("must not run")
+
+    with pytest.raises(ConfigError, match="hubeau.eaufrance.fr"):
+        hubeau(Spec(), request(scratch), Call.bounded(scratch, hosts=()))
+
+
+URLS = [
+    ("ftp://example.com/f.tif", "scheme 'ftp' is not supported"),
+    ("file:///tmp/dem.tif", "scheme 'file' is not supported"),
+    ("http://example.com/f.tif", "uses http without a pinned sha256"),
+    ("https://user:pass@example.com/f.tif", "embedded credentials"),
+    ("https://admin@example.com/f.tif", "embedded credentials"),
+    ("https://example.com/f.tif?X-Amz-Signature=1", "signature parameter 'X-Amz-Signature'"),
+    ("https://example.com/f.tif?Token=s", "signature parameter 'Token'"),
+    ("https:///f.tif", "names no host"),
+]
+
+
+@pytest.mark.parametrize(("url", "said"), URLS)
+def test_a_url_that_breaks_a_rule_is_refused(scratch, url, said):
+    with pytest.raises(ConfigError, match=said) as raised:
+        http.guard_url(Call.local(scratch), url, resolve_dns=False)
+    assert raised.value.code == "E107"
+
+
+def test_http_is_refused_without_a_pinned_sha256_before_any_connection(scratch):
+    with pytest.raises(ConfigError, match="uses http without a pinned sha256") as raised:
+        http.download(Call.local(scratch), "http://example.com/f.tif", scratch / "f.tif")
+    assert raised.value.code == "E107" and not (scratch / "f.tif").exists()
+
+
+def test_a_download_from_a_host_the_call_does_not_allow_is_refused(scratch):
+    with pytest.raises(ConfigError, match="the host 'example.com' is not allowed") as raised:
+        http.download(
+            Call.bounded(scratch, hosts={"other.example"}), "https://example.com/f", scratch / "f"
+        )
+    assert raised.value.code == "E107"
+    with pytest.raises(ConfigError, match="the host 'example.com' is not allowed"):
+        http.get(Call.bounded(scratch, hosts=()), "https://example.com/f")
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [
+        ({"url": "http://example.com/f"}, "uses http without a pinned sha256"),
+        ({"url": "https://example.com/f", "sha256": "abc"}, "String should match pattern"),
+        ({"url": "https://example.com/f", "extra": 1}, "Extra inputs are not permitted"),
+        ({}, "Field required"),
+    ],
+)
+def test_the_options_of_a_url_source_are_refused_at_reading(fields, said):
+    with pytest.raises(ValueError, match=said):
+        UrlOptions(**fields)
+    UrlOptions(url="http://example.com/f", sha256="a" * 64)
+
+
+def test_a_url_source_serves_only_the_host_of_its_url(scratch):
+    reads: list = []
+    run = url_source("etp", lambda spec, request, call: reads.append(spec) or Loaded("etp"))
+    spec = UrlOptions(url="https://data.example/f.nc")
+    req = Request("etp", scratch / "etp")
+    with pytest.raises(ConfigError, match="the host 'data.example' is not allowed"):
+        run(spec, req, Call.bounded(scratch, hosts={"other.example"}))
+    assert reads == []
+
+
+def test_a_frozen_run_never_downloads_a_url(scratch):
+    pin = scratch / "hydromodpy.lock"
+    lock.lock_project(pin, scratch / "data")
+    call = Call(**{**Call.bounded(scratch, hosts={"data.example"}).__dict__, "lock": pin})
+    with pytest.raises(DataError, match="forbids a download: etp/url/- is not cached") as raised:
+        fetch_url(
+            "etp",
+            UrlOptions(url="https://data.example/f.nc"),
+            Request("etp", scratch / "data" / "etp"),
+            call,
+        )
+    assert raised.value.code == "E210"
+
+
+# -- requests, paths, answers, sidecars ----------------------------------------------------------------
+
+
+def make(period="optional", kind="files", selectors=(), names=None):
+    @source(
+        "hydrometry", "hubeau", hosts=(), period=period, kind=kind, selectors=selectors, names=names
+    )
+    def hubeau(spec, request, call):
+        return Loaded("hydrometry")
+
+    return hubeau
+
+
+def test_a_period_the_source_cannot_serve_is_refused(scratch):
+    call = Call.local(scratch)
+    start, end = datetime(2020, 1, 1), datetime(2020, 12, 31)
+    with pytest.raises(DataError, match="needs a period and the request carries none") as raised:
+        make(period="required")(Spec(), request(scratch), call)
+    assert raised.value.code == "E207"
+    with pytest.raises(DataError, match="has no time axis to cut") as raised:
+        make(period="refused")(Spec(), request(scratch, start=start, end=end), call)
+    assert raised.value.code == "E208"
+    make(period="refused")(Spec(), request(scratch), call)
+    make(period="required")(Spec(), request(scratch, start=start, end=end), call)
+
+
+SELECTORS = [
+    (Spec(), {}, ("extent", "station_ids"), "selects nothing", "E207"),
+    (Spec(station_ids=["A"]), {"bbox": (0, 0, 1, 1)}, ("extent", "station_ids"), "at once", "E208"),
+    (Spec(station_ids=["A"]), {}, ("extent",), r"does not select by \['station_ids'\]", "E208"),
+]
+
+
+@pytest.mark.parametrize(("spec", "kw", "declared", "said", "code"), SELECTORS)
+def test_a_request_that_selects_wrongly_is_refused(scratch, spec, kw, declared, said, code):
+    run = make(selectors=declared)
+    with pytest.raises(DataError, match=said) as raised:
+        run(spec, request(scratch, **kw), Call.local(scratch))
+    assert raised.value.code == code
+
+
+def test_a_path_outside_the_roots_of_the_call_is_refused(scratch):
+    call = Call.bounded(scratch, hosts=())
+    with pytest.raises(ConfigError, match="outside the allowed roots") as raised:
+        make()(Spec(path=Path("/elsewhere/data.csv")), request(scratch), call)
+    assert raised.value.code == "E107"
+    with pytest.raises(ConfigError, match="outside the allowed roots"):
+        make()(Spec(mask_path=Path("/elsewhere/mask.shp")), request(scratch), call)
+
+
+def field_source(dataset, names=("etp",)):
+    @source("etp", "sim2", hosts=(), kind="fields", names=names)
+    def sim2(spec, request, call):
+        return Loaded("etp", fields=(dataset,))
+
+    return sim2
+
+
+def test_a_field_the_source_did_not_declare_is_refused(scratch):
+    import xarray as xr
+
+    ds = xr.Dataset({"rain": (("x",), np.ones(2))})
+    req = Request("etp", scratch / "etp", bbox=(0, 0, 1, 1), crs="EPSG:2154")
+    with pytest.raises(DataError, match=r"produced \['rain'\], which its declaration") as raised:
+        field_source(ds)(Spec(), req, Call.local(scratch, data_root=scratch / "data"))
+    assert raised.value.code == "E209"
+
+
+def test_a_field_with_no_crs_is_refused(scratch):
+    import xarray as xr
+
+    ds = xr.Dataset({"etp": (("x",), np.ones(2))})
+    req = Request("etp", scratch / "data" / "etp", bbox=(0, 0, 1, 1))
+    with pytest.raises(DataError, match="answered 'etp' with no CRS") as raised:
+        field_source(ds)(Spec(), req, Call.local(scratch, data_root=scratch / "data"))
+    assert raised.value.code == "E209" and not list((scratch / "data").rglob("*.nc"))
+
+
+SIDECARS = [
+    ({"source": "hubeau", "sha256": "0" * 64, "bytes": 1}, "names no variable"),
+    ({"source": "hubeau", "sha256": "0" * 64, "variable": "hydrometry"}, "carries no bytes"),
+]
+
+
+@pytest.mark.parametrize(("fields", "said"), SIDECARS)
+def test_a_sidecar_is_refused_at_writing(scratch, fields, said):
+    target = scratch / "x.csv"
+    target.write_bytes(b"x")
+    with pytest.raises(DataError, match=said) as raised:
+        cache.write_sidecar(target, cache.Sidecar(**fields))
+    assert raised.value.code == "E202" and not (scratch / "x.csv.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [
+        ({"source": "hubeau", "variable": "v"}, "carries the sha256 of its file"),
+        ({"source": "hubeau", "empty": True, "sha256": "0" * 64}, "carries no sha256 and no bytes"),
+        (
+            {"source": "hubeau", "sha256": "0" * 64, "colour": "red"},
+            "Extra inputs are not permitted",
+        ),
+    ],
+)
+def test_a_sidecar_that_contradicts_itself_is_refused(fields, said):
+    with pytest.raises(ValueError, match=said):
+        cache.Sidecar(**fields)
+
+
+def test_a_file_outside_the_data_folder_or_gone_cannot_be_recorded(scratch):
+    root = scratch / "data"
+    root.mkdir()
+    outside = scratch / "a.csv"
+    outside.write_text("x")
+    with pytest.raises(DataError, match="lies outside the data folder") as raised:
+        cache.record(root, outside, variable="v", source="s")
+    assert raised.value.code == "E202"
+    with pytest.raises(DataError, match="is not a file"):
+        cache.record(root, root / "gone.csv", variable="v", source="s")
+
+
+def test_the_database_of_a_pre_release_is_refused(scratch):
+    (scratch / "cache.duckdb").write_text("")
+    with pytest.raises(DataError, match="data cache database of a pre-release of 2.0") as raised:
+        cache.scan(scratch)
+    assert raised.value.code == "E202"

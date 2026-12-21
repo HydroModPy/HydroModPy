@@ -134,6 +134,7 @@ def arrow_schema(name: str):
             return pa.timestamp("ms", tz="UTC")
         return {
             "string": pa.string(),
+            "int32": pa.int32(),
             "int64": pa.int64(),
             "double": pa.float64(),
             "bool": pa.bool_(),
@@ -271,6 +272,32 @@ TABLES = {
             ("calibrated", "bool"),
         ),
         pk=("sim_id", "param_name", "zone_id"),
+    ),
+    "mesh_face_families": Table(
+        columns=(
+            ("sim_id", "string"),
+            ("face_row", "int32"),
+            ("family", "string"),
+            ("edge_id", "int32"),
+            ("node_a", "int32"),
+            ("node_b", "int32"),
+            ("cell_a", "int32"),
+            ("cell_b", "int32"),
+            ("zone_left", "string"),
+            ("zone_right", "string"),
+        ),
+        pk=("sim_id", "face_row"),
+    ),
+    "mesh_cell_families": Table(
+        columns=(
+            ("sim_id", "string"),
+            ("family", "string"),
+            ("chain_id", "int32"),
+            ("position", "int32"),
+            ("cell_id", "int32"),
+            ("offset_m", "double"),
+        ),
+        pk=("sim_id", "family", "chain_id", "position"),
     ),
 }
 """The Parquet tables of a run, schema version v3. A table name is written here only."""

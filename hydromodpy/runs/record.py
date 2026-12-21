@@ -112,21 +112,41 @@ def open_run(root: Path, name: str, config_text: str | None = None) -> RunFolder
     return run
 
 
+FACE_COLUMNS = ("family", "cell_a", "cell_b", "node_a", "node_b", "zone_left", "zone_right")
+"""Columns of the face table in mesh.npz, as the v2 bundle names them."""
+
+
 def write_mesh(run: RunFolder, grid: Grid) -> Path:
-    """mesh/mesh.npz: vertices, cells and centres of the grid, as the v2 bundle holds them."""
+    """mesh/mesh.npz: the arrays of the grid, its river chains and face rows, as the v2 bundle."""
     folder = run.path / "mesh"
     folder.mkdir(exist_ok=True)
-    empty = np.zeros(0, dtype=np.int64)
-    np.savez(
-        folder / "mesh.npz",
-        vertices=np.asarray(grid.vertices, dtype=np.float64),
-        connectivity=np.asarray(grid.cells),
-        centers=np.asarray(grid.centres, dtype=np.float64),
-        chain_id=empty,
-        chain_length=empty,
-        chain_cells=empty,
-    )
+    chains = grid.chains
+    arrays = {
+        "vertices": np.asarray(grid.vertices, dtype=np.float64),
+        "connectivity": np.asarray(grid.cells),
+        "centers": np.asarray(grid.centres, dtype=np.float64),
+        "chain_id": np.asarray([c.chain_id for c in chains], dtype=np.int64),
+        "chain_length": np.asarray([len(c.cells) for c in chains], dtype=np.int64),
+        "chain_cells": (
+            np.concatenate([np.asarray(c.cells, dtype=np.int64) for c in chains])
+            if chains
+            else np.zeros(0, dtype=np.int64)
+        ),
+    }
+    if grid.faces is not None:
+        arrays |= {f"faces/{name}": getattr(grid.faces, name) for name in FACE_COLUMNS}
+    if grid.cell_zone is not None:
+        arrays["cell_zone"] = np.asarray(grid.cell_zone)
+    np.savez(folder / "mesh.npz", **arrays)
     return folder / "mesh.npz"
+
+
+def write_layers(run: RunFolder, layers: dict) -> None:
+    """tables.parquet/<name>.parquet: each GeoDataFrame as GeoParquet with a bbox column."""
+    folder = run.path / "tables.parquet"
+    folder.mkdir(exist_ok=True)
+    for name, frame in layers.items():
+        frame.to_parquet(folder / f"{name}.parquet", write_covering_bbox=True)
 
 
 def keep_solver(run: RunFolder, folder: Path | None, keep: bool = True) -> Path | None:

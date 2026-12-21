@@ -12,7 +12,9 @@ import pytest
 
 from hydromodpy.call import Call
 from hydromodpy.config.load import load
-from hydromodpy.pipeline.run import mesh_of, model_of, site_of, solver_of
+from hydromodpy.pipeline.mesh import mesh_of
+from hydromodpy.pipeline.run import model_of, solver_of
+from hydromodpy.pipeline.site import site_of
 
 PROJECTS = Path(__file__).parents[1] / "scenarios" / "projects"
 
@@ -22,9 +24,9 @@ def model(scratch):
     shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
     config = load(scratch / "project.toml")
     call = Call.local(scratch)
-    site = site_of(config.geographic, call)
+    site = site_of(config.geographic, config.data, call)
     name, _ = solver_of(config)
-    return model_of(config, call, site, mesh_of(config.mesh, site), name)
+    return model_of(config, call, site, mesh_of(config.mesh, config.geographic, site, call), name)
 
 
 def test_the_model_is_frozen(model):

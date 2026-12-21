@@ -1,17 +1,39 @@
 """The regular engine: a structured grid of square cells, row 0 at the north.
 
-The node arithmetic is the one flopy uses for a StructuredGrid, so the nodes and cells are
-equal to the bit to the DISV grid flopy would build from the same rows and columns.
+The node arithmetic is the one of a structured finite-difference grid with a zero rotation,
+so the nodes and cells are equal to the bit to the v2 grid built from the same rows and columns.
+
+A grid cannot follow a line. A `cell` family (rivers) is rasterized with the thin-line rule
+of a raster line tool and ordered along the line. A `face` family becomes a staircase: the cells
+are labelled by the polygon of `domain boundary + family lines` that holds their centre, and
+the faces between two labels are the family faces. A barrier splits no polygon where it ends
+inside the domain, so its staircase is the faces whose two centres lie across it.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from hydromodpy.errors import ConfigError
-from hydromodpy.grid import Grid
+from hydromodpy.errors import MeshError
+from hydromodpy.grid import BOX_SIDES, Chain, Grid, amend, cell_polygons, geometry
+from hydromodpy.mesh.cells import annotate_side_cells, crossed_edges, line_crossing_cell_mask
+from hydromodpy.mesh.families import stack_faces
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.terrain.dem import Site
+from hydromodpy.mesh.plan import BARRIERS, LineFamily, MeshPlan
+
+PITCH_RTOL = 1.0e-9
+"""Relative gap under which a requested size equals the DEM pitch."""
+
+WINDOW_MARGIN_CELLS = 2
+"""Cells kept around a line when its crossing mask is computed on a sub-grid."""
+
+END_SNAP_REL = 1.0e-7
+"""A line end this share of the domain span from the boundary is noded into it."""
+
+SIDE_STATEMENT = (
+    "a side head applies to the cells that have a face on the side: their centre is "
+    "half a cell inside the domain"
+)
 
 
 def quad_grid(
@@ -33,31 +55,331 @@ def quad_grid(
     return vertices, cells
 
 
-def regular(options: MeshOptions, site: Site) -> Grid:
-    """A regular grid on the box of the site, at the DEM pixel or at a coarser cell size."""
-    xmin, ymin, xmax, ymax = site.outline.bounds
-    pixel, crs = site.dx, site.crs
-    h = pixel if options.cell_size is None else float(options.cell_size)
-    if h < pixel * (1 - 1e-9):
-        raise ConfigError(
-            f"[mesh] cell_size {h} m is finer than the DEM pixel {pixel} m", code="E101"
+def plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float, float, bool]:
+    """Shape, pitch and whether the grid is the DEM grid: (nrow, ncol, dx, dy, native).
+
+    `[mesh.regular] shape` fixes the shape. Without it the grid is the DEM grid when the
+    nominal size equals its pitch, and a coarser one otherwise. A resampled grid spans the
+    DEM bounds.
+    """
+    g = plan.grid
+    shape = None if options.regular is None else options.regular.shape
+    if shape is None:
+        h = float(plan.nominal_size)
+        if abs(h - g.dx) <= PITCH_RTOL * g.dx and abs(h - g.dy) <= PITCH_RTOL * g.dy:
+            shape = (g.nrow, g.ncol)
+        else:
+            if h < min(g.dx, g.dy) * (1.0 - PITCH_RTOL):
+                raise MeshError(
+                    f"the regular engine cannot mesh finer than the DEM: cell size {h} m, "
+                    f"DEM pitch {g.dx} x {g.dy} m, give a cell size of at least the pitch",
+                    code="E303",
+                )
+            shape = (max(1, round((g.ymax - g.ymin) / h)), max(1, round((g.xmax - g.xmin) / h)))
+    nrow, ncol = (int(n) for n in shape)
+    native = (nrow, ncol) == (g.nrow, g.ncol)
+    if native:
+        return nrow, ncol, g.dx, g.dy, True
+    return nrow, ncol, (g.xmax - g.xmin) / ncol, (g.ymax - g.ymin) / nrow, False
+
+
+def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
+    """The regular grid of the plan, with its river chains, face families and sides."""
+    if plan.triangulation is not None:
+        raise MeshError(
+            "the regular engine cannot use an input triangulation, "
+            "remove [mesh.triangle] path or pick another engine",
+            code="E303",
         )
-    if abs(h - pixel) <= 1e-9 * pixel:
-        ncol, nrow = round((xmax - xmin) / pixel), round((ymax - ymin) / pixel)
-        dx = dy = pixel
-    else:
-        nrow, ncol = max(1, round((ymax - ymin) / h)), max(1, round((xmax - xmin) / h))
-        dx, dy = (xmax - xmin) / ncol, (ymax - ymin) / nrow
-    vertices, cells = quad_grid(nrow, ncol, dx, dy, xmin, ymin)
+    nrow, ncol, dx, dy, native = plan_layout(options, plan)
+    g = plan.grid
+    vertices, cells = quad_grid(nrow, ncol, dx, dy, g.xmin, g.ymin)
     centres = vertices[cells].mean(axis=1)
-    return Grid(
+    notes = []
+    if plan.size_field is not None:
+        notes.append("regular ignores the size field")
+    if not native:
+        notes.append(f"regular resamples the DEM to {nrow} x {ncol} cells of {dy:g} x {dx:g} m")
+    grid = Grid(
         vertices=vertices,
         cells=cells,
         centres=centres,
         engine="regular",
         shape=(nrow, ncol),
-        crs=crs,
+        crs=g.crs,
     )
+
+    chains: list[Chain] = []
+    for family in plan.lines:
+        if family.intent != "cell":
+            continue
+        for line in family.lines:
+            ids = _chain_of_line(grid, line, dy, dx, g.ymin)
+            if ids.size:
+                chains.append(Chain(family.name, len(chains), ids))
+
+    face_families = [family for family in plan.lines if family.intent == "face"]
+    zones = _zone_names(face_families)
+    table, labels, rows = _family_rows(grid, plan.domain, face_families, zones)
+    cell_zone = None
+    for family, label, row in zip(face_families, labels, rows, strict=True):
+        if row is not None and zones and family.zone_left:
+            cell_zone = _label_zones(label, label[row["cell_a"]], label[row["cell_b"]], row)
+            break
+    return annotate_side_cells(
+        amend(
+            grid,
+            faces=table,
+            chains=tuple(chains),
+            cell_zone=cell_zone,
+            zone_names=zones,
+            notes=tuple(notes),
+        ),
+        SIDE_STATEMENT,
+    )
+
+
+# -- rivers ----------------------------------------------------------------------------------
+
+
+def _window(grid: Grid, line, dy: float, dx: float, ymin: float) -> tuple[slice, slice]:
+    """Rows and columns of the cells within a margin of the line, clipped to the grid."""
+    nrow, ncol = grid.shape
+    xoff = grid.vertices[0, 0]
+    minx, miny, maxx, maxy = line.bounds
+    ytop = ymin + nrow * dy
+    c0 = int(np.floor((minx - xoff) / dx)) - WINDOW_MARGIN_CELLS
+    c1 = int(np.ceil((maxx - xoff) / dx)) + WINDOW_MARGIN_CELLS
+    r0 = int(np.floor((ytop - maxy) / dy)) - WINDOW_MARGIN_CELLS
+    r1 = int(np.ceil((ytop - miny) / dy)) + WINDOW_MARGIN_CELLS
+    return slice(max(r0, 0), min(r1, nrow)), slice(max(c0, 0), min(c1, ncol))
+
+
+def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.ndarray:
+    """Cell ids crossed by one oriented line, ordered by their first crossing."""
+    import shapely
+
+    rows, cols = _window(grid, line, dy, dx, ymin)
+    if rows.start >= rows.stop or cols.start >= cols.stop:
+        return np.empty(0, dtype=np.int64)
+    ids = (
+        np.arange(rows.start, rows.stop)[:, None] * grid.shape[1]
+        + np.arange(cols.start, cols.stop)[None, :]
+    ).reshape(-1)
+    window = Grid(
+        vertices=grid.vertices,
+        cells=grid.cells[ids],
+        centres=grid.centres[ids],
+        engine="regular",
+        crs=grid.crs,
+    )
+    polygons = cell_polygons(window.vertices, window.cells)
+    crossed = line_crossing_cell_mask(window, [line], geometry_crs=grid.crs, polygons=polygons).mask
+    cells = ids[crossed]
+    if cells.size == 0:
+        return cells.astype(np.int64)
+    inside = shapely.intersection(polygons[crossed], line)
+    coords, owner = shapely.get_coordinates(inside, return_index=True)
+    # An intersection is empty when the cell was marked by the tie tolerance alone, so its
+    # first abscissa is then the one of its centre.
+    centre_s = shapely.line_locate_point(line, shapely.points(grid.centres[cells]))
+    first_s = centre_s.copy()
+    if coords.size:
+        along = shapely.line_locate_point(line, shapely.points(coords))
+        first = np.full(cells.size, np.inf)
+        np.minimum.at(first, owner, along)
+        found = np.isfinite(first)
+        first_s[found] = first[found]
+    return cells[np.lexsort((centre_s, first_s))].astype(np.int64)
+
+
+# -- faces -----------------------------------------------------------------------------------
+
+
+def _zone_names(families: list[LineFamily]) -> tuple[str, ...]:
+    """Zone names in order of first appearance, left then right, family after family."""
+    names: list[str] = []
+    for family in families:
+        for name in (*family.zone_left, *family.zone_right):
+            if name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def _boundary_rows(grid: Grid) -> list[tuple[str, dict[str, np.ndarray]]]:
+    """The `boundary:<side>` rows, read exactly from the grid columns and rows of the nodes."""
+    nrow, ncol = grid.shape
+    geo = geometry(grid)
+    nodes = geo.edge_nodes
+    column, row = nodes % (ncol + 1), nodes // (ncol + 1)
+    outer = geo.edge_cells[:, 1] < 0
+    on_side = {
+        "west": (column == 0).all(axis=1),
+        "east": (column == ncol).all(axis=1),
+        "south": (row == nrow).all(axis=1),
+        "north": (row == 0).all(axis=1),
+    }
+    out = []
+    for side in BOX_SIDES:
+        keep = outer & on_side[side]
+        cell = geo.edge_cells[keep, 0]
+        out.append(
+            (
+                f"boundary:{side}",
+                {
+                    "cell_a": cell,
+                    "cell_b": np.full(cell.size, -1),
+                    "node_a": nodes[keep, 0],
+                    "node_b": nodes[keep, 1],
+                },
+            )
+        )
+    return out
+
+
+def _family_rows(grid: Grid, domain, families: list[LineFamily], zones: tuple[str, ...]):
+    """The face table (sides first, then each family), the labels and the rows per family."""
+    stacked = _boundary_rows(grid)
+    empty = np.empty(0, dtype=np.int64)
+    no_row = {key: empty for key in ("cell_a", "cell_b", "node_a", "node_b")}
+    labels, rows = [], []
+    for family in families:
+        label, stairs = _staircase_edges(grid, domain, family)
+        labels.append(label)
+        if stairs.size == 0 or not family.lines:
+            stacked.append((family.name, no_row))
+            rows.append(None)
+            continue
+        row = _staircase_rows(grid, family, stairs, zones)
+        stacked.append((family.name, row))
+        rows.append(row)
+    return stack_faces(stacked), labels, rows
+
+
+def _staircase_edges(grid: Grid, domain, family: LineFamily) -> tuple[np.ndarray, np.ndarray]:
+    """The polygon label of each cell and the sorted edge ids of the staircase of a family."""
+    pair = geometry(grid).edge_cells
+    if family.name == BARRIERS:
+        labels = np.full(grid.n_cells, -1, dtype=np.int64)
+        found = [crossed_edges(grid, line) for line in family.lines]
+        return labels, np.unique(np.concatenate(found or [np.empty(0, dtype=np.int64)]))
+    labels = _cell_labels(grid.centres, domain, family.lines)
+    label_a = labels[np.maximum(pair[:, 0], 0)]
+    label_b = labels[np.maximum(pair[:, 1], 0)]
+    interior = pair[:, 1] >= 0
+    stairs = np.flatnonzero(interior & (label_a >= 0) & (label_b >= 0) & (label_a != label_b))
+    return labels, stairs
+
+
+def _noded_boundary(domain, lines):
+    """The domain boundary with the line ends that lie on it inserted as its vertices.
+
+    A line clipped to the domain ends on the boundary only within rounding, so the union
+    would not node it there and the line would split nothing.
+    """
+    import shapely
+
+    minx, miny, maxx, maxy = domain.bounds
+    tolerance = END_SNAP_REL * max(maxx - minx, maxy - miny, 1.0)
+    coords = [line.coords[k] for line in lines if not line.is_closed for k in (0, -1)]
+    if not coords:
+        return domain.boundary
+    ends = shapely.points(coords)
+    on_boundary = shapely.dwithin(ends, domain.boundary, tolerance)
+    if not on_boundary.any():
+        return domain.boundary
+    return shapely.snap(domain.boundary, shapely.multipoints(ends[on_boundary]), tolerance)
+
+
+def _cell_labels(centres: np.ndarray, domain, lines) -> np.ndarray:
+    """Index of the polygon of `domain boundary + lines` holding each centre, -1 if none."""
+    import shapely
+    from shapely.ops import polygonize, unary_union
+    from shapely.strtree import STRtree
+
+    pieces = list(polygonize(unary_union([_noded_boundary(domain, lines), *lines])))
+    labels = np.full(len(centres), -1, dtype=np.int64)
+    if not pieces:
+        return labels
+    point_index, piece_index = STRtree(pieces).query(
+        shapely.points(centres), predicate="intersects"
+    )
+    order = np.lexsort((piece_index, point_index))
+    point_index, piece_index = point_index[order], piece_index[order]
+    first = np.ones(point_index.size, dtype=bool)
+    first[1:] = point_index[1:] != point_index[:-1]
+    labels[point_index[first]] = piece_index[first]
+    return labels
+
+
+def _left_turn(tangent: np.ndarray, origin: np.ndarray, point: np.ndarray) -> np.ndarray:
+    """Cross product of the tangent with the offset of each point from its foot on the line."""
+    offset = point - origin
+    return tangent[:, 0] * offset[:, 1] - tangent[:, 1] * offset[:, 0]
+
+
+def _first_is_left(line, midpoints: np.ndarray, first: np.ndarray, second: np.ndarray):
+    """Whether the first cell is on the left of the oriented line, per face."""
+    import shapely
+
+    along = shapely.line_locate_point(line, shapely.points(midpoints))
+    step = 1.0e-6 * max(line.length, 1.0)
+    before = shapely.line_interpolate_point(line, np.maximum(along - step, 0.0))
+    after = shapely.line_interpolate_point(line, np.minimum(along + step, line.length))
+    foot = shapely.line_interpolate_point(line, along)
+    tangent = shapely.get_coordinates(after) - shapely.get_coordinates(before)
+    origin = shapely.get_coordinates(foot)
+    return _left_turn(tangent, origin, first) > _left_turn(tangent, origin, second)
+
+
+def _zone_ids(zones: tuple[str, ...], line_of: np.ndarray, names: tuple[str, ...]) -> np.ndarray:
+    """Zone index of the nearest line of each face, -1 when the family names no zone."""
+    if not zones:
+        return np.full(line_of.size, -1, dtype=np.int32)
+    return np.array([names.index(name) for name in zones], dtype=np.int32)[line_of]
+
+
+def _staircase_rows(
+    grid: Grid, family: LineFamily, stairs: np.ndarray, names: tuple[str, ...]
+) -> dict[str, np.ndarray]:
+    """The table columns of the staircase edges of one family.
+
+    Each edge goes to its nearest source line. `cell_a` is the cell on the left of that line
+    and the zones are the ones that line carries.
+    """
+    import shapely
+    from shapely.strtree import STRtree
+
+    geo = geometry(grid)
+    first, second = geo.edge_cells[stairs, 0], geo.edge_cells[stairs, 1]
+    midpoints = geo.edge_midpoint[stairs]
+    line_of = STRtree(list(family.lines)).nearest(shapely.points(midpoints))
+    left = np.zeros(stairs.size, dtype=bool)
+    for index in np.unique(line_of):
+        sel = line_of == index
+        left[sel] = _first_is_left(
+            family.lines[index], midpoints[sel], grid.centres[first[sel]], grid.centres[second[sel]]
+        )
+    return {
+        "cell_a": np.where(left, first, second),
+        "cell_b": np.where(left, second, first),
+        "node_a": geo.edge_nodes[stairs, 0],
+        "node_b": geo.edge_nodes[stairs, 1],
+        "zone_left": _zone_ids(family.zone_left, line_of, names),
+        "zone_right": _zone_ids(family.zone_right, line_of, names),
+    }
+
+
+def _label_zones(labels: np.ndarray, label_left, label_right, row) -> np.ndarray:
+    """Zone of each cell: the first zone the faces bordering its polygon give it, else -1."""
+    seen_labels = np.concatenate([label_left, label_right])
+    seen_zones = np.concatenate([row["zone_left"], row["zone_right"]])
+    named = seen_zones >= 0
+    seen_labels, seen_zones = seen_labels[named], seen_zones[named]
+    by_label = np.full(int(labels.max()) + 1 if labels.size else 0, -1, dtype=np.int32)
+    unique_labels, first = np.unique(seen_labels, return_index=True)
+    by_label[unique_labels] = seen_zones[first]
+    return np.where(labels >= 0, by_label[np.maximum(labels, 0)], -1).astype(np.int32)
 
 
 ENGINES = {"regular": regular}

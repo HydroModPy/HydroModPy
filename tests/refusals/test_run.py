@@ -74,16 +74,18 @@ def test_a_reservoir_refuses_a_record_that_starts_after_the_run(scratch):
     import numpy as np
 
     from hydromodpy.call import Call
-    from hydromodpy.data.recharge import Record
+    from hydromodpy.data.source import Record
     from hydromodpy.model.recharge import native_rates
-    from hydromodpy.pipeline.run import mesh_of, model_of, site_of, solver_of
+    from hydromodpy.pipeline.mesh import mesh_of
+    from hydromodpy.pipeline.run import model_of, solver_of
+    from hydromodpy.pipeline.site import site_of
     from hydromodpy.solvers import solve
 
     config = load(project(scratch, "reservoir_basin.toml"))
     call = Call.local(scratch)
-    site = site_of(config.geographic, call)
+    site = site_of(config.geographic, config.data, call)
     name, options = solver_of(config)
-    model = model_of(config, call, site, mesh_of(config.mesh, site), name)
+    model = model_of(config, call, site, mesh_of(config.mesh, config.geographic, site, call), name)
     stamps = np.datetime64("2003-01-08") + np.arange(30).astype("timedelta64[D]")
     late = Record(stamps=stamps, values=np.ones(30), unit="mm/day", source="test")
     model = dataclasses.replace(model, recharge_native=native_rates(late, model.time))
