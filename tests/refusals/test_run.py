@@ -24,12 +24,6 @@ def project(scratch: Path, name: str) -> Path:
 @pytest.mark.parametrize(
     ("sets", "error", "code", "part"),
     [
-        (
-            ("flow.sinks_sources.recharge.first_clim=-1.0",),
-            SolverError,
-            "E407",
-            "writes no EVT package",
-        ),
         (('simulation.time.step_value="1 fortnight"',), ConfigError, "E101", "[simulation.time]"),
     ],
 )

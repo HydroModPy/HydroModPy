@@ -13,6 +13,8 @@ of each piece and `frame`, one row per period.
 
 from __future__ import annotations
 
+import time as clock_time
+
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -141,9 +143,16 @@ def integrate(
         return tau * rate, rate * dur
     s, out, released = native["s0"], np.empty(rate.size), np.empty(rate.size)
     elapsed = 0.0
+    limit = None if call is None or call.bounds.seconds is None else float(call.bounds.seconds)
+    started = clock_time.monotonic()
     for i in range(rate.size):
         if call is not None:
             check_stop(call)
+        if limit is not None and clock_time.monotonic() - started > limit:
+            raise SolverError(
+                f"the linear reservoir ran over {limit} s, raise the seconds of the call",
+                code="E402",
+            )
         new = advance(s, rate[i], dur[i], tau)
         out[i], released[i], s = new, rate[i] * dur[i] - (new - s), new
         elapsed += dur[i]

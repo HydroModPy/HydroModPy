@@ -13,7 +13,6 @@ import pytest
 from hydromodpy.call import Call
 from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.model.initial import SteadyStart
 from hydromodpy.pipeline.data import data_of
 from hydromodpy.pipeline.mesh import mesh_of
 from hydromodpy.pipeline.run import model_of, solver_of
@@ -43,27 +42,18 @@ def demo_model(scratch: Path):
             "modflow6 reads K",
         ),
         (
-            lambda m, o: (dataclasses.replace(m, initial=SteadyStart()), o),
-            "E407",
-            "modflow6 starts from a head rule",
-        ),
-        (
             lambda m, o: (
                 m,
                 o.model_copy(
-                    update={"runtime": o.runtime.model_copy(update={"mf6_runner": "api"})}
+                    update={
+                        "runtime": o.runtime.model_copy(
+                            update={"mf6_ats": True, "mf6_runner": "api"}
+                        )
+                    }
                 ),
             ),
             "E407",
-            "modflow6 runs as a subprocess",
-        ),
-        (
-            lambda m, o: (
-                m,
-                o.model_copy(update={"runtime": o.runtime.model_copy(update={"mf6_ats": True})}),
-            ),
-            "E407",
-            "modflow6 runs as a subprocess",
+            "ATS is not supported on the MF6 API path",
         ),
     ],
 )

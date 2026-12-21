@@ -22,11 +22,13 @@ from hydromodpy.grid import Grid
 from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
 from hydromodpy.model import DrainRule, Model, build
 from hydromodpy.model.column import ConstantThickness, modflow_column
+from hydromodpy.model.initial import restart_heads
 from hydromodpy.model.properties import KINDS
 from hydromodpy.pipeline.data import DataStep, data_of
 from hydromodpy.pipeline.fields import write_fields
 from hydromodpy.pipeline.mesh import mesh_of, structures_of
 from hydromodpy.pipeline.site import site_of
+from hydromodpy.pipeline.spinup import prior_state_of
 from hydromodpy.runs.record import (
     RunFolder,
     fail,
@@ -37,7 +39,7 @@ from hydromodpy.runs.record import (
     write_mesh,
 )
 from hydromodpy.runs.zarr_store import FolderStore
-from hydromodpy.solvers import SOLVERS, Sim, read, solve
+from hydromodpy.solvers import Sim, known_solvers, module_of, read, solve
 from hydromodpy.terrain.delineate import geographic_tables
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.streams import network_table, table_name
@@ -150,12 +152,14 @@ def solver_of(config) -> tuple[str, BaseModel]:
     """The name of the flow solver and its options, the model name filled from [simulation]."""
     process = config.simulation.process[0]
     name = config.solver.backend or process.solvers[0]
-    if name not in SOLVERS:
-        raise ConfigError(f"no solver named {name!r}, pick one of {sorted(SOLVERS)}", code="E101")
+    if name not in known_solvers():
+        raise ConfigError(
+            f"no solver named {name!r}, pick one of {sorted(known_solvers())}", code="E101"
+        )
     options = getattr(config.solver, name, None)
     if options is None:
         try:
-            options = SOLVERS[name].Options.model_validate({})
+            options = module_of(name).Options.model_validate({})
         except ValidationError:
             raise ConfigError(
                 f"the section [solver.{name}] is missing, write it in the project file",
@@ -174,13 +178,20 @@ def model_of(
     rule = DrainRule(
         s.drain_bed_thickness_m, s.drain_conductance_floor_m2_s, s.drain_band_depth_m, s.sink_fill
     )
-    column = SOLVERS[solver].COLUMN or modflow_column
+    column = module_of(solver).COLUMN or modflow_column
     # Only the solvers that write a vertical conductivity carry the ratio K / K33.
     process = getattr(options, "process_specific", None)
     # The data step loaded everything once, for a dated run and an undated one alike.
     loaded = dict(step.loaded)
     substratum, layer_bases = _domain_surfaces(config, loaded, site)
-    return build(
+    prior = None
+    if config.flow.restart_from is not None:
+        prior = prior_state_of(
+            config.flow.restart_from,
+            Path(call.root),
+            [lid for lid, o in config.flow.sinks_sources.lakes.items() if o.enabled],
+        )
+    model = build(
         config.flow,
         config.domain,
         time_of(config),
@@ -191,6 +202,7 @@ def model_of(
         vka=process.vka if process is not None else 1.0,
         loaded=loaded,
         folder=call.root,
+        prior=prior,
         domain_extent=config.geographic.domain_extent,
         coverage_policy=(
             config.simulation.time.coverage_policy if config.simulation.time is not None else "fail"
@@ -198,6 +210,14 @@ def model_of(
         substratum=substratum,
         layer_bases=layer_bases,
     )
+    if prior is not None:
+        # a prior head that does not fit the cells of this run is refused here, with the v2 wording
+        restart_heads(
+            prior.head,
+            top=np.asarray(model.column.top, dtype=float),
+            shape=np.asarray(model.column.botm).shape,
+        )
+    return model
 
 
 def parameters(model: Model, config) -> pd.DataFrame:
@@ -230,8 +250,10 @@ def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: s
         footer={"name": run.name, "solver": solver},
         defaults={"metrics": {"station_id": f"{process.id}::{solver}"}},
     )
-    read(sim, store)
+    # The generic writer runs first, so a solver that rewrites a field from its own files
+    # (the NWT DIS carries E15.6 values) has the last word on it.
     write_fields(store, site, model.grid, model)
+    read(sim, store)
     store.write_table("parameters", parameters(model, config))
     if model.grid.faces is not None:
         store.write_table("mesh_face_families", face_family_rows(model.grid))
@@ -266,7 +288,7 @@ def run(
         built = solve(model, solver, options, call, build_only=True)
         work = built.folder
         with call.clock.span("solve"):
-            sim = SOLVERS[solver].run(built, on_step)
+            sim = module_of(solver).run(built, on_step)
         sim = record(folder, config, site, model, sim, solver)
         work = None
         seal(folder)

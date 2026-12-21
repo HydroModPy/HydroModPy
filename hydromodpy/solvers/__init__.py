@@ -15,7 +15,9 @@ A solver is a module with eight names and three to five functions:
     def run(sim, on_step=None) -> Sim
     def read(sim, store, keep) -> None
     def rerun(sim, model, call) -> Sim | None              # optional
-    def observe(sim, requests, times=None) -> dict          # optional
+    def observe(sim, requests) -> dict[str, np.ndarray]     # optional, one batch per run
+    def locate(sim, x, y) -> tuple[int, int, int] | None    # optional, (layer, row, col)
+    def top_active_layer(sim, row, col) -> int | None       # optional
 
 `solve` takes a name of `SOLVERS` or a module, so a solver written next to a notebook runs
 without being registered. `check(module)` lists what a module lacks of the contract.
@@ -33,11 +35,12 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from hydromodpy.call import Call
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
+from hydromodpy.registry import with_plugins
 from hydromodpy.store import TABLES
 
 NAMES = ("KIND", "REQUIRES", "SUPPORTS", "MESHES", "COLUMN", "MUTABLE", "WRITES", "Options")
 FUNCTIONS = ("build", "run", "read")
-OPTIONAL = ("rerun", "observe")
+OPTIONAL = ("rerun", "observe", "locate", "top_active_layer")
 
 
 @dataclass
@@ -69,6 +72,24 @@ class StepView:
     native: object  # solver-specific, no promise across versions
 
 
+@dataclass(frozen=True)
+class Request:
+    """One quantity asked of a solver after a run, served by `observe` in one batch.
+
+    `id` keys the answer. `name` is a field or series name (`head`, `discharge`, `stage`,
+    `volume`, a budget term). `support` is `domain`, `cell`, `station`, `lake` or `reach`;
+    `key` names the lake, reach or station, `cell` is (layer, row, col) with row 0 on a
+    mesh without rows. `times` is `"all"`, `"last"` or a tuple of step indices.
+    """
+
+    id: str
+    name: str
+    support: str
+    key: str | None = None
+    cell: tuple[int, int, int] | None = None
+    times: object = "all"
+
+
 class ProcessOptions(BaseModel):
     """[[simulation.process]] one process of the run and the solver that plays it."""
 
@@ -81,18 +102,24 @@ class ProcessOptions(BaseModel):
     )
 
 
+def known_solvers():
+    """SOLVERS and the solver modules of the `hydromodpy.solver` entry points, frozen."""
+    return with_plugins("solver", SOLVERS)
+
+
 def module_of(name: str | ModuleType) -> ModuleType:
     """The module of a solver name, or the module itself."""
     if isinstance(name, ModuleType):
         return name
-    if name not in SOLVERS:
-        raise KeyError(f"no solver named {name!r}; the solvers are {sorted(SOLVERS)}")
-    return SOLVERS[name]
+    known = known_solvers()
+    if name not in known:
+        raise KeyError(f"no solver named {name!r}; the solvers are {sorted(known)}")
+    return known[name]
 
 
 def name_of(module: ModuleType) -> str:
     """The SOLVERS name of a module, or its module name for a solver outside the registry."""
-    return next((k for k, v in SOLVERS.items() if v is module), module.__name__)
+    return next((k for k, v in known_solvers().items() if v is module), module.__name__)
 
 
 def check(module: ModuleType) -> list[str]:
@@ -146,7 +173,7 @@ def solve(
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
     """Hand the results of a run to a store, by the module that built it."""
-    module_of(sim.solver if sim.solver in SOLVERS else _module_by_path(sim.solver)).read(
+    module_of(sim.solver if sim.solver in known_solvers() else _module_by_path(sim.solver)).read(
         sim, store, keep
     )
 
@@ -159,7 +186,7 @@ def _module_by_path(path: str) -> ModuleType:
 
 def solver_section():
     """The Pydantic class of the [solver] section: common keys and one optional section per solver."""
-    extra = {name: (module.Options | None, None) for name, module in SOLVERS.items()}
+    extra = {name: (module.Options | None, None) for name, module in known_solvers().items()}
     return create_model(
         "SolverSection",
         __config__=ConfigDict(extra="forbid"),
@@ -181,7 +208,12 @@ def solver_section():
     )
 
 
-from . import mf6, reservoir, rules  # noqa: E402  (the modules read Sim and StepView above)
+from . import boussinesq, mf6, nwt, reservoir, rules  # noqa: E402  (the modules read Sim above)
 
-SOLVERS = {"modflow6": mf6, "linear_reservoir": reservoir}
+SOLVERS = {
+    "modflow6": mf6,
+    "modflow_nwt": nwt,
+    "boussinesq": boussinesq,
+    "linear_reservoir": reservoir,
+}
 RULES = rules.RULES

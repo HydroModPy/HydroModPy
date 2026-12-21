@@ -391,6 +391,37 @@ def test_a_disabled_boundary_builds_nothing():
     assert build_boundaries(bcs, grid, TOP, k(), column=column()) == ()
 
 
+def test_a_scalar_side_value_is_static_a_list_value_is_not():
+    grid = with_sides(quads())
+    scalar = {
+        "west_side": BoundaryOptions.model_validate(
+            {"enabled": True, "id": "west_side", "value": 8.0}
+        )
+    }
+    (west,) = [
+        b
+        for b in build_boundaries(scalar, grid, TOP, k(), column=column())
+        if isinstance(b, FixedHead)
+    ]
+    assert west.static is True  # a scalar value with no forcing, the v2 static side
+    listed = {
+        "west_side": BoundaryOptions.model_validate(
+            {"enabled": True, "id": "west_side", "value": [8.0]}
+        )
+    }
+    (west,) = [
+        b
+        for b in build_boundaries(listed, grid, TOP, k(), column=column())
+        if isinstance(b, FixedHead)
+    ]
+    assert west.static is False  # a list, even a constant one, is not a scalar value
+    ocean = {
+        "ocean": BoundaryOptions.model_validate({"enabled": True, "id": "ocean", "value": 3.0})
+    }
+    (sea,) = build_boundaries(ocean, grid, TOP, k(), column=column())
+    assert sea.static is False  # only a side carries the flag
+
+
 # -- the registry: one line per new kind (MO26) ------------------------------------------------------
 
 

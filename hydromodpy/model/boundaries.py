@@ -246,7 +246,9 @@ class FixedHead:
     """A fixed head on its rows, one head per period.
 
     `where` is `top` for a head on the sea or on the streams, else the side of the box the
-    boundary holds (`west`, `east`, `north`, `south`).
+    boundary holds (`west`, `east`, `north`, `south`). `static` says the side comes from a
+    scalar `value` with no forcing: MODFLOW-NWT then makes its cells constant-head instead
+    of writing CHD rows (v2 `side_boundary_is_static`), whatever the series looks like.
     """
 
     name: str
@@ -254,6 +256,7 @@ class FixedHead:
     layers: np.ndarray  # int64 (n,)
     cells: np.ndarray  # int64 (n,)
     head: np.ndarray  # m, (nper, n)
+    static: bool = False
 
 
 @dataclass(frozen=True)
@@ -541,12 +544,22 @@ def _active_dirichlet(bc: dict[str, BoundaryOptions], bc_id: str) -> BoundaryOpt
     return found
 
 
+def _static_source(bc: BoundaryOptions) -> bool:
+    """Whether the head of a side comes from a scalar `value` with no forcing (v2 rule)."""
+    return bc.forcing is None and isinstance(bc.value, _NUMBERS) and not isinstance(bc.value, bool)
+
+
 def _fixed_head(
-    name: str, where: str, idomain: np.ndarray, cells: np.ndarray, series: np.ndarray
+    name: str,
+    where: str,
+    idomain: np.ndarray,
+    cells: np.ndarray,
+    series: np.ndarray,
+    static: bool = False,
 ) -> FixedHead:
     layers, rows = active_layer_cells(idomain, cells)
     head = np.repeat(np.asarray(series, dtype=float)[:, None], layers.size, axis=1)
-    return FixedHead(name=name, where=where, layers=layers, cells=rows, head=head)
+    return FixedHead(name=name, where=where, layers=layers, cells=rows, head=head, static=static)
 
 
 def build_boundaries(
@@ -611,7 +624,12 @@ def build_boundaries(
         series = head_series(boundary, nper, time, folder, coverage_policy)
         out.append(
             _fixed_head(
-                side, _where(boundary.application_domain or "top"), column.idomain, cells, series
+                side,
+                _where(boundary.application_domain or "top"),
+                column.idomain,
+                cells,
+                series,
+                static=_static_source(boundary),
             )
         )
     drainage = bc.get("drainage")

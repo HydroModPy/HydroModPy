@@ -188,7 +188,7 @@ def _cells_of(loaded, variable, time, grid, options, policy) -> tuple:
     item = loaded.get(variable) if loaded else None
     if item is None:
         return None, None
-    grids = [gridded_of(f, variable) for f in item.fields]
+    grids = [gridded_of(f, variable) for f in (*item.fields, *item.rasters)]
     if grids and options.spatial_mode != "homogeneous":
         cells = grids_on_cells(
             grids,
@@ -580,11 +580,7 @@ def build(
             drain_active=any(isinstance(b, Drain) for b in boundaries),
         )
     else:
-        evaporation = etp_evaporation(etp, rates.deficit, column, etp_opts)
-        if evaporation is not None and skip.any():
-            rate = np.array(evaporation.rate, dtype=float, copy=True)
-            rate[:, skip] = 0.0
-            evaporation = dataclasses.replace(evaporation, rate=rate)
+        evaporation = etp_evaporation(etp, rates.deficit, column, etp_opts, skip)
 
     # 13. The barriers: the lake walls first, then the flow barriers.
     walls = wall_rows(lines.walls, grid, column, cells_by_lake)

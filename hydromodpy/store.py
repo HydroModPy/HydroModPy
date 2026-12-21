@@ -139,6 +139,7 @@ def arrow_schema(name: str):
             "double": pa.float64(),
             "bool": pa.bool_(),
             "date32": pa.date32(),
+            "list<int32>": pa.list_(pa.int32()),
         }[kind]
 
     return pa.schema([(c, arrow(k)) for c, k in TABLES[name].columns])
@@ -200,6 +201,27 @@ class MemoryStore:
 
 
 TABLES = {
+    "sfr_reaches": Table(
+        columns=(
+            ("sim_id", "string"),
+            ("reach_id", "string"),
+            ("network_id", "string"),
+            ("reach", "int32"),
+            ("cell2d", "int32"),
+            ("layer", "int32"),
+            ("rtp", "double"),
+            ("rbth", "double"),
+            ("rlen", "double"),
+            ("rwid", "double"),
+            ("rgrd", "double"),
+            ("rhk", "double"),
+            ("manning", "double"),
+            ("ustrf", "double"),
+            ("strahler", "int32"),
+            ("downstream", "list<int32>"),
+        ),
+        pk=("sim_id", "reach_id"),
+    ),
     "budgets": Table(
         columns=(
             ("sim_id", "string"),

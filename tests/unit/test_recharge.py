@@ -18,7 +18,7 @@ import pytest
 from hydromodpy.data.source import Record
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.grid import Grid
-from hydromodpy.model.column import Column
+from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.recharge import (
     EtpOptions,
     Native,
@@ -215,15 +215,35 @@ def test_the_etp_evaporation_adds_the_deficit_on_the_offset_surface():
     etp = np.array([[1 * MM, 2 * MM]])
     deficit = np.array([[0.5 * MM, 0.0]])
     ev = etp_evaporation(
-        etp, deficit, COLUMN, EtpOptions(enabled=True, surface_offset=2.0, extinction_depth=3.0)
+        etp,
+        deficit,
+        COLUMN,
+        EtpOptions(enabled=True, surface_offset=2.0, extinction_depth=3.0),
+        np.zeros(2, bool),
     )
     np.testing.assert_allclose(ev.rate, [[1.5 * MM, 2 * MM]])
     np.testing.assert_array_equal(ev.surface, [8.0, 10.0])
     assert ev.depth == 3.0
-    ev = etp_evaporation(None, None, COLUMN, None)
-    assert ev is None
-    ev = etp_evaporation(None, deficit, COLUMN, None)  # no ETP section: offset 2 m, depth 1 m
-    np.testing.assert_array_equal(ev.surface, [8.0, 10.0])
+    # the skip cells carry no rate
+    ev = etp_evaporation(etp, None, COLUMN, EtpOptions(enabled=True), np.array([True, False]))
+    np.testing.assert_array_equal(ev.rate, [[0.0, 2 * MM]])
+    assert etp_evaporation(None, None, COLUMN, None, np.zeros(2, bool)) is None
+
+
+def test_without_an_etp_section_the_deficit_is_routed_on_the_top_active_cell():
+    # v2 build_evt_array_stress_period_data: the deficit-only EVTA surface is evt_surface,
+    # the top of the top active cell, with the fixed 1 m extinction depth; the skip cells
+    # carry no rate and read the model top
+    col = Column(
+        ground=np.array([10.0, 12.0, 8.0]),
+        top=np.array([10.0, 12.0, 8.0]),
+        botm=np.array([[4.0, 6.0, 2.0], [-2.0, 0.0, -4.0]]),
+        idomain=np.array([[0, 1, -1], [1, 1, 1]]),
+    )
+    deficit = np.array([[0.5 * MM, MM, 2 * MM]])
+    ev = etp_evaporation(None, deficit, col, None, np.array([False, True, False]))
+    np.testing.assert_array_equal(ev.rate, [[0.5 * MM, 0.0, 2 * MM]])
+    np.testing.assert_array_equal(ev.surface, [4.0, 12.0, 2.0])  # cell 1 skipped: model top
     assert ev.depth == 1.0
 
 
@@ -387,6 +407,34 @@ def test_oracle_soil_e2e_grid_on_cells_and_evta():
     assert np.array_equal(inp["mf6/soil_replay/gwf6/evta/surface/0"], ev.surface)
     assert float(np.unique(inp["mf6/soil_replay/gwf6/evta/depth/0"])[0]) == ev.depth
     assert float(np.abs(inp["mf6/soil_replay/gwf6/evta/rate/0"]).max()) == 0.0
+
+
+def test_oracle_cheze_valley_evta_is_the_deficit_on_the_top_active_cell():
+    # cheze_valley routes its recharge deficit to EVTA with no [etp] section: the v2
+    # build_evt_array_stress_period_data puts the surface on the top of the top active
+    # cell and the extinction depth at 1.0, not 2 m under the model top
+    snap = ORACLE / "cheze_valley/cheze_valley"
+    inp = _npz(snap / "inputs.npz")
+    col = Column(
+        # Column.top is the mesh top (the ground sidecar), not the raised DISV top
+        ground=inp["hmp/ground/ground"],
+        top=inp["hmp/ground/ground"],
+        botm=inp["mf6/gwf6/disv/botm"],
+        idomain=inp["mf6/gwf6/disv/idomain"],
+    )
+    surf, rate, depth = (
+        inp["mf6/gwf6/evta/surface/0"],
+        inp["mf6/gwf6/evta/rate/0"],
+        inp["mf6/gwf6/evta/depth/0"],
+    )
+    layer = top_active_layer(col.idomain)
+    tops = np.vstack([col.top[None, :], col.botm[:-1]])
+    cell_top = np.where(layer < 0, np.nan, tops[np.maximum(layer, 0), np.arange(layer.size)])
+    wet = rate > 0.0
+    assert wet.any()
+    assert np.array_equal(surf[wet], cell_top[wet])
+    assert float(np.unique(depth)[0]) == 1.0
+    assert not np.array_equal(surf[wet], col.top[wet] - 2.0)  # the old offset-2 m surface
 
 
 def test_oracle_reservoir_basin_daily_native():

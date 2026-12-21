@@ -38,18 +38,20 @@ def traits_of(flow, domain, solver) -> list[str]:
 
 def refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain) -> str | None:
     """Refuse (E407) a trait the flow solver would ignore without a word (v2 wording)."""
-    from hydromodpy.solvers import SOLVERS
+    from hydromodpy.solvers import known_solvers
+
+    known = known_solvers()
 
     name = flow_solver(simulation, solver)
-    if name not in SOLVERS:
+    if name not in known:
         return None
-    honored = SOLVERS[name].SUPPORTS
+    honored = known[name].SUPPORTS
     texts = []
     for trait in traits_of(flow, domain, solver):
         if trait in honored:
             continue
         others = sorted(
-            n for n, m in SOLVERS.items() if m.KIND == "flow" and n != name and trait in m.SUPPORTS
+            n for n, m in known.items() if m.KIND == "flow" and n != name and trait in m.SUPPORTS
         )
         where = f"{TRAITS[trait][0] if trait in TRAITS else 'domain.depth_model'} ({trait})"
         tail = (
@@ -68,11 +70,13 @@ def refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain) -> st
 
 def solver_reads_the_mesh(simulation, solver, mesh) -> str | None:
     """The solver of the flow must read the mesh engine the TOML names."""
-    from hydromodpy.solvers import SOLVERS
+    from hydromodpy.solvers import known_solvers
+
+    known = known_solvers()
 
     name = flow_solver(simulation, solver)
-    if name in SOLVERS and mesh.engine not in SOLVERS[name].MESHES:
-        return f"{name} cannot read a {mesh.engine} mesh, it reads {sorted(SOLVERS[name].MESHES)}"
+    if name in known and mesh.engine not in known[name].MESHES:
+        return f"{name} cannot read a {mesh.engine} mesh, it reads {sorted(known[name].MESHES)}"
     return None
 
 

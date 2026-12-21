@@ -443,18 +443,27 @@ def soil_evaporation(
 
 
 def etp_evaporation(
-    etp: np.ndarray | None, deficit: np.ndarray | None, column: Column, options: EtpOptions | None
+    etp: np.ndarray | None,
+    deficit: np.ndarray | None,
+    column: Column,
+    options: EtpOptions | None,
+    skip: np.ndarray,
 ) -> Evaporation | None:
-    """ETP plus the routed deficit, on a surface `surface_offset` under the top.
+    """The evaporation of a run without a soil: the ETP section, or the routed deficit alone.
 
-    With no ETP section the offset is 2 m and the depth 1 m, as the v2 takes them.
+    With an ETP section the rate is the ETP plus the deficit, on a surface `surface_offset`
+    under the top at `extinction_depth`, zero on the `skip` cells. With no ETP section the
+    deficit alone is routed: `routed_evaporation` puts it on the top of the top active cell
+    at the fixed 1 m extinction depth, as the v2 does (evt_extinction_depth default 1.0).
     """
-    if etp is None and deficit is None:
-        return None
-    rate = np.asarray(deficit if etp is None else etp if deficit is None else etp + deficit)
-    offset, depth = (
-        (2.0, 1.0) if options is None else (options.surface_offset, options.extinction_depth)
-    )
+    if etp is None:
+        return routed_evaporation(deficit, column, skip, 1.0)
+    rate = np.asarray(etp if deficit is None else etp + deficit)
+    offset, depth = options.surface_offset, options.extinction_depth
+    skip = np.asarray(skip, dtype=bool)
+    if skip.any():
+        rate = np.array(rate, dtype=float, copy=True)
+        rate[:, skip] = 0.0
     return Evaporation(rate, column.top - offset, float(depth))
 
 

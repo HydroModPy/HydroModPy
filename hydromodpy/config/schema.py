@@ -17,6 +17,7 @@ from hydromodpy.data.climate import VolumeClosureOptions
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import DomainOptions, FlowOptions
 from hydromodpy.model.estimates import RechargeEstimatesOptions
+from hydromodpy.model.initial import SpinupOptions
 from hydromodpy.runs.record import ResultsOptions
 from hydromodpy.solvers import ProcessOptions, solver_section
 from hydromodpy.terrain.site import GeographicOptions
@@ -88,6 +89,10 @@ def project_class() -> type[BaseModel]:
         mesh=(MeshOptions, Field(default_factory=MeshOptions)),
         display=raw,
         observation=raw,
+        spinup=(
+            SpinupOptions | None,
+            Field(None, description="[spinup] the cyclic spin-up loop of the project."),
+        ),
     )
 
 

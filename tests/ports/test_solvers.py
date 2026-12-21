@@ -85,3 +85,31 @@ def test_check_accepts_a_toy_module_that_holds_the_contract():
     assert check(toy) == [
         "WRITES names fields, series or tables that do not exist: ['not_a_field']"
     ]
+
+
+def test_a_solver_entry_point_is_served_by_name(monkeypatch):
+    """A module of the hydromodpy.solver group is served like a built-in solver (S05)."""
+    from importlib import metadata
+
+    from hydromodpy import registry
+    from hydromodpy.solvers import known_solvers, module_of, reservoir
+
+    point = metadata.EntryPoint(
+        name="toy_reservoir", value="hydromodpy.solvers.reservoir", group="hydromodpy.solver"
+    )
+    shadow = metadata.EntryPoint(
+        name="modflow6", value="hydromodpy.solvers.reservoir", group="hydromodpy.solver"
+    )
+    monkeypatch.setattr(
+        registry.metadata,
+        "entry_points",
+        lambda *, group: [p for p in (point, shadow) if p.group == group],
+    )
+    with pytest.warns(UserWarning, match="plugin 'modflow6'"):
+        known = known_solvers()
+    assert known["toy_reservoir"] is reservoir
+    assert known["modflow6"] is SOLVERS["modflow6"]
+    with pytest.warns(UserWarning):
+        assert module_of("toy_reservoir") is reservoir
+    with pytest.warns(UserWarning):
+        assert "toy_reservoir" in solver_section().model_fields
