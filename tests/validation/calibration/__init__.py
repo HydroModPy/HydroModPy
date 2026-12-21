@@ -1,1 +1,0 @@
-"""Calibration-specific validation tests."""

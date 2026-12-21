@@ -1,0 +1,361 @@
+"""The period axis of a run: periods cut from ``[simulation.time]``, dates read against it.
+
+A period is half open, ``[start, end)``, and its stamp is its end. The user writes the
+last day INCLUDED, so the exclusive end is the next day (the next hour for an hourly
+step). A date reads the period ``(edge_i, edge_i+1]`` that holds it, so a date equal to a
+stamp reads the period that stamp closes. Period lengths are in seconds.
+
+Months and years are calendar steps: edge ``k`` is ``start + k * step`` on the calendar,
+so 31 January plus one month is 28 February and the next edge is 31 March.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
+
+from hydromodpy.units import parse
+
+
+@dataclass(frozen=True, eq=False)
+class TimeAxis:
+    """Periods of a run. ``ends`` are exclusive and strictly increasing after ``start``."""
+
+    start: np.datetime64
+    ends: np.ndarray
+    steady: np.ndarray
+    nstp: np.ndarray
+    tsmult: np.ndarray
+    dated: bool = True  # False when the TOML names no [simulation.time]: one period of 1 s
+
+    def __post_init__(self) -> None:
+        n = self.ends.size
+        if n == 0 or any(a.size != n for a in (self.steady, self.nstp, self.tsmult)):
+            raise ValueError("a time axis holds one end, one steady flag, nstp and tsmult each")
+        if not np.all(np.diff(_edges(self)) > np.timedelta64(0, "s")):
+            raise ValueError("the period ends must increase after the start")
+
+
+def _edges(axis: TimeAxis) -> np.ndarray:
+    return np.concatenate([np.asarray([axis.start], dtype="datetime64[s]"), axis.ends])
+
+
+def starts(axis: TimeAxis) -> np.ndarray:
+    """Return the inclusive start of each period, datetime64[s]."""
+    return _edges(axis)[:-1]
+
+
+def lengths(axis: TimeAxis) -> np.ndarray:
+    """Return the length of each period in seconds, float64."""
+    return np.diff(_edges(axis)).astype("timedelta64[s]").astype(np.float64)
+
+
+def ends_epoch_s(axis: TimeAxis) -> np.ndarray:
+    """Return the exclusive end of each period as int64 seconds since 1970."""
+    return axis.ends.astype("datetime64[s]").astype(np.int64)
+
+
+def _stamp(value: object, name: str) -> np.datetime64:
+    """Return a date-like as naive UTC datetime64[s]."""
+    try:
+        ts = pd.Timestamp(value)  # type: ignore[arg-type]
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{name} = {value!r} is not a date") from exc
+    if pd.isna(ts):
+        raise ValueError(f"{name} = {value!r} is not a date")
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return np.datetime64(ts.to_datetime64(), "s")
+
+
+def parse_step(step_value: object, step_unit: str | None = None) -> tuple[int, str]:
+    """Return ``(count, unit)`` of a step, unit one of hour, day, month, year.
+
+    ``("7 days", None)`` and ``(7, "day")`` both read ``(7, "day")``. In a step, ``m`` is a month.
+    """
+    if isinstance(step_value, bool) or not isinstance(step_value, int | float | str):
+        raise ValueError(f"step_value = {step_value!r} must be a positive integer")
+    number, inline = parse(step_value) if isinstance(step_value, str) else (float(step_value), "")
+    explicit = (step_unit or "").strip()
+    if not inline and not explicit:
+        raise ValueError(
+            "step_value has no unit; write an inline unit ('1 month') or set step_unit"
+        )
+    found = set()
+    for text in (inline, explicit):
+        if text:
+            unit = STEP_UNITS.get(text.strip().lower())
+            if unit is None:
+                raise ValueError(f"step unit {text!r} must be one of: hour, day, month, year")
+            found.add(unit)
+    if len(found) > 1:
+        raise ValueError(f"step_value unit {inline!r} conflicts with step_unit {explicit!r}")
+    if number <= 0 or not float(number).is_integer():
+        raise ValueError(f"step_value = {step_value!r} must be a positive integer")
+    return int(number), found.pop()
+
+
+def _step_ends(
+    start: np.datetime64, end_exclusive: np.datetime64, count: int, unit: str
+) -> np.ndarray:
+    """Return the edges after ``start`` up to ``end_exclusive``, refusing a remainder."""
+    if unit in ("hour", "day"):
+        step = count * (3600 if unit == "hour" else 86400)
+        total = int((end_exclusive - start) / np.timedelta64(1, "s"))
+        periods = -(-total // step)
+        if periods * step != total:
+            raise _remainder(unit)
+        return start + np.arange(1, periods + 1, dtype=np.int64) * np.timedelta64(step, "s")
+    months = count * (12 if unit == "year" else 1)
+    first = pd.Timestamp(start)
+    last = pd.Timestamp(end_exclusive)
+    ends: list[np.datetime64] = []
+    while not ends or ends[-1] < end_exclusive:
+        edge = first + pd.DateOffset(months=months * (len(ends) + 1))
+        ends.append(np.datetime64(edge.to_datetime64(), "s"))
+    if ends[-1] != np.datetime64(last.to_datetime64(), "s"):
+        raise _remainder(unit)
+    return np.asarray(ends, dtype="datetime64[s]")
+
+
+def _remainder(unit: str) -> ValueError:
+    return ValueError(
+        f"the window is not a whole number of {unit} steps: end_datetime is the last day "
+        "included, so the next day must fall on a step edge; change the end or the step"
+    )
+
+
+def axis(
+    start: object,
+    end_inclusive: object,
+    step_value: object,
+    step_unit: str | None = None,
+    *,
+    steady: bool = False,
+    first_period_steady: bool = False,
+) -> TimeAxis:
+    """Cut ``start`` to ``end_inclusive`` into periods of one step.
+
+    ``steady`` gives one steady period over the whole window, as the v2 does: the step is
+    not read, since several steady periods are the same solve repeated.
+    ``first_period_steady`` makes only period 0 steady. A window that is not a whole
+    number of steps raises.
+    """
+    t0 = _stamp(start, "start_datetime")
+    t1 = _stamp(end_inclusive, "end_datetime")
+    if t1 < t0:
+        raise ValueError("end_datetime must be greater than or equal to start_datetime")
+    count, unit = parse_step(step_value, step_unit)
+    end_exclusive = t1 + np.timedelta64(1, "h" if unit == "hour" else "D")
+    if steady:
+        ends = np.asarray([end_exclusive], dtype="datetime64[s]")
+    else:
+        ends = _step_ends(t0, end_exclusive, count, unit)
+    flags = np.full(ends.size, steady, dtype=bool)
+    flags[0] |= first_period_steady
+    return TimeAxis(
+        start=t0,
+        ends=ends,
+        steady=flags,
+        nstp=np.ones(ends.size, dtype=np.int64),
+        tsmult=np.ones(ends.size, dtype=np.float64),
+    )
+
+
+def undated() -> TimeAxis:
+    """The axis of a run with no [simulation.time]: one steady period of 1 s from 1970-01-01."""
+    t0 = np.datetime64("1970-01-01T00:00:00", "s")
+    return TimeAxis(
+        start=t0,
+        ends=np.asarray([t0 + np.timedelta64(1, "s")]),
+        steady=np.ones(1, dtype=bool),
+        nstp=np.ones(1, dtype=np.int64),
+        tsmult=np.ones(1, dtype=np.float64),
+        dated=False,
+    )
+
+
+class TimeOptions(BaseModel):
+    """[simulation.time] the window of the run and its step."""
+
+    model_config = ConfigDict(extra="forbid")
+    start_datetime: dt.datetime = Field(description="First instant of the run.")
+    end_datetime: dt.datetime = Field(description="Last day (or hour) included in the run.")
+    step_value: int | str = Field(
+        1, description="Length of a period, a count of step_unit or a text with its unit."
+    )
+    step_unit: str | None = Field(None, description="hour, day, month or year.")
+    coverage_policy: str = Field(
+        "fail", description="What a forcing that does not cover the window does (later lot)."
+    )
+    substeps_per_period: int = Field(1, gt=0, description="Solver steps in one period.")
+
+
+def axis_of(
+    options: TimeOptions | None, *, steady: bool, first_period_steady: bool = True
+) -> TimeAxis:
+    """The axis of a [simulation.time] section, or the undated one when the section is absent."""
+    if options is None:
+        return undated()
+    a = axis(
+        options.start_datetime,
+        options.end_datetime,
+        options.step_value,
+        options.step_unit,
+        steady=steady,
+        first_period_steady=first_period_steady,
+    )
+    if options.substeps_per_period == 1:
+        return a
+    return TimeAxis(
+        a.start,
+        a.ends,
+        a.steady,
+        np.full(a.ends.size, options.substeps_per_period, dtype=np.int64),
+        a.tsmult,
+    )
+
+
+def select(axis: TimeAxis, when: object) -> int:
+    """Return the index of the period a date, ``"first"``, ``"last"`` or an index names.
+
+    A date reads the period ``(start, end]`` that holds it. The first edge reads period 0.
+    """
+    n = axis.ends.size
+    if isinstance(when, int | np.integer) and not isinstance(when, bool):
+        position = int(when) + n if when < 0 else int(when)
+        if not 0 <= position < n:
+            raise ValueError(f"period index {when} is out of range: the run holds {n} periods")
+        return position
+    if isinstance(when, str) and when.strip().lower() in ("first", "last"):
+        return 0 if when.strip().lower() == "first" else n - 1
+    refused = f"{when!r} is not a date (YYYY-MM-DD), 'first', 'last' or a period index"
+    if isinstance(when, str) and not when.strip()[:1].isdigit():
+        raise ValueError(refused)  # pandas would read "now" as the wall clock
+    if not isinstance(when, str | dt.date | pd.Timestamp | np.datetime64):
+        raise ValueError(refused)
+    instant = _stamp(when, "date")
+    edges = _edges(axis)
+    if instant < edges[0] or instant > edges[-1]:
+        raise ValueError(f"{when} is outside the record, which runs from {edges[0]} to {edges[-1]}")
+    return max(int(np.searchsorted(edges, instant, side="left")) - 1, 0)
+
+
+def _calendar_unit(index: pd.DatetimeIndex) -> str | None:
+    """Return "M" or "Y" for a record of one sample per calendar month or year, else None."""
+    if len(index) < 2 or not (index.is_month_end.all() or index.day.nunique() == 1):
+        return None
+    steps = np.diff(np.asarray(index.year * 12 + index.month, dtype=int))
+    if np.any(steps < 1):
+        return None
+    if np.median(steps) == 1:
+        return "M"
+    return "Y" if np.all(steps % 12 == 0) else None
+
+
+def _match(axis: TimeAxis, stamps: object):
+    """Return (inside, fill, uncovered, weights) of a record against the periods.
+
+    A period takes the samples stamped inside it, or else the latest earlier one. A sample
+    stands for the interval to the next stamp, the last for the median spacing. In a record
+    of one sample per calendar month or year a sample stands for its own month or year.
+    """
+    index = pd.DatetimeIndex(stamps)
+    if index.tz is not None:
+        index = index.tz_convert("UTC").tz_localize(None)
+    index = index.as_unit("ns")
+    if len(index) == 0:
+        raise ValueError("a forcing record needs at least one sample")
+    if not index.is_monotonic_increasing:
+        raise ValueError("the stamps of a forcing record must be sorted")
+    edges = pd.DatetimeIndex(_edges(axis)).as_unit("ns")
+    unit = _calendar_unit(index)
+    weights = None
+    if unit is None:
+        record_end = None
+        if len(index) > 1:
+            record_end = index[-1] + pd.Timedelta(int(np.median(np.diff(index.asi8))), unit="ns")
+        keys = index
+    else:
+        months = index.to_period(unit)
+        keys = months.to_timestamp().as_unit("ns")
+        record_end = (months[-1] + 1).to_timestamp().as_unit("ns")
+        weights = (
+            np.asarray(index.days_in_month, dtype=float)
+            if unit == "M"
+            else np.where(index.is_leap_year, 366.0, 365.0)
+        )
+    inside: list[np.ndarray] = []
+    fill = np.full(edges.size - 1, -1, dtype=int)
+    uncovered: list[int] = []
+    for i, (left, right) in enumerate(zip(edges.asi8[:-1], edges.asi8[1:], strict=True)):
+        first = int(np.searchsorted(keys.asi8, left, side="left"))
+        stop = int(np.searchsorted(keys.asi8, right, side="left"))
+        inside.append(np.arange(first, stop))
+        if stop > first:
+            continue
+        if first == 0:
+            fill[i] = 0
+            uncovered.append(i)
+            continue
+        fill[i] = first - 1
+        if record_end is not None and first == len(index) and record_end <= edges[i]:
+            uncovered.append(i)
+    return inside, fill, uncovered, weights
+
+
+def covers(axis: TimeAxis, stamps: object) -> bool:
+    """Return whether a forcing record has a sample in force over every period.
+
+    A period before the first stamp, or after the end of the last step, is not covered.
+    """
+    return not _match(axis, stamps)[2]
+
+
+def mean_on_periods(axis: TimeAxis, stamps: object, values: object) -> np.ndarray:
+    """Return a record averaged on the periods, first axis of ``values`` being time.
+
+    A period takes the mean of the samples stamped in it, weighted by the days of their
+    month or year in a calendar record. A period with none takes the latest earlier sample
+    (the first sample if the period lies before the record), whether it is covered or not.
+    """
+    data = np.asarray(values, dtype=float)
+    inside, fill, _, weights = _match(axis, stamps)
+    if data.shape[0] != len(pd.DatetimeIndex(stamps)):
+        raise ValueError(f"{data.shape[0]} values for {len(pd.DatetimeIndex(stamps))} stamps")
+    out = np.empty((len(inside), *data.shape[1:]), dtype=float)
+    for i, taken in enumerate(inside):
+        if taken.size == 0:
+            out[i] = data[fill[i]]
+        elif weights is None or taken.size == 1:
+            out[i] = data[taken].mean(axis=0)
+        else:
+            out[i] = np.average(data[taken], axis=0, weights=weights[taken])
+    return out
+
+
+# Spellings of a step unit. "m" is a month here, as in the v2 step of [simulation.time].
+STEP_UNITS: dict[str, str] = {
+    "h": "hour",
+    "hr": "hour",
+    "hrs": "hour",
+    "hour": "hour",
+    "hours": "hour",
+    "d": "day",
+    "day": "day",
+    "days": "day",
+    "m": "month",
+    "mo": "month",
+    "mon": "month",
+    "month": "month",
+    "months": "month",
+    "y": "year",
+    "yr": "year",
+    "yrs": "year",
+    "year": "year",
+    "years": "year",
+}

@@ -63,8 +63,6 @@ dependencies = [
     "optuna>=4.8.0,<5",
     # Plotly 7 embeds slider frames differently: only one image is left in the HTML.
     "plotly>=6.7.0,<7",
-    "pint>=0.25.3,<1",
-    "pydantic-pint>=0.6,<1",
     "py7zr>=1.0,<2",
     "pyarrow>=23.0.1,<27",
     "pyproj>=3.7.2,<4",
@@ -163,46 +161,13 @@ dev = [
 hmp = "hydromodpy.cli.main:main"
 hydromodpy = "hydromodpy.cli.main:main"
 
-# Eight entry-point groups are the out-of-tree plugin surface. Each is read by
-# one instance of hydromodpy.core.plugin_registry.PluginRegistry, and the
-# in-tree classes are declared once, in the same module, so a plugin never
-# carries two names. An entry-point name must equal the id its class declares,
-# and a name this build already ships is refused.
-#
-# "hydromodpy.solver" and "hydromodpy.solver.extractor" are read by
-# hydromodpy.solver.base.registry.solvers and .extractors. A backend is named
-# <process_type>_<name>, for example flow_modflow6, and its adapter class
-# declares the attributes the solver port lists.
-#
-# "hydromodpy.data.source" is read by hydromodpy.data.source.registry.data_sources.
-# A source is named <section>_<source_id>, for example hydrography_osm.
-#
-# "hydromodpy.export.format" is read by
-# hydromodpy.results.exporters.registry.export_formats. It names an export
-# format or run view, for example stac or prov.
-#
-# "hydromodpy.terrain.engine" is read by
-# hydromodpy.catchment.terrain.registry.terrain_engines. It is what
-# [geographic] terrain_engine names, so a flow-routing engine is substituted
-# from outside without a patch to this package.
-#
-# "hydromodpy.mesh.engine" is read by hydromodpy.mesh.registry.mesh_engines. It
-# is what [mesh] engine names, so a mesh engine (catchment, regular, triangle
-# and voronoi ship in-tree) is substituted the same way.
-#
-# "hydromodpy.calibration.evaluator" is read by
-# hydromodpy.calibration.evaluation.registry.evaluators. It turns a parameter
-# sample into a cost and is named by [calibration] evaluator. A global model is
-# a solver backend named by [solver] backend, not an evaluator: it registers on
-# the "hydromodpy.solver" group above.
-#
-# "hydromodpy.calibration.optimizer" is read by
-# hydromodpy.calibration.optim.optimizer.optimizers. It is the search method
-# that [calibration] method names, so an optimizer is substituted the same way.
+# Seven entry-point groups are the out-of-tree plugin surface, listed in
+# hydromodpy/registry.py GROUPS. registry.with_plugins(group, builtin) adds the
+# entry points of `hydromodpy.<group>` to a built-in registry dict and freezes it.
+# A name this build already ships is refused.
 #
 # The two entries below point at hydromodpy_annex, which the wheel does not
-# ship. They resolve from a checkout only. From a wheel the registry lists
-# stac and prov as unavailable and says why.
+# ship. They resolve from a checkout only.
 
 [project.entry-points."hydromodpy.export.format"]
 stac = "hydromodpy_annex.export.stac:StacItemView"
@@ -224,47 +189,9 @@ exclude = ["hydromodpy_annex*"]
 
 [tool.setuptools.package-data]
 hydromodpy = ["py.typed"]
-# The process descriptions ship inside the wheel: a shim reads them with
-# importlib.resources to learn what it can invoke, without importing anything.
-# The example catalog ships in the wheel so `hmp example list` answers offline
-# and can only promise what the installed version knows about.
-"hydromodpy.project.examples" = ["catalog.toml"]
-# The register of changes is read by schema/changes.py: the bugs that label a run,
-# the defaults of each edition and the rows of the migration. The phrases of the
-# check codes, in English and in French, are read by config/check.py.
-"hydromodpy.schema" = ["changes.toml", "phrases.toml"]
-# The keys only a pre-release of 2.0 wrote, refused by config/config_migration.py.
-"hydromodpy.config" = ["prerelease_forms.txt"]
-# The tested table of the calibration protocols, read by calibration.protocols.base.
-"hydromodpy.calibration" = ["protocols/tested_backends.toml"]
-# The JSON Schemas of the stored formats, generated from the results models.
-"hydromodpy.schema.results" = ["*.json"]
-# The SLURM job templates of `hmp campaign array`, read by importlib.resources.
-"hydromodpy.project.launch.templates" = ["*.sh"]
-"hydromodpy.catchment.administrative" = ["*.gpkg"]
-# TeX Gyre Heros and its licence, registered by display/theme.py, and the table
-# of the former figure names, read by display/request.py.
-"hydromodpy.display" = ["fonts/*.ttf", "fonts/*.txt", "retired_figures.toml"]
-# The curated CF v85 standard-name list is read at runtime by cf_validation.py.
-"hydromodpy.results.zarr_store.data" = ["*.txt"]
 
 [tool.coverage.run]
-source = [
-    "hydromodpy.core",
-    "hydromodpy.schema",
-    "hydromodpy.config",
-    "hydromodpy.catchment",
-    "hydromodpy.mesh",
-    "hydromodpy.model",
-    "hydromodpy.data",
-    "hydromodpy.results",
-    "hydromodpy.solver",
-    "hydromodpy.calibration",
-    "hydromodpy.display",
-    "hydromodpy.workflow",
-    "hydromodpy.project",
-    "hydromodpy.cli",
-]
+source = ["hydromodpy"]
 parallel = true
 # Measure every Python child a test starts: scenario and pool worker.
 patch = ["subprocess"]
@@ -313,8 +240,7 @@ select = [
     "I",     # isort (import sorting)
     "UP",    # pyupgrade (modernize syntax for your target Python)
     "B",     # flake8-bugbear (likely-bug patterns)
-    "TID251", # flake8-tidy-imports banned-api (block stdlib logging.getLogger)
-    "SLF001", # private member access; enforced in hydromodpy/data and display only, see per-file-ignores
+    "SLF001", # private member access, enforced in hydromodpy/
 ]
 
 ignore = [
@@ -323,53 +249,23 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# No module of hydromodpy/data or hydromodpy/display reads a private attribute
-# of another. The rest of the repository is not held to it yet.
-"!hydromodpy/{data,display}/**" = ["SLF001"]
-# Package __init__ files commonly re-export symbols and set up paths.
-"__init__.py" = ["E402", "TID251"]
-# Logging subsystem is the canonical wrapper around stdlib `logging.getLogger`.
-"hydromodpy/core/logging.py" = ["TID251"]
-# core/console/progress is imported by core/logging (console handler); importing
-# get_logger back would be circular.
-"hydromodpy/core/console/progress.py" = ["TID251"]
-# core/console/ndjson is imported by core/console/progress, itself imported by
-# core/logging; same circularity as core/console/progress.py above.
-"hydromodpy/core/console/ndjson.py" = ["TID251"]
+# The rule against a private attribute read from another module holds in the tree.
+"!hydromodpy/**" = ["SLF001"]
+# The solver registry imports its modules after the contract they read.
+"__init__.py" = ["E402"]
 # Tests can use idiomatic pytest patterns: bare pytest.raises(Exception),
 # zip without strict=, kept assignments for readability, etc.
 "tests/**/*.py" = ["E402", "F401", "B011", "B017", "B905", "F841"]
-# tools/ scripts may set repo-root import precedence before imports.
-"tools/**" = ["E402", "F401", "B007", "B905", "F841"]
 # evaluation/ metric scripts do the same repo-root sys.path bootstrap.
 "evaluation/**" = ["E402"]
-# validity_frame is a separate installable package with its own pyproject;
-# its str+Enum classes are kept as declared because StrEnum would change
-# what str() renders, and with it every f-string and log line there.
-"validity_frame/**" = ["UP042"]
-# Annex: legacy/peripheral code, minimal linting.
+# Annex: peripheral code, minimal linting.
 "hydromodpy_annex/**" = ["E402", "F401", "B006", "B007"]
 # Validation scripts: lenient, they're not production code.
 "validation_cases/**" = ["E402", "F401", "B007", "B905"]
 "examples/**" = ["E402", "F401", "B007"]
-# CLI shells can do argparse-style late imports.
-"hydromodpy/cli/**" = ["E402"]
-# Pydantic `model_rebuild(_types_namespace=...)` pattern: forward refs are
-# resolved at runtime via an explicit namespace dict, so ruff can't see them
-# with static analysis. Known-good, silencing F821 in this file.
-"hydromodpy/config/hydromodpy_config.py" = ["F821"]
-# MODFLOW-NWT solver subtree: import ordering and double-docstring license
-# headers are handled separately from this release cleanup.
-"hydromodpy/solver/modflow_nwt/**" = ["E402"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["hydromodpy", "hydromodpy_annex"]
-
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-# Force every module-level logger to go through hydromodpy.core.logging.get_logger
-# so that the LogManager hierarchy ("hydromodpy.<sub>") stays consistent.
-# Allowed only inside core/logging.py (the wrapper) and in __init__.py re-exports.
-"logging.getLogger".msg = "Use `from hydromodpy.core.logging import get_logger` instead."
 
 [tool.ruff.lint.flake8-type-checking]
 # Tell ruff that pydantic's BaseModel is inspected at runtime, so forward
@@ -434,12 +330,13 @@ module = [
 ignore_missing_imports = true
 follow_imports = "skip"
 
-# Strict gate on the foundational layers. Other layers stay advisory and
-# tighten progressively as type debt is paid down.
+# Strict gate on the kernels and the config. Other layers stay advisory.
 [[tool.mypy.overrides]]
 module = [
-    "hydromodpy.core.*",
-    "hydromodpy.schema.*",
+    "hydromodpy.errors",
+    "hydromodpy.units",
+    "hydromodpy.io",
+    "hydromodpy.call",
     "hydromodpy.config.*",
 ]
 disallow_any_generics = true

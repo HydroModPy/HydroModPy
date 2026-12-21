@@ -1,0 +1,101 @@
+export = []
+
+[workflow]
+mode = "simulation"
+
+[geographic]
+source_mode = "synthetic"
+
+[geographic.synthetic]
+case_id = "validation_linear_head"
+
+[geographic.synthetic.grid]
+length_x = 400.0
+length_y = 50.0
+nx = 40
+ny = 5
+
+[geographic.synthetic.topography]
+kind = "flat"
+base_elevation = 20.0
+
+[domain.depth_model]
+kind = "constant_thickness"
+thickness = 20.0
+
+[domain.layers]
+nlay = 1
+
+[data]
+types = []
+
+[flow]
+flow_regime = "steady"
+param_list = [
+    "K",
+]
+
+[flow.param.K.field]
+id = "K"
+kind = "homogeneous"
+unit = "m/s"
+value = 0.0001
+
+[flow.bc.west_side]
+enabled = true
+id = "west_side"
+value = 10.0
+description = "Dirichlet boundary condition 'west_side' on west side"
+units = "m"
+kind = "dirichlet"
+data_value = false
+application_domain = "west side"
+
+[flow.bc.east_side]
+enabled = true
+id = "east_side"
+value = 5.0
+description = "Dirichlet boundary condition 'east_side' on east side"
+units = "m"
+kind = "dirichlet"
+data_value = false
+application_domain = "east side"
+
+[flow.ic.h]
+value = "7.5 m"
+description = "Initial condition 'h'"
+units = "m"
+kind = "custom"
+
+[flow.sinks_sources]
+
+[transport]
+
+[simulation]
+name = "dupuit_fixed_head_1d_modflow6"
+description = "Synthetic steady-state flow with fixed heads on west/east boundaries."
+
+[[simulation.process]]
+id = "flow_validation"
+kind = "flow"
+solvers = [
+    "modflow6",
+]
+
+[simulation.results]
+keep_solver_files = true
+
+[simulation.results.persistence]
+field_precision = "exact"
+
+[solver.modflow6.runtime]
+mf6_ims_complexity = "SIMPLE"
+mf_verbose = false
+
+[solver.modflow6.process_specific]
+vka = 1.0
+
+[display]
+enabled = false
+
+[observation]

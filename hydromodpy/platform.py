@@ -1,0 +1,491 @@
+"""What depends on the machine: Windows paths, processes, the environment, the folders.
+
+Every Windows branch of the library lives here, with the one function that reads the
+environment. `env(name, default)` reads a variable, and `ENVIRONMENT` at the end of the
+file lists every name the library reads and what it does. A name that is not listed is
+refused. Nothing here writes the environment except `bootstrap_proj`, which the command
+line calls once before any run starts.
+
+A function that has a Windows branch takes `windows=None`, so a test plays the branch on
+any machine. `None` means the system the code runs on.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+from hydromodpy.errors import ConfigError
+
+WINDOWS_PATH_LIMIT = 259
+"""Longest path MODFLOW 6 and DuckDB open on Windows: MAX_PATH is 260 with the NUL."""
+
+PROJECT_TREE_DEPTH = 160
+"""Longest path a run writes below its root folder, measured on the v2 reference runs."""
+
+RETRY_ATTEMPTS = 6
+"""Tries of a rename or a removal that Windows refuses while a reader holds the file."""
+
+FIRST_RETRY_S = 0.01
+"""First wait between two tries. It doubles, so six tries last 310 ms."""
+
+
+def _is_windows(windows: bool | None) -> bool:
+    return os.name == "nt" if windows is None else windows
+
+
+class TerminationRequested(KeyboardInterrupt):
+    """SIGTERM, raised so that the stack unwinds and the run closes its record."""
+
+
+# -- Windows paths ---------------------------------------------------------------
+
+
+def long_path(value: str) -> str:
+    """Give an absolute Windows path the `\\\\?\\` prefix that lifts the 260 limit."""
+    if value.startswith("\\\\?\\"):
+        return value
+    if value.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + value[2:]
+    return "\\\\?\\" + value
+
+
+def native_path(path: Path | str, *, windows: bool | None = None) -> str:
+    """The path as a string for a library that opens files itself (Zarr, DuckDB, pyarrow).
+
+    On Windows it is resolved and carries the long path prefix. Elsewhere it is resolved.
+    """
+    value = str(Path(path).resolve())
+    return long_path(value) if _is_windows(windows) else value
+
+
+def check_root_length(root: Path | str, *, windows: bool | None = None) -> None:
+    """Refuse a project folder that is too long for the paths a run writes on Windows.
+
+    mf6 and DuckDB open no path over `WINDOWS_PATH_LIMIT`. Elsewhere nothing is refused.
+    """
+    if not _is_windows(windows):
+        return
+    absolute = os.path.abspath(root)
+    room = WINDOWS_PATH_LIMIT - PROJECT_TREE_DEPTH
+    if len(absolute) <= room:
+        return
+    raise ConfigError(
+        f"the project folder {absolute} is {len(absolute)} characters long, and on Windows "
+        f"it may hold {room} at most. Move the project to a shorter folder, "
+        "for example D:\\hmp\\projects\\name",
+        code="E100",
+    )
+
+
+# -- Files that another process may hold -----------------------------------------
+
+
+def retry_when_in_use(
+    action: Callable[[], None],
+    attempts: int = RETRY_ATTEMPTS,
+    *,
+    windows: bool | None = None,
+) -> None:
+    """Call `action`, and on Windows try again while it raises `PermissionError`.
+
+    The wait doubles from 10 ms. The error of the last try is raised. Elsewhere a
+    `PermissionError` is permanent and raised at once.
+    """
+    if not _is_windows(windows):
+        action()
+        return
+    delay = FIRST_RETRY_S
+    for attempt in range(attempts):
+        try:
+            action()
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+            delay *= 2
+
+
+def unlink_when_free(path: Path | str, *, windows: bool | None = None) -> None:
+    """Remove a file, an absent one included, waiting on Windows while a reader holds it."""
+
+    def unlink() -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return
+
+    retry_when_in_use(unlink, windows=windows)
+
+
+def replace_file(source: Path | str, target: Path | str, *, windows: bool | None = None) -> None:
+    """Rename `source` onto `target` in one step, even while a reader holds `target`.
+
+    On POSIX it is `os.replace`. On Windows `os.replace` fails while another handle is on
+    the target, so the rename is then asked of the kernel with POSIX semantics, and both
+    are retried as `retry_when_in_use` does.
+    """
+    if not _is_windows(windows):
+        os.replace(source, target)
+        return
+
+    def rename() -> None:
+        try:
+            os.replace(source, target)
+        except PermissionError:
+            _rename_posix_semantics(Path(source), Path(target))
+
+    retry_when_in_use(rename, windows=True)
+
+
+def fsync_directory(directory: Path | str, *, windows: bool | None = None) -> None:
+    """Flush a directory entry to disk. Windows cannot open a directory, so it does nothing."""
+    if _is_windows(windows):
+        return
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _rename_posix_semantics(source: Path, target: Path) -> None:  # pragma: no cover
+    """Ask the Windows kernel for a rename(2)-shaped rename (Windows 10 1709, NTFS)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    name = str(target)
+
+    class RenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("RootDirectory", wintypes.HANDLE),
+            ("FileNameLength", wintypes.DWORD),
+            ("FileName", wintypes.WCHAR * (len(name) + 1)),
+        ]
+
+    delete_and_synchronize = 0x00010000 | 0x00100000
+    share_read_write_delete = 0x00000007
+    open_existing = 3
+    file_rename_info_ex = 22
+    replace_if_exists_posix_semantics = 0x1 | 0x2
+    handle = kernel32.CreateFileW(
+        str(source), delete_and_synchronize, share_read_write_delete, None, open_existing, 0, None
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        info = RenameInfo(
+            Flags=replace_if_exists_posix_semantics,
+            RootDirectory=None,
+            FileNameLength=len(name) * ctypes.sizeof(wintypes.WCHAR),
+            FileName=name,
+        )
+        done = kernel32.SetFileInformationByHandle(
+            handle, file_rename_info_ex, ctypes.byref(info), ctypes.sizeof(info)
+        )
+        if not done:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+# -- Processes -------------------------------------------------------------------
+
+
+def host_name() -> str:
+    """The name of this host. A lock or a record writes it with its pid."""
+    return socket.gethostname()
+
+
+def process_is_alive(pid: int, *, windows: bool | None = None) -> bool:
+    """Whether a process of this host still runs.
+
+    Windows is probed by handle, because `os.kill(pid, 0)` sends a Ctrl+C event there.
+    """
+    if _is_windows(windows):  # pragma: no cover
+        return _windows_process_is_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def death_is_proven(host: str | None, pid: int | None) -> bool:
+    """Whether a recorded process is gone: it ran on this host and its pid is absent.
+
+    A process of another host is never judged dead.
+    """
+    return host == host_name() and pid is not None and not process_is_alive(pid)
+
+
+def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: it runs under another account
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def group_options(*, windows: bool | None = None) -> dict[str, Any]:
+    """The `subprocess.Popen` options that put a child in a process group of its own."""
+    if _is_windows(windows):
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
+    return {"start_new_session": True}
+
+
+def kill_process_tree(pid: int, *, windows: bool | None = None) -> None:
+    """Kill a process and every process it started.
+
+    Windows has no group to signal, so `taskkill /T` walks the tree. Elsewhere the process
+    leads a group of its own (`group_options`) and the whole group gets SIGKILL. A process
+    that is already gone is not an error.
+    """
+    if _is_windows(windows):
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+
+
+@contextmanager
+def terminate_as_interrupt() -> Iterator[None]:
+    """Raise `TerminationRequested` on SIGTERM inside the block.
+
+    Called by the command line only: a run never changes a signal handler. Outside the
+    main thread it does nothing, because `signal.signal` is main-thread only.
+    """
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def raise_it(signum: int, frame: FrameType | None) -> None:
+        raise TerminationRequested(f"signal {signum}")
+
+    previous = signal.signal(signal.SIGTERM, raise_it)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+# -- Environment and folders -----------------------------------------------------
+
+
+def env(name: str, default: str | None = None) -> str | None:
+    """Read one environment variable of `ENVIRONMENT`. An unlisted name is refused."""
+    if name not in ENVIRONMENT:
+        raise ValueError(f"HMPY.E000: {name} is not in platform.ENVIRONMENT, add its line there")
+    return os.environ.get(name, default)
+
+
+def env_flag(name: str) -> bool:
+    """A switch: set to anything but empty, 0, false or no."""
+    return (env(name, "") or "").strip().lower() not in {"", "0", "false", "no"}
+
+
+def env_prefixed(prefix: str) -> dict[str, str]:
+    """Every variable that starts with a prefix of `ENVIRONMENT`, by the rest of its name."""
+    if prefix not in ENVIRONMENT or not prefix.endswith("_"):
+        raise ValueError(f"HMPY.E000: {prefix} is not a prefix of platform.ENVIRONMENT")
+    return {k[len(prefix) :]: v for k, v in os.environ.items() if k.startswith(prefix)}
+
+
+def cache_dir() -> Path:
+    """The cache of the target: downloads and the data cache. Not the v2 cache."""
+    return Path(env("HMP_CACHE_DIR") or Path.home() / ".cache" / "hydromodpy-cible").expanduser()
+
+
+def bin_dir() -> Path:
+    """The folder of the solver binaries. Read only."""
+    return Path(env("HMP_BIN") or Path.home() / ".cache" / "hydromodpy" / "bin").expanduser()
+
+
+def binary_name(stem: str, *, library: bool = False, system: str | None = None) -> str:
+    """The file name of a program or a shared library on a system: `linux`, `darwin` or `win`."""
+    system = system or ("win" if sys.platform.startswith("win") else sys.platform)
+    system = "darwin" if system == "darwin" else "win" if system.startswith("win") else "linux"
+    if library:
+        return f"{stem}.{LIBRARY_SUFFIX[system]}"
+    return f"{stem}.exe" if system == "win" else stem
+
+
+# -- PROJ ------------------------------------------------------------------------
+
+_PROJ_DB = "proj.db"
+_LAYOUT_REFUSAL = re.compile(
+    r"DATABASE\.LAYOUT\.VERSION\.MINOR\s*=\s*\d+\s*whereas a number >=\s*(\d+)\s*is expected"
+)
+_BUNDLING_PACKAGES = ("rasterio", "pyogrio", "fiona")
+"""Wheels that carry their own PROJ library, with its database under their folder."""
+
+
+def proj_layout_minor(db: Path) -> int | None:
+    """The minor layout version of a PROJ database, or None when it does not read."""
+    import sqlite3
+
+    keys = ("DATABASE.LAYOUT.VERSION.MAJOR", "DATABASE.LAYOUT.VERSION.MINOR")
+    try:
+        with sqlite3.connect(str(db)) as connection:
+            columns = [row[1] for row in connection.execute("pragma table_info(metadata)")]
+            column = "key" if "key" in columns else "name" if "name" in columns else None
+            if column is None:
+                return None
+            found = dict(
+                connection.execute(
+                    f"select {column}, value from metadata where {column} in (?, ?)", keys
+                ).fetchall()
+            )
+        return int(found[keys[1]]) if int(found.get(keys[0], -1)) >= 0 else None
+    except (sqlite3.Error, KeyError, ValueError):
+        return None
+
+
+def choose_proj_dir(candidates: Iterable[Path], min_minor: int) -> Path | None:
+    """The first folder whose `proj.db` has a layout of at least `min_minor`."""
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        minor = proj_layout_minor(candidate / _PROJ_DB)
+        if minor is not None and minor >= min_minor:
+            return candidate
+    return None
+
+
+def _bundled_proj_dirs() -> list[Path]:
+    from importlib.util import find_spec
+
+    found: list[Path] = []
+    for package in _BUNDLING_PACKAGES:
+        spec = find_spec(package)
+        if spec is None or not spec.origin:
+            continue
+        base = Path(spec.origin).resolve().parent
+        found.extend(
+            c
+            for c in (
+                base / "proj_data",
+                base / "proj_dir" / "share" / "proj",
+                base / "share" / "proj",
+            )
+            if (c / _PROJ_DB).exists()
+        )
+    return found
+
+
+def bootstrap_proj() -> Path | None:
+    """Point PROJ_DATA and PROJ_LIB at a database every PROJ of the environment reads.
+
+    The command line calls it once, before any run, because it writes the environment.
+    A PROJ_DATA that already points inside the environment, with a recent enough layout,
+    stays. Returns the folder chosen, or None when pyproj is absent or nothing fits.
+    """
+    import warnings
+
+    try:
+        from pyproj import CRS, datadir
+    except ImportError:
+        return None
+    pyproj_dir = Path(datadir.get_data_dir()) if datadir.get_data_dir() else None
+    bundled = _bundled_proj_dirs()
+    layouts = [proj_layout_minor(d / _PROJ_DB) for d in [pyproj_dir, *bundled] if d]
+    min_minor = max((m for m in layouts if m is not None), default=0)
+    try:
+        CRS.from_epsg(4326)
+    except Exception as error:  # pyproj raises a bare ProjError that carries the layout wanted
+        refusal = _LAYOUT_REFUSAL.search(str(error))
+        if refusal is None:
+            return None
+        min_minor = max(min_minor, int(refusal.group(1)))
+    current = Path(env("PROJ_DATA") or env("PROJ_LIB") or "/nonexistent").expanduser()
+    prefix = Path(sys.prefix).resolve()
+    candidates = [
+        current if current.resolve().is_relative_to(prefix) else None,
+        pyproj_dir,
+        prefix / "share" / "proj",
+        prefix / "Library" / "share" / "proj",
+        *bundled,
+        Path("/usr/local/share/proj"),
+        Path("/usr/share/proj"),
+    ]
+    chosen = choose_proj_dir([c for c in candidates if c is not None], min_minor)
+    if chosen is None:
+        warnings.warn(f"no PROJ database with layout >= {min_minor}, update pyproj", stacklevel=2)
+        return None
+    os.environ["PROJ_DATA"] = str(chosen)
+    os.environ["PROJ_LIB"] = str(chosen)
+    return chosen
+
+
+LIBRARY_SUFFIX = {"win": "dll", "linux": "so", "darwin": "dylib"}
+"""Suffix of a shared library on each system."""
+
+ENVIRONMENT: dict[str, str] = {
+    "HMP_CACHE_DIR": "Cache of the target, default ~/.cache/hydromodpy-cible",
+    "HMP_BIN": "Folder of the solver binaries, default ~/.cache/hydromodpy/bin",
+    "HMP_SCRATCH_ROOT": "Machine scratch that replaces the scratch inside the project",
+    "HMP_USER": "Name of the person who acts, written in the record of a run",
+    "HMP_VERBOSITY": "Console verbosity: quiet, normal, verbose or debug",
+    "HMP_NO_PROGRESS": "Any non-empty value turns off the live progress display",
+    "HMP_PROGRESS_FILE": "File that receives each progress event as one JSON line",
+    "HMP_SET_": "Prefix: HMP_SET_<key> overrides a TOML key, __ stands for a dot",
+    "HMP_SILENCE_SOLVER_VERSION_MISMATCH": "Silence the warning when a solver program and its library differ",
+    "HMP_TEST_SCRATCH_ROOT": "Scratch root of the tests, a folder on disk",
+    "HMP_REQUIRE_BINARIES": "A test whose solver binary is absent fails instead of skipping",
+    "HMP_REQUIRE_WINDOWS": "A test marked windows fails instead of skipping on another system",
+    "PROJ_DATA": "PROJ database folder, set once by bootstrap_proj",
+    "PROJ_LIB": "Older name of PROJ_DATA, set once by bootstrap_proj",
+}

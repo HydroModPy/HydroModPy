@@ -1,1 +1,0 @@
-"""BRGM geology API adapters."""

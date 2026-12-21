@@ -119,6 +119,7 @@ docs/source/_generated/
 _workspace/
 out/
 **/runs/
+!hydromodpy/runs/
 **/sessions/
 **/share/
 **/simulations/

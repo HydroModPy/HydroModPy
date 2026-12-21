@@ -1,0 +1,94 @@
+export = []
+
+[workflow]
+mode = "simulation"
+
+[site]
+name = "basin"
+
+[geographic]
+source_mode = "synthetic"
+
+[geographic.synthetic]
+case_id = "basin"
+
+[geographic.synthetic.grid]
+length_x = 610.0
+length_y = 610.0
+nx = 31
+ny = 31
+
+[geographic.synthetic.topography]
+kind = "flat"
+base_elevation = 100.0
+
+[domain]
+
+[data]
+types = [
+    "recharge",
+]
+
+[[data.recharge.sources]]
+source = "synthetic"
+values = [
+    1.5,
+]
+
+[flow]
+flow_regime = "transient"
+first_period_steady = true
+param_list = []
+
+[flow.param]
+
+[flow.bc]
+
+[flow.ic.h]
+description = "Initial condition 'h'"
+kind = "steady_state"
+source = "mean_recharge"
+recharge_statistic = "time_mean"
+boundary_condition_policy = "first_period"
+
+[flow.sinks_sources.recharge]
+enabled = true
+
+[transport]
+
+[simulation]
+name = "basin"
+
+[simulation.time]
+start_datetime = 2003-01-01 00:00:00
+end_datetime = 2003-01-20 00:00:00
+step_value = 1
+step_unit = "day"
+coverage_policy = "ignore"
+
+[[simulation.process]]
+id = "flow_main"
+kind = "flow"
+solvers = [
+    "linear_reservoir",
+]
+
+[simulation.results]
+keep_solver_files = true
+
+[simulation.results.persistence]
+field_precision = "exact"
+
+[solver]
+backend = "linear_reservoir"
+
+[solver.linear_reservoir]
+time_constant = 30.0
+
+[display]
+enabled = false
+
+[observation]
+
+[mesh]
+engine = "catchment"

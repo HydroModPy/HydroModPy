@@ -1,1 +1,0 @@
-"""Hydrometry API adapters."""

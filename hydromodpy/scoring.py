@@ -1,0 +1,699 @@
+"""Scores of a simulated series against its observations, and the table of metrics.
+
+Every score drops the NaN-aligned pairs and returns a plain ``float``, so it
+round-trips through JSON and DuckDB. A metric is one row of ``METRICS`` at the end
+of the file: its function, its direction, the series it reads and the sets it
+belongs to. The names a TOML may write, the sets a trial or a run is scored on, and
+the cost a search minimizes are all read from that row.
+
+References: Nash and Sutcliffe (1970), Gupta et al. (2009), Gustard et al. (1992).
+``pbias`` has the sign of ``bias`` (positive is an overestimation), the opposite of
+Moriasi et al. (2007).
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+
+METRIC_RULE_VERSION = "2"  # bump it when a score stops being comparable
+LOG_FLOOR_FRACTION = 0.01  # share of the median positive observation the log offset takes
+SPREAD_FLOOR = 1e-12  # relative spread below which a series is constant up to rounding
+GAP_SAMPLES = 1.5  # spacing, in samples, beyond which two neighbours lie across a gap
+RESERVOIR_INCREMENT_DAYS = 10.0  # a day-to-day increment is wrecked by a phase shift of days
+CYCLE_DAYS = 365.25
+DAILY_STEP_DAYS = (0.5, 1.5)  # median spacing, in days, of a series read as daily
+MIN_PIECE_DAYS = 15  # shortest stretch the baseflow filter reads: three blocks of five days
+
+
+def align(sim, obs) -> tuple[np.ndarray, np.ndarray]:
+    """Drop the entries where ``sim`` or ``obs`` is NaN, and return flat float arrays."""
+    s = np.asarray(sim, dtype=float).ravel()
+    o = np.asarray(obs, dtype=float).ravel()
+    if s.shape != o.shape:
+        raise ValueError(f"shape mismatch: sim={s.shape} obs={o.shape}")
+    mask = np.isfinite(s) & np.isfinite(o)
+    return s[mask], o[mask]
+
+
+def _no_spread(sum_of_squares: float, n: int, observed) -> bool:
+    """Whether ``n`` deviations of ``observed`` summing to ``sum_of_squares`` are rounding."""
+    values = np.asarray(observed, dtype=float).ravel()
+    values = values[np.isfinite(values)]
+    magnitude = float(np.max(np.abs(values))) if values.size else 0.0
+    return sum_of_squares <= n * (SPREAD_FLOOR * magnitude) ** 2
+
+
+def nse(sim, obs) -> float:
+    """Nash-Sutcliffe efficiency, ``1 - sum((s - o)^2) / sum((o - mean(o))^2)``.
+
+    NaN when the observations have no spread beyond rounding (``SPREAD_FLOOR``).
+    """
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    denom = float(np.sum((o - o.mean()) ** 2))
+    if _no_spread(denom, o.size, o):
+        return float("nan")
+    return float(1.0 - float(np.sum((s - o) ** 2)) / denom)
+
+
+def log_floor(observed) -> float:
+    """Offset added before the logarithm: ``max(1e-9, 0.01 * median(obs > 0))``.
+
+    With no positive observation the median counts as 1.
+    """
+    values = np.asarray(observed, dtype=float).ravel()
+    positives = values[np.isfinite(values) & (values > 0.0)]
+    median = float(np.median(positives)) if positives.size else 1.0
+    return max(1e-9, LOG_FLOOR_FRACTION * median)
+
+
+def clip_negatives(sim, obs) -> tuple[np.ndarray, np.ndarray, int]:
+    """Clip the negative values of both series to zero and count them.
+
+    A discharge rebuilt below a dam can hold a few negative values that a logarithm
+    cannot take. The count lets a caller report them, because a clipping that passes
+    unnoticed hides a sign error. NaN entries are not counted.
+    """
+    s = np.asarray(sim, dtype=float)
+    o = np.asarray(obs, dtype=float)
+    n_clipped = int(np.count_nonzero(s < 0.0) + np.count_nonzero(o < 0.0))
+    if n_clipped == 0:
+        return s, o, 0
+    return np.clip(s, 0.0, None), np.clip(o, 0.0, None), n_clipped
+
+
+def nse_log(sim, obs, *, eps: float | None = None) -> float:
+    """NSE on log-transformed series, negatives clipped to zero first.
+
+    Without ``eps`` the offset is ``log_floor`` of the clipped observations.
+    """
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    s, o, _ = clip_negatives(s, o)
+    if eps is None:
+        eps = log_floor(o)
+    return nse(np.log(s + eps), np.log(o + eps))
+
+
+def kge(sim, obs) -> dict[str, float]:
+    """Kling-Gupta efficiency, 2009 form, with its parts ``r``, ``alpha`` and ``beta``.
+
+    ``1 - sqrt((r - 1)^2 + (alpha - 1)^2 + (beta - 1)^2)``, ``alpha = std(sim) / std(obs)``,
+    ``beta = sum(sim) / sum(obs)``. NaN with a warning when a division is undefined.
+    """
+    s, o = align(sim, obs)
+    nan = float("nan")
+    reason = None
+    if s.size < 2:
+        reason = "fewer than 2 paired samples"
+    else:
+        std_o = float(np.std(o, ddof=0))
+        sum_o = float(np.sum(o))
+        if std_o == 0:
+            reason = "the observations are constant, so alpha divides by zero"
+        elif sum_o == 0:
+            reason = "the observations sum to zero, so beta divides by zero"
+        elif float(np.std(s, ddof=0)) == 0:
+            reason = "the simulation is constant, so r is undefined"
+    if reason is not None:
+        warnings.warn(f"kge is NaN: {reason}.", UserWarning, stacklevel=2)
+        return {"kge": nan, "r": nan, "alpha": nan, "beta": nan}
+    r = float(np.corrcoef(s, o)[0, 1])
+    alpha = float(np.std(s, ddof=0) / std_o)
+    beta = float(np.sum(s) / sum_o)
+    score = float(1.0 - np.sqrt((r - 1) ** 2 + (alpha - 1) ** 2 + (beta - 1) ** 2))
+    return {"kge": score, "r": r, "alpha": alpha, "beta": beta}
+
+
+def kge_score(sim, obs) -> float:
+    """The KGE alone."""
+    return float(kge(sim, obs)["kge"])
+
+
+def kge_r(sim, obs) -> float:
+    """Correlation term of the KGE: tells timing."""
+    return float(kge(sim, obs)["r"])
+
+
+def kge_alpha(sim, obs) -> float:
+    """Variability term of the KGE, the ratio of standard deviations: tells amplitude."""
+    return float(kge(sim, obs)["alpha"])
+
+
+def kge_beta(sim, obs) -> float:
+    """Bias term of the KGE, the ratio of sums: tells volume."""
+    return float(kge(sim, obs)["beta"])
+
+
+def rmse(sim, obs) -> float:
+    """Root-mean-square error."""
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    return float(np.sqrt(np.mean((s - o) ** 2)))
+
+
+def mae(sim, obs) -> float:
+    """Mean absolute error."""
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    return float(np.mean(np.abs(s - o)))
+
+
+def bias(sim, obs) -> float:
+    """Mean signed error, ``sim - obs``."""
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    return float(np.mean(s - o))
+
+
+def pbias(sim, obs) -> float:
+    """Percent bias, ``100 * sum(sim - obs) / sum(obs)``, signed like ``bias``."""
+    s, o = align(sim, obs)
+    if s.size == 0:
+        return float("nan")
+    denom = float(np.sum(o))
+    if denom == 0:
+        return float("nan")
+    return float(100.0 * float(np.sum(s - o)) / denom)
+
+
+def correlation(sim, obs) -> float:
+    """Pearson correlation, NaN for fewer than two pairs or a constant series."""
+    s, o = align(sim, obs)
+    if s.size < 2:
+        return float("nan")
+    if float(np.std(s)) == 0 or float(np.std(o)) == 0:
+        return float("nan")
+    return float(np.corrcoef(s, o)[0, 1])
+
+
+def _align_on_time(sim, obs, times) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Drop the NaN pairs and their positions in time (in samples of the series).
+
+    ``times`` None reads the vector as a regular series, so a NaN left in place
+    stays a gap.
+    """
+    s = np.asarray(sim, dtype=float).ravel()
+    o = np.asarray(obs, dtype=float).ravel()
+    if s.shape != o.shape:
+        raise ValueError(f"shape mismatch: sim={s.shape} obs={o.shape}")
+    t = np.arange(s.size, dtype=float) if times is None else np.asarray(times, dtype=float).ravel()
+    if t.shape != s.shape:
+        raise ValueError(f"shape mismatch: times={t.shape} sim={s.shape}")
+    mask = np.isfinite(s) & np.isfinite(o) & np.isfinite(t)
+    return s[mask], o[mask], t[mask]
+
+
+def _increments(sim, obs, step: int, times=None) -> tuple[np.ndarray, np.ndarray]:
+    """Increments over ``step`` samples, ``x[i + step] - x[i]``, never across a gap.
+
+    ``step`` is a tolerance, not a smoothing: a day-to-day increment is destroyed by a
+    phase shift of two or three days even when the model fills and empties correctly.
+    Each run of contiguous samples is differenced on its own.
+    """
+    sim, obs, t = _align_on_time(sim, obs, times)
+    step = max(1, int(step))
+    spacing = np.diff(t)
+    breaks = np.flatnonzero((spacing <= 0.0) | (spacing > GAP_SAMPLES)) + 1
+    d_sim: list[np.ndarray] = []
+    d_obs: list[np.ndarray] = []
+    for s_run, o_run in zip(np.split(sim, breaks), np.split(obs, breaks), strict=True):
+        if s_run.size > step:
+            d_sim.append(s_run[step:] - s_run[:-step])
+            d_obs.append(o_run[step:] - o_run[:-step])
+    if sum(part.size for part in d_sim) < 2:
+        return np.empty(0), np.empty(0)
+    return np.concatenate(d_sim), np.concatenate(d_obs)
+
+
+def nse_delta_samples(sim, obs, *, step: int = 1, times=None) -> float:
+    """NSE on the increments of the series rather than on its level.
+
+    A level is an integral and hides compensating flux errors, which its increments
+    show. Use it beside a level metric: it is blind to the absolute stage.
+    """
+    d_sim, d_obs = _increments(sim, obs, step, times)
+    if d_sim.size == 0:
+        return float("nan")
+    denominator = float(np.sum((d_obs - d_obs.mean()) ** 2))
+    if _no_spread(denominator, d_obs.size, obs):
+        return float("nan")
+    return float(1.0 - np.sum((d_sim - d_obs) ** 2) / denominator)
+
+
+def nse_seasonal_samples(sim, obs, *, period: float = 365, times=None) -> float:
+    """Efficiency against the seasonal cycle of the observations instead of their mean.
+
+    The cycle is a least-squares fit of the annual and semi-annual harmonics, so cutting
+    a warm-up that is not a whole number of years leaves the benchmark in phase.
+    ``period`` is the cycle length in samples. Two cycles are needed, else NaN.
+    """
+    sim, obs, t = _align_on_time(sim, obs, times)
+    if sim.size == 0:
+        return float("nan")
+    if sim.size < 2 * int(period):
+        warnings.warn(
+            f"nse_seasonal is NaN: it fits two harmonics and needs two cycles, "
+            f"{2 * int(period)} samples, and the series holds {sim.size}.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return float("nan")
+    angle = 2.0 * np.pi * (t - t[0]) / float(period)
+    design = np.column_stack(
+        [
+            np.ones_like(angle),
+            np.cos(angle),
+            np.sin(angle),
+            np.cos(2.0 * angle),
+            np.sin(2.0 * angle),
+        ]
+    )
+    coefficients, *_ = np.linalg.lstsq(design, obs, rcond=None)
+    benchmark = design @ coefficients
+    denominator = float(np.sum((obs - benchmark) ** 2))
+    if _no_spread(denominator, obs.size, obs):
+        return float("nan")
+    return float(1.0 - np.sum((sim - obs) ** 2) / denominator)
+
+
+def sample_positions(times_days, sample_days: float | None) -> np.ndarray | None:
+    """The date of each sample counted in steps of the series, or None.
+
+    ``sample_days`` unset is the median positive spacing of the dates.
+    """
+    if times_days is None:
+        return None
+    days = np.asarray(times_days, dtype=float).ravel()
+    if sample_days is None:
+        spacing = np.diff(days)
+        spacing = spacing[spacing > 0.0]
+        if spacing.size == 0:
+            return None
+        sample_days = float(np.median(spacing))
+    return (days - np.nanmin(days)) / float(sample_days) if days.size else days
+
+
+def _cycle_samples(sample_days: float | None) -> float:
+    """Samples in one seasonal cycle. Without dates, the series is taken as daily."""
+    return 365.0 if sample_days is None else CYCLE_DAYS / float(sample_days)
+
+
+def _increment_samples(sample_days: float | None) -> int:
+    """Samples in the increment window of the reservoir score."""
+    if sample_days is None:
+        return int(RESERVOIR_INCREMENT_DAYS)
+    return max(1, round(RESERVOIR_INCREMENT_DAYS / float(sample_days)))
+
+
+def nse_seasonal(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+    """``nse_seasonal_samples`` with a cycle of one year of the series' own samples."""
+    return nse_seasonal_samples(
+        sim,
+        obs,
+        period=_cycle_samples(sample_days),
+        times=sample_positions(times_days, sample_days),
+    )
+
+
+def nse_delta(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+    """``nse_delta_samples`` from one sample to the next, never across a gap of the dates."""
+    return nse_delta_samples(sim, obs, times=sample_positions(times_days, sample_days))
+
+
+def reservoir(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+    """Half seasonal efficiency on the level, half efficiency on its increments.
+
+    Built for an impounded level, where the plain NSE is beaten by the seasonal cycle
+    and compensating flux errors cancel in the level. Equal weights, no tuning knob.
+    The increments span ``RESERVOIR_INCREMENT_DAYS``, or one sample on a coarser series.
+    """
+    positions = sample_positions(times_days, sample_days)
+    seasonal = nse_seasonal_samples(sim, obs, period=_cycle_samples(sample_days), times=positions)
+    increments = nse_delta_samples(sim, obs, step=_increment_samples(sample_days), times=positions)
+    if not np.isfinite(seasonal) or not np.isfinite(increments):
+        return float("nan")
+    return 0.5 * float(seasonal) + 0.5 * float(increments)
+
+
+def wallingford(discharge) -> np.ndarray:
+    """Baseflow by the smoothed minima of blocks of 5 days (Gustard et al. 1992).
+
+    The minimum of a block is a turning point when 0.9 times it stays below the minima
+    of the blocks on each side. The baseflow is the straight line between turning
+    points, never above the discharge, and NaN outside the first and the last one.
+    """
+    q = np.asarray(discharge, dtype=np.float64)
+    n_blocks = q.size // 5
+    if n_blocks < 3:
+        return np.full(q.size, np.nan)
+    blocks = q[: n_blocks * 5].reshape(n_blocks, 5)
+    minima = blocks.min(axis=1)
+    where = np.arange(n_blocks) * 5 + blocks.argmin(axis=1)
+    turning = [
+        b
+        for b in range(1, n_blocks - 1)
+        if 0.9 * minima[b] <= minima[b - 1] and 0.9 * minima[b] <= minima[b + 1]
+    ]
+    baseflow = np.full(q.size, np.nan)
+    if len(turning) < 2:
+        return baseflow
+    days = where[turning]
+    span = np.arange(days[0], days[-1] + 1)
+    baseflow[span] = np.minimum(q[span], np.interp(span, days, minima[turning]))
+    return baseflow
+
+
+def _pieces(times_days: np.ndarray) -> list[slice]:
+    """Stretches of consecutive days, cut where a day is missing."""
+    cuts = np.flatnonzero(np.diff(times_days) > 1.5) + 1
+    bounds = np.concatenate([[0], cuts, [times_days.size]])
+    return [
+        slice(a, b) for a, b in zip(bounds[:-1], bounds[1:], strict=True) if b - a >= MIN_PIECE_DAYS
+    ]
+
+
+def baseflow_indices(sim, obs, *, times_days=None) -> tuple[float, float]:
+    """The baseflow index of ``sim`` and of ``obs`` on the same days, NaN unless daily.
+
+    Both series are filtered on the same days, cut at the gaps, and each index sums only
+    the days where both baselines exist. ``times_days`` unset means consecutive days.
+    """
+    s = np.asarray(sim, dtype=np.float64).ravel()
+    o = np.asarray(obs, dtype=np.float64).ravel()
+    days = (
+        np.arange(s.size, dtype=np.float64)
+        if times_days is None
+        else np.asarray(times_days, dtype=np.float64).ravel()
+    )
+    keep = np.isfinite(s) & np.isfinite(o) & np.isfinite(days)
+    s, o, days = s[keep], o[keep], days[keep]
+    if s.size < MIN_PIECE_DAYS:
+        return float("nan"), float("nan")
+    step = float(np.median(np.diff(days)))
+    if not DAILY_STEP_DAYS[0] <= step <= DAILY_STEP_DAYS[1]:
+        return float("nan"), float("nan")
+    sums = np.zeros(4)
+    for piece in _pieces(days):
+        base_sim, base_obs = wallingford(s[piece]), wallingford(o[piece])
+        both = np.isfinite(base_sim) & np.isfinite(base_obs)
+        sums += (
+            base_sim[both].sum(),
+            s[piece][both].sum(),
+            base_obs[both].sum(),
+            o[piece][both].sum(),
+        )
+    if sums[1] <= 0.0 or sums[3] <= 0.0:
+        return float("nan"), float("nan")
+    return float(sums[0] / sums[1]), float(sums[2] / sums[3])
+
+
+def _days_of(sim, sample_days: float | None, times_days: Any) -> Any:
+    """The dates of the samples, evenly spaced by ``sample_days`` when only that is known."""
+    if times_days is None and sample_days is not None:
+        return np.arange(np.asarray(sim).size, dtype=float) * float(sample_days)
+    return times_days
+
+
+def bfi_gap(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+    """Simulated minus observed baseflow index; positive when the stream leans on its aquifer.
+
+    Blind to volume and timing, so it qualifies a fit and never replaces one. NaN unless
+    the series is daily.
+    """
+    simulated, observed = baseflow_indices(
+        sim, obs, times_days=_days_of(sim, sample_days, times_days)
+    )
+    return float(simulated - observed)
+
+
+def bfi_error(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+    """The absolute value of ``bfi_gap``, a cost a calibration can minimize."""
+    return float(abs(bfi_gap(sim, obs, sample_days=sample_days, times_days=times_days)))
+
+
+def distance_pairs(values) -> list[tuple[float, float]]:
+    """The ``(D_so, D_os)`` pairs of a network output, one per bound, in order."""
+    flat = np.asarray(values, dtype=float).ravel()
+    if flat.size == 0 or flat.size % 2:
+        raise ValueError(
+            "a distance metric scores (D_so, D_os) pairs, one per bound a network output "
+            f"scores; got {flat.size} value(s)."
+        )
+    return [(float(flat[i]), float(flat[i + 1])) for i in range(0, flat.size, 2)]
+
+
+def distance_gap(values, obs=None) -> float:
+    """``sum |D_so - D_os|`` over the bounds, Eq. 1: the cost a root search drives to zero.
+
+    It takes no observations: both distances are simulated. With two bounds the pairs
+    are already weighted, so the sum is the weighted cost.
+    """
+    del obs
+    return float(sum(abs(d_so - d_os) for d_so, d_os in distance_pairs(values)))
+
+
+def distance_mean(values, obs=None) -> float:
+    """``sum (D_so + D_os) / 2`` over the bounds, Eq. 2. NaN when a bound has no network.
+
+    A bound with no simulated network has a negative ``D_so``, which no measured
+    distance is. Summed, it would rank the empty network below every real one.
+    """
+    del obs
+    pairs = distance_pairs(values)
+    if any(d_so < 0.0 for d_so, _ in pairs):
+        return float("nan")
+    return float(sum(0.5 * (d_so + d_os) for d_so, d_os in pairs))
+
+
+_NUMBER = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+_SHARE = re.compile(rf"^({_NUMBER})\s*%$")
+_LENGTH = re.compile(rf"^({_NUMBER})\s*([A-Za-z]+)$")
+NEEDS_A_UNIT = "write '5%' or '25 m', a share of the best cost or a length"
+
+
+@dataclass(frozen=True)
+class CostMargin:
+    """A margin a cost may sit from the best: a fraction of it, or a length in meters."""
+
+    kind: Literal["relative", "absolute"]
+    value: float
+
+
+def parse_cost_margin(value: object, *, label: str = "cost_margin") -> CostMargin:
+    """Read ``"5%"`` as a fraction 0.05 of the best cost, and ``"75 m"`` as meters.
+
+    A bare number is refused: it does not say which of the two it is.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{label} = {value!r} has no unit: {NEEDS_A_UNIT}.")
+    text = value.strip()
+    share = _SHARE.match(text)
+    if share is not None:
+        return CostMargin("relative", _positive(float(share.group(1)) / 100.0, text, label))
+    length = _LENGTH.match(text)
+    if length is not None:
+        from hydromodpy.units import to_si  # a kernel of the same layer, read when needed
+
+        try:
+            metres = float(to_si(float(length.group(1)), length.group(2), "length"))
+        except ValueError as exc:
+            raise ValueError(f"{label} = {value!r}: {exc}") from None
+        return CostMargin("absolute", _positive(metres, text, label))
+    if re.fullmatch(_NUMBER, text):
+        raise ValueError(f"{label} = {value!r} has no unit: {NEEDS_A_UNIT}.")
+    raise ValueError(f"{label} = {value!r} is not a share or a length: {NEEDS_A_UNIT}.")
+
+
+def _positive(number: float, text: str, label: str) -> float:
+    if not math.isfinite(number) or number <= 0.0:
+        raise ValueError(f"{label} = {text!r} must be strictly positive: {NEEDS_A_UNIT}.")
+    return number
+
+
+Best = Literal["max", "min", "zero", "one"]  # zero: signed biases, one: KGE ratios
+ANY_SERIES = ("discharge", "head", "stage")  # the series kinds a metric on a plain pair reads
+
+
+@dataclass(frozen=True)
+class Metric:
+    """One metric row. ``fn(sim, obs)`` scores a pair.
+
+    A ``dated`` metric also takes ``sample_days`` and ``times_days``. A ``network`` metric
+    takes the distances ``(D_so, D_os, ...)`` and no observations. ``run_rank`` places a
+    run metric in the order the v2 lists them.
+    """
+
+    fn: Callable[..., float]
+    best: Best
+    series: tuple[str, ...]
+    doc: str
+    trial: bool = False
+    run: bool = False
+    run_rank: int = 0
+    network: bool = False
+    dated: bool = False
+    clips_negatives: bool = False
+    dimensionless: bool = False
+    consecutive: bool = False
+
+
+def _metric(fn, best, doc, **options) -> Metric:
+    return Metric(fn, best, options.pop("series", ANY_SERIES), doc, **options)
+
+
+def metric_names(
+    subset: Literal["trial", "run", "series", "network", "consecutive"],
+) -> tuple[str, ...]:
+    """The names of one subset of METRICS, in table order (``run``: v2 order, headline first)."""
+    rows = METRICS.items()
+    if subset == "run":
+        return tuple(sorted((n for n, m in rows if m.run), key=lambda n: METRICS[n].run_rank))
+    keep = {
+        "trial": lambda m: m.trial,
+        "series": lambda m: not m.network,
+        "network": lambda m: m.network,
+        "consecutive": lambda m: m.consecutive,
+    }[subset]
+    return tuple(name for name, metric in rows if keep(metric))
+
+
+def metric_best(name: str) -> Best:
+    """The direction of a metric, refusing a name that has none with the list."""
+    key = str(name).strip().lower()
+    metric = METRICS.get(key)
+    if metric is None:
+        raise ValueError(
+            f"Metric '{name}' has no declared direction, so best and worst are undefined "
+            f"for it. Metrics with a direction: {', '.join(sorted(METRICS))}."
+        )
+    return metric.best
+
+
+def cost_of(name: str, score: float) -> float:
+    """The cost a search minimizes: one minus the score of a ``max`` metric, else the score.
+
+    A metric best at a target (``zero`` or ``one``) has no cost as it stands.
+    """
+    return 1.0 - score if _flips(name) else score
+
+
+def _flips(name: str) -> bool:
+    best = metric_best(name)
+    if best in ("zero", "one"):
+        raise ValueError(
+            f"Metric '{name}' is best at {0 if best == 'zero' else 1}, not at one end "
+            "of its range: it has no cost to minimise."
+        )
+    return best == "max"
+
+
+def compute(
+    name: str,
+    sim,
+    obs=None,
+    *,
+    sample_days: float | None = None,
+    times_days: Any = None,
+) -> float:
+    """The raw score of metric ``name``; the dates reach only the metrics that read them."""
+    metric = METRICS[name]
+    if metric.dated:
+        return float(metric.fn(sim, obs, sample_days=sample_days, times_days=times_days))
+    return float(metric.fn(sim, obs))
+
+
+@dataclass(frozen=True)
+class RunScore:
+    """What a sealed run stores for one metric: the value (None, never NaN) and its counts."""
+
+    value: float | None
+    n_samples: int
+    n_clipped: int | None
+
+
+def score_pair(
+    name: str,
+    sim,
+    obs,
+    *,
+    sample_days: float | None = None,
+    times_days: Any = None,
+) -> RunScore:
+    """Score a series of a run on one metric, on the pairs where both sides are finite.
+
+    ``times_days`` follows the pairs. The value is None when the kernel gives NaN.
+    """
+    metric = METRICS[name]
+    if metric.network:
+        raise ValueError(f"{name!r} scores a network, not a series")
+    s = np.asarray(sim, dtype=float).ravel()
+    o = np.asarray(obs, dtype=float).ravel()
+    if s.shape != o.shape:
+        raise ValueError(f"shape mismatch: sim={s.shape} obs={o.shape}")
+    days = None if times_days is None else np.asarray(times_days, dtype=float).ravel()
+    keep = np.isfinite(s) & np.isfinite(o)
+    s, o = s[keep], o[keep]
+    if days is not None:
+        days = days[keep]
+    n_clipped = 0 if metric.clips_negatives else None
+    if s.size == 0:
+        return RunScore(None, 0, n_clipped)
+    if metric.clips_negatives:
+        n_clipped = clip_negatives(s, o)[2]
+    raw = compute(name, s, o, sample_days=sample_days, times_days=days)
+    return RunScore(None if math.isnan(raw) else raw, int(s.size), n_clipped)
+
+
+# Row order is the v2 table order, which is also the order of the trial metrics.
+# fmt: off
+METRICS: dict[str, Metric] = {
+    "rmse": _metric(rmse, "min", "Root-mean-square error; penalizes large misfits most.",
+                    trial=True, run=True, run_rank=2),
+    "nse": _metric(nse, "max", "Nash-Sutcliffe efficiency against the observed mean.",
+                   trial=True, run=True, run_rank=0, dimensionless=True),
+    "kge": _metric(kge_score, "max", "Kling-Gupta efficiency, 2009 form.",
+                   trial=True, run=True, run_rank=1, dimensionless=True),
+    "mae": _metric(mae, "min", "Mean absolute error; less sensitive to outliers than RMSE.",
+                   trial=True, run=True, run_rank=4),
+    "nse_log": _metric(nse_log, "max", "NSE on logarithms; weights low flows like peaks.",
+                       trial=True, run=True, run_rank=3, clips_negatives=True, dimensionless=True),
+    "nse_delta": _metric(nse_delta, "max", "NSE on the increments, where a level hides flux errors.",
+                         trial=True, dated=True, dimensionless=True),
+    "nse_seasonal": _metric(nse_seasonal, "max", "NSE against the seasonal cycle, not the mean.",
+                            trial=True, dated=True, dimensionless=True),
+    "reservoir": _metric(reservoir, "max", "Half nse_seasonal plus half nse_delta, for a lake level.",
+                         trial=True, dated=True, dimensionless=True),
+    "distance_gap": _metric(distance_gap, "min", "Simulated against mapped streams, zero at the crossing.",
+                            series=("network",), trial=True, network=True),
+    "distance_mean": _metric(distance_mean, "min", "Mean offset of simulated and mapped streams.",
+                             series=("network",), trial=True, network=True),
+    "bias": _metric(bias, "zero", "Mean of simulated minus observed.", run=True, run_rank=5),
+    "pbias": _metric(pbias, "zero", "Sum of simulated minus observed, in percent of the observed sum.",
+                     run=True, run_rank=6),
+    "correlation": _metric(correlation, "max", "Pearson correlation of simulated and observed.",
+                           run=True, run_rank=7),
+    "kge_r": _metric(kge_r, "max", "Correlation term of the KGE: timing.", run=True, run_rank=8),
+    "kge_alpha": _metric(kge_alpha, "one", "Variability term of the KGE: amplitude.",
+                         run=True, run_rank=9),
+    "kge_beta": _metric(kge_beta, "one", "Bias term of the KGE, ratio of sums: volume.",
+                        run=True, run_rank=10),
+    "bfi_error": _metric(bfi_error, "min", "Gap between baseflow indices (daily discharge).",
+                         series=("discharge",), trial=True, dated=True, dimensionless=True,
+                         consecutive=True),
+    "bfi_gap": _metric(bfi_gap, "zero", "Simulated minus observed baseflow index (daily discharge).",
+                       series=("discharge",), run=True, run_rank=11, dated=True, consecutive=True),
+}
+# fmt: on
