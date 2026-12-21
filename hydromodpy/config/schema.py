@@ -16,6 +16,7 @@ from hydromodpy.data import SECTIONS
 from hydromodpy.data.climate import VolumeClosureOptions
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import DomainOptions, FlowOptions
+from hydromodpy.model.estimates import RechargeEstimatesOptions
 from hydromodpy.runs.record import ResultsOptions
 from hydromodpy.solvers import ProcessOptions, solver_section
 from hydromodpy.terrain.site import GeographicOptions
@@ -80,6 +81,7 @@ def project_class() -> type[BaseModel]:
         domain=(DomainOptions, Field(default_factory=DomainOptions)),
         data=(data_class(), Field(default_factory=data_class())),
         flow=(FlowOptions, Field(default_factory=FlowOptions)),
+        recharge_estimates=(RechargeEstimatesOptions | None, Field(None)),
         transport=raw,
         simulation=(SimulationOptions, Field(default_factory=SimulationOptions)),
         solver=(solver_section(), Field(default_factory=solver_section())),

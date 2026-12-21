@@ -26,9 +26,9 @@ def project(scratch: Path, name: str) -> Path:
     [
         (
             ("flow.sinks_sources.recharge.first_clim=-1.0",),
-            ConfigError,
-            "E101",
-            "a negative rate goes to EVT",
+            SolverError,
+            "E407",
+            "writes no EVT package",
         ),
         (('simulation.time.step_value="1 fortnight"',), ConfigError, "E101", "[simulation.time]"),
     ],
@@ -76,6 +76,7 @@ def test_a_reservoir_refuses_a_record_that_starts_after_the_run(scratch):
     from hydromodpy.call import Call
     from hydromodpy.data.source import Record
     from hydromodpy.model.recharge import native_rates
+    from hydromodpy.pipeline.data import data_of
     from hydromodpy.pipeline.mesh import mesh_of
     from hydromodpy.pipeline.run import model_of, solver_of
     from hydromodpy.pipeline.site import site_of
@@ -85,7 +86,8 @@ def test_a_reservoir_refuses_a_record_that_starts_after_the_run(scratch):
     call = Call.local(scratch)
     site = site_of(config.geographic, config.data, call)
     name, options = solver_of(config)
-    model = model_of(config, call, site, mesh_of(config.mesh, config.geographic, site, call), name)
+    grid = mesh_of(config.mesh, config.geographic, site, call)
+    model = model_of(config, call, site, grid, name, options, data_of(config, site, call))
     stamps = np.datetime64("2003-01-08") + np.arange(30).astype("timedelta64[D]")
     late = Record(stamps=stamps, values=np.ones(30), unit="mm/day", source="test")
     model = dataclasses.replace(model, recharge_native=native_rates(late, model.time))

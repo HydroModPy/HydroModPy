@@ -374,7 +374,9 @@ def cell_polygons(vertices: np.ndarray, cells: np.ndarray, *, keep_invalid: bool
         picked = np.flatnonzero(sizes == size)
         polygons[picked] = shapely.polygons(points[rows[picked, :size]])
     if not keep_invalid:
-        polygons[~shapely.is_valid(polygons) | shapely.is_empty(polygons)] = None
+        # shapely.is_valid silences GEOS inside warnings.catch_warnings, which is not
+        # thread safe: two runs in two threads would leave the filters changed (rule 15).
+        polygons[~shapely.lib.is_valid(polygons) | shapely.is_empty(polygons)] = None
     return polygons
 
 

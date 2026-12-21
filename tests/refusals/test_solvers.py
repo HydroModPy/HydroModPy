@@ -14,6 +14,7 @@ from hydromodpy.call import Call
 from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model.initial import SteadyStart
+from hydromodpy.pipeline.data import data_of
 from hydromodpy.pipeline.mesh import mesh_of
 from hydromodpy.pipeline.run import model_of, solver_of
 from hydromodpy.pipeline.site import site_of
@@ -29,7 +30,8 @@ def demo_model(scratch: Path):
     site = site_of(config.geographic, config.data, call)
     grid = mesh_of(config.mesh, config.geographic, site, call)
     name, options = solver_of(config)
-    return model_of(config, call, site, grid, name), options, call
+    step = data_of(config, site, call)
+    return model_of(config, call, site, grid, name, options, step), options, call
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,6 @@ an offset), the section class, and `load`, which hands the pipeline the record o
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, ClassVar, Literal
 
@@ -154,13 +153,15 @@ def _naive(moment) -> datetime:
     return when.astimezone(UTC).replace(tzinfo=None) if when.tzinfo else when
 
 
-def load(data: RechargeData, call: Call, start, end, unit: str = "mm/day") -> Record | None:
+def load(data: RechargeData, call: Call, start, end) -> Record | None:
     """The record of the first source, or None when the section has none.
 
     `start` and `end` are the first and the last instant of the run, and the window of the
-    section wins when it is written. `unit` is the unit of a synthetic source, the value
-    list of `[flow.sinks_sources.recharge]` being written in it. The folder of the cache is
-    `data/recharge` under the data root, which is the project folder in a run.
+    section wins when it is written. A synthetic series keeps the mm/day the v2 stamps on
+    it (data/variables/recharge/synthetic.py of the v2): the `units` of
+    `[flow.sinks_sources.recharge]` reads the `values` of that section, not this one. The
+    folder of the cache is `data/recharge` under the data root, which is the project folder
+    in a run.
     """
     if not data.sources:
         return None
@@ -183,8 +184,6 @@ def load(data: RechargeData, call: Call, start, end, unit: str = "mm/day") -> Re
             code="E201",
         )
     (record,) = loaded.records
-    if entry.source == "synthetic":
-        return replace(record, unit=unit)
     return record
 
 

@@ -16,14 +16,16 @@ import pandas as pd
 from pydantic import BaseModel, ValidationError
 
 from hydromodpy.call import Call
-from hydromodpy.data import recharge
+from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
 from hydromodpy.model import DrainRule, Model, build
 from hydromodpy.model.column import ConstantThickness, modflow_column
 from hydromodpy.model.properties import KINDS
-from hydromodpy.pipeline.mesh import mesh_of
+from hydromodpy.pipeline.data import DataStep, data_of
+from hydromodpy.pipeline.fields import write_fields
+from hydromodpy.pipeline.mesh import mesh_of, structures_of
 from hydromodpy.pipeline.site import site_of
 from hydromodpy.runs.record import (
     RunFolder,
@@ -37,7 +39,7 @@ from hydromodpy.runs.record import (
 from hydromodpy.runs.zarr_store import FolderStore
 from hydromodpy.solvers import SOLVERS, Sim, read, solve
 from hydromodpy.terrain.delineate import geographic_tables
-from hydromodpy.terrain.dem import Site
+from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.streams import network_table, table_name
 from hydromodpy.time import TimeAxis, axis_of
 from hydromodpy.units import SI_SPELLING
@@ -69,15 +71,79 @@ def time_of(config) -> TimeAxis:
         raise ConfigError(f"[simulation.time] {error}", code="E101") from None
 
 
-def recharge_record(config, call: Call, time: TimeAxis) -> recharge.Record | None:
-    """The recharge record of [data.recharge]. An undated run reads one sample at its start."""
-    if not config.flow.sinks_sources.recharge.enabled or config.data.recharge is None:
-        return None
-    t = config.simulation.time
-    start, end = (t.start_datetime, t.end_datetime) if t is not None else (time.start, time.start)
-    return recharge.load(
-        config.data.recharge, call, start, end, config.flow.sinks_sources.recharge.units
+def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
+    """The values of `raster` on the DEM grid of `site`, NaN where it has no data.
+
+    The v2 rule (`Surface.reprojected_onto`, catchment/surface.py of the v2): a raster
+    already on the grid is copied as it is, another one is warped, by `average` when it is
+    finer than the DEM in the same CRS, else `bilinear`.
+    """
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject
+
+    values = np.asarray(raster.values, dtype=float)
+    if raster.nodata is not None:
+        values = np.where(values == float(raster.nodata), np.nan, values)
+    nrows, ncols = values.shape
+    a, _, c, _, e, f = raster.transform
+    src_bounds = (float(c), float(f + e * nrows), float(c + a * ncols), float(f))
+    drows, dcols = site.dem.shape
+    dst_bounds = site.bounds  # (xmin, ymin, xmax, ymax)
+    same_crs = str(raster.crs).strip().lower() == str(site.crs).strip().lower()
+    if (
+        (nrows, ncols) == (drows, dcols)
+        and same_crs
+        and all(abs(src_bounds[i] - dst_bounds[i]) <= 1e-9 for i in range(4))
+    ):
+        return values
+    finer = same_crs and (
+        (src_bounds[2] - src_bounds[0]) * (src_bounds[3] - src_bounds[1]) / (nrows * ncols)
+        < (dst_bounds[2] - dst_bounds[0]) * (dst_bounds[3] - dst_bounds[1]) / (drows * dcols)
     )
+    out = np.full((drows, dcols), np.nan, dtype=float)
+    reproject(
+        source=values,
+        destination=out,
+        src_transform=from_bounds(*src_bounds, ncols, nrows),
+        src_crs=raster.crs,
+        dst_transform=from_bounds(*dst_bounds, dcols, drows),
+        dst_crs=site.crs,
+        src_nodata=np.nan,
+        dst_nodata=np.nan,
+        resampling=Resampling.average if finer else Resampling.bilinear,
+    )
+    return out
+
+
+def _domain_surfaces(
+    config, loaded: dict[str, Loaded], site: Site
+) -> tuple[np.ndarray | None, dict[str, np.ndarray] | None]:
+    """The substratum and layer base rasters the data step loaded, on the DEM grid of the site.
+
+    The substratum is passed only when the depth model reads one, as the v2
+    `read_substratum_source` (model/domain/build.py) does. Each layer base keeps the
+    `name` its `[[data.layer_base.sources]]` entry declared.
+    """
+    substratum = None
+    if config.domain.depth_model.kind in ("raster_substratum", "raster_thickness"):
+        item = loaded.get("substratum")
+        if item is not None and item.rasters:
+            substratum = _on_dem_grid(item.rasters[0], site)
+    bases = None
+    item = loaded.get("layer_base")
+    if item is not None and item.rasters:
+        bases = {}
+        for raster in item.rasters:
+            name = getattr(raster, "name", None)
+            if not name:
+                raise ConfigError(
+                    "[data.layer_base] loaded a raster with no name: give each "
+                    "[[data.layer_base.sources]] entry its name",
+                    code="E101",
+                )
+            bases[name] = _on_dem_grid(raster, site)
+    return substratum, bases
 
 
 def solver_of(config) -> tuple[str, BaseModel]:
@@ -100,21 +166,37 @@ def solver_of(config) -> tuple[str, BaseModel]:
     return name, options
 
 
-def model_of(config, call: Call, site: Site, grid: Grid, solver: str) -> Model:
-    """The Model of the run, on the column rule of the solver."""
-    time = time_of(config)
+def model_of(
+    config, call: Call, site: Site, grid: Grid, solver: str, options: BaseModel, step: DataStep
+) -> Model:
+    """The Model of the run, on the column rule of the solver and the data the run loaded."""
     s = config.solver
-    rule = DrainRule(s.drain_bed_thickness_m, s.drain_conductance_floor_m2_s, s.drain_band_depth_m)
+    rule = DrainRule(
+        s.drain_bed_thickness_m, s.drain_conductance_floor_m2_s, s.drain_band_depth_m, s.sink_fill
+    )
     column = SOLVERS[solver].COLUMN or modflow_column
+    # Only the solvers that write a vertical conductivity carry the ratio K / K33.
+    process = getattr(options, "process_specific", None)
+    # The data step loaded everything once, for a dated run and an undated one alike.
+    loaded = dict(step.loaded)
+    substratum, layer_bases = _domain_surfaces(config, loaded, site)
     return build(
         config.flow,
         config.domain,
-        time,
+        time_of(config),
         grid,
         site,
         column,
-        recharge_record(config, call, time),
-        rule,
+        drain_rule=rule,
+        vka=process.vka if process is not None else 1.0,
+        loaded=loaded,
+        folder=call.root,
+        domain_extent=config.geographic.domain_extent,
+        coverage_policy=(
+            config.simulation.time.coverage_policy if config.simulation.time is not None else "fail"
+        ),
+        substratum=substratum,
+        layer_bases=layer_bases,
     )
 
 
@@ -135,7 +217,7 @@ def parameters(model: Model, config) -> pd.DataFrame:
     )
 
 
-def record(run: RunFolder, config, model: Model, sim: Sim, solver: str) -> Sim:
+def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: str) -> Sim:
     """Write the results of a solved run into its folder. Return the Sim on its kept files."""
     process = config.simulation.process[0]
     results = config.simulation.results
@@ -149,6 +231,7 @@ def record(run: RunFolder, config, model: Model, sim: Sim, solver: str) -> Sim:
         defaults={"metrics": {"station_id": f"{process.id}::{solver}"}},
     )
     read(sim, store)
+    write_fields(store, site, model.grid, model)
     store.write_table("parameters", parameters(model, config))
     if model.grid.faces is not None:
         store.write_table("mesh_face_families", face_family_rows(model.grid))
@@ -165,8 +248,12 @@ def run(
     call = call or Call.local(root)
     solver, options = solver_of(config)
     site = site_of(config.geographic, config.data, call)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    model = model_of(config, call, site, grid, solver)
+    step = data_of(config, site, call)
+    structures = structures_of(
+        config.mesh, config.flow, config.domain, step.loaded, site, Path(call.root)
+    )
+    grid = mesh_of(config.mesh, config.geographic, site, call, structures)
+    model = model_of(config, call, site, grid, solver, options, step)
     folder = open_run(call.root, config.simulation.name, config_text)
     work = None
     try:
@@ -180,7 +267,7 @@ def run(
         work = built.folder
         with call.clock.span("solve"):
             sim = SOLVERS[solver].run(built, on_step)
-        sim = record(folder, config, model, sim, solver)
+        sim = record(folder, config, site, model, sim, solver)
         work = None
         seal(folder)
     except BaseException as error:

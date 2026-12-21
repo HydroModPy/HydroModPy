@@ -32,6 +32,7 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import modflow_column
 from hydromodpy.model.initial import HeadRule, start_heads
+from hydromodpy.model.properties import k33_of
 from hydromodpy.platform import bin_dir, binary_name, group_options, kill_process_tree
 from hydromodpy.solvers import Sim, StepView
 from hydromodpy.solvers import _mf6_read as out
@@ -39,7 +40,23 @@ from hydromodpy.time import ends_epoch_s, lengths
 
 KIND = "flow"
 REQUIRES = ()
-SUPPORTS = frozenset({"recharge", "drain", "fixed_head", "head_rule"})
+SUPPORTS = frozenset(
+    {
+        "west_side",
+        "east_side",
+        "north_side",
+        "south_side",
+        "ocean",
+        "drainage",
+        "drain_band_depth_m",
+        "drain_bed_thickness_m",
+        "drain_conductance_floor_m2_s",
+        "recharge",
+        "head_rule",
+        "properties",
+        "layers",
+    }
+)
 MESHES = frozenset({"regular"})
 COLUMN = modflow_column
 MUTABLE = frozenset()
@@ -209,18 +226,23 @@ def disv_geometry(model: Model) -> tuple[list, list]:
     return vertices, cell2d
 
 
-def fixed_heads(model: Model) -> dict[tuple[int, int], float]:
-    """(layer, cell) -> head of every fixed head, merged in the v2 side order."""
+def fixed_heads(model: Model) -> dict[tuple[int, int], np.ndarray]:
+    """(layer, cell) -> head of each period of every fixed head, merged in the v2 side order."""
     heads = [b for b in model.boundaries if isinstance(b, FixedHead)]
     heads.sort(key=lambda b: HEAD_ORDER.index(b.where))
-    nlay = model.column.botm.shape[0]
-    out: dict[tuple[int, int], float] = {}
+    out: dict[tuple[int, int], np.ndarray] = {}
     for b in heads:
-        for cell, head in zip(b.cells, b.head, strict=True):
-            for k in range(nlay):
-                if model.column.idomain[k, cell] > 0:
-                    out[(k, int(cell))] = float(head)
+        for i, (layer, cell) in enumerate(zip(b.layers, b.cells, strict=True)):
+            out[(int(layer), int(cell))] = np.asarray(b.head, dtype=float)[:, i]
     return out
+
+
+def changing_periods(series: np.ndarray) -> list[int]:
+    """Period 0 and each period whose row differs from the one before (MF6 keeps the last)."""
+    series = np.atleast_2d(series)
+    return [0] + [
+        k for k in range(1, series.shape[0]) if not np.array_equal(series[k], series[k - 1])
+    ]
 
 
 def recharge_periods(model: Model) -> dict[int, float | np.ndarray]:
@@ -247,8 +269,15 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         )
     if options.runtime.mf6_ats or options.runtime.mf6_runner != "subprocess":
         raise SolverError("modflow6 runs as a subprocess without ATS in this version", code="E407")
-    if not np.all(np.isfinite(model.K)):
+    if model.K is None or not np.all(np.isfinite(model.K)):
         raise SolverError("modflow6 reads K on every cell, set [flow.param.K]", code="E405")
+    if model.evaporation is not None and np.any(np.asarray(model.evaporation.rate) != 0.0):
+        raise SolverError(
+            "modflow6 writes no EVT package in this version, so the evaporation of this project "
+            "(a negative recharge or an ETP) would be lost: make the recharge non-negative and "
+            "remove the ETP.",
+            code="E407",
+        )
     name = options.name
     sim_name = safe_name(name)
     folder = Path(call.root) / ".hmp" / "work" / uuid.uuid4().hex[:12] / name
@@ -328,7 +357,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     chd = fixed_heads(model)
     strt = start_heads(model.initial, ground, np.asarray(col.botm, dtype=float))
     for (k, c), h in chd.items():
-        strt[k, c] = h
+        strt[k, c] = h[0]
     flopy.mf6.ModflowGwfic(gwf, strt=strt)
 
     k = np.asarray(model.K, dtype=float)
@@ -336,7 +365,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         gwf,
         icelltype=np.ones((nlay,), dtype=int),
         k=k,
-        k33=k / ps.vka,
+        k33=k33_of(k, model.K33, ps.vka),
         save_specific_discharge=rt.save_specific_discharge,
         save_saturation=rt.save_saturation,
     )
@@ -355,7 +384,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     np.savez(
         folder / f"{name}.flow_properties.npz",
         hydraulic_conductivity=np.atleast_2d(k),
-        hydraulic_conductivity_k33=np.atleast_2d(k / ps.vka),
+        hydraulic_conductivity_k33=np.atleast_2d(k33_of(k, model.K33, ps.vka)),
         specific_yield=np.atleast_2d(np.asarray(model.Sy, dtype=float)),
         specific_storage=np.atleast_2d(np.asarray(model.Ss, dtype=float)),
     )
@@ -375,16 +404,39 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         for c in b.cells
     }
     if drains:
-        rows = [
-            [0, int(c), float(e), float(q)]
+        # MF6 replaces the whole list at a period, so each period lists every drain row in force.
+        sets = [
+            (
+                [0] if d.periods is None else [int(k) for k in d.periods],
+                np.atleast_2d(d.conductance),
+            )
             for d in drains
-            for c, e, q in zip(d.cells, d.elevation, d.conductance, strict=True)
-            if col.idomain[0, c] > 0 and int(c) not in sea
         ]
-        flopy.mf6.ModflowGwfdrn(gwf, pname="DRN", stress_period_data={0: rows}, save_flows=True)
+        drn = {}
+        for kper in sorted({k for periods, _ in sets for k in periods}):
+            drn[kper] = [
+                [0, int(c), float(e), float(q)]
+                for d, (periods, rows) in zip(drains, sets, strict=True)
+                for c, e, q in zip(
+                    d.cells,
+                    d.elevation,
+                    rows[np.searchsorted(periods, kper, "right") - 1],
+                    strict=True,
+                )
+                if col.idomain[0, c] > 0 and int(c) not in sea
+            ]
+        flopy.mf6.ModflowGwfdrn(gwf, pname="DRN", stress_period_data=drn, save_flows=True)
     if chd:
-        rows = [[kk, c, h] for (kk, c), h in chd.items()]
-        flopy.mf6.ModflowGwfchd(gwf, stress_period_data={0: rows}, save_flows=True)
+        cells = list(chd)
+        series = np.stack([chd[key] for key in cells], axis=1)
+        flopy.mf6.ModflowGwfchd(
+            gwf,
+            stress_period_data={
+                kper: [[kk, c, float(series[kper, j])] for j, (kk, c) in enumerate(cells)]
+                for kper in changing_periods(series)
+            },
+            save_flows=True,
+        )
         roles = {"cells_by_role": {"ocean": sorted(sea), "stream": []}, "n_cells": int(n)}
         (folder / f"{name}.chd_roles.json").write_text(json.dumps(roles))
     printrecord = [("HEAD", "LAST"), ("BUDGET", "ALL")] if rt.print_head else [("BUDGET", "ALL")]
@@ -512,7 +564,9 @@ def read(sim: Sim, store, keep=None) -> None:
         store.write_table("metrics", metrics.assign(station_id=None, variable="runtime"))
     flow = {
         "hydraulic_conductivity": model.K,
-        "hydraulic_conductivity_k33": np.asarray(model.K) / sim.options.process_specific.vka,
+        "hydraulic_conductivity_k33": k33_of(
+            np.asarray(model.K, dtype=float), model.K33, sim.options.process_specific.vka
+        ),
         "specific_yield": model.Sy,
         "specific_storage": model.Ss,
     }

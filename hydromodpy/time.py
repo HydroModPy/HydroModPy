@@ -190,7 +190,7 @@ class TimeOptions(BaseModel):
     )
     step_unit: str | None = Field(None, description="hour, day, month or year.")
     coverage_policy: str = Field(
-        "fail", description="What a forcing that does not cover the window does (later lot)."
+        "fail", description="A forcing that does not cover a period: fail, warn or ignore."
     )
     substeps_per_period: int = Field(1, gt=0, description="Solver steps in one period.")
 

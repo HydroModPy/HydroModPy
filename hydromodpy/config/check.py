@@ -6,13 +6,15 @@ from pydantic import BaseModel
 
 from hydromodpy.errors import ConfigError
 from hydromodpy.mesh.plan import check as check_mesh
-from hydromodpy.solvers import RULES
+from hydromodpy.model import RULES as MODEL_RULES
+from hydromodpy.solvers import RULES as SOLVER_RULES
 
 
 def problems(config: BaseModel) -> list[str]:
     """One sentence per broken rule, empty when the project holds together."""
     out = []
-    for name, (sections, rule) in RULES.items():
+    # Solver rules first: a trait the solver ignores is named before any pair of sections.
+    for name, (sections, rule) in (SOLVER_RULES | MODEL_RULES).items():
         found = rule(*(getattr(config, s) for s in sections))
         if found:
             out.append(f"{name}: {found}")

@@ -164,6 +164,43 @@ class FolderStore:
         else:
             array[...] = data
 
+    def write_array(
+        self,
+        path: str,
+        values: np.ndarray,
+        dimension_names: tuple[str, ...] = (),
+        attrs: dict[str, object] | None = None,
+        fill_value: object = None,
+        compressors=None,
+    ) -> None:
+        """Write one static array at `path` of fields.zarr, creating its parent groups.
+
+        For the arrays the mesh, the terrain and the model add beside the fields of
+        `FIELDS` (UGRID topology, a raster on its own x/y grid, the descent masks):
+        `path` is the Zarr path, `dimension_names` its CF axes, `attrs` its attributes.
+        A float array fills with 0.0 unless `fill_value` says otherwise.
+        """
+        group = self.root()
+        *parents, name = path.split("/")
+        for part in parents:
+            group = group.require_group(part)
+        data = np.asarray(values)
+        if name in group:
+            del group[name]
+        if fill_value is None:
+            fill_value = 0.0 if data.dtype.kind == "f" else (False if data.dtype.kind == "b" else 0)
+        array = group.create_array(
+            name,
+            shape=data.shape,
+            dtype=data.dtype,
+            dimension_names=list(dimension_names),
+            fill_value=fill_value,
+            compressors=compressors,
+        )
+        if data.size:
+            array[...] = data
+        array.attrs.update(attrs or {})
+
     def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
         import zarr
 

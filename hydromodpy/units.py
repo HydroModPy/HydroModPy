@@ -222,6 +222,7 @@ UNITS: dict[str, tuple[str, float]] = {
     "1/m": ("inverse_length", 1.0),
     "m-1": ("inverse_length", 1.0),
     "1/cm": ("inverse_length", 1.0e2),
+    "cm-1": ("inverse_length", 1.0e2),
     "1/km": ("inverse_length", 1.0e-3),
     "1/s": ("inverse_time", 1.0),
     "s-1": ("inverse_time", 1.0),
