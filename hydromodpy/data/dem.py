@@ -1,30 +1,23 @@
 """DEM sources, [data.dem]: a user file, a URL, the IGN BD ALTI 25 m and the IGN RGE ALTI.
 
-A source returns the DEM as a `Raster` (read as `terrain.dem.read_dem` reads it, no-data as
-NaN) with its state, `raw` (the terrain chain conditions it) or `conditioned` (it drains
-already), and the sha256 of its file. The two IGN sources work in the cache folder
-`data/dem/` as the v2 did: department archives in `raw_ign/`, their extraction in
-`extracted_ign/` and the assembled GeoTIFF in `processed/`, named by a hash of the box.
-
-v2: data/variables/dem/{config,custom,variable,resolver}.py and apis/{ign_dem_fr,
-geoplateforme_download,geoplateforme_wms,_bdalti_archive_index}.py.
+A source returns the DEM as a `Raster` (no-data as NaN) with its state (`raw` is conditioned
+by the terrain chain) and the sha256 of its file. The IGN sources work in `data/dem/`:
+archives in `raw_ign/`, their extraction in `extracted_ign/`, the assembled GeoTIFF in
+`processed/` named by a hash of the box. A cached answer needs no host.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import quote, unquote, urlsplit
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -35,10 +28,13 @@ from hydromodpy.io import sha256_file
 from hydromodpy.terrain.dem import Raster, read_dem
 
 from . import cache, france, http
-from .lock import locked_of, reject_frozen_download
-from .source import LICENCES, Loaded, Request, UrlOptions, source, url_source
+from .lock import key_of, locked_of, reject_frozen
+from .rasters import cached_row, declared_crs, first_file
+from .source import Loaded, Request, UrlOptions, source, url_source
 
-BD_ALTI_RESOLUTION_M = 25.0
+IGN_LICENSE = "etalab-2.0"
+"""The SPDX licence the IGN services state, declared at their sources."""
+
 RGE_ALTI_RESOLUTIONS_M = (1.0, 5.0)
 RGE_ALTI_DEFAULT_RESOLUTION_M = 5.0
 RGE_ALTI_MAX_PIXELS = 150_000_000
@@ -46,36 +42,37 @@ RGE_ALTI_MAX_PIXELS = 150_000_000
 RGE_ALTI_WMS_LAYER = "ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES"
 RGE_ALTI_WATER_M = -5.0
 RGE_ALTI_BLEND_REACH_PX = 3
-RGE_ALTI_PROCESSING_VERSION = "rge_alti_mask_v2"
+RGE_ALTI_PROCESSING_VERSION = "water-nodata-blend-1"
+"""The mask rule of `mask_rge_alti`, written in the sidecar. A raster masked by another rule
+is built again, so change it with the rule."""
 RGE_ALTI_BORDER_BUFFER_M = 1000.0
+"""The department outlines are buffered by this before a pixel outside them is foreign."""
 RGE_ALTI_FOREIGN_WARN_SHARE = 0.01
+"""Share of valid pixels outside France above which the RGE ALTI answer carries a warning."""
 WMS_URL = "https://data.geopf.fr/wms-r/wms"
-WMS_MAX_IMAGE_PX = 5010
 WMS_TILE_PX = 2500
 GEOPF = "https://data.geopf.fr/telechargement"
 _MASK_HALO_PX = RGE_ALTI_BLEND_REACH_PX + 1
 _STRIP_ROWS = 1024
 _NODATA = -9999.0
 
+# The static index of the BD ALTI 25 m ASC department archives, code to date.
 _BDALTI_MAINLAND = (
-    "001:2023-08-08 002:2020-09-04 003:2023-08-10 004:2023-08-08 005:2021-08-04 "
-    "006:2023-08-08 007:2022-12-16 008:2019-10-14 009:2023-10-04 010:2021-11-04 "
-    "011:2023-10-04 012:2022-09-29 013:2022-12-16 014:2022-12-21 015:2022-09-29 "
-    "016:2023-07-28 017:2023-07-28 018:2023-01-03 019:2019-12-10 021:2023-01-03 "
-    "022:2022-10-14 023:2019-11-20 024:2019-10-17 025:2021-01-13 026:2022-12-16 "
-    "027:2022-12-21 028:2020-01-22 029:2022-10-14 030:2022-12-16 031:2021-05-12 "
-    "032:2021-02-11 033:2021-05-11 034:2022-12-16 035:2022-12-15 036:2022-09-28 "
-    "037:2023-07-20 038:2020-11-13 039:2023-08-08 040:2021-04-19 041:2020-01-22 "
-    "042:2023-08-10 043:2022-10-03 044:2022-12-20 045:2023-01-03 046:2019-12-10 "
-    "047:2019-11-21 048:2022-12-16 049:2023-07-20 050:2022-12-21 051:2020-09-04 "
-    "052:2021-01-13 053:2023-01-12 054:2021-11-02 055:2019-10-17 056:2022-12-15 "
-    "057:2021-11-02 058:2023-08-10 059:2021-09-20 060:2020-09-04 061:2023-01-12 "
-    "062:2021-09-20 063:2021-01-22 064:2021-04-19 065:2020-02-11 066:2023-10-04 "
-    "067:2021-11-02 068:2021-11-02 069:2023-08-10 070:2021-01-13 071:2023-01-03 "
-    "072:2023-01-12 073:2020-10-15 074:2020-10-15 075:2020-07-30 076:2020-10-20 "
-    "077:2021-03-03 078:2020-07-30 079:2023-07-20 080:2020-09-04 081:2022-07-29 "
-    "082:2021-02-11 083:2022-12-05 084:2022-12-16 085:2023-08-11 086:2023-07-20 "
-    "087:2021-10-26 088:2021-11-02 089:2023-01-03 090:2021-01-13 091:2021-03-03 "
+    "001:2023-08-08 002:2020-09-04 003:2023-08-10 004:2023-08-08 005:2021-08-04 006:2023-08-08 "
+    "007:2022-12-16 008:2019-10-14 009:2023-10-04 010:2021-11-04 011:2023-10-04 012:2022-09-29 "
+    "013:2022-12-16 014:2022-12-21 015:2022-09-29 016:2023-07-28 017:2023-07-28 018:2023-01-03 "
+    "019:2019-12-10 021:2023-01-03 022:2022-10-14 023:2019-11-20 024:2019-10-17 025:2021-01-13 "
+    "026:2022-12-16 027:2022-12-21 028:2020-01-22 029:2022-10-14 030:2022-12-16 031:2021-05-12 "
+    "032:2021-02-11 033:2021-05-11 034:2022-12-16 035:2022-12-15 036:2022-09-28 037:2023-07-20 "
+    "038:2020-11-13 039:2023-08-08 040:2021-04-19 041:2020-01-22 042:2023-08-10 043:2022-10-03 "
+    "044:2022-12-20 045:2023-01-03 046:2019-12-10 047:2019-11-21 048:2022-12-16 049:2023-07-20 "
+    "050:2022-12-21 051:2020-09-04 052:2021-01-13 053:2023-01-12 054:2021-11-02 055:2019-10-17 "
+    "056:2022-12-15 057:2021-11-02 058:2023-08-10 059:2021-09-20 060:2020-09-04 061:2023-01-12 "
+    "062:2021-09-20 063:2021-01-22 064:2021-04-19 065:2020-02-11 066:2023-10-04 067:2021-11-02 "
+    "068:2021-11-02 069:2023-08-10 070:2021-01-13 071:2023-01-03 072:2023-01-12 073:2020-10-15 "
+    "074:2020-10-15 075:2020-07-30 076:2020-10-20 077:2021-03-03 078:2020-07-30 079:2023-07-20 "
+    "080:2020-09-04 081:2022-07-29 082:2021-02-11 083:2022-12-05 084:2022-12-16 085:2023-08-11 "
+    "086:2023-07-20 087:2021-10-26 088:2021-11-02 089:2023-01-03 090:2021-01-13 091:2021-03-03 "
     "092:2021-03-03 093:2020-07-30 094:2021-03-03 095:2020-07-30"
 )
 _BDALTI_OTHER = (
@@ -103,17 +100,14 @@ def bdalti_archives() -> dict[str, str]:
     return names
 
 
-# -- options ----------------------------------------------------------------------------------
-
-
 class _Base(BaseModel):
+    """What every DEM source entry reads: the mask, the extent and the cache refresh."""
+
     model_config = ConfigDict(extra="forbid")
 
-    mask_path: Path | None = Field(
-        None, description="Polygon file (shp, gpkg, GeoJSON) whose extent the source is asked over."
-    )
+    mask_path: Path | None = Field(None, description="Mask polygon file asked over.")
     extent: Literal["watershed", "study_area"] | None = Field(
-        None, description="Ask over the project extent. Only whether it is set matters."
+        None, description="Ask over the project extent."
     )
     force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
 
@@ -123,33 +117,38 @@ _STATE = "Whether the DEM drains already. `raw` is conditioned by the terrain ch
 
 
 class DemFile(_Base):
-    """A DEM file or a folder holding one (GeoTIFF or Esri ASCII grid)."""
+    """A DEM file of the user, read where it lies."""
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="DEM file or folder. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="DEM file or folder. Relative: project folder, workspace:<name> reads data/dem/<name>."
     )
     state: State = Field("raw", description=_STATE)
 
 
 class DemUrl(UrlOptions, _Base):
-    """A remote DEM file, pinned by its sha256 when `https` is not used."""
+    """A DEM file at a URL, downloaded once into the data cache."""
 
     source: Literal["url"] = "url"
     state: State = Field("raw", description=_STATE)
 
 
 class DemBdAlti(_Base):
-    """The IGN BD ALTI at 25 m, assembled from the department archives of the Geoplateforme."""
+    """The IGN BD ALTI at 25 m, from the department archives of the Geoplateforme."""
 
     source: Literal["bdalti"] = "bdalti"
     departments: list[str] = Field(
-        default_factory=list, description="Department codes to fetch. Else the box gives them."
+        default_factory=list,
+        description="Department codes (35, 2A). Else those of regions, else those the box meets.",
     )
     country: str = Field("FR", description="Country code of the administrative selectors.")
     regions: list[str] = Field(default_factory=list, description="French regions, as labels.")
     file_format: str = Field("ASC", description="Archive format asked from the Geoplateforme.")
-    crs: str | None = Field(None, description="CRS filter of the Geoplateforme discovery.")
+    crs: str | None = Field(
+        None,
+        description="CRS filter of the Geoplateforme discovery. A spelling the service does not "
+        "know matches nothing, and the static index is used.",
+    )
 
     @model_validator(mode="after")
     def _regions(self) -> DemBdAlti:
@@ -167,7 +166,7 @@ class DemRgeAlti(_Base):
 
     source: Literal["rgealti"] = "rgealti"
     resolution_m: float | None = Field(
-        None, description="Pixel size in metres, 1 or 5. 5 when unset. Unit: m."
+        None, description="Pixel size in metres: 1 or 5. 5 when unset."
     )
 
     @model_validator(mode="after")
@@ -179,15 +178,15 @@ class DemRgeAlti(_Base):
 
 RETIRED_SOURCES = {
     "ign_geoplateforme_dem": (
-        'source = "ign_geoplateforme_dem" is not accepted any more. Write source = '
-        '"bdalti" for the 25 m BD ALTI, or source = "rgealti" with resolution_m = 5 or 1 '
-        "for the RGE ALTI, and delete dataset."
+        'source = "ign_geoplateforme_dem" is not accepted any more. Write source = "bdalti" for '
+        'the 25 m BD ALTI, or source = "rgealti" with resolution_m = 5 or 1 for the RGE ALTI, '
+        "and delete dataset."
     ),
 }
 
 
 class DemData(BaseModel):
-    """[data.dem]"""
+    """[data.dem]: the sources of the DEM, tried in order."""
 
     model_config = ConfigDict(extra="forbid")
     sources: list[
@@ -206,41 +205,24 @@ class DemData(BaseModel):
 
 @dataclass(frozen=True)
 class DemLoaded(Loaded):
-    """A loaded DEM: `rasters[0]`, its state and the sha256 of `files[0]`."""
+    """A loaded DEM: one raster, its conditioning state and the digest of its file."""
 
     state: str = "raw"
     sha256: str | None = None
 
 
-# -- user file and url ---------------------------------------------------------------------------
-
-
-def _find_in_folder(folder: Path) -> Path:
-    for ext in (".tif", ".tiff", ".asc"):
-        found = [p for p in sorted(folder.glob(f"*{ext}")) if p.stem.upper() != "EXAMPLE"]
-        if found:
-            return found[0]
-    raise DataError(
-        f"no DEM file (tif, asc) found in {folder}. Point 'path' at the file", code="E200"
-    )
-
-
 def _read_raster(path: Path) -> Raster:
+    """The DEM of one file as a `Raster`, no-data as NaN, refused when it declares no CRS."""
     import rasterio
 
     if path.suffix.lower() not in (".tif", ".tiff", ".asc"):
         raise DataError(
-            f"unsupported DEM format {path.suffix!r} for {path}. Use a .tif, .tiff or .asc file",
+            f"unsupported DEM format {path.suffix!r} of {path}. "
+            "Use a GeoTIFF (.tif, .tiff) or an ESRI ASCII grid (.asc)",
             code="E201",
         )
     with rasterio.open(path) as src:
-        declared = src.crs
-    if declared is None or not str(declared).strip():
-        raise DataError(
-            f"dem: {path} declares no CRS, and HydroModPy does not guess one. Write the CRS "
-            "into the file with 'gdal_edit.py -a_srs EPSG:<code> <file>'",
-            code="E201",
-        )
+        declared_crs(src.crs, path, "dem")
     try:
         values, transform, crs, nodata = read_dem(path)
     except ValueError as error:
@@ -249,6 +231,7 @@ def _read_raster(path: Path) -> Raster:
 
 
 def _loaded(path: Path, state: str, warnings: tuple[str, ...] = ()) -> DemLoaded:
+    """The `DemLoaded` of one processed or user file, with its warnings."""
     return DemLoaded(
         variable="dem",
         rasters=(_read_raster(path),),
@@ -262,23 +245,14 @@ def _loaded(path: Path, state: str, warnings: tuple[str, ...] = ()) -> DemLoaded
 def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
     """The DEM of `spec.path`, where it lies. A folder gives its first DEM file."""
     path = Path(spec.path)
-    path = path if path.is_absolute() else call.data_root / path
     if not path.exists():
         raise DataError(f"[data.dem] file source path not found: {path}. Check 'path'", code="E200")
     if path.is_dir():
-        path = _find_in_folder(path)
+        path = first_file(path, (".tif", ".tiff", ".asc"), "dem")
     return _loaded(path.resolve(), spec.state)
 
 
 dem_file = source("dem", "file", kind="files")(read_file)
-
-
-# -- IGN sources: the box, the cache, the archives --------------------------------------------
-
-
-def _no_host(spec: Any) -> tuple[str, ...]:
-    """A cache hit needs no host. `http` checks the host of each real request."""
-    return ()
 
 
 def request_hash(bbox: Sequence[float], departments: Sequence[str] = ()) -> str:
@@ -288,78 +262,27 @@ def request_hash(bbox: Sequence[float], departments: Sequence[str] = ()) -> str:
     return hashlib.md5(text.encode()).hexdigest()[:8]
 
 
-def _cache_request(bbox, departments, dataset, resolution, file_format, version=None) -> dict:
-    request: dict[str, Any] = {
-        "schema_version": "ign_geoplateforme_dem_processed_v2",
-        "dataset": dataset,
-        "resolution_m": float(resolution),
-        "file_format": file_format.upper(),
-        "crs": "EPSG:2154",
-        "bbox": [float(v) for v in bbox],
-        "departments": list(departments),
-    }
-    if version is not None:
-        request["processing_version"] = version
-    return request
-
-
-def _raster_fits(path: Path, request: Mapping[str, Any]) -> bool:
-    import rasterio
-
-    try:
-        with rasterio.open(path) as ds:
-            if ds.width <= 0 or ds.height <= 0 or str(ds.crs or "") != "EPSG:2154":
-                return False
-            if ds.nodata != _NODATA:
-                return False
-            res = float(request["resolution_m"])
-            if abs(abs(ds.res[0]) - res) > 1e-6 or abs(abs(ds.res[1]) - res) > 1e-6:
-                return False
-            x0, y0, x1, y1 = request["bbox"]
-            tol = max(abs(ds.res[0]), abs(ds.res[1]), 1.0)
-            b = ds.bounds
-            return not (
-                b.left > x0 + tol or b.bottom > y0 + tol or b.right < x1 - tol or b.top < y1 - tol
-            )
-    except rasterio.errors.RasterioError:
-        return False
-
-
-def _is_cached(tif: Path, request: dict) -> bool:
-    meta = tif.with_suffix(".json")
-    if not tif.is_file():
-        return False
-    if meta.is_file():
-        try:
-            known = json.loads(meta.read_text(encoding="utf-8")).get("request")
-        except (OSError, json.JSONDecodeError):
-            return False
-        return known == request and _raster_fits(tif, request)
-    return _raster_fits(tif, request)
-
-
-def _write_meta(tif: Path, request: dict, archives: Sequence[Path] = (), wms: Any = None) -> None:
-    meta: dict[str, Any] = {
-        "request": request,
-        "raster": {"path": tif.name, "size_bytes": tif.stat().st_size},
-        "archives": [{"path": str(a), "size_bytes": a.stat().st_size} for a in archives],
-        "adopted_unversioned_cache": False,
-        "created_at_utc": datetime.now(UTC).isoformat(),
-    }
-    if wms is not None:
-        meta["wms"] = dict(wms)
-    text = json.dumps(meta, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
-    part = tif.with_suffix(".json").with_name(f".{tif.stem}.{os.getpid()}.part")
-    part.write_text(text, encoding="utf-8")
-    os.replace(part, tif.with_suffix(".json"))
-
-
-def _staged(path: Path) -> Path:
+def _part(path: Path) -> Path:
+    """The temporary name a file is written under before its rename."""
     return path.with_name(f".{path.name}.{os.getpid()}.part")
 
 
-def _seal(tif: Path, name: str, bbox, call: Call, state_unit: str, meta: dict) -> DemLoaded:
-    """Write the sidecar of the processed raster, as the v2 variable did, and read it."""
+def _ign_hit(
+    call: Call, spec: Any, folder: Path, name: str, bbox, stem: str, version: str | None = None
+) -> tuple[Path, cache.Row | None]:
+    """The processed raster of an IGN source and its cache row, None when it is to be built."""
+    processed = folder / "processed"
+    processed.mkdir(parents=True, exist_ok=True)
+    tif = processed / stem
+    row = cached_row(call, "dem", name, bbox, refresh=spec.force_refresh)
+    if row is not None and row.path.name == stem and row.product_version == version:
+        return tif, row
+    reject_frozen(locked_of(call), f"forbids a download: {key_of('dem', name, None)} is not cached")
+    return tif, None
+
+
+def _record(tif: Path, name: str, bbox, call: Call, source_unit: str, **provenance: Any) -> None:
+    """The sidecar of a processed raster just built."""
     cache.record(
         call.data_root,
         tif,
@@ -367,91 +290,68 @@ def _seal(tif: Path, name: str, bbox, call: Call, state_unit: str, meta: dict) -
         source=name,
         bbox=bbox,
         crs="EPSG:2154",
-        source_unit=state_unit,
-        fetch_metadata=meta,
-        license=LICENCES.get(name),
+        source_unit=source_unit,
+        license=IGN_LICENSE,
         fetched_at=datetime.now(UTC),
         locked=locked_of(call),
+        **provenance,
     )
-    return _loaded(tif, "raw")
 
 
-# -- Geoplateforme discovery and download -----------------------------------------------------
+def bdalti_departments(spec: DemBdAlti, bbox) -> list[str]:
+    """The department codes the BD ALTI is asked for: `departments`, else those of the French
+    `regions`, else those the box (EPSG:2154) meets."""
+    if spec.departments:
+        return sorted({france.department_code(d) for d in spec.departments})
+    if spec.regions and spec.country.upper() == "FR":
+        return france.departments_in_regions(spec.regions)
+    return france.departments_in_bbox(bbox)
 
 
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
+def _discover_archive(call: Call, code: str, spec: DemBdAlti) -> str | None:
+    """The BD ALTI 25 m ASC archive the Geoplateforme serves for department `code`, or None.
 
+    The service is asked with `zone`, `format` and `crs` as its discovery filters, the way the
+    Geoplateforme takes them. None means it does not answer, and the caller falls back to the
+    static index: a newer edition is found only when the service answers. A frozen run never
+    asks the live service.
+    """
+    import xml.etree.ElementTree as ET
 
-def _atom(call: Call, url: str, params: dict) -> list[dict]:
-    """Every entry of a paged Atom endpoint as `{title, id, links, props}`."""
-    entries: list[dict] = []
-    page, total = 1, None
-    while True:
-        resp = http.get(call, url, {**params, "page": page, "limit": 50})
-        if resp.status_code >= 400:
-            raise DataError(
-                f"Geoplateforme request failed ({resp.status_code}) for {url}. Try again later",
-                code="E204",
-            )
-        try:
-            root = ET.fromstring(resp.text)
-        except ET.ParseError as error:
-            raise DataError(
-                f"the answer of {url} is not valid Atom XML. Try again later", code="E204"
-            ) from error
-        found = []
-        for el in root.iter():
-            name = _local(el.tag)
-            if name.lower() == "totalentries" and el.text and el.text.strip().isdigit():
-                total = int(el.text)
-            if name == "entry":
-                row: dict[str, Any] = {"title": "", "id": "", "links": [], "props": {}}
-                for child in el:
-                    tag, text = _local(child.tag), (child.text or "").strip()
-                    if tag in ("title", "id"):
-                        row[tag] = text
-                    elif tag == "link" and child.attrib.get("href"):
-                        row["links"].append(child.attrib["href"])
-                    elif text:
-                        row["props"][tag] = text
-                row["id"] = row["id"] or row["title"]
-                found.append(row)
-        if not found:
-            return entries
-        entries.extend(found)
-        if total is not None and len(entries) >= total:
-            return entries
-        page += 1
-
-
-def _discover(call: Call, department: str, crs: str | None) -> list[tuple[str, str]]:
-    """`(file name, url)` of the BD ALTI 25 m ASC archives of a department, or []."""
-    params = {"zone": f"D{department}", "format": "ASC", "crs": crs}
-    params = {k: v for k, v in params.items() if v}
-    found = []
-    for sub in _atom(call, f"{GEOPF}/resource/BDALTI", params):
-        sub_name = Path(sub["id"].rstrip("/")).name if sub["id"] else sub["title"]
-        base = f"{GEOPF}/resource/BDALTI/{quote(sub_name.strip())}"
-        for entry in _atom(call, base, params):
-            url = next((x for x in entry["links"] if "/telechargement/download/" in x), "")
-            name = next(
-                (
-                    Path(entry["props"][k]).name
-                    for k in ("file", "filename", "name")
-                    if k in entry["props"]
-                ),
-                unquote(Path(urlsplit(url).path).name) if url else Path(entry["title"]).name,
-            )
-            if "ASC" in name.upper() and "25M" in name.upper():
-                found.append(
-                    (name, url or f"{GEOPF}/download/BDALTI/{quote(sub_name)}/{quote(name)}")
-                )
-    return found
+    if locked_of(call) is not None:
+        return None
+    params: dict[str, str] = {
+        "zone": f"D{code}",
+        "format": spec.file_format.upper(),
+        "limit": "50",
+    }
+    if spec.crs:
+        params["crs"] = spec.crs
+    try:
+        response = http.get(call, f"{GEOPF}/resource/BDALTI", params, timeout=30.0)
+        if response.status_code >= 400:
+            return None
+        root = ET.fromstring(response.text)
+    except (DataError, ET.ParseError):
+        return None  # the service does not answer: the static index below is the fallback
+    for entry in root.iter():
+        if entry.tag.rsplit("}", 1)[-1] != "entry":
+            continue
+        title = next(
+            (
+                child.text.strip()
+                for child in entry
+                if child.tag.rsplit("}", 1)[-1] == "title" and child.text
+            ),
+            "",
+        )
+        if title.startswith("BDALTIV2_2-0_25M_ASC") and f"_D{code}_" in title:
+            return title
+    return None
 
 
 def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -> list[Path]:
-    """Download the archive of each department that is not on disk yet."""
+    """The archive of each department, discovered at the Geoplateforme, else from the static index."""
     from filelock import FileLock
 
     index = bdalti_archives()
@@ -459,8 +359,8 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
     for code in codes:
         folder = raw / "bd-alti" / "25m" / f"D{code}"
         folder.mkdir(parents=True, exist_ok=True)
-        planned = f"{index[code]}.7z" if code in index else None
-        target = folder / planned if planned else None
+        planned = _discover_archive(call, code, spec) or index.get(code)
+        target = folder / f"{planned}.7z" if planned else None
         if (
             not spec.force_refresh
             and target is not None
@@ -469,68 +369,65 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
         ):
             paths.append(target)
             continue
-        reject_frozen_download(
+        reject_frozen(
             locked_of(call),
-            variable="dem",
-            source="bdalti",
-            station_id=None,
-            detail=f"needs the archive of department {code}, which is not in the data cache",
+            f"forbids a download: {key_of('dem', 'bdalti', None)} needs the archive of "
+            f"department {code}, which is not in the data cache",
         )
-        files = []
-        try:
-            files = _discover(call, code, spec.crs)
-        except DataError:
-            files = []  # discovery is incomplete at the Geoplateforme: the static index answers
-        if not files and planned:
-            files = [(planned, f"{GEOPF}/download/BDALTI/{index[code]}/{planned}")]
-        if not files:
+        if not planned:
             raise DataError(f"no IGN DEM archive found for department {code}", code="E204")
-        for name, url in files:
-            target = folder / name
-            with FileLock(f"{target}.lock"):
-                if spec.force_refresh or not (target.is_file() and target.stat().st_size):
-                    http.download(call, url, target)
-            paths.append(target)
+        with FileLock(f"{target}.lock"):
+            if spec.force_refresh or not (target.is_file() and target.stat().st_size):
+                http.download(call, f"{GEOPF}/download/BDALTI/{planned}/{planned}.7z", target)
+        paths.append(target)
     return paths
 
 
-def _extract_7z(archive: Path, out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    try:
-        subprocess.run(["7z", "x", str(archive), f"-o{out}", "-y"], check=True, capture_output=True)
-        return
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        pass  # no system 7z: py7zr below
-    try:
-        import py7zr
-    except ImportError:
-        raise DataError(
-            "cannot extract a .7z archive. Install p7zip (7z) or the py7zr package", code="E202"
-        ) from None
-    with py7zr.SevenZipFile(str(archive), mode="r") as z:
-        z.extractall(path=str(out))
+def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
+    """The ASC files of one archive, extracted once under `extracted`."""
+    from filelock import FileLock
 
-
-def _extract_dir(extracted: Path, archive: Path) -> Path:
-    department = archive.parent.name
-    if not department.upper().startswith("D"):
-        department = "DUNK"
-    return extracted / f"{department}_{hashlib.sha1(archive.stem.encode()).hexdigest()[:8]}"
-
-
-def _install(tmp: Path, archive: Path, dest: Path) -> None:
-    asc = sorted(tmp.rglob("*.asc"))
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if asc:
-        shutil.move(str(Path(os.path.commonpath([str(p.parent) for p in asc]))), str(dest))
-    elif (tmp / archive.stem).exists():
-        shutil.move(str(tmp / archive.stem), str(dest))
-    else:
-        dest.mkdir(parents=True, exist_ok=True)
-        for child in tmp.iterdir():
-            shutil.move(str(child), str(dest / child.name))
+    dest = (
+        extracted / f"{archive.parent.name}_{hashlib.sha1(archive.stem.encode()).hexdigest()[:8]}"
+    )
+    with FileLock(f"{dest}.lock"):
+        if force and dest.exists():
+            shutil.rmtree(dest)
+        if not (dest / ".extracted").exists():
+            with tempfile.TemporaryDirectory(prefix=f"ign_dem_{dest.name}_", dir=extracted) as t:
+                out = Path(t)
+                out.mkdir(parents=True, exist_ok=True)
+                try:
+                    subprocess.run(
+                        ["7z", "x", str(archive), f"-o{out}", "-y"], check=True, capture_output=True
+                    )
+                except (FileNotFoundError, subprocess.CalledProcessError):
+                    try:
+                        import py7zr  # no system 7z
+                    except ImportError as error:
+                        raise DataError(
+                            f"no 7z extractor on this machine to read {archive.name}. "
+                            "Install p7zip (the 7z command) or py7zr",
+                            code="E202",
+                        ) from error
+                    with py7zr.SevenZipFile(str(archive), mode="r") as z:
+                        z.extractall(path=str(out))
+                asc = sorted(out.rglob("*.asc"))
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if asc:
+                    shutil.move(
+                        str(Path(os.path.commonpath([str(q.parent) for q in asc]))), str(dest)
+                    )
+                elif (out / archive.stem).exists():
+                    shutil.move(str(out / archive.stem), str(dest))
+                else:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    for child in out.iterdir():
+                        shutil.move(str(child), str(dest / child.name))
+            (dest / ".extracted").touch()
+        return sorted(dest.rglob("*.asc"))
 
 
 def _mask_sea(mosaic: np.ndarray) -> np.ndarray:
@@ -549,64 +446,39 @@ def _mask_sea(mosaic: np.ndarray) -> np.ndarray:
     return mosaic
 
 
-@source("dem", "bdalti", hosts=_no_host, period="refused", selectors=("extent",))
+@source("dem", "bdalti", period="refused", selectors=("extent",), license=IGN_LICENSE)
 def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
     """The BD ALTI 25 m over the box: department archives, extracted, merged, sea masked."""
-    from filelock import FileLock
+    import rasterio
+    from rasterio.merge import merge
 
     if spec.file_format.upper() != "ASC":
         raise DataError(
             "BD ALTI assembly supports only file_format = 'ASC' at 25 m. Use 'ASC'", code="E208"
         )
     bbox = france.bbox_2154(request.bbox, request.crs)
-    codes = (
-        sorted({france.department_code(d) for d in spec.departments})
-        if spec.departments
-        else france.departments_in_bbox(bbox)
-    )
+    codes = bdalti_departments(spec, bbox)
     if not codes:
         raise DataError(
-            f"no department found overlapping the box {bbox}. Give the box in EPSG:2154",
+            f"no French department meets the box {tuple(round(v) for v in bbox)}. "
+            "The BD ALTI covers France only",
             code="E207",
         )
-    folder = request.folder
-    processed, raw, extracted = folder / "processed", folder / "raw_ign", folder / "extracted_ign"
-    processed.mkdir(parents=True, exist_ok=True)
-    tif = processed / f"dem_ign_geoplateforme_bdalti_25m_{request_hash(bbox, codes)}.tif"
-    wanted = _cache_request(bbox, codes, "bd-alti", BD_ALTI_RESOLUTION_M, "ASC")
-    meta = {
-        "provider": "ign_geoplateforme",
-        "dataset": "bd-alti",
-        "resolution_m": BD_ALTI_RESOLUTION_M,
-        "file_format": "ASC",
-        "departments": list(spec.departments),
-        "regions": list(spec.regions),
-    }
-    unit = "bd-alti:25m:ASC"
-    if not spec.force_refresh and _is_cached(tif, wanted):
-        return _seal(tif, "bdalti", bbox, call, unit, meta)
-    reject_frozen_download(
-        locked_of(call), variable="dem", source="bdalti", station_id=None, detail="is not cached"
+    tif, row = _ign_hit(
+        call,
+        spec,
+        request.folder,
+        "bdalti",
+        bbox,
+        f"dem_ign_geoplateforme_bdalti_25m_{request_hash(bbox, codes)}.tif",
     )
-    import rasterio
-    from rasterio.merge import merge
-
-    archives = _archives_of(call, spec, codes, raw)
-    extracted.mkdir(parents=True, exist_ok=True)
+    if row is not None:
+        return _loaded(tif, "raw")
+    folder = request.folder
     asc_files: list[Path] = []
+    archives = _archives_of(call, spec, codes, folder / "raw_ign")
     for archive in archives:
-        dest = _extract_dir(extracted, archive)
-        with FileLock(f"{dest}.lock"):
-            if spec.force_refresh and dest.exists():
-                shutil.rmtree(dest)
-            if not (dest / ".extracted").exists():
-                with tempfile.TemporaryDirectory(
-                    prefix=f"ign_dem_{dest.name}_", dir=extracted
-                ) as t:
-                    _extract_7z(archive, Path(t))
-                    _install(Path(t), archive, dest)
-                (dest / ".extracted").touch()
-            asc_files.extend(sorted(dest.rglob("*.asc")))
+        asc_files.extend(_extract(archive, folder / "extracted_ign", spec.force_refresh))
     if not asc_files:
         raise DataError(f"no ASC file found in the archives of departments {codes}", code="E204")
     handles = [rasterio.open(str(p)) for p in asc_files]
@@ -630,18 +502,17 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
         "compress": "deflate",
         "nodata": -9999,
     }
-    part = _staged(tif)
+    part = _part(tif)
     with rasterio.open(str(part), "w", **profile) as dst:
         dst.write(mosaic)
     os.replace(part, tif)
-    _write_meta(tif, wanted, archives)
-    return _seal(tif, "bdalti", bbox, call, unit, meta)
-
-
-# -- RGE ALTI: WMS tiles ---------------------------------------------------------------------------
+    used = {"departments": codes, "archives": [a.name for a in archives]}
+    _record(tif, "bdalti", bbox, call, "bd-alti:25m:ASC", fetch_metadata=used)
+    return _loaded(tif, "raw")
 
 
 def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float]:
+    """The box grown outward to whole pixels of `res` metres."""
     import math
 
     x0, y0, x1, y1 = (float(v) for v in bbox)
@@ -654,7 +525,7 @@ def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float
 
 
 def _tiles(snapped: Sequence[float], res: float, px: int = WMS_TILE_PX):
-    """`(col_off, row_off, width, height, bbox)` of the tiles of a snapped box."""
+    """The WMS tiles of the snapped box as `(col0, row0, width, height, box)` in EPSG:2154."""
     rows, cols = round((snapped[3] - snapped[1]) / res), round((snapped[2] - snapped[0]) / res)
     for r0 in range(0, rows, px):
         h = min(px, rows - r0)
@@ -694,15 +565,14 @@ def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
             )
         try:
             with MemoryFile(body) as mem, mem.open() as src:
-                if (src.width, src.height) != (width, height):
+                if (
+                    (src.width, src.height) != (width, height)
+                    or abs(src.transform.c - box[0]) > 1e-6
+                    or abs(src.transform.f - box[3]) > 1e-6
+                ):
                     raise DataError(
-                        f"WMS-Raster answered {src.width}x{src.height} pixels, asked "
-                        f"{width}x{height}, for {box}",
+                        f"WMS-Raster answered a grid of {src.width}x{src.height} at another origin than {box}",
                         code="E204",
-                    )
-                if abs(src.transform.c - box[0]) > 1e-6 or abs(src.transform.f - box[3]) > 1e-6:
-                    raise DataError(
-                        f"WMS-Raster answered a grid that starts elsewhere than {box}", code="E204"
                     )
                 data = src.read(1).astype("float32")
         except RasterioIOError as error:
@@ -731,20 +601,20 @@ def mask_rge_alti(data: np.ndarray) -> np.ndarray:
     return masked
 
 
-def _mask_by_strips(raw, dst, snapped, res: float, departments: Sequence[str]) -> tuple[int, int]:
-    """Mask `raw` into `dst` by strips of rows, with a halo. Counts valid and foreign pixels."""
+def _mask_by_strips(raw, dst, snapped, res: float, outline=None) -> tuple[int, int]:
+    """Mask `raw` into `dst` by strips of rows, with a halo. Counts the valid and foreign pixels.
+
+    A pixel is foreign when it is valid and outside `outline`, the French department outlines
+    buffered by `RGE_ALTI_BORDER_BUFFER_M`: there the WMS serves another source, and the pixels
+    are kept as the server answered them.
+    """
     from rasterio.features import rasterize
     from rasterio.transform import from_origin
     from rasterio.windows import Window
-    from shapely.geometry import box
 
     rows, cols = raw.height, raw.width
-    outline = None
-    if departments:
-        outline = france.department_geometry(departments).buffer(RGE_ALTI_BORDER_BUFFER_M)
-        outline = outline.intersection(box(*snapped))
-        outline = None if outline.is_empty else outline
-    valid_n = foreign_n = 0
+    valid_n = 0
+    foreign_n = 0
     for r0 in range(0, rows, _STRIP_ROWS):
         r1 = min(rows, r0 + _STRIP_ROWS)
         first, last = max(0, r0 - _MASK_HALO_PX), min(rows, r1 + _MASK_HALO_PX)
@@ -753,26 +623,41 @@ def _mask_by_strips(raw, dst, snapped, res: float, departments: Sequence[str]) -
         core = mask_rge_alti(block)[r0 - first : r1 - first]
         valid = np.isfinite(core)
         dst.write(
-            np.where(valid, core, _NODATA).astype("float32"),
-            1,
-            window=Window(0, r0, cols, r1 - r0),
+            np.where(valid, core, _NODATA).astype("float32"), 1, window=Window(0, r0, cols, r1 - r0)
         )
         valid_n += int(valid.sum())
-        if outline is None:
-            foreign_n += int(valid.sum())
-            continue
-        inside = rasterize(
-            [(outline, 1)],
-            out_shape=core.shape,
-            transform=from_origin(snapped[0], snapped[3] - r0 * res, res, res),
-            fill=0,
-            dtype="uint8",
-        ).astype(bool)
-        foreign_n += int((valid & ~inside).sum())
+        if outline is not None:
+            inside = rasterize(
+                [(outline, 1)],
+                out_shape=core.shape,
+                transform=from_origin(snapped[0], snapped[3] - r0 * res, res, res),
+                fill=0,
+                dtype="uint8",
+            ).astype(bool)
+            foreign_n += int((valid & ~inside).sum())
     return valid_n, foreign_n
 
 
-@source("dem", "rgealti", hosts=_no_host, period="refused", selectors=("extent",))
+def foreign_warning(bbox, valid_n: int, foreign_n: int) -> str | None:
+    """The warning when more than `RGE_ALTI_FOREIGN_WARN_SHARE` of the valid pixels lie outside
+    the French department outlines, where the RGE ALTI layer serves another source."""
+    if not valid_n or foreign_n / valid_n <= RGE_ALTI_FOREIGN_WARN_SHARE:
+        return None
+    return (
+        f"RGE ALTI box {tuple(round(v) for v in bbox)}: {100.0 * foreign_n / valid_n:.1f} % of the "
+        f"valid pixels lie outside the French department outlines buffered by "
+        f"{RGE_ALTI_BORDER_BUFFER_M:.0f} m, where the layer serves another source. "
+        "They are kept as the server answered"
+    )
+
+
+def _rge_warnings(bbox, drawn: Mapping[str, Any]) -> tuple[str, ...]:
+    """The warnings of an RGE ALTI raster, from the pixel counts its sidecar keeps."""
+    warning = foreign_warning(bbox, drawn["valid_pixels"], drawn["outside_france_pixels"])
+    return () if warning is None else (warning,)
+
+
+@source("dem", "rgealti", period="refused", selectors=("extent",), license=IGN_LICENSE)
 def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
     """The RGE ALTI over the box, from WMS tiles. The box grows outward to whole pixels."""
     import rasterio
@@ -795,29 +680,36 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
         )
     if not france.departments_in_bbox(bbox):
         raise DataError(
-            f"no department found overlapping the box {bbox}. Give the box in EPSG:2154",
+            f"no French department meets the box {tuple(round(v) for v in bbox)}. "
+            "The RGE ALTI covers France only",
             code="E207",
         )
-    label = f"{int(res)}m" if res.is_integer() else f"{str(res).replace('.', '_')}m"
-    processed = request.folder / "processed"
-    processed.mkdir(parents=True, exist_ok=True)
-    tif = processed / f"dem_ign_geoplateforme_rgealti_{label}_{request_hash(bbox)}.tif"
-    wanted = _cache_request(bbox, [], "rge-alti", res, "GEOTIFF", RGE_ALTI_PROCESSING_VERSION)
-    meta = {
-        "provider": "ign_geoplateforme",
-        "dataset": "rge-alti",
-        "resolution_m": res,
-        "file_format": "GEOTIFF",
-        "departments": [],
-        "regions": [],
-    }
-    unit = f"rge-alti:{label}:GEOTIFF"
-    if not spec.force_refresh and _is_cached(tif, wanted):
-        return _seal(tif, "rgealti", bbox, call, unit, meta)
-    reject_frozen_download(
-        locked_of(call), variable="dem", source="rgealti", station_id=None, detail="is not cached"
+    departments = france.departments_in_bbox(
+        (
+            snapped[0] - RGE_ALTI_BORDER_BUFFER_M,
+            snapped[1] - RGE_ALTI_BORDER_BUFFER_M,
+            snapped[2] + RGE_ALTI_BORDER_BUFFER_M,
+            snapped[3] + RGE_ALTI_BORDER_BUFFER_M,
+        )
     )
-    tiles = list(_tiles(snapped, res))
+    from shapely.geometry import box as _box
+
+    outline = france.department_geometry(departments).buffer(RGE_ALTI_BORDER_BUFFER_M)
+    outline = outline.intersection(_box(*snapped))
+    if outline.is_empty:
+        outline = None
+    label = f"{int(res)}m" if res.is_integer() else f"{str(res).replace('.', '_')}m"
+    tif, row = _ign_hit(
+        call,
+        spec,
+        request.folder,
+        "rgealti",
+        bbox,
+        f"dem_ign_geoplateforme_rgealti_{label}_{request_hash(bbox)}.tif",
+        RGE_ALTI_PROCESSING_VERSION,
+    )
+    if row is not None:
+        return _loaded(tif, "raw", _rge_warnings(bbox, row.fetch_metadata))
     profile = {
         "driver": "GTiff",
         "height": rows,
@@ -833,54 +725,43 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
         "blockxsize": 256,
         "blockysize": 256,
     }
-    with tempfile.TemporaryDirectory(prefix=".rge_raw_", dir=processed) as scratch:
+    with tempfile.TemporaryDirectory(prefix=".rge_raw_", dir=tif.parent) as scratch:
         raw_path = Path(scratch) / "raw.tif"
         with rasterio.open(str(raw_path), "w", **profile) as raw:
-            for tile in tiles:
+            for tile in _tiles(snapped, res):
                 data = _fetch_tile(call, tile)
                 raw.write(
                     np.where(np.isfinite(data), data, _NODATA).astype("float32"),
                     1,
                     window=Window(tile[0], tile[1], tile[2], tile[3]),
                 )
-        edge = RGE_ALTI_BORDER_BUFFER_M
-        departments = france.departments_in_bbox(
-            (snapped[0] - edge, snapped[1] - edge, snapped[2] + edge, snapped[3] + edge)
-        )
-        part = _staged(tif)
+        part = _part(tif)
         with rasterio.open(str(raw_path)) as raw, rasterio.open(str(part), "w", **profile) as dst:
-            valid_n, foreign_n = _mask_by_strips(raw, dst, snapped, res, departments)
+            valid_n, foreign_n = _mask_by_strips(raw, dst, snapped, res, outline)
         if valid_n == 0:
             part.unlink(missing_ok=True)
             raise DataError(
                 f"RGE ALTI holds no elevation over the box {bbox} (sea or no coverage)", code="E204"
             )
         os.replace(part, tif)
-    share = foreign_n / valid_n
-    warnings = ()
-    if share > RGE_ALTI_FOREIGN_WARN_SHARE:
-        warnings = (
-            f"RGE ALTI box {bbox}: {100 * share:.1f} % of the valid pixels lie outside the French "
-            f"department outlines (buffered by {edge:.0f} m), where the layer serves another "
-            "source. They are kept as the server answered.",
-        )
-    _write_meta(
+    drawn = {
+        "layer": RGE_ALTI_WMS_LAYER,
+        "url": WMS_URL,
+        "snapped_bbox": list(snapped),
+        "valid_pixels": valid_n,
+        "outside_france_pixels": foreign_n,
+        "outside_france_buffer_m": RGE_ALTI_BORDER_BUFFER_M,
+    }
+    _record(
         tif,
-        wanted,
-        wms={
-            "layer": RGE_ALTI_WMS_LAYER,
-            "url": WMS_URL,
-            "tiles": len(tiles),
-            "tile_px": WMS_TILE_PX,
-            "snapped_bbox": list(snapped),
-            "valid_pixels": valid_n,
-            "outside_france_pixels": foreign_n,
-            "outside_france_share": share,
-            "outside_france_buffer_m": edge,
-        },
+        "rgealti",
+        bbox,
+        call,
+        f"rge-alti:{label}:GEOTIFF",
+        product_version=RGE_ALTI_PROCESSING_VERSION,
+        fetch_metadata=drawn,
     )
-    loaded = _seal(tif, "rgealti", bbox, call, unit, meta)
-    return DemLoaded(**{**loaded.__dict__, "warnings": warnings})
+    return _loaded(tif, "raw", _rge_warnings(bbox, drawn))
 
 
 SOURCES = {

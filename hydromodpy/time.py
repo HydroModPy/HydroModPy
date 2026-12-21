@@ -1,9 +1,15 @@
-"""The period axis of a run: periods cut from ``[simulation.time]``, dates read against it.
+"""The time axis of a run: its stress periods, and the dates read against them.
 
-A period is half open, ``[start, end)``, and its stamp is its end. The user writes the
-last day INCLUDED, so the exclusive end is the next day (the next hour for an hourly
-step). A date reads the period ``(edge_i, edge_i+1]`` that holds it, so a date equal to a
-stamp reads the period that stamp closes. Period lengths are in seconds.
+A stress period is one slice of the simulation, half open, ``[start, end)``, cut from
+``[simulation.time]``; its stamp is its end. A step is the length of one period: a
+count of ``step_unit``, one of hour, day, month or year. The axis is the ordered list of
+the periods of the run, each with its steady flag and its solver substeps (``nstp``,
+``tsmult``).
+
+The user writes the last day INCLUDED, so the exclusive end is the next day (the next
+hour for an hourly step). A date reads the period ``(edge_i, edge_i+1]`` that holds it,
+so a date equal to a stamp reads the period that stamp closes. Period lengths are in
+seconds.
 
 Months and years are calendar steps: edge ``k`` is ``start + k * step`` on the calendar,
 so 31 January plus one month is 28 February and the next edge is 31 March.
@@ -23,7 +29,7 @@ from hydromodpy.units import parse
 
 @dataclass(frozen=True, eq=False)
 class TimeAxis:
-    """Periods of a run. ``ends`` are exclusive and strictly increasing after ``start``."""
+    """The stress periods of a run. ``ends`` are exclusive and strictly increasing after ``start``."""
 
     start: np.datetime64
     ends: np.ndarray
@@ -138,10 +144,10 @@ def axis(
     steady: bool = False,
     first_period_steady: bool = False,
 ) -> TimeAxis:
-    """Cut ``start`` to ``end_inclusive`` into periods of one step.
+    """Cut ``start`` to ``end_inclusive`` into stress periods of one step.
 
-    ``steady`` gives one steady period over the whole window, as the v2 does: the step is
-    not read, since several steady periods are the same solve repeated.
+    ``steady`` gives one steady period over the whole window: the step is then not
+    read, since several steady periods are the same solve repeated.
     ``first_period_steady`` makes only period 0 steady. A window that is not a whole
     number of steps raises.
     """
@@ -338,7 +344,7 @@ def mean_on_periods(axis: TimeAxis, stamps: object, values: object) -> np.ndarra
     return out
 
 
-# Spellings of a step unit. "m" is a month here, as in the v2 step of [simulation.time].
+# Spellings of a step unit. "m" is a month here, as in the [simulation.time] step.
 STEP_UNITS: dict[str, str] = {
     "h": "hour",
     "hr": "hour",

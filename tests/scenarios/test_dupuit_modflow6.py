@@ -1,8 +1,7 @@
-"""The five steady Dupuit cases of the v2 run under MODFLOW 6 and meet their closed forms.
+"""The five steady Dupuit cases run under MODFLOW 6 and meet their closed forms.
 
-Each case is a v2 project file (tests/scenarios/projects/dupuit_*.toml), run end to end by
-`run_file`. The tolerances are the v2 ones (validation_cases/analytical/steady/<case>/
-tolerances*.toml).
+Each case is a project file (tests/scenarios/projects/dupuit_*.toml), run end to end by
+`run_file`. The tolerances are the ones each analytical case declares.
 """
 
 from __future__ import annotations

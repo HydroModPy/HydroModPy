@@ -1,9 +1,14 @@
-"""The cells of a grid read on a property map: one value per cell from the pixels it covers.
+"""Zonal averages of a property raster onto the cells of a mesh.
 
-A cell takes the mean of the map at points spread evenly over its area, whatever its shape.
-The points are read in the CRS of the map, so a map in another CRS than the grid is read
-where it lies and its pixels are never resampled. A point outside the map or on a no-data
-pixel holds no value, and a cell with no point left holds NaN.
+Each cell aggregates the raster values at an even midpoint lattice over its area:
+- arithmetic mean: sum(v) / N, for storage and directional parameters;
+- geometric mean: exp(sum(ln v) / N), effective conductivity in 2D isotropic log-normal
+  media (Matheron 1967);
+- harmonic mean: N / sum(1 / v), effective conductivity across layers in series.
+
+Sample points are projected into the raster CRS so pixels are never resampled. Points outside
+the raster or on nodata are ignored; cells with no valid sample return NaN. Units match the
+input raster.
 """
 
 from __future__ import annotations
@@ -15,22 +20,17 @@ from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.supports import grid_points
 from hydromodpy.terrain.dem import Raster
 
-POINTS_PER_SIDE = (4, 16)
-"""Fewest and most sample points along a side of a cell, so 16 to 256 points per cell."""
-
-CELLS_PER_BATCH = 4096
-"""Cells sampled at once: a batch holds at most a million points."""
-
+POINTS_PER_SIDE = (4, 16)  # min and max sample points per cell side (16..256 points/cell)
+CELLS_PER_BATCH = 4096  # caps memory at ~1e6 sample points per batch
 MEANS = {
     "arithmetic": (np.asarray, np.asarray),
     "geometric": (np.log, np.exp),
     "harmonic": (np.reciprocal, np.reciprocal),
 }
-"""Each mean as the transform its values are averaged under, then the inverse of it."""
 
 
 def points_per_side(grid: Grid, pixel_size: float) -> int:
-    """Sample points along a side of a cell: about two per pixel the median cell spans."""
+    """Sample count per cell side (~2 samples per raster pixel across the median cell)."""
     side = float(np.sqrt(np.median(geometry(grid).areas)))
     if not np.isfinite(pixel_size) or pixel_size <= 0.0 or not np.isfinite(side):
         return POINTS_PER_SIDE[0]
@@ -38,7 +38,6 @@ def points_per_side(grid: Grid, pixel_size: float) -> int:
 
 
 def _transformer(grid_crs: str | None, map_crs: str | None):
-    """The transform from the grid CRS to the map CRS, None when they are one or unknown."""
     if not grid_crs or not map_crs:
         return None
     from pyproj import CRS, Transformer
@@ -49,7 +48,6 @@ def _transformer(grid_crs: str | None, map_crs: str | None):
 
 
 def _pixel_size(raster: Raster, to_map) -> float:
-    """The side of a pixel in the units of the grid."""
     if to_map is None:
         return float(min(abs(raster.transform[0]), abs(raster.transform[4])))
     xmin, ymin, xmax, ymax = raster.bounds
@@ -59,23 +57,23 @@ def _pixel_size(raster: Raster, to_map) -> float:
 
 
 def raster_cells(grid: Grid, raster: Raster, *, mean: str, name: str) -> np.ndarray:
-    """The map `raster` on each cell of `grid`, as the `mean` of the pixels it covers.
+    """Aggregate `raster` onto each cell of `grid` using `mean`, in raster units.
 
-    The result is in the unit of the map, NaN on a cell the map gives no value. A geometric or
-    harmonic mean refuses a value at or below zero.
+    Cells with no valid sample return NaN. Geometric and harmonic means require strictly
+    positive values and raise ConfigError (E101) otherwise.
     """
     values = np.asarray(raster.values, dtype=float).copy()
     if raster.nodata is not None:
         values[values == float(raster.nodata)] = np.nan
     a, _, c, _, e, f = raster.transform
     to_map = _transformer(grid.crs, raster.crs)
-    n = points_per_side(grid, _pixel_size(raster, to_map))
+    n_pts = points_per_side(grid, _pixel_size(raster, to_map))
     forward, inverse = MEANS[mean]
     n_cells = len(grid.cells)
     sums, counts = np.zeros(n_cells), np.zeros(n_cells)
     for start in range(0, n_cells, CELLS_PER_BATCH):
         cells = np.arange(start, min(start + CELLS_PER_BATCH, n_cells))
-        index, x, y = grid_points(grid, cells, n)
+        index, x, y = grid_points(grid, cells, n_pts)
         if to_map is not None:
             x, y = to_map.transform(x, y)
         col = np.floor((np.asarray(x) - c) / abs(a)).astype(np.int64)
@@ -87,9 +85,8 @@ def raster_cells(grid: Grid, raster: Raster, *, mean: str, name: str) -> np.ndar
         if mean != "arithmetic" and np.any(sampled[read] <= 0.0):
             below = np.unique(index[read][sampled[read] <= 0.0]).size
             raise ConfigError(
-                f"The map {name!r} holds a value at or below zero under {below} cell(s), and a "
-                f"{mean} mean takes positive values only. Write mean = 'arithmetic', or set "
-                "those pixels to nodata",
+                f"Map {name!r} has non-positive values under {below} cell(s) for a {mean} mean; "
+                "use mean='arithmetic' or mask those pixels as nodata.",
                 code="E101",
             )
         sums += np.bincount(index[read], weights=forward(sampled[read]), minlength=n_cells)

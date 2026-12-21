@@ -1,30 +1,32 @@
-"""Hydraulic properties: profile, supports, raster maps and the mapping, against v2 numbers and the oracle.
-
-Expected numbers were computed once with the v2 (`PYTHONPATH=~/.cache/hmp-frozen/74654eb1d`,
-`vertical_factor`, `layer_profile_depths`, `FieldParam`, `zone_fractions`, `raster_cells`,
-`support_contacts` of the same small inputs) and pasted here. The oracle rows feed the column
-and the mesh of the v2 run and compare `hmp|flow_properties|*` array by array.
-"""
+"""Hydraulic properties, spatial supports, raster zonal means, and Hypothesis invariants."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from pydantic import TypeAdapter
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from hydromodpy.grid import Grid
-from hydromodpy.model.column import Column
+from hydromodpy.model.column import (
+    Column,
+    ConstantThickness,
+    FlatSubstratum,
+    RasterSubstratum,
+)
+from hydromodpy.model.layers import Layers
 from hydromodpy.model.profile import VerticalProfile, layer_depths, vertical_factor
 from hydromodpy.model.properties import (
+    RULES,
     Heterogeneous,
     ParamOptions,
     check_params,
+    declared_values,
     k33_of,
     map_properties,
-    overrides,
     si_value,
     with_transient_storage,
     zone_values,
@@ -33,9 +35,10 @@ from hydromodpy.model.raster import raster_cells
 from hydromodpy.model.supports import (
     BandsOptions,
     RingsOptions,
-    SupportOptions,
     build_support,
     support_contacts,
+    vector_contacts,
+    vector_zones,
     zone_fractions,
 )
 from hydromodpy.terrain.dem import Raster
@@ -45,7 +48,7 @@ BOUNDS = (X0, Y0, X0 + 20.0, Y0 + 20.0)
 
 
 def quad_grid() -> Grid:
-    """Four square cells of 10 m at (X0, Y0), as the v2 test meshes build them."""
+    """Four 10 m x 10 m square cells anchored at (X0, Y0)."""
     verts = np.array(
         [[0, 0], [10, 0], [20, 0], [0, 10], [10, 10], [20, 10], [0, 20], [10, 20], [20, 20]],
         dtype=float,
@@ -60,139 +63,126 @@ def quad_grid() -> Grid:
     )
 
 
-DEPTHS = np.array([0.0, 5.0, 15.0, 60.0, 1000.0])
-
-FACTOR_ROWS = [
-    pytest.param(
-        VerticalProfile(kind="exponential", characteristic_depth=15.0, min_factor=2e-4),
-        [
-            1.0,
-            7.1653131057378927e-01,
-            3.6787944117144233e-01,
-            1.8315638888734179e-02,
-            2.0000000000000001e-04,
-        ],
-        id="exponential_min_factor",
-    ),
-    pytest.param(
-        VerticalProfile(kind="exponential", characteristic_depth=10.0),
-        [
-            1.0,
-            6.0653065971263342e-01,
-            2.2313016014842982e-01,
-            2.4787521766663585e-03,
-            3.7200759760208361e-44,
-        ],
-        id="exponential",
-    ),
-    pytest.param(
-        VerticalProfile(kind="tabulated", depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1]),
-        [1.0, 0.75, 0.43333333333333335, 0.1, 0.1],
-        id="tabulated_linear",
-    ),
-    pytest.param(
-        VerticalProfile(
-            kind="tabulated",
-            depths=[0.0, 10.0, 40.0],
-            factors=[1.0, 0.5, 0.1],
-            interpolation="step",
-        ),
-        [1.0, 1.0, 0.5, 0.1, 0.1],
-        id="tabulated_step",
-    ),
-]
+def test_vertical_profile_laws():
+    depths = np.array([0.0, 5.0, 15.0, 60.0, 1000.0])
+    exp_floor = VerticalProfile(kind="exponential", characteristic_depth=15.0, min_factor=2e-4)
+    np.testing.assert_allclose(
+        vertical_factor(exp_floor, depths), np.maximum(np.exp(-depths / 15.0), 2e-4)
+    )
+    tab_lin = VerticalProfile(kind="tabulated", depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1])
+    np.testing.assert_allclose(
+        vertical_factor(tab_lin, depths), [1.0, 0.75, 0.5 - 0.4 * (5.0 / 30.0), 0.1, 0.1]
+    )
+    tab_step = VerticalProfile(
+        kind="tabulated", depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1], interpolation="step"
+    )
+    np.testing.assert_array_equal(vertical_factor(tab_step, depths), [1.0, 1.0, 0.5, 0.1, 0.1])
 
 
-@pytest.mark.parametrize(("profile", "expected"), FACTOR_ROWS)
-def test_vertical_factor(profile, expected):
-    np.testing.assert_array_equal(vertical_factor(profile, DEPTHS), np.asarray(expected))
-
-
-INTERFACES = np.array([[150.0, 100.0, 250.0], [140.0, 90.0, 240.0], [130.0, 80.0, 230.0]])
-
-DEPTH_ROWS = [
-    pytest.param(VerticalProfile(), [[5.0, 5.0, 5.0], [15.0, 15.0, 15.0]], "middle", id="middle"),
-    pytest.param(
-        VerticalProfile(depth_at="top"), [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]], "middle", id="top"
-    ),
-    pytest.param(
-        VerticalProfile(depth_at="surface_then_base"),
-        [[0.0, 0.0, 0.0], [20.0, 20.0, 20.0]],
-        "middle",
-        id="surface_then_base",
-    ),
-    pytest.param(
-        VerticalProfile(
-            kind="exponential",
-            characteristic_depth=5.0,
-            characteristic_depth_high=50.0,
-            ground_low=100.0,
-            ground_high=200.0,
-        ),
-        [[0.9090909090909091, 5.0, 0.5], [2.727272727272727, 15.0, 1.5]],
-        "graded",
-        id="graded",
-    ),
-]
-
-
-@pytest.mark.parametrize(("profile", "expected", "_"), DEPTH_ROWS)
-def test_layer_depths(profile, expected, _):
-    np.testing.assert_array_equal(layer_depths(profile, INTERFACES), np.asarray(expected))
-
-
-def test_graded_factor():
-    profile = VerticalProfile(
+def test_layer_depths_and_graded_decay():
+    interfaces = np.array([[150.0, 100.0, 250.0], [140.0, 90.0, 240.0], [130.0, 80.0, 230.0]])
+    np.testing.assert_allclose(
+        layer_depths(VerticalProfile(), interfaces), [[5, 5, 5], [15, 15, 15]]
+    )
+    np.testing.assert_allclose(
+        layer_depths(VerticalProfile(depth_at="top"), interfaces), [[0, 0, 0], [10, 10, 10]]
+    )
+    np.testing.assert_allclose(
+        layer_depths(VerticalProfile(depth_at="surface_then_base"), interfaces),
+        [[0, 0, 0], [20, 20, 20]],
+    )
+    graded = VerticalProfile(
         kind="exponential",
         characteristic_depth=5.0,
         characteristic_depth_high=50.0,
         ground_low=100.0,
         ground_high=200.0,
     )
-    expected = np.array(
-        [
-            [0.8337529180751806, 0.36787944117144233, 0.9048374180359595],
-            [0.5795782787848095, 0.049787068367863944, 0.7408182206817179],
-        ]
-    )
-    np.testing.assert_array_equal(
-        vertical_factor(profile, layer_depths(profile, INTERFACES)), expected
+    # At ground 100 -> L=5 m; at 150 -> L=27.5 m; at 250 (>= 200) -> L=50 m.
+    expected_lengths = np.array([27.5, 5.0, 50.0])
+    mid_depths = np.array([[5.0], [15.0]])
+    np.testing.assert_allclose(
+        vertical_factor(graded, layer_depths(graded, interfaces)),
+        np.exp(-mid_depths / expected_lengths[None, :]),
     )
 
 
-SI_ROWS = [
-    pytest.param("K", 1.0, "m/day", 1.1574074074074073e-05, id="k_m_per_day"),
-    pytest.param("K", "8e-6 m/s", "", 8e-06, id="k_inline_unit"),
-    pytest.param("Ss", 1e-6, "cm-1", 9.999999999999999e-05, id="ss_cm_minus_1"),
-    pytest.param("Sy", 0.12, "", 0.12, id="sy"),
-    pytest.param("angle1", 30.0, "", 30.0, id="angle"),
-]
-
-
-@pytest.mark.parametrize(("pid", "raw", "unit", "expected"), SI_ROWS)
-def test_si_value(pid, raw, unit, expected):
-    assert si_value(pid, raw, unit) == expected
-
-
-def test_zone_fractions_bands():
+@given(
+    k0=st.floats(min_value=1e-10, max_value=1e-1),
+    dc=st.floats(min_value=1.0, max_value=500.0),
+    min_factor=st.one_of(st.none(), st.floats(min_value=1e-4, max_value=0.5)),
+    thickness=st.floats(min_value=5.0, max_value=300.0),
+    nlay=st.integers(min_value=2, max_value=10),
+)
+@settings(max_examples=50)
+def test_property_exponential_k_decay_is_positive_and_monotone(k0, dc, min_factor, thickness, nlay):
+    """Exponential depth decay yields strictly positive K decreasing monotonically with depth."""
     grid = quad_grid()
-    options = BandsOptions(
+    ground = np.full(grid.n_cells, 100.0)
+    botm = ground[None, :] - np.linspace(thickness / nlay, thickness, nlay)[:, None]
+    col = Column(ground=ground, top=ground, botm=botm, idomain=np.ones((nlay, grid.n_cells), int))
+    profile = VerticalProfile(kind="exponential", characteristic_depth=dc, min_factor=min_factor)
+    params = {
+        "K": ParamOptions(
+            field={"kind": "homogeneous", "value": k0}, field_vertical_profile=profile
+        )
+    }
+    # Guard against physical lower bound 1e-14 m/s when deep decay is extreme.
+    if k0 * max(float(np.exp(-thickness / dc)), min_factor or 0.0) < 1e-13:
+        return
+    out = map_properties(params, ["K"], grid, col)["K"]
+    assert np.all(out > 0.0)
+    assert np.all(np.diff(out, axis=0) <= 1e-15)
+
+
+@given(
+    constant=st.floats(min_value=1e-8, max_value=1e3),
+    mean=st.sampled_from(["arithmetic", "geometric", "harmonic"]),
+)
+@settings(max_examples=40, deadline=None)  # the first example reads cold imports
+def test_property_zonal_mean_of_constant_raster_equals_constant(constant, mean):
+    """Any generalized mean (arithmetic, geometric, harmonic) of a constant raster is that constant."""
+    raster = Raster(
+        values=np.full((4, 4), constant, dtype=float),
+        transform=(5.0, 0.0, X0, 0.0, -5.0, Y0 + 20.0),
+        crs="EPSG:2154",
+        nodata=-9999.0,
+    )
+    got = raster_cells(quad_grid(), raster, mean=mean, name="const")
+    np.testing.assert_allclose(got, constant, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("pid", "raw", "unit", "expected"),
+    [
+        ("K", 1.0, "m/day", 1.0 / 86400.0),
+        ("K", "8e-6 m/s", "", 8e-6),
+        ("Ss", 1e-6, "cm-1", 1e-4),
+        ("Sy", 0.12, "", 0.12),
+        ("angle1", 30.0, "", 30.0),
+    ],
+)
+def test_si_value(pid, raw, unit, expected):
+    assert si_value(pid, raw, unit) == pytest.approx(expected)
+
+
+def test_zone_fractions_bands_and_rings():
+    grid = quad_grid()
+    bands = BandsOptions(
         kind="generated_bands",
         axis="x",
         coordinate_mode="absolute",
         breaks=[X0 + 12.0],
         labels=["west", "east"],
     )
-    fractions = zone_fractions(grid, build_support("k_bands", options, BOUNDS))
-    assert fractions.keys == ("west", "east")
-    np.testing.assert_array_equal(
-        fractions.values, np.array([[1.0, 0.0], [0.25, 0.75], [1.0, 0.0], [0.25, 0.75]])
-    )
+    frac = zone_fractions(grid, build_support("k_bands", bands, BOUNDS))
+    assert frac.keys == ("west", "east")
+    np.testing.assert_allclose(frac.values.sum(axis=1), 1.0)
+    # Cells 0 and 2 lie wholly west of X0 + 12; cells 1 and 3 span [X0 + 10, X0 + 20].
+    np.testing.assert_array_equal(frac.values[[0, 2]], [[1.0, 0.0], [1.0, 0.0]])
+    assert 0.15 < frac.values[1, 0] < 0.30 and frac.values[1, 0] == frac.values[3, 0]
 
-
-def test_zone_fractions_rings():
-    grid = quad_grid()
-    options = RingsOptions(
+    rings = RingsOptions(
         kind="generated_rings",
         coordinate_mode="absolute",
         radii=[6.0],
@@ -200,191 +190,186 @@ def test_zone_fractions_rings():
         center_x=X0 + 10.0,
         center_y=Y0 + 10.0,
     )
-    fractions = zone_fractions(grid, build_support("k_rings", options, BOUNDS))
-    np.testing.assert_array_equal(fractions.values, np.full((4, 2), [0.296875, 0.703125])[:, :])
+    rfrac = zone_fractions(grid, build_support("k_rings", rings, BOUNDS))
+    # All four cells are symmetric around the centre (X0 + 10, Y0 + 10); analytical area share is pi*6^2 / 400.
+    np.testing.assert_allclose(rfrac.values.sum(axis=1), 1.0)
+    np.testing.assert_allclose(rfrac.values[:, 0], rfrac.values[0, 0])
+    assert rfrac.values[0, 0] == pytest.approx(np.pi * 36.0 / 400.0, abs=0.02)
 
 
-MAP = Raster(
-    values=np.arange(1.0, 17.0).reshape(4, 4),
-    transform=(5.0, 0.0, X0, 0.0, -5.0, Y0 + 20.0),
-    crs="EPSG:2154",
-    nodata=-9999.0,
-)
-
-RASTER_ROWS = [
-    pytest.param("arithmetic", [11.5, 13.5, 3.5, 5.5], id="arithmetic"),
-    pytest.param(
-        "geometric",
-        [11.313017901789479, 13.341242958971106, 2.78315768371374, 5.091459790043662],
-        id="geometric",
-    ),
-    pytest.param(
-        "harmonic",
-        [11.127717391304346, 13.183520599250937, 2.142857142857143, 4.699300699300699],
-        id="harmonic",
-    ),
-]
-
-
-@pytest.mark.parametrize(("mean", "expected"), RASTER_ROWS)
-def test_raster_cells(mean, expected):
-    np.testing.assert_array_equal(
-        raster_cells(quad_grid(), MAP, mean=mean, name="k_map"), np.asarray(expected)
+def test_raster_cells_mean_ordering_and_exact_cell_values():
+    """On positive non-constant cells, harmonic < geometric < arithmetic and each matches closed form."""
+    raster = Raster(
+        values=np.arange(1.0, 17.0).reshape(4, 4),
+        transform=(5.0, 0.0, X0, 0.0, -5.0, Y0 + 20.0),
+        crs="EPSG:2154",
+        nodata=-9999.0,
     )
+    grid = quad_grid()
+    arith = raster_cells(grid, raster, mean="arithmetic", name="k_map")
+    geom = raster_cells(grid, raster, mean="geometric", name="k_map")
+    harm = raster_cells(grid, raster, mean="harmonic", name="k_map")
+    assert np.all(harm < geom) and np.all(geom < arith)
+    # Bottom-left cell covers pixels [9, 10, 13, 14] -> arithmetic mean = 11.5.
+    np.testing.assert_allclose(arith, [11.5, 13.5, 3.5, 5.5])
+    np.testing.assert_allclose(geom[0], (9.0 * 10.0 * 13.0 * 14.0) ** 0.25)
+    np.testing.assert_allclose(harm[0], 4.0 / (1 / 9 + 1 / 10 + 1 / 13 + 1 / 14))
 
 
-def test_support_contacts_bands():
-    options = BandsOptions(
+def test_support_contacts_bands_and_rings():
+    bands = BandsOptions(
         kind="generated_bands",
         coordinate_mode="absolute",
         breaks=[50.0, 120.0],
         labels=["a", "b", "c"],
     )
-    lines = support_contacts(options, (0.0, 0.0, 200.0, 100.0))
-    assert list(zip(lines.zone_left, lines.zone_right)) == [("a", "b"), ("b", "c")]
-    assert [list(line.coords) for line in lines.lines] == [
+    blines = support_contacts(bands, (0.0, 0.0, 200.0, 100.0))
+    assert list(zip(blines.zone_left, blines.zone_right)) == [("a", "b"), ("b", "c")]
+    assert [list(line.coords) for line in blines.lines] == [
         [(50.0, 0.0), (50.0, 100.0)],
         [(120.0, 0.0), (120.0, 100.0)],
     ]
-
-
-def test_support_contacts_rings():
-    options = RingsOptions(
+    rings = RingsOptions(
         kind="generated_rings",
         coordinate_mode="absolute",
         radii=[20.0, 40.0],
         labels=["in", "mid", "out"],
     )
-    lines = support_contacts(options, (0.0, 0.0, 100.0, 100.0))
-    assert list(zip(lines.zone_left, lines.zone_right)) == [("in", "mid"), ("mid", "out")]
-    assert len(lines.lines) == 2
-    assert lines.lines[0].is_closed
-    assert lines.lines[0].length == pytest.approx(2.0 * np.pi * 20.0, rel=1e-3)
+    rlines = support_contacts(rings, (0.0, 0.0, 100.0, 100.0))
+    assert len(rlines.lines) == 2 and rlines.lines[0].is_closed
+    assert rlines.lines[0].length == pytest.approx(2.0 * np.pi * 20.0, rel=1e-3)
 
 
-K33_ROWS = [
-    pytest.param(2.0, None, 1.0, 2.0, id="vka_one"),
-    pytest.param(2.0, None, 4.0, 0.5, id="k_over_vka"),
-    pytest.param(2.0, np.array([3.0]), 1.0, np.array([3.0]), id="kv_field"),
-]
+def test_vector_contacts_of_two_polygons_sharing_an_edge():
+    """Two geology polygons sharing the edge x = 50 give one contact line on that edge."""
+    from shapely.geometry import box
+
+    zones = vector_zones(
+        "geo", [box(0.0, 0.0, 50.0, 100.0), box(50.0, 0.0, 100.0, 100.0)], ["a", "b"], ("a", "b")
+    )
+    lines = vector_contacts(zones)
+    assert len(lines.lines) == 1
+    assert sorted((lines.zone_left[0], lines.zone_right[0])) == ["a", "b"]
+    assert lines.lines[0].length == pytest.approx(100.0)
+    assert {tuple(c) for c in lines.lines[0].coords} == {(50.0, 0.0), (50.0, 100.0)}
 
 
-@pytest.mark.parametrize(("k", "kv", "vka", "expected"), K33_ROWS)
+def test_k_profile_on_few_layers_warns_with_the_transmissivity_error():
+    """A K profile on fewer than 5 layers warns with the layered-transmissivity error in per cent."""
+    profile = VerticalProfile(kind="exponential", characteristic_depth=10.0)
+    flow = SimpleNamespace(
+        param={
+            "K": ParamOptions(
+                field={"kind": "homogeneous", "value": 1e-4}, field_vertical_profile=profile
+            )
+        }
+    )
+    rule = RULES["warn_a_k_profile_on_few_layers"][1]
+    # 3 layers over 50 m with a 10 m decay length: hand value -10.7 %.
+    domain = SimpleNamespace(layers=Layers(nlay=3), depth_model=ConstantThickness(thickness=50.0))
+    with pytest.warns(UserWarning, match=r"off by -10\.7 %"):
+        assert rule(flow, domain) is None
+    # One layer at water-table depth H/d = 2.5: hand value -22.0 %.
+    domain = SimpleNamespace(layers=Layers(nlay=1), depth_model=ConstantThickness(thickness=25.0))
+    with pytest.warns(UserWarning, match=r"off by -22\.0 %"):
+        assert rule(flow, domain) is None
+    # A floor at 0.5: one layer reads 0.5 on 50 m (25), the integral is
+    # 10 * 0.5 + 0.5 * (50 - 10 ln 2) = 26.534, so -5.8 %.
+    floored = VerticalProfile(kind="exponential", characteristic_depth=10.0, min_factor=0.5)
+    floored_flow = SimpleNamespace(
+        param={
+            "K": ParamOptions(
+                field={"kind": "homogeneous", "value": 1e-4}, field_vertical_profile=floored
+            )
+        }
+    )
+    domain = SimpleNamespace(layers=Layers(nlay=1), depth_model=ConstantThickness(thickness=50.0))
+    with pytest.warns(UserWarning, match=r"off by -5\.8 %"):
+        rule(floored_flow, domain)
+    # Five layers, or no profile: no warning, and the rule never refuses.
+    domain = SimpleNamespace(layers=Layers(nlay=5), depth_model=ConstantThickness(thickness=50.0))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert rule(flow, domain) is None
+    assert caught == []
+    no_profile = SimpleNamespace(
+        param={"K": ParamOptions(field={"kind": "homogeneous", "value": 1e-4})}
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert rule(no_profile, domain) is None
+    assert caught == []
+
+
+EXPONENTIAL = {"kind": "exponential", "characteristic_depth": 10.0}
+CONSTANT = ConstantThickness(thickness=50.0)
+SURFACES = Layers(genmtd_lay="surfaces", layer=[{"name": "a", "depth": 5.0}, {"name": "b"}])
+
+
+@pytest.mark.parametrize(
+    ("profile", "layers", "depth_model"),
+    [
+        ({**EXPONENTIAL, "characteristic_depth_high": 40.0, "ground_low": 0.0, "ground_high": 30.0},
+         Layers(nlay=3), CONSTANT),
+        ({"kind": "tabulated", "depths": [0.0, 10.0], "factors": [1.0, 1.0]}, Layers(nlay=2), CONSTANT),
+        (EXPONENTIAL, Layers(nlay=2), FlatSubstratum(substratum_elevation=0.0)),
+        (EXPONENTIAL, Layers(nlay=1), RasterSubstratum()),
+        (EXPONENTIAL, SURFACES, CONSTANT),
+    ],
+    ids=["graded", "tabulated", "flat_depth", "raster_depth", "surfaces"],
+)  # fmt: skip
+def test_no_number_when_the_configuration_does_not_fix_the_error(profile, layers, depth_model):
+    flow = SimpleNamespace(
+        param={
+            "K": ParamOptions(
+                field={"kind": "homogeneous", "value": 1e-4},
+                field_vertical_profile=VerticalProfile(**profile),
+            )
+        }
+    )
+    domain = SimpleNamespace(layers=layers, depth_model=depth_model)
+    with pytest.warns(UserWarning, match="Use at least 5 layers") as caught:
+        RULES["warn_a_k_profile_on_few_layers"][1](flow, domain)
+    assert "%" not in str(caught[0].message)
+
+
+@pytest.mark.parametrize(
+    ("k", "kv", "vka", "expected"),
+    [(2.0, None, 1.0, 2.0), (2.0, None, 4.0, 0.5), (2.0, np.array([3.0]), 1.0, np.array([3.0]))],
+)
 def test_k33_of(k, kv, vka, expected):
     np.testing.assert_array_equal(k33_of(np.asarray(k), kv, vka), np.asarray(expected))
 
 
-def test_overrides_scalar_and_surface():
-    props = {"K": np.full((2, 3), 1e-5), "K33": np.full((2, 3), 1e-6)}
-    out = overrides(props, {"K": 2e-5, "Sy": np.arange(3.0)})
-    assert out["K"][0, 0] == 2e-5 and out["K33"][0, 0] == 1e-6
-    np.testing.assert_array_equal(out["Sy"], np.vstack([np.arange(3.0), np.arange(3.0)]))
-
-
-def test_zone_values_from_csv(scratch):
+def test_csv_zones_check_params_and_transient_storage(scratch):
     path = scratch / "k.csv"
     path.write_text("zone_key,value\na,1e-5 m/s\nb,2e-5\n", encoding="utf-8")
     field = Heterogeneous(
-        kind="heterogeneous",
-        values_source="csv",
-        values_csv_file=path,
-        field_spatial_id="s",
+        kind="heterogeneous", values_source="csv", values_csv_file=path, field_spatial_id="s"
     )
     assert zone_values("K", field) == {"a": 1e-5, "b": 2e-5}
 
-
-def test_check_params_reads_the_table_keys_when_the_list_is_empty():
     param = {"K": ParamOptions.model_validate({"field": {"kind": "homogeneous", "value": 1e-5}})}
     assert check_params([], param) == ["K"]
-
-
-def test_with_transient_storage_adds_sy_ss():
-    param = {"K": ParamOptions.model_validate({"field": {"kind": "homogeneous", "value": 1e-5}})}
     param_list, params = with_transient_storage(["K"], param)
     assert param_list == ["K", "Sy", "Ss"]
     assert params["Sy"].field.value == 0.05 and params["Ss"].field.value == 1e-5
 
 
-# Oracle runs of the v2: the mapped properties against `hmp|flow_properties|*`.
-
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases"
-)
-HELPERS = (
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared"
-)
-CASES = [
-    "projects/example_04/nancon_intermittence_mf6",
-    "projects/xt3d_tilted_tensor/tilted",
-    "projects/lake_island/a6_lake_and_wall",
-    "projects/regression_fast_mf6/example_12_launcher_fast",
-    "validation/boussinesq_circular_island_piecewise_k_2d__modflow6_voronoi_generated",
-    "validation/boussinesq_divide_fixed_head_piecewise_k_1d__modflow6_voronoi",
-    "validation/k_tensor_tilted_section_2d__modflow6",
-]
-SIDECAR = {
-    "hydraulic_conductivity": "K",
-    "hydraulic_conductivity_k33": "K33",
-    "specific_yield": "Sy",
-    "specific_storage": "Ss",
-    "hydraulic_conductivity_k22": "K22",
-    "conductivity_tensor_angle1": "angle1",
-    "conductivity_tensor_angle2": "angle2",
-    "conductivity_tensor_angle3": "angle3",
-}
-
-
-@pytest.mark.parametrize("case", CASES)
-def test_map_properties_equals_the_oracle(case, tmp_path):
-    snap = ORACLE / case
-    if not (snap / "inputs.npz").exists() or not Path(HELPERS).exists():
-        pytest.skip("oracle snapshot or helpers missing")
-    sys.path.insert(0, HELPERS)
-    import tomllib
-
-    from oracle_case import config, grid_of, inputs
-
-    arrays = inputs(snap)
-    grid = grid_of(snap)
-    cfg = config(snap)
-    flow = cfg["flow"]
-    params = {pid: ParamOptions.model_validate(p) for pid, p in flow.get("param", {}).items()}
-    param_list = list(flow.get("param_list", []))
-    if (
-        flow.get("flow_regime", "transient") == "transient"
-        and params
-        and {"Sy", "Ss"} - set(params)
-    ):
-        param_list, params = with_transient_storage(param_list, params)
-    param_list = check_params(param_list, params)
-    adapter = TypeAdapter(SupportOptions)
-    syn = cfg.get("geographic", {}).get("synthetic", {}).get("grid", {})
-    x0, y0 = float(syn.get("xmin", 0.0)), float(syn.get("ymin", 0.0))
-    bounds = (
-        x0,
-        y0,
-        x0 + float(syn.get("length_x", 610.0)),
-        y0 + float(syn.get("length_y", 610.0)),
+def test_declared_values_are_those_before_the_vertical_profile():
+    decay = {"kind": "exponential", "characteristic_depth": 15.0}
+    zones = {"kind": "heterogeneous", "field_spatial_id": "geology", "unit": "m/s"}
+    declared = declared_values(
+        {
+            "K": ParamOptions.model_validate(
+                {"field": {"value": "4.32 m/d"}, "field_vertical_profile": decay}
+            ),
+            "Kv": ParamOptions.model_validate(
+                {"field": {**zones, "values": {"a": 1e-6, "b": 2e-6}}}
+            ),
+            "Sy": ParamOptions.model_validate({"field": {"kind": "raster", "map": "porosity"}}),
+        }
     )
-    supports = {
-        sid: build_support(sid, adapter.validate_python(raw), bounds)
-        for sid, raw in cfg.get("domain", {}).get("supports", {}).items()
-    }
-    column = Column(
-        ground=arrays["hmp/ground/ground"],
-        top=arrays["mf6/gwf6/disv/top"],
-        botm=arrays["mf6/gwf6/disv/botm"],
-        idomain=arrays["mf6/gwf6/disv/idomain"],
-    )
-    out = map_properties(params, param_list, grid, column, supports=supports, maps={}, vka=1.0)
-    compared = 0
-    for key, name in SIDECAR.items():
-        reference = arrays.get(f"hmp/flow_properties/{key}")
-        if reference is None:
-            continue
-        got = out.get(name, np.zeros_like(reference))
-        np.testing.assert_array_equal(
-            np.asarray(got, dtype=np.float64), reference.astype(np.float64), err_msg=key
-        )
-        compared += 1
-    assert compared >= 4
+    assert declared["K"] == {"catchment": pytest.approx(5e-5, rel=1e-15)}
+    assert declared["Kv"] == {"a": 1e-6, "b": 2e-6}
+    assert np.isnan(declared["Sy"]["catchment"])

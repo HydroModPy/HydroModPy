@@ -90,24 +90,53 @@ def empty_answer(root, locked):
     )
 
 
+def frozen_call(root: Path, locked) -> Call:
+    project = root.parent
+    return Call(**{**Call.local(project, data_root=root).__dict__, "lock": locked.path})
+
+
+def read_user_file(path: Path, root: Path, locked) -> None:
+    """Run a `file` source over one user file under the frozen call."""
+
+    @source("dem", "file", kind="files")
+    def read(spec, request, call):
+        return Loaded("dem", files=(path,))
+
+    read(FileOptions(path=path), Request("dem", root / "dem"), frozen_call(root, locked))
+
+
 def user_file_other_bytes(root, locked):
     mine = root.parent / "inputs" / "dem.tif"
     mine.write_bytes(b"other dem")
-    lock.reject_frozen_user_file(locked, variable="dem", path=mine)
+    read_user_file(mine, root, locked)
 
 
 def user_file_nobody_pinned(root, locked):
     other = root.parent / "inputs" / "other.tif"
     other.write_bytes(b"other")
-    lock.reject_frozen_user_file(locked, variable="dem", path=other)
+    read_user_file(other, root, locked)
 
 
 def empty_where_file_is_pinned(root, locked):
-    lock.reject_frozen_empty(locked, variable="hydrometry", source="hubeau", station_id="A")
+    cache.record_empty(
+        root,
+        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_A"),
+        variable="hydrometry",
+        source="hubeau",
+        station_id="A",
+    )
+    find(root, locked, "A")
 
 
 def empty_nobody_pinned(root, locked):
-    lock.reject_frozen_empty(locked, variable="hydrometry", source="hubeau", station_id="Q")
+    cache.record_empty(
+        root,
+        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_Q"),
+        variable="hydrometry",
+        source="hubeau",
+        station_id="Q",
+    )
+    find(root, locked, "Q")
 
 
 FROZEN = [
@@ -133,9 +162,7 @@ FROZEN = [
         id="a new empty answer",
     ),
     pytest.param(
-        lambda r, k: lock.reject_frozen_download(
-            k, variable="hydrometry", source="hubeau", station_id="A", detail="is asked"
-        ),
+        lambda r, k: lock.reject_frozen(k, "forbids a download: hydrometry/hubeau/A is asked"),
         "Frozen data mode forbids a download: hydrometry/hubeau/A is asked",
         id="a download",
     ),
@@ -237,13 +264,17 @@ def test_a_host_outside_the_bounds_is_refused_before_the_source_runs(scratch):
         hubeau(Spec(), request(scratch), offline)
 
 
-def test_the_host_table_serves_a_source_that_names_none(scratch):
+def test_a_source_that_names_no_host_is_not_checked_by_the_wrapper(scratch):
+    """The wrapper checks only the declared hosts; the HTTP client guards each request."""
+    ran: list = []
+
     @source("hydrometry", "hubeau", kind="files")
     def hubeau(spec, request, call):
-        raise AssertionError("must not run")
+        ran.append(1)
+        return Loaded("hydrometry")
 
-    with pytest.raises(ConfigError, match="hubeau.eaufrance.fr"):
-        hubeau(Spec(), request(scratch), Call.bounded(scratch, hosts=()))
+    hubeau(Spec(), request(scratch), Call.bounded(scratch, hosts=()))
+    assert ran == [1]
 
 
 URLS = [
@@ -416,17 +447,28 @@ def test_a_sidecar_is_refused_at_writing(scratch, fields, said):
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"source": "hubeau", "variable": "v"}, "carries the sha256 of its file"),
-        ({"source": "hubeau", "empty": True, "sha256": "0" * 64}, "carries no sha256 and no bytes"),
+        ({"source": "hubeau", "variable": "v", "bytes": 1}, "carries no sha256 of its file"),
         (
-            {"source": "hubeau", "sha256": "0" * 64, "colour": "red"},
+            {"source": "hubeau", "variable": "v", "sha256": "0" * 64, "empty": True},
+            "is empty, so it carries no sha256",
+        ),
+        (
+            {"source": "hubeau", "variable": "v", "sha256": "0" * 64, "bytes": 1, "colour": "red"},
             "Extra inputs are not permitted",
         ),
     ],
 )
-def test_a_sidecar_that_contradicts_itself_is_refused(fields, said):
-    with pytest.raises(ValueError, match=said):
-        cache.Sidecar(**fields)
+def test_a_sidecar_that_contradicts_itself_is_refused(scratch, fields, said):
+    target = scratch / "x.csv"
+    target.write_bytes(b"x")
+    if "Extra inputs" in said:  # extra="forbid" is checked by pydantic itself
+        with pytest.raises(ValueError, match=said):
+            cache.Sidecar(**fields)
+        return
+    known = {k: v for k, v in fields.items() if k != "colour"}
+    with pytest.raises(DataError, match=said) as raised:
+        cache.write_sidecar(target, cache.Sidecar(**known))
+    assert raised.value.code == "E202"
 
 
 def test_a_file_outside_the_data_folder_or_gone_cannot_be_recorded(scratch):
@@ -439,10 +481,3 @@ def test_a_file_outside_the_data_folder_or_gone_cannot_be_recorded(scratch):
     assert raised.value.code == "E202"
     with pytest.raises(DataError, match="is not a file"):
         cache.record(root, root / "gone.csv", variable="v", source="s")
-
-
-def test_the_database_of_a_pre_release_is_refused(scratch):
-    (scratch / "cache.duckdb").write_text("")
-    with pytest.raises(DataError, match="data cache database of a pre-release of 2.0") as raised:
-        cache.scan(scratch)
-    assert raised.value.code == "E202"

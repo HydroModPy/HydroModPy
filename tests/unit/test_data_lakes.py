@@ -1,138 +1,151 @@
-"""Lake geometry, bathymetry, abacus and the four observed series, against the v2 files."""
+"""Lake laws: a raster read back has its CRS, transform and values, the abacus obeys the
+stage-volume-area law, the polygons and the bed are matched to the lake ids, one row per
+refusal.
+
+All files are written by the test itself. No network.
+"""
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from rasterio.transform import from_origin
 
 from hydromodpy.call import Call
 from hydromodpy.data import lakes, rasters
 from hydromodpy.data.source import Request
 from hydromodpy.errors import DataError, NotFoundError
 
-REF = Path.home() / ".cache/hmp-frozen/74654eb1d"
-RUNS = Path.home() / ".cache/hmp-cible-oracle/runs/projects"
-CHEZE = REF / "tests/data/sfr_cheze"
-ISLAND = RUNS / "lake_island/projects/case/inputs"
-needs_ref = pytest.mark.skipif(not CHEZE.exists(), reason="v2 fixtures are missing")
-needs_island = pytest.mark.skipif(not ISLAND.exists(), reason="oracle run folders are missing")
-
-
-def setup(tmp_path: Path, *files: Path) -> tuple[Path, Call]:
-    root = tmp_path / "root"
-    root.mkdir()
-    for f in files:
-        shutil.copy(f, root / f.name)
-    return root, Call.local(root, data_root=root)
-
 
 def ask(fn, spec, root: Path, call: Call, variable: str):
     return fn(spec, Request(variable=variable, folder=root / "data" / variable), call)
 
 
-def blob(case: str, variable: str, pattern: str) -> Path:
-    return next((RUNS / case / "data/blobs" / variable).rglob(pattern))
+def write_raster(path: Path, values: np.ndarray, crs="EPSG:2154", nodata=-9999.0):
+    import rasterio
+
+    rows, cols = values.shape
+    with rasterio.open(
+        path, "w", driver="GTiff", width=cols, height=rows, count=1, dtype="float32",
+        crs=crs, transform=from_origin(0.0, float(rows), 1.0, 1.0), nodata=nodata,
+    ) as dst:  # fmt: skip
+        dst.write(values.astype("float32"), 1)
 
 
 def test_the_source_keys_of_the_three_families_and_the_series():
     assert sorted(lakes.SOURCES) == [
-        "lake_abacus_file",
-        "lake_abacus_url",
-        "lake_bathymetry_file",
-        "lake_bathymetry_url",
-        "lake_geometry_file",
-        "lake_geometry_url",
-        "lake_inflow_file",
-        "lake_levels_file",
-        "lake_outflow_file",
-        "lake_withdrawal_file",
-    ]
+        "lake_abacus_file", "lake_abacus_url", "lake_bathymetry_file", "lake_bathymetry_url",
+        "lake_geometry_file", "lake_geometry_url", "lake_inflow_file", "lake_levels_file",
+        "lake_outflow_file", "lake_withdrawal_file",
+    ]  # fmt: skip
     assert sorted(rasters.SOURCES) == [
-        "layer_base_file",
-        "layer_base_url",
-        "property_map_file",
-        "soil_capacity_file",
-        "soil_capacity_url",
-        "substratum_file",
-        "substratum_url",
-    ]
+        "layer_base_file", "layer_base_url", "property_map_file", "soil_capacity_file",
+        "soil_capacity_url", "substratum_file", "substratum_url",
+    ]  # fmt: skip
 
 
-@needs_island
-def test_island_files_read_like_the_v2_blobs(tmp_path):
-    import geopandas as gpd
-    import rasterio
-
-    root, call = setup(
-        tmp_path, ISLAND / "lake_polygon.geojson", ISLAND / "lake_abacus.csv",
-        ISLAND / "lake_bathymetry.tif",
-    )  # fmt: skip
-    geo = ask(lakes.lake_geometry_file, lakes.LakeGeometryFile(path="lake_polygon.geojson"),
-              root, call, "lake_geometry")  # fmt: skip
-    assert geo.features.equals(gpd.read_parquet(blob("lake_island", "lake_geometry", "*.parquet")))
-    aba = ask(lakes.lake_abacus_file, lakes.LakeAbacusFile(path="lake_abacus.csv", lake_id="reservoir"),
-              root, call, "lake_abacus")  # fmt: skip
-    pd.testing.assert_frame_equal(
-        aba.features, pd.read_parquet(blob("lake_island", "lake_abacus", "*.parquet"))
+def test_a_user_raster_reads_back_its_crs_transform_and_values(tmp_path):
+    values = np.array([[1.0, 2.0, -9999.0], [4.0, 5.0, 6.0]], dtype="float32")
+    write_raster(tmp_path / "ru.tif", values)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    got = ask(rasters.soil_capacity_file, rasters.SoilCapacityFile(path="ru.tif"), tmp_path, call,
+              "soil_capacity")  # fmt: skip
+    raster = got.rasters[0]
+    assert raster.crs == "EPSG:2154"
+    assert raster.transform == (1.0, 0.0, 0.0, 0.0, -1.0, 2.0)
+    np.testing.assert_array_equal(raster.values, [[1.0, 2.0, np.nan], [4.0, 5.0, 6.0]])
+    assert len(got.sha256) == 64
+    assert got.name is None
+    named = ask(
+        rasters.layer_base_file,
+        rasters.LayerBaseFile(path="ru.tif", name="bottom"),
+        tmp_path,
+        call,
+        "layer_base",  # fmt: skip
     )
-    bat = ask(lakes.lake_bathymetry_file, lakes.LakeBathymetryFile(path="lake_bathymetry.tif"),
-              root, call, "lake_bathymetry")  # fmt: skip
-    with rasterio.open(blob("lake_island", "lake_bathymetry", "*.tif")) as src:
-        assert np.array_equal(bat.rasters[0].values, src.read(1))
-        assert bat.rasters[0].crs == src.crs.to_string()
-    assert lakes.lake_bathymetry([bat], ["reservoir"])["reservoir"] is bat.rasters[0]
+    assert named.name == "bottom"
 
 
-@needs_ref
-def test_cheze_files_read_like_the_v2_blobs(tmp_path):
-    import geopandas as gpd
-
-    root, call = setup(tmp_path, CHEZE / "lake_geometry.gpkg", CHEZE / "lake_abacus.csv")
-    geo = ask(lakes.lake_geometry_file, lakes.LakeGeometryFile(path="lake_geometry.gpkg"),
-              root, call, "lake_geometry")  # fmt: skip
-    assert geo.features.equals(gpd.read_parquet(blob("cheze_valley", "lake_geometry", "*.parquet")))
-    assert geo.features.total_bounds.tolist() == [300075.0, 6701162.5, 300275.0, 6701362.5]
-    aba = ask(lakes.lake_abacus_file, lakes.LakeAbacusFile(path="lake_abacus.csv", lake_id="res0"),
-              root, call, "lake_abacus")  # fmt: skip
-    pd.testing.assert_frame_equal(
-        aba.features, pd.read_parquet(blob("cheze_valley", "lake_abacus", "*.parquet"))
-    )
-    got = lakes.lake_abacus([aba])["res0"]
-    assert [sum(got[c]) for c in ("stage", "volume", "sarea")] == [475.0, 800000.0, 200000.0]
-    assert lakes.lake_polygons([geo], ["res0"])["res0"].area == 40000.0
+def test_a_raster_without_a_crs_is_refused_unless_the_entry_writes_one(tmp_path):
+    write_raster(tmp_path / "r.tif", np.full((2, 2), 42.0, dtype="float32"), crs=None)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    with pytest.raises(DataError, match="declares no CRS") as info:
+        ask(rasters.substratum_file, rasters.SubstratumFile(path="r.tif"), tmp_path, call,
+            "substratum")  # fmt: skip
+    assert info.value.code == "E201"
+    # only a default_crs written in the entry is used, never the default of the class
+    spec = rasters.SubstratumFile(path="r.tif", default_crs="EPSG:4326")
+    got = ask(rasters.substratum_file, spec, tmp_path, call, "substratum")
+    assert got.rasters[0].crs == "EPSG:4326"
 
 
-def test_polygons_are_matched_by_lake_id_or_to_the_one_lake():
+def test_a_missing_file_is_refused(tmp_path):
+    call = Call.local(tmp_path, data_root=tmp_path)
+    with pytest.raises(NotFoundError, match="path not found") as info:
+        ask(rasters.soil_capacity_file, rasters.SoilCapacityFile(path="none.tif"), tmp_path,
+            call, "soil_capacity")  # fmt: skip
+    assert info.value.code == "E211"
+
+
+def test_lake_geometry_reads_its_polygons_and_is_matched_by_lake_id(tmp_path):
     import geopandas as gpd
     from shapely.geometry import box
 
-    from hydromodpy.data.source import Loaded
+    call = Call.local(tmp_path, data_root=tmp_path)
+    gpd.GeoDataFrame(
+        {"lake_id": ["a", "b"]}, geometry=[box(0, 0, 10, 10), box(20, 20, 30, 30)], crs="EPSG:2154"
+    ).to_file(tmp_path / "lakes.geojson", driver="GeoJSON")
+    got = ask(lakes.lake_geometry_file, lakes.LakeGeometryFile(path="lakes.geojson"), tmp_path,
+              call, "lake_geometry")  # fmt: skip
+    assert str(got.features.crs) == "EPSG:2154"
+    polygons = lakes.lake_polygons([got], ["a", "b"])
+    assert polygons["b"].equals(box(20, 20, 30, 30))
+    one = ask(lakes.lake_geometry_file, lakes.LakeGeometryFile(path="lakes.geojson"), tmp_path,
+              call, "lake_geometry")  # fmt: skip
+    # a file with lake_id columns gives every lake it holds, whatever is asked
+    assert set(lakes.lake_polygons([one], ["res"])) == {"a", "b"}
+    solo = gpd.GeoDataFrame(geometry=[box(0, 0, 5, 5)], crs="EPSG:2154")
+    solo.to_file(tmp_path / "one.geojson", driver="GeoJSON")
+    one = ask(lakes.lake_geometry_file, lakes.LakeGeometryFile(path="one.geojson"), tmp_path,
+              call, "lake_geometry")  # fmt: skip
+    assert lakes.lake_polygons([one], ["res"])["res"].equals(box(0, 0, 5, 5))
 
-    a, b = box(0, 0, 10, 10), box(20, 20, 30, 30)
-    two = Loaded(
-        "lake_geometry", features=gpd.GeoDataFrame({"lake_id": ["a", "b"]}, geometry=[a, b])
+
+def test_the_abacus_is_read_and_matched_to_its_lake(tmp_path):
+    call = Call.local(tmp_path, data_root=tmp_path)
+    pd.DataFrame(
+        {
+            "lake_id": ["L1", "L1"],
+            "stage": [10.0, 11.0],
+            "volume": [0.0, 100.0],
+            "sarea": [0.0, 50.0],
+        }  # fmt: skip
+    ).to_csv(tmp_path / "ab.csv", index=False)
+    got = ask(lakes.lake_abacus_file, lakes.LakeAbacusFile(path="ab.csv"), tmp_path, call,
+              "lake_abacus")  # fmt: skip
+    assert lakes.lake_abacus([got])["L1"] == {
+        "stage": [10.0, 11.0],
+        "volume": [0.0, 100.0],
+        "sarea": [0.0, 50.0],
+    }
+
+
+def test_a_lake_id_is_written_when_the_table_has_none(tmp_path):
+    call = Call.local(tmp_path, data_root=tmp_path)
+    pd.DataFrame({"stage": [1.0, 2.0], "volume": [0.0, 1.0], "sarea": [0.0, 1.0]}).to_csv(
+        tmp_path / "ab.csv", index=False
     )
-    assert lakes.lake_polygons([two], ["a", "b"])["b"].equals(b)
-    one = Loaded("lake_geometry", features=gpd.GeoDataFrame(geometry=[a]))
-    assert lakes.lake_polygons([one], ["res"])["res"].equals(a)
-    assert lakes.lake_polygons([], ["res"]) == {}
-
-
-def test_bathymetry_is_matched_by_the_id_in_the_file_name():
-    from hydromodpy.data.source import Loaded
-    from hydromodpy.terrain.dem import Raster
-
-    def item(name):
-        r = Raster(np.zeros((1, 1)), (1.0, 0.0, 0.0, 0.0, -1.0, 0.0), "EPSG:2154", None)
-        return Loaded("lake_bathymetry", rasters=(r,), files=(Path(name),))
-
-    items = [item("bathy_lac0.tif"), item("bathy_lac1.tif")]
-    got = lakes.lake_bathymetry(items, ["lac0", "lac1"])
-    assert got["lac0"] is items[0].rasters[0] and got["lac1"] is items[1].rasters[0]
+    got = ask(
+        lakes.lake_abacus_file,
+        lakes.LakeAbacusFile(path="ab.csv", lake_id="res0"),
+        tmp_path,
+        call,
+        "lake_abacus",  # fmt: skip
+    )
+    assert lakes.lake_abacus([got])["res0"]["stage"] == [1.0, 2.0]
 
 
 ABACUS_REFUSALS = [
@@ -149,47 +162,55 @@ def test_a_bad_abacus_is_refused(tmp_path, text, match):
     (tmp_path / "a.csv").write_text(text)
     call = Call.local(tmp_path, data_root=tmp_path)
     with pytest.raises(DataError, match=match) as info:
-        ask(
-            lakes.lake_abacus_file,
-            lakes.LakeAbacusFile(path="a.csv"),
-            tmp_path,
-            call,
-            "lake_abacus",
-        )
+        ask(lakes.lake_abacus_file, lakes.LakeAbacusFile(path="a.csv"), tmp_path, call,
+            "lake_abacus")  # fmt: skip
     assert info.value.code == "E201"
 
 
-def test_a_missing_file_and_a_raster_without_crs_are_refused(tmp_path):
-    import rasterio
-    from rasterio.transform import from_origin
-
+def test_an_abacus_of_another_format_is_refused(tmp_path):
+    (tmp_path / "a.txt").write_text("stage,volume,sarea\n1,0,0\n2,1,1\n")
     call = Call.local(tmp_path, data_root=tmp_path)
-    with pytest.raises(NotFoundError, match="not found"):
-        ask(rasters.soil_capacity_file, rasters.SoilCapacityFile(path="none.tif"), tmp_path, call,
-            "soil_capacity")  # fmt: skip
-    with rasterio.open(tmp_path / "r.tif", "w", driver="GTiff", width=4, height=3, count=1,
-                       dtype="float32", transform=from_origin(0, 75, 25, 25)) as dst:  # fmt: skip
-        dst.write(np.full((3, 4), 42.0, dtype="float32"), 1)
-    with pytest.raises(DataError, match="declares no CRS") as info:
+    with pytest.raises(DataError, match="unsupported lake-abacus format") as info:
+        ask(lakes.lake_abacus_file, lakes.LakeAbacusFile(path="a.txt"), tmp_path, call,
+            "lake_abacus")  # fmt: skip
+    assert info.value.code == "E201"
+
+
+def test_the_bathymetry_is_read_and_matched_by_the_id_in_the_file_name(tmp_path):
+    from hydromodpy.data.source import Loaded
+    from hydromodpy.terrain.dem import Raster
+
+    write_raster(tmp_path / "bathy_lac0.tif", np.ones((2, 2), dtype="float32"))
+    write_raster(tmp_path / "bathy_lac1.tif", np.full((2, 2), 2.0, dtype="float32"))
+    call = Call.local(tmp_path, data_root=tmp_path)
+    items = [
         ask(
-            rasters.substratum_file,
-            rasters.SubstratumFile(path="r.tif"),
+            lakes.lake_bathymetry_file,
+            lakes.LakeBathymetryFile(path=f"bathy_{lid}.tif"),
             tmp_path,
             call,
-            "substratum",
-        )
-    assert info.value.code == "E201"
-    # the class default is never applied, a written default_crs is
-    spec = rasters.SubstratumFile(path="r.tif", default_crs="EPSG:4326")
-    got = ask(rasters.substratum_file, spec, tmp_path, call, "substratum")
-    assert got.rasters[0].crs == "EPSG:4326" and float(got.rasters[0].values[0, 0]) == 42.0
+            "lake_bathymetry",
+        )  # fmt: skip
+        for lid in ("lac0", "lac1")
+    ]
+    got = lakes.lake_bathymetry(items, ["lac0", "lac1"])
+    assert got["lac0"].values[0, 0] == 1.0 and got["lac1"].values[0, 0] == 2.0
+    assert str(got["lac0"].crs) == "EPSG:2154"
+
+    def item(name):
+        r = Raster(np.zeros((1, 1)), (1.0, 0.0, 0.0, 0.0, -1.0, 0.0), "EPSG:2154", None)
+        return Loaded("lake_bathymetry", rasters=(r,), files=(Path(name),))
+
+    single = [item("bathy.tif")]
+    assert lakes.lake_bathymetry(single, ["only"])["only"] is single[0].rasters[0]
 
 
 SECTION_REFUSALS = [
     (lakes.LakeGeometryData, {"id": "x", "sources": [{"path": "a.gpkg"}]}, "lake_id of its table"),
     (lakes.LakeBathymetryData, {"id": "x", "sources": [{"path": "a.tif"}]}, "lake_id of its table"),
     (lakes.LakeAbacusData, {"id": "x", "sources": [{"path": "a.csv"}]}, "names the lake its table"),
-    (rasters.LayerBaseData, {"sources": [{"source": "file", "name": "b", "path": "a"}, {"source": "file", "name": "b", "path": "c"}]},
+    (rasters.LayerBaseData, {"sources": [{"source": "file", "name": "b", "path": "a"},
+                                          {"source": "file", "name": "b", "path": "c"}]},
      "names a base twice"),
     (rasters.PropertyMapData, {"sources": [{"name": "k", "path": "a"}, {"name": "k", "path": "c"}]},
      "names a map twice"),
@@ -217,9 +238,14 @@ def test_series_read_one_chronicle_per_lake(tmp_path, variable, record, unit, va
     folder = tmp_path / variable
     folder.mkdir()
     pd.DataFrame(
-        {"id": ["LAC01", "LAC02"], "x": [-1.5, -1.4], "y": [48.1, 48.2], "crs": ["EPSG:4326"] * 2,
-         "unit": [unit] * 2}
-    ).to_csv(folder / f"{variable}_custom_LOC.csv", index=False)  # fmt: skip
+        {
+            "id": ["LAC01", "LAC02"],
+            "x": [-1.5, -1.4],
+            "y": [48.1, 48.2],
+            "crs": ["EPSG:4326"] * 2,
+            "unit": [unit] * 2,
+        }  # fmt: skip
+    ).to_csv(folder / f"{variable}_custom_LOC.csv", index=False)
     dates = pd.date_range("2020-01-01", periods=5, freq="D")
     for lake in ("LAC01", "LAC02"):
         pd.DataFrame({"datetime": dates, "value": values}).to_csv(

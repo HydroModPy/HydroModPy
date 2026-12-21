@@ -1,14 +1,10 @@
-"""What a data source receives and returns, and the `@source` wrapper that adds the cache.
+"""The source contract: a data source is a function from a `Request` to a `Loaded`.
 
-A data source is one function `fn(spec, request, call) -> Loaded`: `spec` is its entry
-of `[[data.<variable>.sources]]` (its own options class), `request` says where and when,
-and `call` bounds what it may touch (hosts, roots, lock of a frozen run). The function
-is written in the file of its family of data and has its line in the `SOURCES` dict at
-the end of that file, under the key `<variable>_<source>` (the v2 entry-point name).
-
-`@source(...)` wraps the function the way `functools.cache` does, without registering
-it: it reads the cache by box and period, records an empty answer, checks the lockfile
-of a frozen run and writes the sidecar of each new file (`cache.py`, `lock.py`).
+A source is `fn(spec, request, call) -> Loaded`, registered under `<variable>_<source>`
+in the `SOURCES` dict of its family file. The `@source` wrapper around it checks the
+request, answers from the data cache where the cache covers it, fetches and seals the
+rest, and stamps every answer with its provenance. Inside the tree the data is in SI
+units: `convert` turns a file or an answer into `INTERNAL_UNIT` of its variable.
 """
 
 from __future__ import annotations
@@ -17,6 +13,7 @@ import functools
 import hashlib
 import os
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -35,11 +32,14 @@ from hydromodpy.units import kind_of, to_si
 
 from . import cache, http
 from .lock import (
+    LOCKFILE_NAME,
+    USER_FILE_SOURCE,
+    LockedInputs,
+    key_of,
     locked_of,
-    reject_frozen_download,
-    reject_frozen_row,
-    reject_frozen_user_file,
+    reject_frozen,
 )
+from .masks import read_mask
 
 Kind = Literal["points", "fields", "features", "files"]
 Period = Literal["required", "optional", "refused"]
@@ -77,62 +77,826 @@ class Record:
 
 
 @dataclass(frozen=True)
+class Provenance:
+    """Where one piece of an answer comes from.
+
+    `source` is the key of `SOURCES`. `origin` is the request that produced the data when it
+    was fetched (a URL with its query, or the call of an API with its parameters), else the
+    file that was read. `read_at` is the UTC-naive instant the bytes were read. `sha256`
+    is the checksum of those bytes, computed at read time. `path` is the cache file the
+    answer is stored in, told apart from the request; None for an in-memory answer.
+    """
+
+    source: str
+    origin: str
+    read_at: datetime
+    sha256: str
+    path: Path | None = None
+
+
+@dataclass(frozen=True)
 class Loaded:
     """What one variable loaded: series, rasters, gridded fields, features, files."""
 
     variable: str
     records: tuple[Record, ...] = ()
     rasters: tuple[Raster, ...] = ()
-    fields: tuple = ()  # xarray Datasets of gridded series (SIM2, Explore2), internal units
+    fields: tuple = ()  # xarray Datasets of gridded series, internal units
     features: object | None = None  # a GeoDataFrame (network, geology, lakes, crossings)
     files: tuple[Path, ...] = ()  # every file read, for provenance and the lockfile
     dropped: tuple[str, ...] = ()  # "<station>: why", stations left out
     warnings: tuple[str, ...] = ()
+    provenance: tuple[Provenance, ...] = ()  # where the data comes from, one entry per file
 
 
-# -- hosts, licences, internal units ---------------------------------------------------------
+# -- the wrapper ------------------------------------------------------------------------------------
 
-HOSTS: dict[str, tuple[str, ...]] = {
-    "brgm_1m": ("infoterre.brgm.fr",),
-    "brgm_50k": ("infoterre.brgm.fr",),
-    "ocsge": ("data.geopf.fr",),
-    "bdalti": ("data.geopf.fr",),
-    "rgealti": ("data.geopf.fr",),
-    "bdtopo": ("data.geopf.fr",),
-    "worldcover": ("esa-worldcover.s3.eu-central-1.amazonaws.com",),
-    "osm": ("overpass-api.de",),
-    "bdtopage": ("services.sandre.eaufrance.fr",),
-    "roe": ("services.sandre.eaufrance.fr",),
-    "euhydro": ("image.discomap.eea.europa.eu",),
-    "hubeau": ("hubeau.eaufrance.fr",),
-    "sim2": ("api.geosas.fr",),
-    "shom": ("services.data.shom.fr",),
-}
-"""The hosts a fetch of each provider contacts. A source not listed contacts none."""
 
-LICENCES: dict[str, str] = {
-    **dict.fromkeys(
-        (
-            "brgm_1m",
-            "brgm_50k",
-            "ocsge",
-            "bdalti",
-            "rgealti",
-            "bdtopo",
-            "bdtopage",
-            "roe",
-            "hubeau",
-            "sim2",
-            "shom",
-            "explore2",
-        ),
-        "etalab-2.0",
-    ),
-    "worldcover": "CC-BY-4.0",
-    "osm": "ODbL-1.0",
-    "euhydro": "LicenseRef-Copernicus-1159-2013",
-}
-"""The SPDX licence each provider states. A source not listed is undetermined."""
+@dataclass(frozen=True)
+class _Plan:
+    variable: str
+    name: str
+    hosts: tuple[str, ...] | Callable[[Any], tuple[str, ...]]
+    license: str | None
+    need: Period
+    kind: Kind
+    names: tuple[str, ...]
+    selectors: tuple[str, ...]
+
+
+def _declared(spec: Any, name: str) -> Any:
+    """The value of an optional field of a spec: None when it is None or declares no such field."""
+    if not isinstance(spec, BaseModel) or name not in type(spec).model_fields:
+        return None
+    return getattr(spec, name)
+
+
+def _refuse_bounds(check: Callable[..., None], *args: Any) -> None:
+    try:
+        check(*args)
+    except OutOfBounds as error:
+        raise ConfigError(str(error), code="E107") from error
+
+
+def _check_period(name: str, need: Period, request: Request) -> None:
+    if need == "refused" and request.start is not None:
+        raise DataError(
+            f"source {name!r} has no time axis to cut, and the request carries the period "
+            f"{request.start:%Y-%m-%d}..{request.end:%Y-%m-%d}. Drop the dates for this source",
+            code="E208",
+        )
+    if need == "required" and (request.start is None or request.end is None):
+        raise DataError(
+            f"source {name!r} needs a period and the request carries none. "
+            "Give date_start and date_end, or a simulation window",
+            code="E207",
+        )
+
+
+def _check_selectors(name: str, declared: tuple[str, ...], spec: Any, request: Request) -> None:
+    """A request selects by what the source declares, and by exactly one of them."""
+    if not declared:
+        return
+    asked = [
+        label
+        for label, on in (
+            ("extent", request.bbox),
+            ("station_ids", _declared(spec, "station_ids")),
+        )
+        if on
+    ]
+    if not asked:
+        raise DataError(
+            f"a request to {name!r} selects nothing: it carries neither an extent nor a station id "
+            f"and the source selects by {list(declared)}. Give one of them",
+            code="E207",
+        )
+    if len(asked) > 1:
+        raise DataError(
+            f"a request to {name!r} carries {asked} at once, and no source intersects them. Ask twice, or ask for one",
+            code="E208",
+        )
+    if asked[0] not in declared:
+        raise DataError(
+            f"source {name!r} does not select by {asked}, it declares {list(declared)}. Asking anyway would ignore the argument",
+            code="E208",
+        )
+
+
+def _resolved(spec: Any, plan: _Plan, call: Call) -> Any:
+    """The spec with every input path it declares made absolute and checked against the roots."""
+    if spec is None:
+        return None
+    update = {}
+    for key in INPUT_PATHS:
+        given = _declared(spec, key)
+        if given is not None:
+            path = input_path(given, plan.variable, call)
+            _refuse_bounds(require_path, call.bounds, path, f"{plan.variable}_{plan.name}")
+            update[key] = path
+    return spec.model_copy(update=update) if update else spec
+
+
+def over_mask(request: Request, given: Path, call: Call) -> Request:
+    """The request asked over a mask file: its polygon and the box of it, in the CRS of the
+    request (the CRS of the mask when the request carries none)."""
+    path = input_path(given, request.variable, call)
+    _refuse_bounds(require_path, call.bounds, path, f"the mask of {request.variable}")
+    shape, crs = read_mask(path)
+    if request.crs is not None and str(request.crs) != crs:
+        import geopandas as gpd
+
+        shape = gpd.GeoSeries([shape], crs=crs).to_crs(request.crs).iloc[0]
+    box = tuple(float(v) for v in shape.bounds)
+    return replace(request, mask=shape, bbox=box, crs=request.crs or crs)
+
+
+def _run(fn: Callable, plan: _Plan, spec: Any, request: Request, call: Call) -> Loaded:
+    """Call the source function once, after the check of the hosts it declared."""
+    hosts = plan.hosts(spec) if callable(plan.hosts) else plan.hosts
+    for host in hosts:
+        _refuse_bounds(require_host, call.bounds, host, f"asking {plan.variable}_{plan.name}")
+    return fn(spec, request, call)
+
+
+def _request_origin(plan: _Plan, spec: Any, request: Request) -> str:
+    """The call a source answered, as the `origin` of a fetched answer: source, selectors, window."""
+    asked = [f"{plan.variable}_{plan.name}"]
+    named = _declared(spec, "station_ids")
+    if named:
+        asked.append(f"stations={list(named)}")
+    if request.bbox is not None:
+        asked.append("box=" + ",".join(f"{v:g}" for v in request.bbox))
+    if request.start is not None:
+        asked.append(f"{request.start:%Y-%m-%d}..{request.end:%Y-%m-%d}")
+    return " ".join(asked)
+
+
+def _record_digest(rec: Record) -> str:
+    """The checksum of a series held in memory: the bytes of its stamps, values and unit."""
+    digest = hashlib.sha256()
+    digest.update(np.ascontiguousarray(rec.stamps).tobytes())
+    digest.update(np.ascontiguousarray(rec.values).tobytes())
+    digest.update(str(rec.unit).encode())
+    return digest.hexdigest()
+
+
+def _carries_data(loaded: Loaded) -> bool:
+    """Whether an answer holds anything a caller can read."""
+    return bool(
+        loaded.records
+        or loaded.rasters
+        or loaded.fields
+        or loaded.files
+        or loaded.features is not None
+    )
+
+
+def _provenance(
+    plan: _Plan, spec: Any, request: Request, loaded: Loaded, read_at: datetime, fetched: set[Path]
+) -> tuple[Provenance, ...]:
+    """One entry per file behind the answer, hashed as the bytes are read.
+
+    A fetched file names the request as its `origin` and the cache file as its `path`; a
+    file that was already there, a user file or a cache hit, is its own `origin`. An answer
+    held only in memory gets one entry per record, digested from its arrays.
+    """
+    key = f"{plan.variable}_{plan.name}"
+    url = _declared(spec, "url")
+    origin_fetched = _request_origin(plan, spec, request)
+    out: list[Provenance] = []
+    seen: set[Path] = set()
+    files = [
+        *(Path(p) for p in loaded.files),
+        *(Path(r.path) for r in loaded.records if r.path is not None),
+    ]
+    for path in files:
+        if path in seen:
+            continue
+        seen.add(path)
+        if url is not None:
+            origin = str(url)  # the download request
+        elif path.resolve() in fetched:
+            origin = origin_fetched  # the API call this answer came from
+        else:
+            origin = str(path)  # a file read: a user file or a cache hit
+        out.append(Provenance(key, origin, read_at, sha256_file(path), path))
+    if not out:
+        for rec in loaded.records:
+            origin = origin_fetched if (url is not None or plan.name != "file") else key
+            out.append(Provenance(key, origin, read_at, _record_digest(rec), None))
+    if not out and _carries_data(loaded):
+        raise DataError(
+            f"source {key!r} returned data but named no file it read. "
+            "Set `files` on the Loaded, or a `path` on its records",
+            code="E209",
+        )
+    return tuple(out)
+
+
+def _current_row(row: cache.Row | None, locked: LockedInputs | None, key: str) -> cache.Row | None:
+    """A cache row whose file still holds the bytes its sidecar pinned, else None.
+
+    A stale row leaves the cache; in a frozen run it is a refusal instead.
+    """
+    if row is not None and cache.is_stale(row):
+        if locked is not None:
+            reject_frozen(
+                locked,
+                f"detected a SHA-256 mismatch for {key}: {row.path} changed after "
+                "hydromodpy.lock pinned it. Restore the file",
+            )
+        cache.forget(row)
+        return None
+    return row
+
+
+def _sealed_record(rec: Record, path: Path) -> Record:
+    """A chronicle just written to the cache: its record names the file and its digest."""
+    return replace(rec, path=path, sha256=sha256_file(path))
+
+
+def _check_user_file(locked: LockedInputs | None, variable: str, path: Path) -> None:
+    """A user file the lockfile pins with the same bytes, or a refusal."""
+    if locked is None:
+        return
+    resolved = path.resolve()
+    for item in locked.inputs:
+        if (
+            item.source == USER_FILE_SOURCE
+            and item.variable == variable
+            and (locked.project_root / item.path).resolve() == resolved
+        ):
+            if sha256_file(resolved) != item.sha256:
+                reject_frozen(
+                    locked,
+                    f"forbids a user file whose SHA-256 does not match hydromodpy.lock: "
+                    f"{variable}/file/{resolved}. Restore it or write the lockfile again",
+                )
+            return
+    if locked.path.name == LOCKFILE_NAME:
+        remedy = "Pin it with `hmp data lock`."
+    else:  # the pins of a replay come from the inputs of the run it plays
+        remedy = (
+            f"{locked.path} does not list it, so this run cannot be replayed frozen. "
+            "Run its configuration again: the new run records every file it reads."
+        )
+    reject_frozen(
+        locked,
+        f"forbids a user file absent from {locked.path.name}: {variable}/file/{resolved}. {remedy}",
+    )
+
+
+def _seal_files(
+    plan: _Plan, loaded: Loaded, request: Request, call: Call, locked: LockedInputs | None
+) -> set[Path]:
+    """Describe each new cache file by a sidecar and check each user file against the lock.
+
+    Returns the files this call wrote to the cache, the ones a fetched answer came from.
+    """
+    known = {r.path for r in cache.scan(call.data_root).rows}
+    folder = request.folder.resolve()
+    fetched: set[Path] = set()
+    for path in map(Path, loaded.files):
+        resolved = path.resolve()
+        if resolved in known:
+            continue
+        if plan.name != "file" and resolved.parent == folder and resolved.is_file():
+            cache.record(
+                call.data_root,
+                resolved,
+                variable=plan.variable,
+                source=plan.name,
+                license=plan.license,
+                fetched_at=datetime.now(UTC),
+                locked=locked,
+            )
+            fetched.add(resolved)
+        else:
+            _check_user_file(locked, plan.variable, resolved)
+    return fetched
+
+
+def source(
+    variable: str,
+    name: str,
+    *,
+    hosts: tuple[str, ...] | Callable[[Any], tuple[str, ...]] | None = None,
+    license: str | None = None,
+    period: Period = "optional",
+    kind: Kind = "files",
+    names: tuple[str, ...] | None = None,
+    selectors: tuple[str, ...] = (),
+) -> Callable[[Callable[[Any, Request, Call], Loaded]], Callable[[Any, Request, Call], Loaded]]:
+    """Wrap `fn(spec, request, call) -> Loaded` with the checks, the cache and the lockfile.
+
+    `hosts` are the hosts the source contacts, a function of the spec when they depend on
+    it; a source that names none is guarded by the HTTP client on each request. `license`
+    is the SPDX token written to the sidecars of what the source fetches.
+    """
+    plan = _Plan(
+        variable, name, hosts or (), license, period, kind, names or (variable,), selectors
+    )
+
+    def wrap(fn: Callable[[Any, Request, Call], Loaded]) -> Callable[[Any, Request, Call], Loaded]:
+        @functools.wraps(fn)
+        def run(spec: Any, request: Request, call: Call) -> Loaded:
+            _check_period(name, period, request)
+            spec = _resolved(spec, plan, call)
+            mask_path = _declared(spec, "mask_path")
+            # a service asked for named stations takes no box, it reads them wherever they lie
+            by_name = "station_ids" in selectors and _declared(spec, "station_ids")
+            if mask_path is not None and not by_name:
+                request = over_mask(request, mask_path, call)
+            _check_selectors(name, selectors, spec, request)
+            locked = locked_of(call)
+            entered = time.time_ns()
+            read_at = datetime.now(UTC).replace(tzinfo=None)
+            if kind == "fields" and request.bbox is not None and _declared(spec, "path") is None:
+                loaded, fetched = _fields(fn, plan, spec, request, call, locked, entered)
+            elif kind == "points" and _declared(spec, "path") is None:
+                loaded, fetched = _points(fn, plan, spec, request, call, locked)
+            else:
+                loaded = _run(fn, plan, spec, request, call)
+                fetched = _seal_files(plan, loaded, request, call, locked)
+            for note in loaded.warnings:
+                warnings.warn(note, UserWarning, stacklevel=2)
+            return replace(
+                loaded, provenance=_provenance(plan, spec, request, loaded, read_at, fetched)
+            )
+
+        return run
+
+    return wrap
+
+
+# -- the grid branch: find in the cache, else fetch and seal ----------------------------------------
+
+
+def _fields(
+    fn, plan: _Plan, spec: Any, request: Request, call: Call, locked, entered: int
+) -> tuple[Loaded, set[Path]]:
+    """Answer a grid from the cache by box and period, else fetch it and seal the grid."""
+    import xarray as xr
+
+    root = call.data_root
+    key = key_of(plan.variable, plan.name, None)
+    rows: list[cache.Row] | None = []
+    if not _declared(spec, "force_refresh"):
+        index = cache.scan(root)
+        for var in plan.names:
+            row = cache.find(
+                index,
+                var,
+                plan.name,
+                bbox=request.bbox,
+                start=request.start,
+                end=request.end,
+                locked=locked,
+            )
+            row = _current_row(row, locked, key)
+            if row is None:
+                rows = None
+                break
+            rows.append(row)
+    else:
+        rows = None
+        reject_frozen(
+            locked,
+            f"forbids a download: {key} is asked for with force_refresh, which the cache cannot "
+            "answer. Drop force_refresh",
+        )
+    if rows:
+        fields = []
+        for row in rows:
+            if not row.crs:
+                raise DataError(
+                    f"cached field {row.variable!r} of {plan.name!r} has no CRS in its sidecar. "
+                    "Remove the file so it is fetched again",
+                    code="E203",
+                )
+            fields.append(xr.open_dataset(row.path))
+        return (
+            Loaded(variable=plan.variable, fields=tuple(fields), files=tuple(r.path for r in rows)),
+            set(),
+        )
+    reject_frozen(locked, f"forbids a download: {key} is not in the data cache")
+    loaded = _run(fn, plan, spec, request, call)
+    request.folder.mkdir(parents=True, exist_ok=True)
+    files = []
+    for ds in loaded.fields:
+        var = next((v for v in plan.names if v in ds.data_vars), None)
+        if var is None:
+            raise DataError(
+                f"source {plan.name!r} produced {sorted(ds.data_vars)}, which its declaration "
+                f"{list(plan.names)} does not name. Fix the source or its declared names",
+                code="E209",
+            )
+        crs = ds.attrs.get("crs") or request.crs
+        if not crs:
+            raise DataError(
+                f"source {plan.name!r} answered {var!r} with no CRS. Set the crs attribute of the Dataset",
+                code="E209",
+            )
+        start, end = request.start, request.end
+        if "time" in ds.coords and (start is None or end is None):
+            times = ds["time"].values
+            start = start or times.min().astype("datetime64[s]").item()
+            end = end or times.max().astype("datetime64[s]").item()
+        path = request.folder / cache.grid_name(var, plan.name, request.bbox, start, end)
+        data = ds.copy(deep=False)
+        data[var].attrs["units"] = ds[var].attrs.get("units")
+        data.attrs["crs"] = str(crs)
+        part = path.with_name(f".{path.name}.{os.getpid()}.part")
+        try:
+            data.to_netcdf(part)
+            os.replace(part, path)
+        finally:
+            part.unlink(missing_ok=True)
+        row = cache.record(
+            root,
+            path,
+            variable=var,
+            source=plan.name,
+            bbox=request.bbox,
+            crs=crs,
+            date_start=start,
+            date_end=end,
+            frequency=ds.attrs.get("frequency"),
+            unit=ds[var].attrs.get("units"),
+            source_unit=ds[var].attrs.get("source_unit"),
+            license=plan.license,
+            fetched_at=datetime.now(UTC),
+            locked=locked,
+        )
+        cache.subsume(root, row, since_ns=entered)
+        files.append(path)
+    return replace(loaded, files=(*loaded.files, *files)), set(files)
+
+
+# -- the station branch: the cache where it covers the window, the source for the gaps ------------
+
+
+def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
+    part = path.with_name(f".{path.name}.{os.getpid()}.part")
+    try:
+        text_of(part)
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _read_chronicle(row: cache.Row, plan: _Plan, request: Request) -> Record | None:
+    """The record of a cached chronicle, with its location from the shared LOC file."""
+    import pandas as pd
+
+    table = pd.read_csv(row.path)
+    if table.empty:
+        return None
+    x = y = crs = None
+    loc = request.folder / cache.loc_name(plan.variable, plan.name)
+    if loc.is_file():
+        hit = pd.read_csv(loc)
+        hit = hit[hit["id"].astype(str) == str(row.station_id)]
+        if not hit.empty:
+            x, y, crs = (
+                float(hit.iloc[0]["x"]),
+                float(hit.iloc[0]["y"]),
+                str(hit.iloc[0].get("crs", "EPSG:4326")),
+            )
+    return Record(
+        stamps=np.asarray(pd.to_datetime(table["datetime"]).to_numpy()).astype("datetime64[s]"),
+        values=table["value"].to_numpy(dtype=float),
+        unit=row.unit or "",
+        source=plan.name,
+        sha256=row.sha256,
+        variable=plan.variable,
+        station_id=row.station_id,
+        x=x,
+        y=y,
+        crs=crs,
+        path=row.path,
+    )
+
+
+def _merge(base: Record, *others: Record) -> Record:
+    """Stack the records of one station on their time axis, unique stamps, first value."""
+    stamps = np.concatenate([base.stamps, *(o.stamps for o in others)])
+    values = np.concatenate([base.values, *(o.values for o in others)])
+    stamps, first = np.unique(stamps, return_index=True)
+    first_other = next((o for o in others if o.x is not None), None)
+    where = base if base.x is not None or first_other is None else first_other
+    return replace(
+        base, stamps=stamps, values=values[first], x=where.x, y=where.y, crs=where.crs, path=None
+    )
+
+
+def _frequency(stamps: np.ndarray) -> str:
+    """The step of a chronicle as its file name writes it: H, D, M or Y (D for one sample)."""
+    if stamps.size < 2:
+        return "D"
+    step = float(np.median(np.diff(stamps)).astype("timedelta64[s]").astype(float))
+    for days, letter in ((1 / 24, "H"), (1, "D"), (30, "M"), (365, "Y")):
+        if step <= days * 86400 * 1.1:
+            return letter
+    return "Y"
+
+
+def _site_station(station_id: str, site_id: str) -> bool:
+    """Whether `station_id` is a station of the Hub'Eau site `site_id` (8 chars + 2 digits)."""
+    return (
+        len(site_id) == 8
+        and site_id.isalnum()
+        and len(station_id) == 10
+        and station_id.startswith(site_id)
+        and station_id[8:].isdigit()
+    )
+
+
+def _persist_station(
+    plan: _Plan,
+    rec: Record,
+    window: tuple[datetime, datetime],
+    request: Request,
+    call: Call,
+    locked,
+    product: str | None,
+) -> Path:
+    """Write the chronicle of one station to the cache and return its path."""
+    import pandas as pd
+
+    folder = request.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    first = pd.Timestamp(rec.stamps.min()).to_pydatetime()
+    last = pd.Timestamp(rec.stamps.max()).to_pydatetime()
+    stem = cache.chronicle_stem(plan.variable, plan.name, str(rec.station_id))
+    freq = _frequency(rec.stamps)
+    path = folder / cache.chronicle_name(stem, first, last, freq)
+    asked = (min(first, window[0]), max(last, window[1]))
+    with cache.chronicle(folder, stem) as rows:
+        for old in rows:
+            if old.station_id == rec.station_id and old.source == plan.name:
+                cache.forget(old, delete_file=True)
+        frame = pd.DataFrame({"datetime": rec.stamps, "value": rec.values})
+        _write_csv(path, lambda part: frame.to_csv(part, index=False))
+        cache.record(
+            call.data_root,
+            path,
+            variable=plan.variable,
+            source=plan.name,
+            station_id=rec.station_id,
+            product=product,
+            bbox=None if rec.x is None else (rec.x, rec.y, rec.x, rec.y),
+            crs=rec.crs,
+            date_start=first,
+            date_end=last,
+            asked_window=asked,
+            frequency=freq,
+            unit=rec.unit,
+            license=plan.license,
+            fetched_at=datetime.now(UTC),
+            locked=locked,
+        )
+    if rec.x is not None:
+        _upsert_location(folder, plan, rec)
+    return path
+
+
+def _upsert_location(folder: Path, plan: _Plan, rec: Record) -> None:
+    import pandas as pd
+
+    path = folder / cache.loc_name(plan.variable, plan.name)
+    with cache.chronicle(folder, path.stem):
+        known = (
+            {str(r["id"]): r for r in pd.read_csv(path).to_dict("records")}
+            if path.is_file()
+            else {}
+        )
+        known[str(rec.station_id)] = {"id": rec.station_id, "x": rec.x, "y": rec.y, "crs": rec.crs}
+        frame = pd.DataFrame(list(known.values()))
+        _write_csv(path, lambda part: frame.to_csv(part, index=False))
+
+
+def _points(
+    fn, plan: _Plan, spec: Any, request: Request, call: Call, locked
+) -> tuple[Loaded, set[Path]]:
+    """Answer station by station: the cache where it covers the window, the source for the gaps."""
+    import pandas as pd
+
+    named = list(_declared(spec, "station_ids") or [])
+    product = _declared(spec, "product")
+    window = (request.start, request.end) if request.start and request.end else None
+    cached = bool(named) and not _declared(spec, "force_refresh") and window is not None
+    persisted: set[Path] = set()
+    if not cached:
+        if locked is not None:
+            reject_frozen(
+                locked,
+                f"forbids a download: {key_of(plan.variable, plan.name, None)} is asked for by "
+                "extent or with force_refresh, which the cache cannot answer. Name the stations "
+                "in station_ids and drop force_refresh",
+            )
+        loaded = _run(fn, plan, spec, request, call)
+        if window is not None:
+            kept = []
+            for rec in loaded.records:
+                if rec.stamps.size:
+                    path = _persist_station(plan, rec, window, request, call, locked, product)
+                    persisted.add(path)
+                    kept.append(_sealed_record(rec, path))
+                else:
+                    kept.append(rec)
+            loaded = replace(loaded, records=tuple(kept))
+        return loaded, persisted
+    index = cache.scan(call.data_root)
+    ready: list[Record] = []
+    missing: list[str] = []
+    asked_again: list[Loaded] = []
+    for sid in named:
+        have = {r.station_id for r in index.select(plan.variable, plan.name)}
+        site = {s for s in have if s and _site_station(s, sid)} if sid not in have else set()
+        key = site.pop() if len(site) == 1 else sid
+        row = cache.find(
+            index, plan.variable, plan.name, station_id=key, product=product, locked=locked
+        )
+        if row is not None and row.empty:
+            asked = row.window()
+            if asked is None or (asked[0] <= window[0] and window[1] <= asked[1]):
+                continue  # known to answer nothing for this window
+            row = None
+        row = _current_row(row, locked, key_of(plan.variable, plan.name, sid))
+        rec = None if row is None else _read_chronicle(row, plan, request)
+        if rec is None:
+            missing.append(sid)
+            continue
+        first = pd.Timestamp(rec.stamps.min()).to_pydatetime()
+        last = pd.Timestamp(rec.stamps.max()).to_pydatetime()
+        asked = row.window()
+        covered = (min(first, asked[0]), max(last, asked[1])) if asked else (first, last)
+        gaps = []
+        if window[0] < covered[0]:
+            gaps.append((window[0], covered[0] - timedelta(days=1)))
+        if window[1] > covered[1]:
+            gaps.append((covered[1] + timedelta(days=1), window[1]))
+        if not gaps:
+            ready.append(rec)
+            continue
+        reject_frozen(
+            locked,
+            f"forbids a download: {key_of(plan.variable, plan.name, sid)} is cached from "
+            f"{covered[0]:%Y-%m-%d} to {covered[1]:%Y-%m-%d} and the run asks for "
+            f"{window[0]:%Y-%m-%d} to {window[1]:%Y-%m-%d}",
+        )
+        parts: list[Record] = []
+        for gap in gaps:
+            got = _run(
+                fn,
+                plan,
+                spec.model_copy(update={"station_ids": [sid]}),
+                replace(request, start=gap[0], end=gap[1]),
+                call,
+            )
+            asked_again.append(got)
+            parts.extend(got.records)
+        if parts:
+            rec = _merge(rec, *parts)
+        grown = (min(covered[0], window[0]), max(covered[1], window[1]))
+        path = _persist_station(plan, rec, grown, request, call, locked, product)
+        persisted.add(path)
+        ready.append(_sealed_record(rec, path))
+    fresh: list[Record] = []
+    if missing:
+        got = _run(fn, plan, spec.model_copy(update={"station_ids": missing}), request, call)
+        asked_again.append(got)
+        for rec in got.records:
+            if not rec.stamps.size:
+                continue
+            path = _persist_station(plan, rec, window, request, call, locked, product)
+            persisted.add(path)
+            fresh.append(_sealed_record(rec, path))
+        seen = {r.station_id for r in fresh}
+        for sid in missing:
+            if sid in seen or any(_site_station(s or "", sid) for s in seen):
+                continue
+            stem = cache.chronicle_stem(plan.variable, plan.name, sid)
+            with cache.chronicle(request.folder, stem):
+                cache.record_empty(
+                    call.data_root,
+                    cache.empty_path_for(request.folder, stem),
+                    variable=plan.variable,
+                    source=plan.name,
+                    station_id=sid,
+                    product=product,
+                    asked_window=window,
+                    license=plan.license,
+                    fetched_at=datetime.now(UTC),
+                    locked=locked,
+                )
+    loaded = Loaded(
+        variable=plan.variable,
+        records=(*ready, *fresh),
+        dropped=tuple(note for got in asked_again for note in got.dropped),
+        warnings=tuple(note for got in asked_again for note in got.warnings),
+    )
+    return loaded, persisted
+
+
+# -- the url source -------------------------------------------------------------------------------------
+
+
+def _url_hosts(spec: Any) -> tuple[str, ...]:
+    host = urlsplit(spec.url).hostname
+    return (host.lower(),) if host else ()
+
+
+def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> Path:
+    """Fill the data cache from the URL of `spec` and return the cached file.
+
+    A pinned digest finds its file by name. Without a pin, the cached file is revalidated
+    by its ETag or Last-Modified and downloaded again when the server says it changed.
+    """
+    locked = locked_of(call)
+    folder = request.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    parts = urlsplit(spec.url)
+    host = (parts.hostname or "unknown").lower().replace(".", "-")[:32]
+    suffix = Path(parts.path).suffix or ".bin"
+    digest = spec.sha256.strip().lower() if spec.sha256 else None
+    if digest:
+        for path in folder.glob(f"{variable}_url_*_{digest[:8]}.*"):
+            if (
+                path.is_file()
+                and not path.name.endswith((".json", ".part"))
+                and sha256_file(path) == digest
+            ):
+                return path
+    else:
+        index = cache.scan(call.data_root)
+        for row in index.select(variable, "url"):
+            if (
+                row.origin != spec.url
+                or not row.path.is_file()
+                or row.path.parent != folder.resolve()
+            ):
+                continue
+            if locked is not None:
+                key = key_of(variable, "url", None)
+                pinned = locked.row(variable, "url", None, cache.relative(index, row.path))
+                if pinned is None:
+                    reject_frozen(
+                        locked,
+                        f"forbids data cache rows absent from hydromodpy.lock: {key}. "
+                        "Pin it with `hmp data lock`",
+                    )
+                if pinned.sha256 != row.sha256:
+                    reject_frozen(
+                        locked,
+                        f"detected a SHA-256 mismatch for {key}. Restore the file or write the lockfile again",
+                    )
+                return row.path
+            try:
+                seen = http.resolve(call, spec.url)
+            except (DataError, ConfigError):
+                continue
+            same = (seen.etag and row.etag and seen.etag == row.etag) or (
+                seen.last_modified and row.last_modified and seen.last_modified == row.last_modified
+            )
+            if same or not (seen.etag or seen.last_modified):
+                return row.path
+    reject_frozen(
+        locked, f"forbids a download: {key_of(variable, 'url', None)} is not cached ({spec.url})"
+    )
+    token = digest[:8] if digest else hashlib.sha256(spec.url.encode()).hexdigest()[:8]
+    dest = folder / f"{variable}_url_{host}_{token}{suffix}"
+    got = http.download(call, spec.url, dest, digest)
+    cache.record(
+        call.data_root,
+        dest,
+        variable=variable,
+        source="url",
+        origin=spec.url,
+        etag=got.etag,
+        last_modified=got.last_modified,
+        license=spec.license,
+        state="raw",
+        fetched_at=datetime.now(UTC),
+        locked=locked,
+    )
+    return dest
+
+
+def url_source(variable: str, read: Callable[[Any, Request, Call], Loaded]):
+    """The `<variable>_url` source: `fetch_url` fills the cache, `read` reads the file."""
+
+    @source(variable, "url", hosts=_url_hosts, kind="files")
+    def url(spec: Any, request: Request, call: Call) -> Loaded:
+        path = fetch_url(variable, spec, request, call)
+        return read(spec.model_copy(update={"source": "file", "path": path}), request, call)
+
+    return url
+
+
+# -- units ----------------------------------------------------------------------------------------------
 
 INTERNAL_UNIT: dict[str, str] = {
     "dem": "m",
@@ -152,9 +916,9 @@ INTERNAL_UNIT: dict[str, str] = {
     "lake_levels": "m",
     **dict.fromkeys(("lake_inflow", "lake_outflow", "lake_withdrawal"), "m3/s"),
 }
-"""The unit a variable is held in after loading, the v2 `INTERNAL_UNIT`."""
+"""The unit a variable is held in after loading."""
 
-# token -> (family, factor to the base unit, offset to the base unit)
+# unit token -> (family, factor to the base unit, offset to the base unit)
 _AFFINE: dict[str, tuple[str, float, float]] = {
     **dict.fromkeys(("degc", "°c", "c", "celsius"), ("temperature", 1.0, 0.0)),
     **dict.fromkeys(("k", "kelvin"), ("temperature", 1.0, -273.15)),
@@ -185,12 +949,7 @@ def _resolve(unit: str) -> tuple[str, float, float]:
 
 
 def convert(data, from_unit: str, to_unit: str):
-    """Convert a number or an array between two units of the same family.
-
-    Temperature is affine (K and degF to degC), a percentage and a fraction differ by 100,
-    a concentration is relative to mg/L, and CF spellings such as `kg m-2 s-1` read as mm/s.
-    Every other family reads `hydromodpy.units`. The operation order is the v2 one.
-    """
+    """Convert between two units of the same family (temperature is affine, see `_AFFINE`)."""
     if from_unit == to_unit:
         return data
     src, dst = _resolve(from_unit), _resolve(to_unit)
@@ -202,7 +961,7 @@ def convert(data, from_unit: str, to_unit: str):
     return out
 
 
-# -- options shared by the file and the url sources -------------------------------------------
+# -- the options of a source entry ------------------------------------------------------------------------
 
 StationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -230,11 +989,7 @@ class Window(BaseModel):
 
 
 class FileOptions(BaseModel):
-    """What a source that reads a file or a folder of chronicles shares, the v2 keys.
-
-    A family subclass adds its `source` literal and its own keys. A relative `path` is read
-    under the data root of the call.
-    """
+    """What a source that reads a file or a folder of chronicles shares."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -259,11 +1014,7 @@ class FileOptions(BaseModel):
 
 
 class UrlOptions(BaseModel):
-    """The `url`, `sha256` and `license` of a `source = "url"` entry.
-
-    The URL goes through the guard of every download (scheme, credentials, signature keys)
-    when the entry is read, with no DNS lookup.
-    """
+    """The `url`, `sha256` and `license` of a `source = "url"` entry."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -284,116 +1035,14 @@ class UrlOptions(BaseModel):
         return self
 
 
-# -- the @source wrapper ----------------------------------------------------------------------
-
-
-def _refuse_bounds(check: Callable[..., None], *args: Any) -> None:
-    try:
-        check(*args)
-    except OutOfBounds as error:
-        raise ConfigError(str(error), code="E107") from error
-
-
-def _check_period(name: str, need: Period, request: Request) -> None:
-    if need == "refused" and request.start is not None:
-        raise DataError(
-            f"source {name!r} has no time axis to cut, and the request carries the period "
-            f"{request.start:%Y-%m-%d}..{request.end:%Y-%m-%d}. Drop the dates for this source",
-            code="E208",
-        )
-    if need == "required" and (request.start is None or request.end is None):
-        raise DataError(
-            f"source {name!r} needs a period and the request carries none. "
-            "Give date_start and date_end, or a simulation window",
-            code="E207",
-        )
-
-
-def _check_selectors(name: str, declared: tuple[str, ...], spec: Any, request: Request) -> None:
-    asked = [s for s, on in (("extent", request.bbox), ("station_ids", _stations(spec))) if on]
-    if not declared:
-        return
-    if not asked:
-        raise DataError(
-            f"a request to {name!r} selects nothing: it carries neither an extent nor a station id "
-            f"and the source selects by {list(declared)}. Give one of them",
-            code="E207",
-        )
-    if len(asked) > 1:
-        raise DataError(
-            f"a request to {name!r} carries {asked} at once, and no source intersects them. "
-            "Ask twice, or ask for one",
-            code="E208",
-        )
-    if asked[0] not in declared:
-        raise DataError(
-            f"source {name!r} does not select by {asked}, it declares {list(declared)}. "
-            "Asking anyway would ignore the argument",
-            code="E208",
-        )
-
-
-def _stations(spec: Any) -> list[str]:
-    return list(getattr(spec, "station_ids", None) or [])
-
-
-def _stamp(values) -> np.ndarray:
-    return np.asarray(values).astype("datetime64[s]")
-
-
-def _frequency(stamps: np.ndarray) -> str:
-    """The step of a chronicle as its file name writes it: H, D, M or Y (D for one sample)."""
-    if stamps.size < 2:
-        return "D"
-    step = float(np.median(np.diff(stamps)).astype("timedelta64[s]").astype(float))
-    for days, letter in ((1 / 24, "H"), (1, "D"), (30, "M"), (365, "Y")):
-        if step <= days * 86400 * 1.1:
-            return letter
-    return "Y"
-
-
-def _site_station(station_id: str, site_id: str) -> bool:
-    """Whether `station_id` is a station of the Hub'Eau site `site_id` (8 chars + 2 digits)."""
-    return (
-        len(site_id) == 8
-        and site_id.isalnum()
-        and len(station_id) == 10
-        and station_id.startswith(site_id)
-        and station_id[8:].isdigit()
-    )
-
-
-@dataclass(frozen=True)
-class _Plan:
-    variable: str
-    name: str
-    hosts: Any
-    need: Period
-    kind: Kind
-    names: tuple[str, ...]
-    selectors: tuple[str, ...]
-
-
-def _run(fn: Callable, plan: _Plan, spec: Any, request: Request, call: Call) -> Loaded:
-    """Call the source function once, after the check of its hosts."""
-    hosts = plan.hosts(spec) if callable(plan.hosts) else (plan.hosts or HOSTS.get(plan.name, ()))
-    for host in hosts:
-        _refuse_bounds(require_host, call.bounds, host, f"asking {plan.variable}_{plan.name}")
-    return fn(spec, request, call)
-
-
 INPUT_PATHS = ("path", "mask_path", "hsg_path", "values_table_path")
-"""The keys of a source entry that name an input file, read as the v2 read every path field."""
+"""The keys of a source entry that name an input file."""
 WORKSPACE = "workspace:"
 """Starts an input path read in the data folder of its variable, `workspace:dem.tif`."""
 
 
 def input_path(given: str | Path, variable: str, call: Call) -> Path:
-    """An input path of a source entry, made absolute as the v2 read it.
-
-    `workspace:<name>` is `<data root>/data/<variable>/<name>` and may not leave that folder.
-    A relative path is read from the project folder.
-    """
+    """An input path made absolute: `workspace:<name>` reads data/<variable>/<name>."""
     text = str(given)
     if not text.startswith(WORKSPACE):
         path = Path(given)
@@ -408,587 +1057,3 @@ def input_path(given: str | Path, variable: str, call: Call) -> Path:
             code="E101",
         )
     return target
-
-
-def with_input_paths(spec: Any, variable: str, call: Call) -> Any:
-    """The entry with each of its `INPUT_PATHS` made absolute by `input_path`."""
-    update = {
-        key: input_path(getattr(spec, key), variable, call)
-        for key in INPUT_PATHS
-        if getattr(spec, key, None) is not None
-    }
-    return spec.model_copy(update=update) if update else spec
-
-
-def source(
-    variable: str,
-    name: str,
-    *,
-    hosts: tuple[str, ...] | Callable[[Any], tuple[str, ...]] | None = None,
-    period: Period = "optional",
-    kind: Kind = "files",
-    names: tuple[str, ...] | None = None,
-    selectors: tuple[str, ...] = (),
-) -> Callable[[Callable[[Any, Request, Call], Loaded]], Callable[[Any, Request, Call], Loaded]]:
-    """Wrap `fn(spec, request, call) -> Loaded` with the cache, the hosts and the lockfile.
-
-    The wrapper keeps the function as it is, registers nothing and holds no state. It
-    - refuses a period the source cannot serve (`period`: required, optional, refused) and
-      a selector the source does not declare (`selectors`: `extent`, `station_ids`),
-    - checks the paths of the spec against the roots of the call,
-    - for `kind="fields"` with an extent and no `path`, answers from the cache by box and
-      period when it can (`names`: the sidecar variables the source writes, `(variable,)`
-      by default), else calls the function and writes each Dataset as
-      `<variable>_<name>_<bbox hash>_<start>_<end>.nc` with its sidecar,
-    - for `kind="points"`, answers each station of `spec.station_ids` from its chronicle,
-      asks the function only for the missing windows, and records a station that answered
-      nothing as empty. Records the function returns are written the same way,
-    - checks the hosts, then calls the function, only when the cache cannot answer,
-    - in a frozen run (`call.lock`), refuses a miss, a download and a user file the lockfile
-      does not pin,
-    - writes the sidecar of each new file the function leaves in the cache folder.
-
-    A field Dataset holds one data variable named as one of `names`, `crs` in its attrs
-    (else the CRS of the request), `units`, and optionally `source_unit` on the variable and
-    `frequency` on the Dataset.
-    """
-    plan = _Plan(variable, name, hosts, period, kind, names or (variable,), selectors)
-
-    def wrap(fn: Callable[[Any, Request, Call], Loaded]) -> Callable[[Any, Request, Call], Loaded]:
-        @functools.wraps(fn)
-        def run(spec: Any, request: Request, call: Call) -> Loaded:
-            _check_period(name, period, request)
-            _check_selectors(name, selectors, spec, request)
-            spec = with_input_paths(spec, variable, call)
-            for key in INPUT_PATHS:
-                given = getattr(spec, key, None)
-                if given is not None:
-                    _refuse_bounds(require_path, call.bounds, given, f"{variable}_{name}")
-            locked = locked_of(call)
-            entered = time.time_ns()
-            if (
-                kind == "fields"
-                and request.bbox is not None
-                and getattr(spec, "path", None) is None
-            ):
-                loaded = _fields(fn, plan, spec, request, call, locked, entered)
-            elif kind == "points" and getattr(spec, "path", None) is None:
-                loaded = _points(fn, plan, spec, request, call, locked)
-            else:
-                loaded = _run(fn, plan, spec, request, call)
-                _seal_files(plan, loaded, request, call, locked)
-            return loaded
-
-        return run
-
-    return wrap
-
-
-def _seal_files(plan: _Plan, loaded: Loaded, request: Request, call: Call, locked) -> None:
-    """Describe each new cache file by a sidecar and check each user file against the lock."""
-    rows = {r.path for r in cache.scan(call.data_root).rows}
-    folder = request.folder.resolve()
-    for path in map(Path, loaded.files):
-        resolved = path.resolve()
-        if resolved in rows:
-            continue
-        if plan.name != "file" and resolved.parent == folder and resolved.is_file():
-            cache.record(
-                call.data_root,
-                resolved,
-                variable=plan.variable,
-                source=plan.name,
-                license=LICENCES.get(plan.name),
-                fetched_at=datetime.now(UTC),
-                locked=locked,
-            )
-        else:
-            reject_frozen_user_file(locked, variable=plan.variable, path=resolved)
-
-
-# -- grids ---------------------------------------------------------------------------------------
-
-
-def _fields(fn, plan: _Plan, spec: Any, request: Request, call: Call, locked, entered: int):
-    import xarray as xr
-
-    root = call.data_root
-    rows: list[cache.Row] | None = []
-    if not getattr(spec, "force_refresh", False):
-        index = cache.scan(root)
-        for var in plan.names:
-            row = cache.find(
-                index,
-                var,
-                plan.name,
-                bbox=request.bbox,
-                start=request.start,
-                end=request.end,
-                locked=locked,
-            )
-            if row is not None and cache.is_stale(row):
-                if locked is not None:
-                    raise DataError(
-                        f"Frozen data mode detected a SHA-256 mismatch for {var}/{plan.name}/-: "
-                        f"{row.path} changed after hydromodpy.lock pinned it. Restore the file",
-                        code="E210",
-                    )
-                cache.forget(row)
-                row = None
-            if row is None:
-                rows = None
-                break
-            rows.append(row)
-    else:
-        rows = None
-        reject_frozen_download(
-            locked,
-            variable=plan.variable,
-            source=plan.name,
-            station_id=None,
-            detail="is asked for with force_refresh, which the cache cannot answer. Drop force_refresh",
-        )
-    if rows:
-        fields = []
-        for row in rows:
-            if not row.crs:
-                raise DataError(
-                    f"cached field {row.variable!r} of {plan.name!r} has no CRS in its sidecar. "
-                    "Remove the file so it is fetched again",
-                    code="E203",
-                )
-            fields.append(xr.open_dataset(row.path))
-        return Loaded(
-            variable=plan.variable, fields=tuple(fields), files=tuple(r.path for r in rows)
-        )
-    reject_frozen_download(
-        locked,
-        variable=plan.variable,
-        source=plan.name,
-        station_id=None,
-        detail="is not in the data cache",
-    )
-    loaded = _run(fn, plan, spec, request, call)
-    request.folder.mkdir(parents=True, exist_ok=True)
-    files = []
-    for ds in loaded.fields:
-        var = next((v for v in plan.names if v in ds.data_vars), None)
-        if var is None:
-            raise DataError(
-                f"source {plan.name!r} produced {sorted(ds.data_vars)}, which its declaration "
-                f"{list(plan.names)} does not name. Fix the source or its declared names",
-                code="E209",
-            )
-        crs = ds.attrs.get("crs") or request.crs
-        if not crs:
-            raise DataError(
-                f"source {plan.name!r} answered {var!r} with no CRS. Set the crs attribute of the Dataset",
-                code="E209",
-            )
-        start, end = request.start, request.end
-        if "time" in ds.coords and (start is None or end is None):
-            times = ds["time"].values
-            start, end = (
-                start or times.min().astype("datetime64[s]").item(),
-                end or times.max().astype("datetime64[s]").item(),
-            )
-        path = request.folder / cache.grid_name(var, plan.name, request.bbox, start, end)
-        data = ds.copy(deep=False)
-        data[var].attrs["units"] = ds[var].attrs.get("units")
-        data.attrs["crs"] = str(crs)
-        part = path.with_name(f".{path.name}.{os.getpid()}.part")
-        try:
-            data.to_netcdf(part)
-            os.replace(part, path)
-        finally:
-            part.unlink(missing_ok=True)
-        row = cache.record(
-            root,
-            path,
-            variable=var,
-            source=plan.name,
-            bbox=request.bbox,
-            crs=crs,
-            date_start=start,
-            date_end=end,
-            frequency=ds.attrs.get("frequency"),
-            unit=ds[var].attrs.get("units"),
-            source_unit=ds[var].attrs.get("source_unit"),
-            license=LICENCES.get(plan.name),
-            fetched_at=datetime.now(UTC),
-            locked=locked,
-        )
-        cache.subsume(root, row, since_ns=entered)
-        files.append(path)
-    return replace(loaded, files=(*loaded.files, *files))
-
-
-# -- station chronicles -----------------------------------------------------------------------------
-
-
-def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
-    part = path.with_name(f".{path.name}.{os.getpid()}.part")
-    try:
-        text_of(part)
-        os.replace(part, path)
-    finally:
-        part.unlink(missing_ok=True)
-
-
-def _location(folder: Path, variable: str, name: str, station_id: str):
-    import pandas as pd
-
-    path = folder / cache.loc_name(variable, name)
-    if not path.is_file():
-        return None
-    table = pd.read_csv(path)
-    hit = table[table["id"].astype(str) == str(station_id)]
-    if hit.empty:
-        return None
-    row = hit.iloc[0]
-    return float(row["x"]), float(row["y"]), str(row.get("crs", "EPSG:4326"))
-
-
-def _read_chronicle(row: cache.Row, plan: _Plan, request: Request) -> Record | None:
-    import pandas as pd
-
-    table = pd.read_csv(row.path)
-    if table.empty:
-        return None
-    where = _location(request.folder, plan.variable, plan.name, row.station_id or "")
-    x, y, crs = where if where else (None, None, None)
-    return Record(
-        stamps=_stamp(pd.to_datetime(table["datetime"]).to_numpy()),
-        values=table["value"].to_numpy(dtype=float),
-        unit=row.unit or "",
-        source=plan.name,
-        sha256=row.sha256,
-        variable=plan.variable,
-        station_id=row.station_id,
-        x=x,
-        y=y,
-        crs=crs,
-        path=row.path,
-    )
-
-
-def _merge(base: Record, *others: Record) -> Record:
-    stamps = np.concatenate([base.stamps, *(o.stamps for o in others)])
-    values = np.concatenate([base.values, *(o.values for o in others)])
-    stamps, first = np.unique(stamps, return_index=True)
-    first_other = next((o for o in others if o.x is not None), None)
-    where = base if base.x is not None or first_other is None else first_other
-    return replace(
-        base, stamps=stamps, values=values[first], x=where.x, y=where.y, crs=where.crs, path=None
-    )
-
-
-def _persist_station(
-    plan: _Plan,
-    rec: Record,
-    window: tuple[datetime, datetime],
-    request: Request,
-    call: Call,
-    locked,
-    product: str | None,
-) -> None:
-    import pandas as pd
-
-    folder = request.folder
-    folder.mkdir(parents=True, exist_ok=True)
-    first, last = (
-        pd.Timestamp(rec.stamps.min()).to_pydatetime(),
-        pd.Timestamp(rec.stamps.max()).to_pydatetime(),
-    )
-    stem = cache.chronicle_stem(plan.variable, plan.name, str(rec.station_id))
-    freq = _frequency(rec.stamps)
-    path = folder / cache.chronicle_name(stem, first, last, freq)
-    asked = (min(first, window[0]), max(last, window[1]))
-    with cache.chronicle(folder, stem) as rows:
-        for old in rows:
-            if old.station_id == rec.station_id and old.source == plan.name:
-                cache.forget(old, delete_file=True)
-        frame = pd.DataFrame({"datetime": rec.stamps, "value": rec.values})
-        _write_csv(path, lambda part: frame.to_csv(part, index=False))
-        cache.record(
-            call.data_root,
-            path,
-            variable=plan.variable,
-            source=plan.name,
-            station_id=rec.station_id,
-            product=product,
-            bbox=None if rec.x is None else (rec.x, rec.y, rec.x, rec.y),
-            crs=rec.crs,
-            date_start=first,
-            date_end=last,
-            asked_window=asked,
-            frequency=freq,
-            unit=rec.unit,
-            license=LICENCES.get(plan.name),
-            fetched_at=datetime.now(UTC),
-            locked=locked,
-        )
-    if rec.x is not None:
-        _upsert_location(folder, plan, rec)
-
-
-def _upsert_location(folder: Path, plan: _Plan, rec: Record) -> None:
-    import pandas as pd
-
-    path = folder / cache.loc_name(plan.variable, plan.name)
-    with cache.chronicle(folder, path.stem):
-        known: dict[str, dict] = {}
-        if path.is_file():
-            known = {str(r["id"]): r for r in pd.read_csv(path).to_dict("records")}
-        known[str(rec.station_id)] = {"id": rec.station_id, "x": rec.x, "y": rec.y, "crs": rec.crs}
-        frame = pd.DataFrame(list(known.values()))
-        _write_csv(path, lambda part: frame.to_csv(part, index=False))
-
-
-def _gaps(
-    have: tuple[datetime, datetime], start: datetime, end: datetime
-) -> list[tuple[datetime, datetime]]:
-    """The parts of `start..end` that `have` does not cover, as the v2 asks them."""
-    out = []
-    if start < have[0]:
-        out.append((start, have[0] - timedelta(days=1)))
-    if end > have[1]:
-        out.append((have[1] + timedelta(days=1), end))
-    return out
-
-
-def _points(fn, plan: _Plan, spec: Any, request: Request, call: Call, locked) -> Loaded:
-    import pandas as pd
-
-    named = _stations(spec)
-    product = getattr(spec, "product", None)
-    window = (request.start, request.end) if request.start and request.end else None
-    cached = bool(named) and not getattr(spec, "force_refresh", False) and window is not None
-    if not cached:
-        if locked is not None:
-            reject_frozen_download(
-                locked,
-                variable=plan.variable,
-                source=plan.name,
-                station_id=None,
-                detail="is asked for by extent or with force_refresh, which the cache cannot "
-                "answer. Name the stations in station_ids and drop force_refresh",
-            )
-        loaded = _run(fn, plan, spec, request, call)
-        if window is not None:
-            for rec in loaded.records:
-                if rec.stamps.size:
-                    _persist_station(plan, rec, window, request, call, locked, product)
-        return loaded
-    index = cache.scan(call.data_root)
-    ready: list[Record] = []
-    missing: list[str] = []
-    for sid in named:
-        have = {r.station_id for r in index.select(plan.variable, plan.name)}
-        site = {s for s in have if s and _site_station(s, sid)} if sid not in have else set()
-        key = site.pop() if len(site) == 1 else sid
-        row = cache.find(
-            index, plan.variable, plan.name, station_id=key, product=product, locked=locked
-        )
-        if row is not None and row.empty:
-            asked = row.window()
-            if asked is None or (asked[0] <= window[0] and window[1] <= asked[1]):
-                continue  # known to answer nothing for this window
-            row = None
-        if row is not None and cache.is_stale(row):
-            if locked is not None:
-                raise DataError(
-                    f"Frozen data mode detected a SHA-256 mismatch for {plan.variable}/{plan.name}/"
-                    f"{sid}: {row.path} changed after hydromodpy.lock pinned it. Restore the file",
-                    code="E210",
-                )
-            cache.forget(row)
-            row = None
-        rec = None if row is None else _read_chronicle(row, plan, request)
-        if rec is None:
-            missing.append(sid)
-            continue
-        first, last = (
-            pd.Timestamp(rec.stamps.min()).to_pydatetime(),
-            pd.Timestamp(rec.stamps.max()).to_pydatetime(),
-        )
-        asked = row.window()
-        covered = (min(first, asked[0]), max(last, asked[1])) if asked else (first, last)
-        gaps = _gaps(covered, *window)
-        if not gaps:
-            ready.append(rec)
-            continue
-        reject_frozen_download(
-            locked,
-            variable=plan.variable,
-            source=plan.name,
-            station_id=sid,
-            detail=f"is cached from {covered[0]:%Y-%m-%d} to {covered[1]:%Y-%m-%d} and the run asks "
-            f"for {window[0]:%Y-%m-%d} to {window[1]:%Y-%m-%d}",
-        )
-        parts: list[Record] = []
-        for gap in gaps:
-            got = _run(
-                fn,
-                plan,
-                spec.model_copy(update={"station_ids": [sid]}),
-                replace(request, start=gap[0], end=gap[1]),
-                call,
-            )
-            parts.extend(got.records)
-        grown = (min(covered[0], window[0]), max(covered[1], window[1]))
-        if parts:
-            rec = _merge(rec, *parts)
-        _persist_station(plan, rec, grown, request, call, locked, product)
-        ready.append(rec)
-    fresh: list[Record] = []
-    if missing:
-        got = _run(fn, plan, spec.model_copy(update={"station_ids": missing}), request, call)
-        fresh = [r for r in got.records if r.stamps.size]
-        for rec in fresh:
-            _persist_station(plan, rec, window, request, call, locked, product)
-        seen = {r.station_id for r in fresh}
-        for sid in missing:
-            if sid in seen or any(_site_station(s or "", sid) for s in seen):
-                continue
-            stem = cache.chronicle_stem(plan.variable, plan.name, sid)
-            with cache.chronicle(request.folder, stem):
-                cache.record_empty(
-                    call.data_root,
-                    cache.empty_path_for(request.folder, stem),
-                    variable=plan.variable,
-                    source=plan.name,
-                    station_id=sid,
-                    product=product,
-                    asked_window=window,
-                    license=LICENCES.get(plan.name),
-                    fetched_at=datetime.now(UTC),
-                    locked=locked,
-                )
-    return Loaded(variable=plan.variable, records=(*ready, *fresh))
-
-
-# -- the generic url source -----------------------------------------------------------------------------
-
-
-def _url_hosts(spec: Any) -> tuple[str, ...]:
-    host = urlsplit(spec.url).hostname
-    return (host.lower(),) if host else ()
-
-
-def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> Path:
-    """Fill the data cache from the URL of `spec` and return the cached file.
-
-    A pinned file is found by its digest. An unpinned one is revalidated by a HEAD request
-    (ETag, Last-Modified) unless the run is frozen, where the lockfile pins its bytes. A
-    frozen run never downloads.
-    """
-    locked = locked_of(call)
-    folder = request.folder
-    folder.mkdir(parents=True, exist_ok=True)
-    parts = urlsplit(spec.url)
-    host = (parts.hostname or "unknown").lower().replace(".", "-")[:32]
-    suffix = Path(parts.path).suffix or ".bin"
-    digest = spec.sha256.strip().lower() if spec.sha256 else None
-    if digest:
-        for path in folder.glob(f"{variable}_url_*_{digest[:8]}.*"):
-            plain = not path.name.endswith((".json", ".part"))
-            if path.is_file() and plain and sha256_file(path) == digest:
-                return path
-    else:
-        index = cache.scan(call.data_root)
-        for row in index.select(variable, "url"):
-            if (
-                row.origin != spec.url
-                or not row.path.is_file()
-                or row.path.parent != folder.resolve()
-            ):
-                continue
-            if locked is not None:
-                reject_frozen_row(
-                    locked,
-                    variable=variable,
-                    source="url",
-                    station_id=None,
-                    path=cache.relative(index, row.path),
-                    sha256=row.sha256,
-                )
-                return row.path
-            try:
-                seen = http.resolve(call, spec.url)
-            except (DataError, ConfigError):
-                continue
-            same = seen.etag and row.etag and seen.etag == row.etag
-            same = same or (
-                seen.last_modified and row.last_modified and seen.last_modified == row.last_modified
-            )
-            if same or not (seen.etag or seen.last_modified):
-                return row.path
-    reject_frozen_download(
-        locked,
-        variable=variable,
-        source="url",
-        station_id=None,
-        detail=f"is not cached ({spec.url})",
-    )
-    token = digest[:8] if digest else hashlib.sha256(spec.url.encode()).hexdigest()[:8]
-    dest = folder / f"{variable}_url_{host}_{token}{suffix}"
-    got = http.download(call, spec.url, dest, digest)
-    if not Path(parts.path).suffix:  # the server names the suffix, e.g. a WCS GetCoverage
-        named = _suffix_of(got)
-        if named is not None and named != suffix:
-            os.replace(dest, dest.with_suffix(named))
-            dest = dest.with_suffix(named)
-    cache.record(
-        call.data_root,
-        dest,
-        variable=variable,
-        source="url",
-        origin=spec.url,
-        etag=got.etag,
-        last_modified=got.last_modified,
-        license=spec.license,
-        state="raw",
-        fetched_at=datetime.now(UTC),
-        locked=locked,
-    )
-    return dest
-
-
-_SUFFIX_OF_TYPE = {
-    "image/tiff": ".tif",
-    "image/geotiff": ".tif",
-    "application/geotiff": ".tif",
-    "application/netcdf": ".nc",
-    "application/x-netcdf": ".nc",
-    "application/zip": ".zip",
-    "application/geo+json": ".geojson",
-    "application/geopackage+sqlite3": ".gpkg",
-    "text/csv": ".csv",
-}
-
-
-def _suffix_of(got: http.Fetched) -> str | None:
-    """The suffix the answer names, by `Content-Disposition` then `Content-Type`."""
-    if got.filename:
-        suffix = Path(got.filename).suffix.lower()
-        if 1 < len(suffix) <= 8 and suffix[1:].isascii() and suffix[1:].isalnum():
-            return suffix
-    if got.content_type:
-        return _SUFFIX_OF_TYPE.get(got.content_type.split(";")[0].strip().lower())
-    return None
-
-
-def url_source(variable: str, read: Callable[[Any, Request, Call], Loaded]):
-    """The `<variable>_url` source: download into the cache, then read the file with `read`.
-
-    `read` is the file source of the family. It receives the spec with `source="file"` and
-    `path` set to the cached file, so a URL only fills the cache and the run reads a file.
-    """
-
-    @source(variable, "url", hosts=_url_hosts, kind="files")
-    def url(spec: Any, request: Request, call: Call) -> Loaded:
-        path = fetch_url(variable, spec, request, call)
-        return read(spec.model_copy(update={"source": "file", "path": path}), request, call)
-
-    return url

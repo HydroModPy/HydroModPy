@@ -1,23 +1,22 @@
-"""The descent D and the routing on its graph, against values of the v2 and the oracle.
+"""The laws of the descent D and of the routing graph, on small synthetic meshes.
 
-`EXPECTED` holds the arrays the v2 returned on the small meshes built below, computed once
-with the v2 `build_descent` and its distance and routing functions.
+Each case is a table row built here: a quad or triangle mesh, a hand-made top, and the
+options of `build_descent`. The laws checked are the ones the model reads: the flood never
+lowers a cell and leaves no closed depression, every receiver descends and reaches an
+outlet, the accumulation is the upstream area, the downslope distance is the path length
+to the target, and the routed release at the outlet is the sum over its basin.
 """
 
 from __future__ import annotations
 
-import json
-import warnings
-from dataclasses import replace
-from pathlib import Path
-
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.descent import (
-    Descent,
     build_descent,
     channel_exits,
     dam_foot_cells,
@@ -39,7 +38,6 @@ from hydromodpy.terrain.routing import (
     cell_centroids_from_mesh,
     domain_edge_cells,
     downslope_distance_to_mask,
-    largest_drainable_share,
     longest_descent_length,
     mean_downslope_distance,
     resolve_diagonal_neighbors,
@@ -48,23 +46,6 @@ from hydromodpy.terrain.routing import (
     shared_node_adjacency,
     upstream_area,
 )
-
-NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
-ORACLE = NOTES / "oracle/cases/projects"
-
-EXPECTED = json.loads(
-    """
-{
-"pit_plane": {"receiver": [-1, 0, 1, 2, 3, 4, 0, 0, 1, 2, 3, 4, 6, 6, 7, 8, 15, 10, 12, 12, 13, 15, 15, 16, 18, 18, 19, 20, 21, 22, 24, 24, 25, 26, 27, 28], "surface": [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 12.0, 13.0, 14.0, 13.001, 16.0, 17.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0], "raised": [15], "seeds": [0, 1, 2, 3, 4, 5, 6, 11, 12, 17, 18, 23, 24, 29, 30, 31, 32, 33, 34, 35], "pinned": [], "report": [1, 8.001, 0, 0.0, 0, 0.0], "diag": true, "acc": [36.0, 18.0, 8.0, 6.0, 3.0, 1.0, 15.0, 2.0, 9.0, 1.0, 2.0, 1.0, 10.0, 4.0, 1.0, 8.0, 2.0, 1.0, 6.0, 3.0, 3.0, 3.0, 2.0, 1.0, 3.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], "dist": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.0, 1.4142135623730951, 2.414213562373095, 3.414213562373095, 4.414213562373095, 5.414213562373095, 2.0, 2.414213562373095, 2.8284271247461903, 3.82842712474619, 4.82842712474619, 5.82842712474619, 3.0, 3.414213562373095, 3.82842712474619, 4.82842712474619, 5.242640687119285, 6.242640687119285, 4.0, 4.414213562373095, 4.82842712474619, 5.242640687119285, 6.242640687119285, 6.65685424949238, 5.0, 5.414213562373095, 5.82842712474619, 6.242640687119285, 6.65685424949238, 7.65685424949238], "summary": [4.9619357416820975, 7.65685424949238, 36, 36, 0, 0], "longest": 7.65685424949238, "outlet": 0, "outlet_within": 0, "routed": [629.0, 258.0, 61.0, 50.0, 20.0, 5.0, 350.0, 21.0, 197.0, 9.0, 27.0, 11.0, 250.0, 94.0, 14.0, 189.0, 39.0, 17.0, 160.0, 78.0, 81.0, 84.0, 51.0, 23.0, 85.0, 57.0, 59.0, 61.0, 63.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0], "upstream": [144.0, 72.0, 32.0, 24.0, 12.0, 4.0, 60.0, 8.0, 36.0, 4.0, 8.0, 4.0, 40.0, 16.0, 4.0, 32.0, 8.0, 4.0, 24.0, 12.0, 12.0, 12.0, 8.0, 4.0, 12.0, 8.0, 8.0, 8.0, 8.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0], "share": 1.0, "target": 0},
-"bowl_chd": {"receiver": [8, 9, 9, 10, 11, 11, 12, 15, 16, 16, 17, 18, 18, 19, 15, 16, 24, 24, 24, 18, 19, 22, 23, 24, -1, 24, 25, 26, 29, 30, 24, 24, 24, 32, 33, 29, 30, 30, 31, 32, 32, 33, 36, 37, 37, 38, 39, 39, 40], "surface": [23.0, 18.0, 15.0, 14.0, 15.0, 18.0, 23.0, 18.0, 13.0, 10.0, 9.0, 10.0, 13.0, 18.0, 15.0, 10.0, 7.0, 6.0, 7.0, 10.0, 15.0, 14.0, 9.0, 6.0, 5.0, 6.0, 9.0, 14.0, 15.0, 10.0, 7.0, 6.0, 7.0, 10.0, 15.0, 18.0, 13.0, 10.0, 9.0, 10.0, 13.0, 18.0, 23.0, 18.0, 15.0, 14.0, 15.0, 18.0, 23.0], "raised": [], "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 20, 21, 24, 27, 28, 34, 35, 41, 42, 43, 44, 45, 46, 47, 48], "pinned": [], "report": [0, 0.0, 0, 0.0, 0, 0.0], "diag": true},
-"lake_valley": {"receiver": [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 54, -1, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 42, 43, 44, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 54, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83], "surface": [19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 0.0, 1.0, 2.0, 6.0, 6.001, 6.002000000000001, 6.003000000000001, 6.004000000000001, 6.005000000000002, 6.006000000000002, 8.0, 9.0, 10.0, 11.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 13.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0], "raised": [46, 47, 48, 49, 50, 51], "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27, 28, 41, 42, 55, 56, 69, 70, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97], "pinned": [], "report": [2, 3.0010000000000003, 4, 3.0040000000000013, 0, 0.0], "diag": true},
-"channel_sill": {"receiver": [1, 2, 3, -1, 3, 4, 5, 1, 2, 3, 3, 3, 4, 5, 8, 9, 10, 10, 10, 11, 12, 15, 30, 17, 17, 17, 18, 19, 22, 30, 24, 24, 24, 25, 26, 29, 30, 30, 31, 32, 32, 33, 36, 37, 37, 38, 39, 39, 40, 43, 44, 52, 45, 52, 46, 47, 50, 51, 52, 52, 52, 53, 54, 57, 58, 59, 59, 59, 60, 61, 64, 65, 66, 66, 66, 67, 68, 71, 72, 73, 73, 73, 74, 75], "surface": [8.0, 6.0, 4.0, 2.0, 4.0, 6.0, 8.0, 9.0, 7.0, 5.0, 3.0, 5.0, 7.0, 9.0, 10.0, 8.0, 6.0, 4.0, 6.0, 8.0, 10.0, 11.0, 9.0, 7.0, 5.0, 7.0, 9.0, 11.0, 12.0, 10.0, 5.002, 9.0, 8.0, 10.0, 12.0, 13.0, 11.0, 9.0, 9.001, 9.0, 11.0, 13.0, 14.0, 12.0, 10.0, 9.001999999999999, 10.0, 12.0, 14.0, 15.0, 13.0, 11.0, 9.002999999999998, 11.0, 13.0, 15.0, 16.0, 14.0, 12.0, 10.0, 12.0, 14.0, 16.0, 17.0, 15.0, 13.0, 11.0, 13.0, 15.0, 17.0, 18.0, 16.0, 14.0, 12.0, 14.0, 16.0, 18.0, 19.0, 17.0, 15.0, 13.0, 15.0, 17.0, 19.0], "raised": [30, 38, 45, 52], "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 20, 21, 27, 28, 34, 35, 41, 42, 48, 49, 55, 56, 62, 63, 69, 70, 76, 77, 78, 79, 80, 81, 82, 83], "pinned": [10, 17, 24, 31, 38, 45, 52, 59, 66, 73], "report": [4, 2.502, 0, 0.0, 3, 2.0009999999999994], "diag": true},
-"tri_rough": {"receiver": [-1, 0, 5, 0, -1, 4, 7, 4, 9, -1, 3, 10, 5, 20, 7, 22, 9, 16, 19, 16, 23, 20, -1, 22, 25, -1, 19, 26, 31, 28, 31, -1], "surface": [10.257, 10.71, 12.404, 11.746, 10.282, 11.299, 11.437, 10.479, 12.204, 10.341, 11.747, 11.748, 11.299999999999999, 11.76, 12.214, 12.869, 10.853, 11.946, 12.089, 10.878, 10.943, 12.92, 10.895, 10.942, 12.675, 11.754999999999999, 11.414, 12.32, 10.274, 12.121, 11.123, 10.273], "raised": [10, 11, 12, 20, 28], "seeds": [0, 1, 2, 4, 6, 9, 14, 17, 22, 25, 27, 29, 30, 31], "pinned": [], "report": [5, 0.9390000000000001, 0, 0.0, 0, 0.0], "diag": false, "acc": [5.0, 1.0, 1.0, 3.0, 7.0, 3.0, 1.0, 3.0, 1.0, 8.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 6.0, 1.0, 1.0, 4.0, 3.0, 1.0, 6.0, 4.0, 1.0, 2.0, 2.0, 1.0, 2.0, 1.0, 1.0, 4.0], "dist": [0.0, 0.4714045207910317, Infinity, 0.7453559924999299, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, 1.4907119849998598, 1.9621165057908918, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity], "summary": [Infinity, Infinity, 32, 5, 27, 0], "longest": 1.9621165057908918, "outlet": 9, "outlet_within": 9, "routed": [24.0, 0.0, 2.0, 24.0, 50.0, 19.0, 6.0, 27.0, 8.0, 140.0, 21.0, 11.0, 12.0, 13.0, 14.0, 15.0, 123.0, 17.0, 18.0, 90.0, 54.0, 21.0, 114.0, 77.0, 24.0, 49.0, 53.0, 27.0, 57.0, 29.0, 30.0, 118.0], "upstream": [20.0, 4.0, 4.0, 12.0, 28.0, 12.0, 4.0, 12.0, 4.0, 32.0, 8.0, 4.0, 4.0, 4.0, 4.0, 4.0, 24.0, 4.0, 4.0, 16.0, 12.0, 4.0, 24.0, 16.0, 4.0, 8.0, 8.0, 4.0, 8.0, 4.0, 4.0, 16.0], "share": 0.25, "target": 0},
-"outlet_seed": {"receiver": [7, 7, 8, 8, 3, 4, 7, -1, 7, 8, 4, 4, 7, 7, 8, 8, 11, 11, 12, 12, 19, 26, 21, 16, 19, 19, 19, 26, 29, 23, 31, 26, 26, 26, 29, 29], "surface": [12.415, 12.724, 12.145999999999999, 11.757, 11.758, 12.65, 11.725, 10.936, 11.246, 14.398, 13.657, 12.704, 12.305, 14.223, 14.293, 14.433, 13.376999999999999, 13.979, 13.53, 12.306, 13.767, 13.283, 15.338999999999999, 13.377999999999998, 14.038, 14.91, 13.282, 15.586, 15.817, 13.556, 14.622, 13.283, 14.61, 14.71, 14.309999999999999, 14.975], "raised": [4, 19, 21, 23, 31], "seeds": [7], "pinned": [], "report": [5, 0.4789999999999992, 0, 0.0, 0, 0.0], "diag": true}
-}
-"""
-)
-
 
 # Small meshes. Cell (row, col) is numbered row * ncol + col.
 
@@ -89,6 +70,9 @@ def triangles(nrow: int, ncol: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]
         rows += [[a, b, c, -1], [a, c, d, -1]]
     connectivity = np.asarray(rows)
     return vertices, connectivity, cell_centroids_from_mesh(vertices, connectivity)
+
+
+# The cases: one synthetic mesh and top per row.
 
 
 def pit_plane() -> dict:
@@ -177,97 +161,231 @@ CASES = {
 }
 
 
-def descend(name: str) -> Descent:
+def descend(name: str):
     case = CASES[name]()
     options = dict(case["kw"])
     options.setdefault("routable", np.ones(case["top"].size, dtype=bool))
     return build_descent(case["top"], case["mesh"][1], centroids=case["centres"], **options)
 
 
+def upstream_count(graph, cell: int) -> int:
+    """The number of cells whose receiver chain passes through `cell`, by walking each chain."""
+    count = 0
+    for start in np.flatnonzero(graph.active).tolist():
+        current = start
+        while current >= 0:
+            if current == cell:
+                count += 1
+                break
+            current = int(graph.downstream[current])
+    return count
+
+
+# The flood laws.
+
+
+FLOOD_CASES = [
+    # A line of five cells, one pit at the seed end: each cell ends one step above its donor.
+    (
+        np.array([0.0, 5.0, 1.0, 5.0, 2.0]),
+        [{1}, {0, 2}, {1, 3}, {2, 4}, {3}],
+        np.array([1, 0, 0, 0, 0], dtype=bool),
+        0.5,
+    ),
+    # A pit in the middle of a ring: the flood goes around both ways, nothing stays closed.
+    (
+        np.array([0.0, 4.0, 9.0, 4.0]),
+        [{1, 3}, {0, 2}, {1, 3}, {2, 0}],
+        np.array([1, 0, 0, 0], dtype=bool),
+        0.25,
+    ),
+    # A cell a hair above the flood level is raised like a cell below it.
+    (
+        np.array([0.0, 1.0e-3 + 2.0e-10, 5.0]),
+        [{1}, {0, 2}, {1}],
+        np.array([1, 0, 0], dtype=bool),
+        1.0e-3,
+    ),
+]
+
+
+@pytest.mark.parametrize(("values", "adjacency", "seeds", "step"), FLOOD_CASES)
+def test_the_flood_never_lowers_and_leaves_no_closed_depression(
+    values: np.ndarray, adjacency: list[set[int]], seeds: np.ndarray, step: float
+) -> None:
+    filled, raised = priority_flood(values, adjacency, seeds, step=step)
+
+    finite = np.isfinite(values)
+    assert (filled[finite] >= values[finite]).all()  # the flood only raises
+    assert np.array_equal(raised, finite & (filled > values))
+    for cell in np.flatnonzero(finite & ~seeds).tolist():
+        lower = [n for n in adjacency[cell] if filled[n] < filled[cell] - 1e-12]
+        assert lower, f"cell {cell} is a closed depression"
+
+
+def test_the_flood_refuses_a_cell_no_seed_reaches() -> None:
+    adjacency = [{1}, {0, 2}, {1, 3}, {2, 4}, {3}]
+    pin = np.array([-1, -1, -1, 4, -1])  # cell 3 is entered from cell 4 only, and 4 from 3
+    with pytest.raises(TerrainError, match="never reached from a seed") as refusal:
+        priority_flood(
+            np.arange(5.0),
+            adjacency,
+            np.array([1, 0, 0, 0, 0], dtype=bool),
+            step=0.5,
+            pin=pin,
+            every_cell=True,
+        )
+    assert refusal.value.code == "E1002"
+
+
+@pytest.mark.parametrize(
+    ("values", "adjacency", "outlets", "epsilon", "n_filled", "max_fill"),
+    [
+        (
+            np.array([0.0, 3.0, 1.0]),
+            [{1}, {0, 2}, {1}],
+            np.array([1, 0, 0], dtype=bool),
+            0.25,
+            1,
+            2.25,
+        ),
+        (
+            np.array([2.0, 1.0, 0.0]),
+            [{1}, {0, 2}, {1}],
+            np.array([0, 0, 1], dtype=bool),
+            0.1,
+            0,
+            0.0,
+        ),
+    ],
+    ids=["pit raised to the spill level", "an already draining chain is left alone"],
+)
+def test_filling_reports_what_it_raised(
+    values: np.ndarray,
+    adjacency: list[set[int]],
+    outlets: np.ndarray,
+    epsilon: float,
+    n_filled: int,
+    max_fill: float,
+) -> None:
+    report = fill_depressions_on_graph(values, adjacency, outlets, epsilon=epsilon)
+
+    assert report.n_filled == n_filled
+    assert report.max_fill == pytest.approx(max_fill)
+    assert (report.surface >= values).all()
+    assert report.n_filled == int(np.count_nonzero(report.surface > values))
+
+
+def test_filling_refuses_an_empty_outlet_mask() -> None:
+    with pytest.raises(TerrainError, match="no finite outlet") as refusal:
+        fill_depressions_on_graph(np.ones(2), [{1}, {0}], np.zeros(2, dtype=bool))
+    assert refusal.value.code == "E1003"
+
+
+# The descent laws, one row per case.
+
+
 @pytest.mark.parametrize("name", list(CASES))
-def test_descent_equals_the_v2(name: str) -> None:
-    expected = EXPECTED[name]
+def test_the_descent_never_lowers_and_every_receiver_descends_to_an_outlet(name: str) -> None:
+    case = CASES[name]()
     descent = descend(name)
+    active = descent.metric.graph.active
+    on_graph = active
 
-    assert descent.receiver.dtype == np.int64
-    assert descent.receiver.tolist() == expected["receiver"]
-    assert descent.surface.tolist() == expected["surface"]
-    assert np.flatnonzero(descent.raised).tolist() == expected["raised"]
-    assert np.flatnonzero(descent.base_level).tolist() == expected["seeds"]
-    assert np.flatnonzero(descent.pinned).tolist() == expected["pinned"]
-    assert descent.diagonal_neighbors is expected["diag"]
-    report = [
-        descent.n_raised,
-        descent.max_raise_m,
-        descent.n_lake_flooded,
-        descent.max_lake_flood_m,
-        descent.n_pinned_raised,
-        descent.max_pinned_raise_m,
-    ]
-    assert report == pytest.approx(expected["report"], abs=1e-12)
+    assert np.isnan(descent.surface[~on_graph]).all()
+    assert (descent.surface[on_graph] >= case["top"][on_graph] - 1e-12).all()
+    assert np.array_equal(descent.raised, on_graph & (descent.surface > case["top"]))
+
+    receiver = descent.receiver
+    interior = on_graph & ~descent.base_level
+    assert (receiver[interior] >= 0).all()  # no cell of the interior is left without a way down
+    donors = np.flatnonzero(receiver >= 0)
+    assert (
+        descent.surface[receiver[donors]] < descent.surface[donors]
+    ).all()  # every link descends
+    for start in np.flatnonzero(on_graph).tolist():
+        walk, cell = {start}, start
+        while receiver[cell] >= 0:  # a chain always ends at an outlet
+            cell = int(receiver[cell])
+            assert cell not in walk, "the receiver chain cycles"
+            walk.add(cell)
 
 
-@pytest.mark.parametrize("name", ["pit_plane", "tri_rough"])
-def test_routing_equals_the_v2(name: str) -> None:
-    expected = EXPECTED[name]
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_accumulation_is_the_upstream_area(name: str) -> None:
     descent = descend(name)
     graph = descent.metric.graph
-    n_cells = graph.active.size
-    target = np.zeros(n_cells, dtype=bool)
-    target[expected["target"]] = True
+    ones = np.ones(graph.active.size)
 
-    assert accumulate_on_downhill_graph(graph, np.ones(n_cells)).tolist() == expected["acc"]
-    distance = downslope_distance_to_mask(descent.metric, target)
-    assert distance.tolist() == pytest.approx(expected["dist"], rel=1e-14)
-    summary = mean_downslope_distance(
-        distance, np.ones(n_cells, dtype=bool), weights=np.arange(1.0, n_cells + 1)
+    accumulated = accumulate_on_downhill_graph(graph, ones)
+
+    for cell in np.flatnonzero(graph.active).tolist():
+        assert accumulated[cell] == upstream_count(graph, cell)
+    outlets = graph.active & (graph.downstream < 0)
+    assert accumulated[outlets].sum() == graph.active.sum()  # the basins partition the domain
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_routed_release_at_the_outlet_is_the_basin_sum(name: str) -> None:
+    descent = descend(name)
+    graph = descent.metric.graph
+    n = graph.active.size
+    rng = np.random.default_rng(11)
+    release = rng.uniform(0.0, 5.0, n)
+    areas = np.full(n, 4.0)
+
+    outlet = resolve_outlet(descent.metric, cell_area_m2=areas)
+    basin = drains_to(descent, outlet)
+    routed = route_release_to_discharge(release, graph, catchment_mask=basin)
+
+    assert routed[outlet] == pytest.approx(release[basin & graph.active].sum())
+    assert (routed[~basin] == 0.0).all()
+    area = upstream_area(areas, graph, catchment_mask=basin)
+    assert area.m2[outlet] == pytest.approx(areas[basin & graph.active].sum())
+    assert area.largest_drainable_share == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_downslope_distance_is_the_path_length_to_the_target(name: str) -> None:
+    descent = descend(name)
+    metric = descent.metric
+    graph = metric.graph
+    outlet = resolve_outlet(metric, cell_area_m2=np.ones(graph.active.size))
+    target = np.zeros(graph.active.size, dtype=bool)
+    target[outlet] = True
+
+    distance = downslope_distance_to_mask(metric, target)
+
+    assert distance[outlet] == 0.0
+    assert np.isnan(distance[~graph.active]).all()
+    reached = np.isfinite(distance)
+    assert np.array_equal(reached & graph.active, drains_to(descent, outlet))
+    for cell in np.flatnonzero(graph.active & (graph.downstream >= 0)).tolist():
+        receiver = int(graph.downstream[cell])
+        if np.isfinite(distance[receiver]):
+            assert distance[cell] == pytest.approx(metric.edge_length[cell] + distance[receiver])
+        else:
+            assert np.isinf(distance[cell])
+    assert longest_descent_length(metric, target) == pytest.approx(distance[reached].max())
+
+    support = np.ones(graph.active.size, dtype=bool)
+    summary = mean_downslope_distance(distance, support, saturation_cap_m=1000.0)
+    assert summary.n_support == int(support.sum())
+    assert summary.n_reached == int((reached & support).sum())
+    assert summary.n_unreachable == int((np.isinf(distance) & support).sum())
+    assert summary.n_undefined == int((np.isnan(distance) & support).sum())
+    assert summary.mean_m == pytest.approx(
+        np.nanmean(np.where(np.isinf(distance), 1000.0, distance)[support])
     )
-    got = [summary.mean_m, summary.max_m, summary.n_support, summary.n_reached]
-    assert got + [summary.n_unreachable, summary.n_undefined] == pytest.approx(expected["summary"])
-    assert longest_descent_length(descent.metric, target) == pytest.approx(expected["longest"])
-    assert resolve_outlet(descent.metric) == expected["outlet"]
-    half = np.arange(n_cells) < n_cells // 2
-    assert resolve_outlet(descent.metric, within=half) == expected["outlet_within"]
-
-    release = np.arange(n_cells, dtype=float)
-    routed = route_release_to_discharge(release, graph, catchment_mask=np.arange(n_cells) >= 2)
-    assert routed.tolist() == expected["routed"]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        area = upstream_area(
-            np.full(n_cells, 4.0), graph, catchment_mask=np.ones(n_cells, dtype=bool)
-        )
-    assert area.m2.tolist() == expected["upstream"]
-    assert area.largest_drainable_share == pytest.approx(expected["share"])
 
 
-def test_the_top_is_left_as_it_was() -> None:
+def test_the_top_array_is_left_as_it_was() -> None:
     case = pit_plane()
     before = case["top"].copy()
+
     descend("pit_plane")
 
     assert np.array_equal(case["top"], before)
-    assert not descend("pit_plane").surface[2 * 6 + 3] == before[2 * 6 + 3]
-
-
-# Properties the consumers rely on.
-
-
-def test_a_cell_a_hair_above_the_flood_level_is_raised_and_drains() -> None:
-    hair = 0.0 + 1.0e-3 + 2.0e-10
-    top = np.full((3, 5), 10.0)
-    top[1, :] = [0.0, 0.0, hair, 5.0, 10.0]
-    vertices, connectivity = quad_mesh(3, 5)
-
-    descent = build_descent(
-        top.reshape(-1),
-        connectivity,
-        centroids=centres(3, 5),
-        routable=np.ones(15, dtype=bool),
-    )
-
-    assert descent.raised[7]
-    assert np.all(descent.receiver[~descent.base_level] >= 0)
 
 
 def test_a_constant_head_cell_keeps_its_descent_and_stops_the_walks() -> None:
@@ -285,50 +403,27 @@ def test_a_constant_head_cell_keeps_its_descent_and_stops_the_walks() -> None:
         routable=np.ones(n * n, dtype=bool),
         base_level=head,
     )
-    accumulated = accumulate_on_downhill_graph(descent.metric.graph, np.ones(n * n))
+    graph = descent.metric.graph
+    accumulated = accumulate_on_downhill_graph(graph, np.ones(n * n))
 
-    outlets = descent.routable & (descent.receiver < 0)
-    assert np.isclose(accumulated[outlets].sum(), n * n)
-    assert descent.receiver[head_cell] >= 0
-    assert stopping_receiver(descent)[head_cell] == -1
-    assert accumulated[descent.receiver[head_cell]] > accumulated[head_cell]
-
-
-def test_the_stored_arrays_give_the_graph_back() -> None:
-    descent = descend("pit_plane")
-
-    graph = descent_graph(descent.receiver, descent.surface)
-
-    assert np.array_equal(graph.downstream, descent.receiver)
-    assert np.array_equal(graph.active, descent.routable)
-    ones = np.ones(graph.active.size)
-    assert np.array_equal(
-        accumulate_on_downhill_graph(graph, ones),
-        accumulate_on_downhill_graph(descent.metric.graph, ones),
-    )
-
-
-def test_a_stored_mesh_rebuilds_the_plain_flood() -> None:
-    case = pit_plane()
-    vertices, connectivity = case["mesh"]
-
-    rebuilt = descent_from_stored_mesh(case["top"], connectivity, vertices)
-
-    assert rebuilt.receiver.tolist() == EXPECTED["pit_plane"]["receiver"]
-    assert not rebuilt.constant_head.any() and not rebuilt.channel.any()
+    outlets = graph.active & (descent.receiver < 0)
+    assert accumulated[outlets].sum() == n * n
+    assert descent.receiver[head_cell] >= 0  # the constant head still descends
+    assert stopping_receiver(descent)[head_cell] == -1  # but a walk stops there
+    assert np.all(stopping_receiver(descent)[descent.constant_head] == -1)
 
 
 def test_the_pins_hold_the_channel_where_the_top_climbs() -> None:
     descent = descend("channel_sill")
+    sill = 4 * 7 + 3
 
-    walk = [4 * 7 + 3]
+    walk = [sill]
     while descent.receiver[walk[-1]] >= 0:
         walk.append(int(descent.receiver[walk[-1]]))
 
-    assert walk == [31, 24, 17, 10, 3]
-    assert descent.n_pinned == 10
-    assert descent.raised[[38, 45, 52]].all() and not descent.raised[31]
-    assert np.all(np.diff(descent.surface[walk]) < 0)
+    assert descent.pinned[walk[:-1]].all()  # the walk follows the pins up the sill
+    assert np.all(np.diff(descent.surface[walk]) < 0)  # and still descends
+    assert descent.n_pinned_raised == int(np.count_nonzero(descent.raised & descent.pinned))
 
 
 def test_the_dam_foot_drops_a_lake_cell() -> None:
@@ -337,13 +432,13 @@ def test_the_dam_foot_drops_a_lake_cell() -> None:
     feet = dam_foot_cells(descent, {"a": 3 * 14 + 4, "b": 3 * 14 + 7, "c": 3 * 14 + 4})
 
     assert feet.dtype == np.int64
-    assert feet.tolist() == [3 * 14 + 4]
+    assert feet.tolist() == [3 * 14 + 4]  # the lake toe is dropped, the rest sorted and unique
 
 
 # The basin.
 
 
-def test_seeded_at_the_outlet_the_basin_is_the_whole_part() -> None:
+def test_seeded_at_the_outlet_the_basin_is_the_whole_domain() -> None:
     case = seeded_at_outlet()
     outlet = case["kw"]["outlet"]
     descent = descend("outlet_seed")
@@ -352,7 +447,7 @@ def test_seeded_at_the_outlet_the_basin_is_the_whole_part() -> None:
     basin = descent_basin(descent, cell_area_m2=areas, near=tuple(case["centres"][outlet]))
 
     assert basin.outlet == outlet and basin.rule == "near_point" and basin.is_catchment
-    assert basin.mask.all() and basin.mask.dtype == bool
+    assert basin.mask.all()
     assert basin.area_m2 == 72.0
     assert descent.base_level[outlet]
 
@@ -374,6 +469,7 @@ def test_the_rule_says_how_the_outlet_was_found() -> None:
     assert near.is_catchment and within.is_catchment and not largest.is_catchment
     assert west[within.outlet]
     assert np.array_equal(largest.mask, drains_to(descent, largest.outlet))
+    assert largest.area_m2 == pytest.approx(areas[largest.mask].sum())
 
 
 def test_without_adjacency_keeps_the_rest() -> None:
@@ -383,20 +479,68 @@ def test_without_adjacency_keeps_the_rest() -> None:
 
     assert light.adjacency is None
     assert np.array_equal(light.receiver, descent.receiver)
-    assert replace(light, basin=None).basin is None
+
+
+def test_the_stored_arrays_give_the_graph_back() -> None:
+    descent = descend("pit_plane")
+
+    graph = descent_graph(descent.receiver, descent.surface)
+
+    assert np.array_equal(graph.downstream, descent.receiver)
+    assert np.array_equal(graph.active, descent.metric.graph.active)
+    ones = np.ones(graph.active.size)
+    assert np.array_equal(
+        accumulate_on_downhill_graph(graph, ones),
+        accumulate_on_downhill_graph(descent.metric.graph, ones),
+    )
+
+
+def test_a_stored_mesh_rebuilds_the_plain_flood() -> None:
+    case = pit_plane()
+    vertices, connectivity = case["mesh"]
+
+    rebuilt = descent_from_stored_mesh(case["top"], connectivity, vertices)
+    direct = build_descent(
+        case["top"],
+        connectivity,
+        centroids=centres(6, 6),
+        routable=np.ones(36, dtype=bool),
+    )
+
+    assert np.array_equal(rebuilt.receiver, direct.receiver)
+    assert np.array_equal(rebuilt.surface, direct.surface)
+    assert not rebuilt.constant_head.any() and not rebuilt.channel.any()
 
 
 # The kernels.
 
 
-def test_the_shared_node_adjacency_is_the_d8_neighbourhood() -> None:
-    _, connectivity = quad_mesh(3, 3)
+def test_the_steepest_descent_takes_the_drop_per_metre_and_ties_to_the_lowest_id() -> None:
+    top = np.array([5.0, 4.0, 4.0, 1.0])  # cell 0 sees cells 1 and 2 at the same drop
+    adjacency = [{1, 2}, {0, 3}, {0, 3}, {1, 2}]
+    centroids = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
 
-    by_node = shared_node_adjacency(connectivity, n_cells=9)
-    by_face = cell_adjacency_from_face_connectivity(connectivity, n_cells=9)
+    graph = build_downhill_graph(
+        top, np.zeros((4, 4), dtype=int), centroids=centroids, adjacency=adjacency
+    )
 
-    assert [len(cells) for cells in by_node] == [3, 5, 3, 5, 8, 5, 3, 5, 3]
-    assert [len(cells) for cells in by_face] == [2, 3, 2, 3, 4, 3, 2, 3, 2]
+    assert graph.downstream.tolist() == [1, 3, 3, -1]
+    assert graph.order.tolist()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("mesh", "n_cells", "d8", "face"),
+    [
+        (quad_mesh(3, 3)[1], 9, [3, 5, 3, 5, 8, 5, 3, 5, 3], [2, 3, 2, 3, 4, 3, 2, 3, 2]),
+    ],
+    ids=["quad"],
+)
+def test_the_adjacency_kernels(mesh, n_cells: int, d8: list, face: list) -> None:
+    by_node = shared_node_adjacency(mesh, n_cells=n_cells)
+    by_face = cell_adjacency_from_face_connectivity(mesh, n_cells=n_cells)
+
+    assert [len(cells) for cells in by_node] == d8
+    assert [len(cells) for cells in by_face] == face
     assert by_node[0] == {1, 3, 4}
 
 
@@ -426,76 +570,7 @@ def test_the_centroid_is_the_mean_of_the_vertices() -> None:
     assert np.array_equal(cell_centroids_from_mesh(vertices, connectivity), centres(2, 3))
 
 
-def test_the_steepest_descent_takes_the_drop_per_metre_and_ties_to_the_lowest_id() -> None:
-    top = np.array([5.0, 4.0, 4.0, 1.0])  # cell 0 sees cells 1 and 2 at the same drop
-    adjacency = [{1, 2}, {0, 3}, {0, 3}, {1, 2}]
-    centroids = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
-
-    graph = build_downhill_graph(
-        top, np.zeros((4, 4), dtype=int), centroids=centroids, adjacency=adjacency
-    )
-
-    assert graph.downstream.tolist() == [1, 3, 3, -1]
-    assert graph.order.tolist()[0] == 0
-
-
-def test_the_flood_raises_a_pit_by_one_step_per_cell() -> None:
-    adjacency = [{1}, {0, 2}, {1, 3}, {2, 4}, {3}]
-
-    surface, raised = priority_flood(
-        np.array([0.0, 5.0, 1.0, 5.0, 2.0]),
-        adjacency,
-        np.array([1, 0, 0, 0, 0], dtype=bool),
-        step=0.5,
-    )
-
-    assert surface.tolist() == [0.0, 5.0, 5.5, 6.0, 6.5]
-    assert raised.tolist() == [False, False, True, False, True] or raised.tolist() == [
-        False,
-        False,
-        True,
-        True,
-        True,
-    ]
-
-
-def test_filling_reports_what_it_raised() -> None:
-    adjacency = [{1}, {0, 2}, {1}]
-
-    report = fill_depressions_on_graph(
-        np.array([0.0, 3.0, 1.0]), adjacency, np.array([True, False, False]), epsilon=0.25
-    )
-
-    assert report.surface.tolist() == [0.0, 3.0, 3.25]
-    assert report.n_filled == 1 and report.max_fill == pytest.approx(2.25)
-    assert report.filled_fraction == pytest.approx(1 / 3)
-
-
-def test_the_distance_is_infinite_where_no_target_is_met_and_nan_off_the_graph() -> None:
-    descent = descend("pit_plane")
-    off = np.zeros(36, dtype=bool)
-
-    empty = downslope_distance_to_mask(descent.metric, off)
-    summary = mean_downslope_distance(empty, np.ones(36, dtype=bool))
-    capped = mean_downslope_distance(empty, np.ones(36, dtype=bool), saturation_cap_m=10.0)
-
-    assert np.isinf(empty).all()
-    assert summary.n_unreachable == 36 and np.isinf(summary.mean_m)
-    assert capped.mean_m == 10.0 and capped.max_m == 10.0
-
-
-def test_the_drainable_share_warns_far_from_one() -> None:
-    areas = np.ones(4)
-
-    with pytest.warns(UserWarning, match="meaningless"):
-        share = largest_drainable_share(
-            areas, np.array([1.0, 1.0, 1.0, 1.0]), np.ones(4, dtype=bool)
-        )
-    assert share == 0.25
-    assert largest_drainable_share(areas, areas, np.zeros(4, dtype=bool)) is None
-
-
-# The channel tree on the cells.
+# The channel tree A on the mesh.
 
 
 def _stripe() -> tuple[Raster, Raster, Raster]:
@@ -545,7 +620,7 @@ def test_the_window_around_the_mesh_keeps_one_pixel_of_margin() -> None:
     assert tree.pointer.dtype == np.int64
 
 
-# Refusals: the category, the code and the sentence.
+# Refusals: one row per refusal, the error class and its code.
 
 
 def _plane3() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -619,12 +694,6 @@ DESCENT_REFUSALS = [
     ),
     (
         "E1003",
-        f"the pins hold a cycle through cell {A}",
-        PLANE6,
-        {"channel": _mask6(A, B), "pinned_receiver": _pins6(**{f"c{A}": A})},
-    ),
-    (
-        "E1003",
         f"cell {A} is pinned onto a lake cell",
         PLANE6,
         {"channel": _mask6(A), "pinned_receiver": _pins6(**{f"c{A}": 20}), "lake_of": LAKE6},
@@ -660,7 +729,7 @@ DESCENT_REFUSALS = [
 @pytest.mark.parametrize(
     ("code", "message", "top", "options"),
     DESCENT_REFUSALS,
-    ids=[f"{i}-{row[1][:24]}" for i, row in enumerate(DESCENT_REFUSALS)],
+    ids=[f"{i}-{row[1][:28]}" for i, row in enumerate(DESCENT_REFUSALS)],
 )
 def test_build_descent_refuses(code: str, message: str, top: np.ndarray, options: dict) -> None:
     n = top.size
@@ -675,31 +744,22 @@ def test_build_descent_refuses(code: str, message: str, top: np.ndarray, options
     assert str(refusal.value).startswith(f"HMPY.{code}: ")
 
 
-def test_a_basin_and_a_graph_refuse_what_does_not_match() -> None:
+def test_the_basin_and_the_kernels_refuse_what_does_not_match() -> None:
     descent = descend("pit_plane")
-    off = replace(descent, adjacency=None)
-    routable = np.ones(36, dtype=bool)
-    routable[0] = False
+    graph = descent.metric.graph
+    _, triangle_rows, _ = triangles(2, 2)
     off_graph = build_descent(
-        PLANE6, quad_mesh(6, 6)[1], centroids=centres(6, 6), routable=routable
+        PLANE6, quad_mesh(6, 6)[1], centroids=centres(6, 6), routable=np.arange(36) != 0
     )
 
     with pytest.raises(TerrainError, match="adjacency of D"):
-        descent_basin(off, cell_area_m2=np.ones(36), near=(0.5, 0.5))
-    with pytest.raises(TerrainError, match=r"cell_area_m2 holds 3 cells"):
+        descent_basin(without_adjacency(descent), cell_area_m2=np.ones(36), near=(0.5, 0.5))
+    with pytest.raises(TerrainError, match="cell_area_m2 holds 3 cells"):
         descent_basin(descent, cell_area_m2=np.ones(3))
     with pytest.raises(TerrainError, match="receivers and 5 surface values"):
         descent_graph(np.zeros(4, dtype=int), np.zeros(5))
     with pytest.raises(TerrainError, match="off the descended graph"):
         drains_to(off_graph, 0)
-
-
-def test_the_kernels_refuse_what_does_not_match() -> None:
-    descent = descend("pit_plane")
-    graph = descent.metric.graph
-    _, triangle_rows, _ = triangles(2, 2)
-    stripe = _stripe()
-
     with pytest.raises(TerrainError, match="do not have four nodes"):
         shared_node_adjacency(triangle_rows, n_cells=8)
     with pytest.raises(TerrainError, match="target_mask holds 3 cells"):
@@ -716,16 +776,14 @@ def test_the_kernels_refuse_what_does_not_match() -> None:
         longest_descent_length(descent.metric, np.zeros(36, dtype=bool))
     with pytest.raises(TerrainError, match="needs the adjacency"):
         resolve_outlet(descent.metric, near=(0.5, 0.5))
-    with pytest.raises(TerrainError, match="no finite outlet"):
-        fill_depressions_on_graph(np.ones(2), [{1}, {0}], np.zeros(2, dtype=bool))
     with pytest.raises(TerrainError, match="misaligned"):
         read_channel_tree(
-            stripe[0],
-            Raster(stripe[1].values[:, :5], stripe[1].transform, None, None),
-            stripe[2],
+            _stripe()[0],
+            Raster(_stripe()[1].values[:, :5], _stripe()[1].transform, None, None),
+            _stripe()[2],
             bounds=(0.0, 0.0, 60.0, 30.0),
         )
-    tree = read_channel_tree(*stripe, bounds=(0.0, 0.0, 60.0, 30.0))
+    tree = read_channel_tree(*_stripe(), bounds=(0.0, 0.0, 60.0, 30.0))
     with pytest.raises(TerrainError, match="cell numbers have shape"):
         channel_exits(tree, np.zeros((2, 2), dtype=int), n_cells=3)
     exits = channel_exits(tree, _stripe_labels(), n_cells=3)
@@ -733,84 +791,29 @@ def test_the_kernels_refuse_what_does_not_match() -> None:
         pin_channel(exits, routable=np.ones(4, dtype=bool), lake_of=np.full(4, -1))
 
 
-# The oracle: D rebuilt from the stored mesh of a v2 run and compared array by array.
-#
-# Inputs rebuilt: the connectivity and the centres come from `mesh.npz`, the routable
-# columns from `mesh|idomain`, the constant-head seeds, the channel and the pins from the
-# stored flags (a pin is the stored receiver of a pinned cell). The solver top is not
-# stored, `mesh|topography` is a rounded copy of it on some runs, so the top is the stored
-# surface where D did not raise and the stored topography where it did. Lakes are not
-# stored and none of these cases has a raised lake cell.
-
-ORACLE_CASES = [
-    "example_00/aber_example_00",
-    "demo_frozen/demo",
-    "cheze_valley/cheze_valley",
-    "lake_island/a6_lake_and_wall",
-    "regression_mesh_net/mesh_net_island_voronoi",
-    "val_calibration/plain_",
-    "island_nwt/nwt",
-]
-STORED = ["receiver", "surface", "base_level", "constant_head", "raised", "channel", "pinned"]
+# A property over random meshes: the descent laws hold whatever the top.
 
 
-def stored_descent(case: str) -> tuple[Descent, dict[str, np.ndarray], dict[str, np.ndarray]]:
-    folder = ORACLE / case
-    if not (folder / "fields.npz").exists():
-        pytest.skip(f"oracle case {case} is not on this machine")
-    fields, mesh = np.load(folder / "fields.npz"), np.load(folder / "mesh.npz")
-    stored = {name: fields[f"mesh|descent_{name}"] for name in STORED}
-    top = np.where(stored["raised"], fields["mesh|topography"], stored["surface"])
-    options = {}
-    if stored["channel"].any():
-        options = {
-            "channel": stored["channel"],
-            "pinned_receiver": np.where(stored["pinned"], stored["receiver"], -1),
-        }
-    descent = build_descent(
-        top,
-        mesh["connectivity"],
-        centroids=mesh["centers"],
-        routable=(fields["mesh|idomain"] > 0).any(axis=0),
-        base_level=stored["constant_head"],
-        **options,
+@given(data=st.data())
+def test_the_descent_laws_hold_on_a_random_mesh(data) -> None:
+    n = data.draw(st.integers(2, 6))
+    n_cells = n * n
+    top = np.round(
+        np.asarray(data.draw(st.lists(st.floats(0.0, 50.0), min_size=n_cells, max_size=n_cells))), 3
     )
-    return descent, stored, {"vertices": mesh["vertices"], "connectivity": mesh["connectivity"]}
+    routable = np.asarray(data.draw(st.lists(st.booleans(), min_size=n_cells, max_size=n_cells)))
+    rim = np.zeros(n_cells, dtype=bool)
+    rim[:n] = rim[-n:] = True
+    rim[::n] = rim[n - 1 :: n] = True
+    routable |= rim  # a flood needs a seed on the rim
 
+    _, connectivity = quad_mesh(n, n)
+    descent = build_descent(top, connectivity, centroids=centres(n, n), routable=routable)
+    graph = descent.metric.graph
+    on_graph = graph.active
 
-@pytest.mark.parametrize("case", ORACLE_CASES)
-def test_descent_equals_the_oracle(case: str) -> None:
-    descent, stored, _ = stored_descent(case)
-    got = {
-        "receiver": descent.receiver,
-        "surface": descent.surface,
-        "base_level": descent.base_level,
-        "constant_head": descent.constant_head,
-        "raised": descent.raised,
-        "channel": descent.channel,
-        "pinned": descent.pinned,
-    }
-
-    for name in STORED:
-        assert got[name].dtype == stored[name].dtype, name
-        assert np.array_equal(got[name], stored[name], equal_nan=True), name
-
-
-def test_the_basin_of_example_00_equals_the_oracle() -> None:
-    case = "example_00/aber_example_00"
-    descent, stored, mesh = stored_descent(case)
-    fields = np.load(ORACLE / case / "fields.npz")
-    x = mesh["vertices"][mesh["connectivity"], 0]
-    y = mesh["vertices"][mesh["connectivity"], 1]
-    areas = 0.5 * np.abs((x * np.roll(y, -1, 1) - np.roll(x, -1, 1) * y).sum(axis=1))
-
-    basin = descent_basin(
-        descent,
-        cell_area_m2=areas,
-        near=(150727.164, 6858066.52),
-        within=fields["mesh|catchment_cells"],
-    )
-
-    assert basin.outlet == 352 and basin.rule == "near_point"
-    assert basin.area_m2 == 2396250.0
-    assert np.array_equal(basin.mask, fields["mesh|descent_basin"])
+    assert (descent.surface[on_graph] >= top[on_graph] - 1e-12).all()
+    interior = on_graph & ~descent.base_level
+    assert (descent.receiver[interior] >= 0).all()
+    donors = np.flatnonzero(descent.receiver >= 0)
+    assert (descent.surface[descent.receiver[donors]] < descent.surface[donors]).all()

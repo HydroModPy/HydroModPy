@@ -28,10 +28,10 @@ from typing import Any
 from hydromodpy.errors import ConfigError
 
 WINDOWS_PATH_LIMIT = 259
-"""Longest path MODFLOW 6 and DuckDB open on Windows: MAX_PATH is 260 with the NUL."""
+"""Longest path the external programs and DuckDB open on Windows: MAX_PATH is 260 with the NUL."""
 
 PROJECT_TREE_DEPTH = 160
-"""Longest path a run writes below its root folder, measured on the v2 reference runs."""
+"""Longest path a run writes below its root folder, on the deepest reference project."""
 
 RETRY_ATTEMPTS = 6
 """Tries of a rename or a removal that Windows refuses while a reader holds the file."""
@@ -343,7 +343,7 @@ def env_prefixed(prefix: str) -> dict[str, str]:
 
 
 def cache_dir() -> Path:
-    """The cache of the target: downloads and the data cache. Not the v2 cache."""
+    """The cache of the library: downloads and the data cache."""
     return Path(env("HMP_CACHE_DIR") or Path.home() / ".cache" / "hydromodpy-cible").expanduser()
 
 

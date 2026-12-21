@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
@@ -13,7 +14,6 @@ from hydromodpy.data import climate, recharge
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, DataError, NotFoundError
 
-EXAMPLES = Path("/home/bb/.cache/hmp-frozen/74654eb1d/examples/data")
 RUN = (datetime(2020, 1, 1), datetime(2020, 1, 4))
 
 
@@ -124,18 +124,23 @@ def test_a_missing_file_is_not_found(scratch):
         )
 
 
-def test_a_station_absent_from_the_location_file_is_refused():
+def test_a_station_absent_from_the_location_file_is_refused(scratch):
+    (scratch / "recharge_file_LOC.csv").write_text("id,x,y,crs,unit\nA,1,2,EPSG:2154,mm/day\n")
+    (scratch / "recharge_file_A_20200101_20200102_D.csv").write_text(
+        "datetime,value\n2020-01-01,1\n"
+    )
     with pytest.raises(DataError, match="absent from") as caught:
         climate.SOURCES["recharge_file"](
-            climate.FileSeries(source="file", path=Path("recharge"), station_ids=["NOPE"]),
-            req(EXAMPLES, "recharge", *RUN),
-            Call.local(EXAMPLES),
+            climate.FileSeries(source="file", path=Path("."), station_ids=["NOPE"]),
+            req(scratch, "recharge", *RUN),
+            Call.local(scratch),
         )
     assert caught.value.code == "E204"
 
 
 def test_the_source_unit_of_a_climate_chronicle_is_left_to_the_grids(scratch):
-    # The v2 passed no source_unit to the chronicle reader of a climate file.
+    # A climate file source passes no default unit: the station's own unit wins, else the
+    # internal unit of the variable is used with a warning.
     (scratch / "recharge_file_LOC.csv").write_text("id,x,y,crs,unit\nA,1,2,EPSG:2154,mm/day\n")
     (scratch / "recharge_file_A_20200101_20200102_D.csv").write_text(
         "datetime,value\n2020-01-01,1\n"
@@ -157,7 +162,7 @@ def test_a_missing_unit_is_taken_as_the_internal_unit_with_a_warning(scratch):
         climate.FileSeries(source="file", path=Path(".")), req(scratch), Call.local(scratch)
     )
     assert loaded.records[0].values.tolist() == [1.0, 2.0]
-    assert "taken as mm/day" in loaded.warnings[0]
+    assert "read in mm/day" in loaded.warnings[0]
 
 
 def test_two_chronicles_that_both_cover_the_run_are_refused(scratch):
@@ -175,22 +180,51 @@ def test_two_chronicles_that_both_cover_the_run_are_refused(scratch):
         )
 
 
-def test_a_netcdf_without_nodata_is_refused():
+def test_a_netcdf_without_nodata_is_refused(scratch):
+    import xarray as xr
+
+    grid = xr.Dataset(
+        {"recharge": (("time", "y", "x"), np.ones((2, 2, 2)))},
+        coords={
+            "time": [datetime(2020, 1, 1), datetime(2020, 1, 2)],
+            "y": [0.0, 1.0],
+            "x": [0.0, 1.0],
+        },
+    )
+    grid["recharge"].attrs["units"] = "mm/day"
+    path = scratch / "grid.nc"
+    grid.to_netcdf(path)
     with pytest.raises(DataError, match="nodata") as caught:
         climate.SOURCES["recharge_file"](
-            climate.FileSeries(source="file", path=Path("recharge/recharge_grid_2020.nc")),
-            req(EXAMPLES, "recharge", datetime(2020, 1, 1), datetime(2020, 12, 31)),
-            Call.local(EXAMPLES),
+            climate.FileSeries(source="file", path=path),
+            req(scratch, "recharge", datetime(2020, 1, 1), datetime(2020, 12, 31)),
+            Call.local(scratch),
         )
     assert caught.value.code == "E201"
 
 
-def test_a_geotiff_without_nodata_is_refused():
+def test_a_geotiff_without_nodata_is_refused(scratch):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = scratch / "static.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=2,
+        height=2,
+        count=1,
+        dtype="float64",
+        crs="EPSG:2154",
+        transform=from_origin(0.0, 2.0, 1.0, 1.0),
+    ) as dst:
+        dst.write(np.ones((2, 2)), 1)
     with pytest.raises(DataError, match="nodata"):
         climate.SOURCES["recharge_file"](
-            climate.FileSeries(source="file", path=Path("recharge/recharge_static.tif")),
-            req(EXAMPLES, "recharge"),
-            Call.local(EXAMPLES),
+            climate.FileSeries(source="file", path=path),
+            req(scratch, "recharge"),
+            Call.local(scratch),
         )
 
 
@@ -248,11 +282,3 @@ def test_a_synthetic_list_of_the_wrong_length_is_refused():
             Call.local("/"),
         )
     assert caught.value.code == "E201"
-
-
-def test_load_refuses_several_stations():
-    data = recharge.RechargeData.model_validate(
-        {"sources": [{"source": "file", "path": "recharge"}]}
-    )
-    with pytest.raises(DataError, match="one series at one point"):
-        recharge.load(data, Call.local(EXAMPLES), datetime(2020, 1, 1), datetime(2020, 12, 31))

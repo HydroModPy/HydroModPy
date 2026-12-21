@@ -1,9 +1,9 @@
-"""The table of the fields a run stores, and of the station series it writes.
+"""The one description of every field a run stores, and of the station series it writes.
 
-A solver writes a field by its name in `FIELDS`, so a reader of the run finds its units,
-its axes and its CF attributes in one place. The name is written here only. The budget
-terms carry the sign of MODFLOW for every solver: positive when water enters the
-aquifer, negative when it leaves it.
+A solver writes a field by its name in `FIELDS`, so a reader of the run finds where the
+field sits in fields.zarr, its units, its axes and its CF attributes in this one place.
+The name is written here only. The budget terms carry the sign rule of the solver:
+positive when water enters the aquifer, negative when it leaves it.
 """
 
 from __future__ import annotations
@@ -70,11 +70,6 @@ class Series:
     classes: tuple[tuple[int, str], ...] = ()
 
 
-def dimensions(name: str) -> tuple[str, ...]:
-    """Axis names of a field of `FIELDS`."""
-    return DIMENSIONS[FIELDS[name].shape]
-
-
 def budget_field(term: str) -> str:
     """The field name of a budget term (`drain` -> `drain`), or KeyError when unknown."""
     if term in FIELDS and FIELDS[term].path == f"budget/{term}":
@@ -83,7 +78,7 @@ def budget_field(term: str) -> str:
 
 
 def cf_attributes(name: str) -> dict[str, object]:
-    """The CF attributes of a field, as v2 writes them on its Zarr array."""
+    """The CF attributes of a field, as they are written on its Zarr array."""
     f = FIELDS[name]
     attrs: dict[str, object] = {"long_name": f.long_name, "units": f.units}
     if f.standard_name:
@@ -119,7 +114,7 @@ FIELDS = {
         path="concentration",
         units="kg m-3",
         shape="time_layer_face",
-        long_name="Solute mass concentration in groundwater, one solute per run, read under concentration/<spc_name> or, for a run written by a pre-release, under the flat concentration array",
+        long_name="Solute mass concentration in groundwater",
         quantity="concentration",
         label="Concentration",
         csdms="subsurface_water__mass_concentration",
@@ -145,6 +140,47 @@ FIELDS = {
         label="Connection cells",
         cell_methods="area: point",
         csdms="model_grid_cell__index",
+    ),
+    "saturation": Field(
+        path="saturation",
+        units="1",
+        shape="time_layer_face",
+        long_name="Saturated fraction of the cell thickness",
+        quantity="fraction",
+        label="Saturation",
+        cell_methods="time: mean",
+        valid_min=0.0,
+        valid_max=1.0,
+    ),
+    "specific_discharge_x": Field(
+        path="specific_discharge/x",
+        units="m s-1",
+        shape="time_layer_face",
+        long_name="Specific discharge (Darcy flux) at the cell centre, easting component",
+        quantity="velocity",
+        label="Specific discharge x",
+        cell_methods="time: mean",
+        sign="both",
+    ),
+    "specific_discharge_y": Field(
+        path="specific_discharge/y",
+        units="m s-1",
+        shape="time_layer_face",
+        long_name="Specific discharge (Darcy flux) at the cell centre, northing component",
+        quantity="velocity",
+        label="Specific discharge y",
+        cell_methods="time: mean",
+        sign="both",
+    ),
+    "specific_discharge_z": Field(
+        path="specific_discharge/z",
+        units="m s-1",
+        shape="time_layer_face",
+        long_name="Specific discharge (Darcy flux) at the cell centre, upward component",
+        quantity="velocity",
+        label="Specific discharge z",
+        cell_methods="time: mean",
+        sign="both",
     ),
     "watertable_elevation": Field(
         path="derived/watertable_elevation",

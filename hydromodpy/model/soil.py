@@ -1,31 +1,33 @@
-"""The soil reservoir: a daily store per column that turns rain and ETP into recharge.
+"""Daily vertical soil water balance per column: precipitation and ETP into recharge and runoff.
 
-Snow, when it is on, holds back the precipitation below a melt temperature (the linear melt
-of ESPERE, BRGM RP-69538-FR). Each day the rain and the melt reach the soil before it
-evaporates, and the law of the method shares them between ETR, the soil store and the
-excess. The water above RU leaves the soil: a share `infiltration_ratio` goes on to the
-aquifer (the RIPE of ESPERE), the rest runs off the same day, and a linear reservoir of
-time constant `transit_time` can delay the share that goes on. The sealed share runs off,
-and so does an optional SCS-CN share of the unsealed rain (HELP, Schroeder et al. 1994),
-routed through its own reservoir and then a pure delay `runoff_lag`.
+Each column closes the daily mass balance (mm or mm/day per unit column area):
 
-Units are mm, days and mm/day, the ones of the v2 file: a bare number of `ru` is in mm and
-a bare number of a time is in days, because the kernel never leaves these units. The product
-is stored as the v4 layout of the v2 (`soil.npz` and `soil.json`).
+    P = E_a + R + Q + dS_snow + dS_soil + dS_transit + dS_cn + dS_lag
+
+Processes run in physical order:
+1. Optional snowpack with linear temperature melt (ESPERE, BRGM RP-69538-FR).
+2. Sealed share ``f_imp`` runs off immediately; on ``1 - f_imp``, optional SCS Curve Number
+   runoff (HELP, Schroeder et al. 1994) routes through a linear reservoir (``runoff_time``)
+   and pure delay (``runoff_lag``).
+3. Bypass share ``f_byp`` skips the soil; the remainder enters the soil store of capacity
+   ``RU`` (mm), where one of four laws (``fao56``, ``thornthwaite``, ``dingman``,
+   ``edijatno_michel``) partitions ``S + I`` into ``E_a``, ``S_end`` and excess ``X``.
+4. Outflow ``X + bypass`` splits by ``infiltration_ratio`` into quick runoff and aquifer
+   inflow, optionally delayed by a linear reservoir (``transit_time``).
+
+The storage and runoff laws live in ``soil_laws.py``; the ``soil.npz`` product I/O lives in
+``soil_store.py``. Units: mm, days, mm/day, degC.
 """
 
 from __future__ import annotations
 
-import json
-import zipfile
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Annotated, Literal
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.model.climate import MAX_PLAUSIBLE_MM_DAY, Gridded, grids_of, refuse_other_crs
 from hydromodpy.model.soil_columns import (
     SOILMAPS,
     SoilColumns,
@@ -36,254 +38,89 @@ from hydromodpy.model.soil_columns import (
     uniform_columns,
     with_maps,
 )
-from hydromodpy.terrain.dem import Raster
-from hydromodpy.units import parse, to_si
+from hydromodpy.model.soil_laws import (
+    LAWS,
+    apply_runoff_lag,
+    curve_number_runoff,
+    retention_mm,
+    route_linear_reservoir,
+    transit_in_history,
+)
+from hydromodpy.model.soil_options import (
+    SeasonalKc,
+    SoilOptions,
+    has_soil,
+    refuse_a_comparison_the_run_cannot_make,
+    refuse_a_soil_raster_without_the_soil,
+    refuse_a_soil_recharge_that_cannot_reach_the_streams,
+    refuse_a_soil_run_the_time_cannot_carry,
+    refuse_a_soil_value_its_map_replaces,
+    refuse_soil_precipitation_in_parts,
+    refuse_the_soil_forcing_a_file_doubles_or_leaves_out,
+)
+from hydromodpy.terrain.dem import Raster, Site
+from hydromodpy.time import TimeAxis
 
-RU_TOLERANCE_MM = 1e-9  # a soil within this of RU counts as full
-SPINUP_MIN_RUN_DAYS = 52 * 7  # 52 weekly periods cover 364 days
-READS_ALPHA = frozenset({"fao56"})  # the laws that read alpha
-
-# -- options --------------------------------------------------------------------------------
-
-_UNIT = {
-    "ru": ("length", "mm"),
-    "runoff_time": ("time", "day"),
-    "runoff_lag": ("time", "day"),
-    "transit_time": ("time", "day"),
-}
-"""The unit a bare number of each field is read in, and its kind."""
-
-
-def _in_unit(name: str, text: str) -> float:
-    """A text such as "12 cm" as a number of the unit of the field."""
-    kind, unit = _UNIT[name]
-    try:
-        number, written = parse(text)
-    except ValueError as exc:
-        raise ValueError(
-            f"{name} = {text!r} is not a number with a unit such as '120 {unit}'."
-        ) from exc
-    if not written:
-        raise ValueError(
-            f'{name} = "{text}" has no unit: write {name} = {text} (a bare number is in '
-            f'{unit}) or {name} = "{text} {unit}".'
-        )
-    factor, target = to_si(1.0, written, kind), to_si(1.0, unit, kind)
-    return number if factor == target else number * factor / target
-
-
-class SeasonalKc(BaseModel):
-    """A crop coefficient that follows the growing season, as a trapezoid over the year.
-
-    It is `low` before the planting month, rises linearly to `high` at the month of full
-    cover, stays there until senescence starts, then falls back to `low` at the harvest
-    month. Each change happens on the first day of its month (ESPERE, BRGM RP-69538-FR).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-    low: float = Field(ge=0.0, le=2.0, description="Crop coefficient out of season, -.")
-    high: float = Field(ge=0.0, le=2.0, description="Crop coefficient at full cover, -.")
-    months: tuple[int, int, int, int] = Field(
-        description="Planting, full cover, start of senescence and harvest, months 1 to 12. "
-        "A winter crop wraps over the new year, for instance [10, 3, 6, 7]."
-    )
-
-    @field_validator("months")
-    @classmethod
-    def _months_follow_the_season(cls, months: tuple[int, ...]) -> tuple[int, ...]:
-        if any(not 1 <= m <= 12 for m in months) or len(set(months)) != 4:
-            raise ValueError(
-                f"months = {list(months)}: write four different months between 1 and 12, "
-                "planting, full cover, start of senescence and harvest."
-            )
-        if sum(months[i] > months[(i + 1) % 4] for i in range(4)) != 1:
-            raise ValueError(
-                f"months = {list(months)} do not follow one season: after planting come full "
-                "cover, senescence and harvest, in calendar order, wrapping over the new year "
-                "at most once."
-            )
-        return months
+RU_TOLERANCE_MM = 1e-9
+SAME_PIXEL_M = 1.0  # two grids share their pixels when their centres agree to this
+YEAR_DAYS = 365
+SPINUP_TOL_MM = 0.1
+SPINUP_MAX_CYCLES = 20
+MIN_TEMP_C, MAX_TEMP_C = -60.0, 60.0
+# A year whose peak daily rain stays under 0.5 mm/day is not a daily series in mm/day.
+MIN_ANNUAL_PEAK_P_MM_DAY = 0.5
+# No daily potential ETP exceeds about 30 mm/day; a bigger value is a unit error.
+MAX_DAILY_ETP_MM_DAY = 30.0
+_MONTH_START_DAY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
 
 
-class SnowOptions(BaseModel):
-    """Snow on the ground, melted linearly with the daily temperature (loads the temperature)."""
-
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(
-        description="false keeps the table in the file and reads it as absent: all the "
-        "precipitation reaches the ground as rain the same day. Required, so the table never "
-        "switches itself on."
-    )
-    melt_start: float = Field(
-        0.0, ge=-10.0, le=10.0, description="At or below it nothing melts, degC."
-    )
-    melt_full: float = Field(
-        6.0, ge=-5.0, le=15.0, description="At or above it the whole pack melts, degC."
-    )
-
-    @model_validator(mode="after")
-    def _full_melt_above_start(self) -> SnowOptions:
-        if self.melt_full <= self.melt_start:
-            raise ValueError(
-                f"melt_full = {self.melt_full:g} degC is not above melt_start = "
-                f"{self.melt_start:g} degC: the melt grows from the first to the second."
-            )
-        return self
-
-
-class SoilOptions(BaseModel):
-    """[flow.sinks_sources.recharge.soil] a daily soil reservoir that gives the recharge."""
-
-    model_config = ConfigDict(extra="forbid")
-    method: str = Field(
-        "fao56",
-        description="Storage law, one of LAWS: fao56, thornthwaite, dingman, edijatno_michel.",
-    )
-    ru: float = Field(
-        ge=0.0,
-        le=1000.0,
-        description='Available water capacity, mm; a bare number is in mm, "12 cm" also reads. '
-        "With a capacity raster it is the catchment mean.",
-    )
-    alpha: float = Field(
-        0.45,
-        gt=0.0,
-        le=1.0,
-        description="Share of ru above which the soil evaporates at the full rate, -. "
-        "Read by fao56 only.",
-    )
-    kc: Annotated[float, Field(ge=0.0, le=2.0)] | SeasonalKc = Field(
-        1.0, description="Crop coefficient of the ETP, - . A table follows the season."
-    )
-    impervious_fraction: float = Field(
-        0.0, ge=0.0, lt=1.0, description="Sealed share of the area, -. It runs off at once."
-    )
-    bypass_fraction: float = Field(
-        0.0, ge=0.0, lt=1.0, description="Share of the unsealed rain that skips the soil, -."
-    )
-    transit_time: float = Field(
-        0.0,
-        ge=0.0,
-        le=30.0,
-        description="Time constant of the linear reservoir below the soil, days. 0 is none.",
-    )
-    curve_number: float | None = Field(
-        None, ge=30.0, le=98.0, description="SCS curve number (AMC II), -. None turns it off."
-    )
-    infiltration_ratio: float = Field(
-        1.0,
-        ge=0.0,
-        le=1.0,
-        description="Share of the soil excess that goes on to the aquifer, -. The rest runs off.",
-    )
-    runoff_time: float = Field(
-        1.0,
-        ge=0.0,
-        le=10.0,
-        description="Time constant of the curve-number runoff reservoir, days. 0 is none.",
-    )
-    runoff_lag: float = Field(
-        0.0,
-        ge=0.0,
-        le=5.0,
-        description="Pure delay of the routed curve-number runoff, days. 0 adds none.",
-    )
-    snow: SnowOptions | None = Field(None, description="Snow pack. Absent or disabled is off.")
-    spinup: Literal["first_year", "none"] = Field(
-        "first_year",
-        description='"first_year" repeats the first 365 days of the run until the storage '
-        'settles (0.1 mm, 20 times at most). "none" starts from a full soil.',
-    )
-
-    @field_validator(*_UNIT, mode="before")
-    @classmethod
-    def _a_text_states_its_unit(cls, value: object, info) -> object:
-        # the bounds live on the fields; only a text with a unit needs reading first
-        if isinstance(value, str):
-            return _in_unit(info.field_name, value)
-        return value
-
-    @field_validator("snow")
-    @classmethod
-    def _off_is_absent(cls, snow: SnowOptions | None) -> SnowOptions | None:
-        return snow if snow is not None and snow.enabled else None
-
-    @field_validator("spinup", mode="before")
-    @classmethod
-    def _spinup_is_one_of_two_starts(cls, value: object) -> object:
-        if value not in ("first_year", "none"):
-            raise ValueError(
-                f'spinup = {value!r}: write "first_year" to repeat the first year of the run '
-                'until the soil storage settles, or "none" to start from a full soil.'
-            )
-        return value
-
-    @field_validator("method")
-    @classmethod
-    def _method_is_known(cls, method: str) -> str:
-        if method not in LAWS:
-            names = ", ".join(f'"{n}"' for n in LAWS)
-            raise ValueError(f"method = {method!r} is not a soil method: write one of {names}.")
-        return method
-
-    @model_validator(mode="after")
-    def _alpha_only_where_read(self) -> SoilOptions:
-        if "alpha" in self.model_fields_set and self.method not in READS_ALPHA:
-            readers = ", ".join(f'"{n}"' for n in sorted(READS_ALPHA))
-            raise ValueError(
-                f'alpha is read by method = {readers} only, and method = "{self.method}" never '
-                "reads it: remove alpha, or change the method."
-            )
-        return self
-
-
-# -- objects --------------------------------------------------------------------------------
+# -- state and flux dataclasses -------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class SoilParameters:
-    """Parameters of the kernel, in mm and days; `ru_mm` has one value per column."""
+    """Column-level soil kernel parameters in mm, days and degC."""
 
-    ru_mm: np.ndarray  # (N,) float64, >= 0
+    ru_mm: np.ndarray
     alpha: float
     kc: float
-    impervious_fraction: float | np.ndarray  # a number, or (N,) from a raster
+    impervious_fraction: float | np.ndarray
     bypass_fraction: float
     transit_time_days: float
-    curve_number: float | np.ndarray | None = None  # AMC II, or (N,); None is off
+    curve_number: float | np.ndarray | None = None
     runoff_time_days: float = 1.0
     runoff_lag_days: float = 0.0
     method: str = "fao56"
-    snow_melt_start_c: float | None = None  # None turns the snow off
+    snow_melt_start_c: float | None = None
     snow_melt_full_c: float | None = None
-    infiltration_ratio: float | np.ndarray = 1.0  # a number, or (N,)
+    infiltration_ratio: float | np.ndarray = 1.0
 
 
 @dataclass(frozen=True)
 class SoilState:
-    """Stores of the unsealed share, in mm per unit of unsealed area."""
+    """End-of-day reservoirs: soil/transit/CN in mm per unsealed area, snow per column area."""
 
-    soil_mm: np.ndarray  # (N,)
-    transit_mm: np.ndarray  # (N,)
-    cn_storage_mm: np.ndarray | None = None  # curve-number routing store; None reads as zero
-    snow_mm: np.ndarray | None = None  # snow pack, per unit of column area; None is zero
+    soil_mm: np.ndarray
+    transit_mm: np.ndarray
+    cn_storage_mm: np.ndarray | None = None
+    snow_mm: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
 class SoilDay:
-    """One day of fluxes, in mm per unit of column area."""
+    """One day of column-area fluxes in mm/day."""
 
     etr: np.ndarray
     residual_etp: np.ndarray
-    recharge: np.ndarray  # what goes on to the aquifer
-    runoff: np.ndarray  # sealed share, routed curve-number runoff and quick runoff
+    recharge: np.ndarray
+    runoff: np.ndarray
     runoff_cn: np.ndarray
-    runoff_quick: np.ndarray  # the soil excess beyond the infiltration ratio
+    runoff_quick: np.ndarray
 
 
 @dataclass(frozen=True)
 class SoilFluxes:
-    """A run of days, in mm/day and mm per unit of column area. The (T, N) arrays end the day."""
+    """Daily fluxes (mm/day) and end-of-day storages (mm) per unit column area, shape ``(T, N)``."""
 
     etr: np.ndarray
     residual_etp: np.ndarray
@@ -293,312 +130,174 @@ class SoilFluxes:
     soil_storage: np.ndarray
     transit_storage: np.ndarray
     cn_storage: np.ndarray
-    lag_storage: np.ndarray  # mass delayed but not yet released
+    lag_storage: np.ndarray
     snow_storage: np.ndarray
-    soil_storage_start: np.ndarray  # (N,) before the first day
+    soil_storage_start: np.ndarray
     transit_storage_start: np.ndarray
     cn_storage_start: np.ndarray
-    lag_storage_start: np.ndarray  # always 0
+    lag_storage_start: np.ndarray
     snow_storage_start: np.ndarray
-    end: SoilState  # after the last day, unsealed units
-    runoff_quick: np.ndarray | None = None  # (T, N); None reads as zero
+    end: SoilState
+    runoff_quick: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
 class Spinup:
-    """Where the repeated first year left the soil."""
+    """Result of cycling the first year until end-of-year storages settle."""
 
     state: SoilState
     cycles: int
-    settled: bool
-    last_change_mm: float  # max over columns of the last change
-    never_full: np.ndarray  # (N,) bool, soil below RU on every day of the last cycle
-    last_cycle_runoff_cn: np.ndarray  # (n_days, N) routed, pre-lag runoff of the settled cycle
+    settled: np.ndarray  # bool, one per column
+    last_change_mm: float
+    never_full: np.ndarray
+    last_cycle_runoff_cn: np.ndarray
 
 
 @dataclass(frozen=True)
 class SoilProduct:
-    """What the soil computed: the grids the recharge reads, and the fluxes of each column."""
+    """Gridded outputs (mm/day) and column-level diagnostics of a soil balance run."""
 
-    recharge: np.ndarray  # (T, ny, nx) mm/day
-    residual_etp: np.ndarray  # (T, ny, nx) mm/day, the ETP the soil left
-    runoff: np.ndarray  # (T, ny, nx) mm/day, zeros without sealed area or curve number
-    days: np.ndarray  # (T,) datetime64[ns]
-    x: np.ndarray  # (nx,)
-    y: np.ndarray  # (ny,)
-    precipitation: np.ndarray  # (T, N) mm/day fed to the kernel
-    etp: np.ndarray  # (T, N) mm/day as loaded
+    recharge: np.ndarray
+    residual_etp: np.ndarray
+    runoff: np.ndarray
+    days: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    precipitation: np.ndarray
+    etp: np.ndarray
     fluxes: SoilFluxes
     columns: SoilColumns
     options: SoilOptions
     parameters: SoilParameters
-    spinup_cycles: int  # 0 with spinup = "none"
+    spinup_cycles: int
     never_full_columns: int
     crs: str
-    temperature: np.ndarray | None = None  # (T, N) degC, only when the snow is on
-    kc_by_day: np.ndarray | None = None  # (T,) when kc follows the season
+    temperature: np.ndarray | None = None
+    kc_by_day: np.ndarray | None = None
 
 
-# -- laws -----------------------------------------------------------------------------------
-# A law reads one day of one set of columns: the soil water at the start of the day, the water
-# that enters the soil, the demand kc x ETP, the capacity RU and alpha, all in mm. It returns
-# (etr, soil_end, excess) and always closes  soil + inflow = etr + soil_end + excess.
-# A column with RU = 0 has no store: it evaporates what it can and passes the rest on.
+# -- daily step, balance loop and spinup ----------------------------------------------------
 
 
-def fao56(soil, inflow, demand, ru, alpha):
-    """Full rate down to alpha x RU, then a straight line to zero (Allen et al. 1998, eq. 84)."""
-    wet_soil = soil + inflow
-    has_capacity = ru > 0
-    ratio = np.ones_like(wet_soil)
-    ratio[has_capacity] = np.minimum(1.0, wet_soil[has_capacity] / (alpha * ru[has_capacity]))
-    etr = np.minimum(wet_soil, demand * ratio)
-    wet_soil = wet_soil - etr
-    excess = np.maximum(0.0, wet_soil - ru)
-    return etr, wet_soil - excess, excess
-
-
-def thornthwaite(soil, inflow, demand, ru, alpha):
-    """The full demand while water is left, then the store overflows above RU (1948)."""
-    del alpha
-    wet_soil = soil + inflow
-    etr = np.minimum(wet_soil, demand)
-    wet_soil = wet_soil - etr
-    excess = np.maximum(0.0, wet_soil - ru)
-    return etr, wet_soil - excess, excess
-
-
-def dingman(soil, inflow, demand, ru, alpha):
-    """Wet day: full demand and overflow above RU. Dry day: soil x exp(-deficit / RU) (2008)."""
-    del alpha
-    wet_day = inflow >= demand
-    safe_ru = np.where(ru > 0, ru, 1.0)
-    dry_soil = np.where(ru > 0, soil * np.exp(np.minimum(inflow - demand, 0.0) / safe_ru), 0.0)
-    filled = soil + inflow - demand
-    wet_soil_end = np.minimum(filled, ru)
-    soil_end = np.where(wet_day, wet_soil_end, dry_soil)
-    excess = np.where(wet_day, filled - wet_soil_end, 0.0)
-    etr = soil + inflow - soil_end - excess
-    return etr, soil_end, excess
-
-
-def edijatno_michel(soil, inflow, demand, ru, alpha):
-    """GR production store, tanh filling on net rain and tanh emptying on net demand (1989).
-
-    ESPERE tests the rainy branch on the ETP without kc, this law tests it on the demand,
-    which closes the balance for any kc.
-    """
-    del alpha
-    has_capacity = ru > 0
-    safe_ru = np.where(has_capacity, ru, 1.0)
-    level = soil / safe_ru
-    net_rain = np.maximum(inflow - demand, 0.0)
-    t_rain = np.tanh(net_rain / safe_ru)
-    filled = safe_ru * (level + t_rain) / (1.0 + level * t_rain)
-    net_demand = np.maximum(demand - inflow, 0.0)
-    t_dry = np.tanh(net_demand / safe_ru)
-    emptied = safe_ru * level * (1.0 - t_dry) / (1.0 + (1.0 - level) * t_dry)
-    wet_day = inflow >= demand
-    soil_end = np.where(has_capacity, np.where(wet_day, filled, emptied), 0.0)
-    excess = np.where(
-        has_capacity,
-        np.where(wet_day, net_rain - (soil_end - soil), 0.0),
-        np.maximum(inflow - demand, 0.0),
-    )
-    etr = soil + inflow - soil_end - excess
-    return etr, soil_end, excess
-
-
-# -- kernel ---------------------------------------------------------------------------------
-
-_MONTH_START_DAY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)  # of a 365-day year
-
-
-def full_soil(params: SoilParameters) -> SoilState:
-    """Soil at field capacity, the other stores empty: the wet-winter start."""
-    return SoilState(
-        soil_mm=params.ru_mm.copy(),
-        transit_mm=np.zeros_like(params.ru_mm),
-        cn_storage_mm=np.zeros_like(params.ru_mm),
-        snow_mm=np.zeros_like(params.ru_mm),
-    )
+def snow_step(
+    snow_mm: np.ndarray, precipitation: np.ndarray, temperature: np.ndarray, params: SoilParameters
+) -> tuple[np.ndarray, np.ndarray]:
+    """ESPERE linear snow melt: ``f = clip((T - T_start) / (T_full - T_start), 0, 1)``, mm."""
+    start, full = params.snow_melt_start_c, params.snow_melt_full_c
+    f = np.clip((temperature - start) / (full - start), 0.0, 1.0)
+    pack = snow_mm + (1.0 - f) * precipitation
+    melt = f * pack
+    return f * precipitation + melt, pack - melt
 
 
 def seasonal_kc(
     days: np.ndarray, low: float, high: float, months: tuple[int, int, int, int]
 ) -> np.ndarray:
-    """Crop coefficient of each day on a trapezoid over the year, shape (T,).
-
-    The year is read as 365 days, so a leap year is squeezed by one day instead of shifting
-    the season.
-    """
+    """Daily crop coefficient (dimensionless, ``(T,)``) on a 365-day seasonal trapezoid."""
     days = np.asarray(days, dtype="datetime64[D]")
-    year_start = days.astype("datetime64[Y]").astype("datetime64[D]")
-    next_year = (days.astype("datetime64[Y]") + np.timedelta64(1, "Y")).astype("datetime64[D]")
-    year_length = (next_year - year_start).astype(np.float64)
-    position = (days - year_start).astype(np.float64) * 365.0 / year_length
-    anchors = [_MONTH_START_DAY[m - 1] for m in months]
-    return np.interp(position, anchors, [low, high, high, low], period=365.0)
+    y0 = days.astype("datetime64[Y]").astype("datetime64[D]")
+    y1 = (days.astype("datetime64[Y]") + np.timedelta64(1, "Y")).astype("datetime64[D]")
+    pos = (days - y0).astype(np.float64) * YEAR_DAYS / (y1 - y0).astype(np.float64)
+    return np.interp(
+        pos,
+        [_MONTH_START_DAY[m - 1] for m in months],
+        [low, high, high, low],
+        period=float(YEAR_DAYS),
+    )
 
 
-def snow_step(snow_mm, precipitation, temperature, params: SoilParameters):
-    """One day of snow: the liquid water that reaches the ground, and the pack left.
-
-    The melt factor f goes linearly from 0 at the start to 1 at the full melt temperature. A
-    share 1 - f of the precipitation falls as snow and a share f of the pack plus that snow
-    melts. It closes precipitation = liquid + new pack - old pack.
-    """
-    start, full = params.snow_melt_start_c, params.snow_melt_full_c
-    f = np.clip((temperature - start) / (full - start), 0.0, 1.0)
-    snowfall = (1.0 - f) * precipitation
-    pack = snow_mm + snowfall
-    melt = f * pack
-    return f * precipitation + melt, pack - melt
-
-
-def retention_mm(cn: float, w: np.ndarray) -> np.ndarray:
-    """SCS retention S, mm, at the soil wetness w (0 to 1): AMC I at 0, AMC III at 1, linear."""
-    cn1 = 4.2 * cn / (10.0 - 0.058 * cn)
-    cn3 = 23.0 * cn / (10.0 + 0.13 * cn)
-    s1 = 25400.0 / cn1 - 254.0
-    s3 = 25400.0 / cn3 - 254.0
-    return s1 + (s3 - s1) * w
-
-
-def curve_number_runoff(p: np.ndarray, s: np.ndarray) -> np.ndarray:
-    """SCS-CN runoff, mm/day: (P - Ia)^2 / (P - Ia + S) above Ia = 0.2 S, else 0."""
-    excess = p - 0.2 * s
-    return np.where(excess > 0.0, excess * excess / (excess + s), 0.0)
-
-
-def route_linear_reservoir(inflow, transit_mm, transit_time_days: float):
-    """One day of constant inflow through a linear reservoir of constant k, exact.
-
-    Returns (outflow, new store).
-    """
-    k = transit_time_days
-    decay = np.exp(-1.0 / k)
-    new_transit_mm = inflow * k + (transit_mm - inflow * k) * decay
-    return inflow - (new_transit_mm - transit_mm), new_transit_mm
-
-
-def apply_runoff_lag(series_mm: np.ndarray, lag_days: float, history_mm=None) -> np.ndarray:
-    """Pure delay of `lag_days` on a routed runoff series, column by column.
-
-    A fractional lag n + f interpolates between the series shifted by n and n + 1 days. A day
-    that would read before day 0 takes `history_mm` (its last rows, closest to day 0 last), or
-    zero past what it covers.
-    """
-    if lag_days == 0.0:
-        return series_mm
-    n_days, n_columns = series_mm.shape
-    whole = int(np.floor(lag_days))
-    fraction = lag_days - whole
-
-    def shifted(k: int) -> np.ndarray:
-        available = 0 if history_mm is None else history_mm.shape[0]
-        if k == 0:
-            before = np.zeros((0, n_columns), dtype=np.float64)
-        else:
-            tail = history_mm[-min(k, available) :] if available > 0 else np.zeros((0, n_columns))
-            before = np.concatenate([np.zeros((k - tail.shape[0], n_columns)), tail], axis=0)
-        return np.concatenate([before, series_mm], axis=0)[:n_days]
-
-    if fraction == 0.0:
-        return shifted(whole)
-    return (1.0 - fraction) * shifted(whole) + fraction * shifted(whole + 1)
+def full_soil(params: SoilParameters) -> SoilState:
+    """Wet-winter start: soil store at ``ru_mm``, all other stores empty."""
+    zeros = np.zeros_like(params.ru_mm)
+    return SoilState(params.ru_mm.copy(), zeros.copy(), zeros.copy(), zeros.copy())
 
 
 def soil_step(
-    state: SoilState, precipitation, etp, params: SoilParameters, *, kc=None, temperature=None
+    state: SoilState,
+    precipitation: np.ndarray,
+    etp: np.ndarray,
+    params: SoilParameters,
+    *,
+    kc: float | None = None,
+    temperature: np.ndarray | None = None,
 ) -> tuple[SoilState, SoilDay]:
-    """Advance the snow, soil and transit stores by one day, column by column.
-
-    The rain reaches the soil before it evaporates. `kc` replaces `params.kc` for the day when
-    a seasonal curve gives it. Nothing passed in is modified.
-    """
+    """Advance snow, soil, transit and CN stores by one day across all columns (mm, mm/day)."""
     snow_mm = state.snow_mm if state.snow_mm is not None else np.zeros_like(state.soil_mm)
     if params.snow_melt_start_c is not None:
         if temperature is None:
-            raise ValueError("the snow is on, and no daily temperature reaches the soil step")
+            raise DataError(
+                "snow is enabled but no daily temperature was supplied to soil_step", code="E206"
+            )
         precipitation, snow_mm = snow_step(snow_mm, precipitation, temperature, params)
+
     ru_mm = params.ru_mm
     unsealed = 1.0 - params.impervious_fraction
-
     if params.curve_number is None:
         q_cn = np.zeros_like(precipitation)
     else:
-        has_capacity = ru_mm > 0
-        w = np.ones_like(precipitation)
-        w[has_capacity] = np.clip(state.soil_mm[has_capacity] / ru_mm[has_capacity], 0.0, 1.0)
-        q_cn = curve_number_runoff(precipitation, retention_mm(params.curve_number, w))
-    infiltrating_rain = precipitation - q_cn
-    runoff_impervious = params.impervious_fraction * precipitation
-    bypassed = params.bypass_fraction * infiltrating_rain
-    demand = (params.kc if kc is None else kc) * etp
+        wetness = np.ones_like(precipitation)
+        has_store = ru_mm > 0
+        wetness[has_store] = np.clip(state.soil_mm[has_store] / ru_mm[has_store], 0.0, 1.0)
+        q_cn = curve_number_runoff(precipitation, retention_mm(params.curve_number, wetness))
 
+    infiltrating = precipitation - q_cn
+    demand = (params.kc if kc is None else kc) * etp
     etr_soil, soil_mm, soil_excess = LAWS[params.method](
-        state.soil_mm,
-        (1.0 - params.bypass_fraction) * infiltrating_rain,
-        demand,
-        ru_mm,
-        params.alpha,
+        state.soil_mm, (1.0 - params.bypass_fraction) * infiltrating, demand, ru_mm, params.alpha
     )
-    soil_out = soil_excess + bypassed
-    inflow_to_transit = params.infiltration_ratio * soil_out
+    soil_out = soil_excess + params.bypass_fraction * infiltrating
+    inflow_transit = params.infiltration_ratio * soil_out
     quick = (1.0 - params.infiltration_ratio) * soil_out
 
     if params.transit_time_days == 0.0:
-        outflow, transit_mm = inflow_to_transit, state.transit_mm
+        outflow, transit_mm = inflow_transit, state.transit_mm
     else:
         outflow, transit_mm = route_linear_reservoir(
-            inflow_to_transit, state.transit_mm, params.transit_time_days
+            inflow_transit, state.transit_mm, params.transit_time_days
         )
     cn_in = state.cn_storage_mm if state.cn_storage_mm is not None else np.zeros_like(q_cn)
     if params.runoff_time_days == 0.0:
         routed_q_cn, cn_storage_mm = q_cn, cn_in
     else:
         routed_q_cn, cn_storage_mm = route_linear_reservoir(q_cn, cn_in, params.runoff_time_days)
-    runoff_cn = unsealed * routed_q_cn
-    runoff_quick = unsealed * quick
+
+    runoff_cn, runoff_quick = unsealed * routed_q_cn, unsealed * quick
     day = SoilDay(
         etr=unsealed * etr_soil,
         residual_etp=unsealed * (demand - etr_soil),
         recharge=unsealed * outflow,
-        runoff=runoff_impervious + runoff_cn + runoff_quick,
+        runoff=params.impervious_fraction * precipitation + runoff_cn + runoff_quick,
         runoff_cn=runoff_cn,
         runoff_quick=runoff_quick,
     )
-    new_state = SoilState(soil_mm, transit_mm, cn_storage_mm=cn_storage_mm, snow_mm=snow_mm)
-    return new_state, day
+    return SoilState(soil_mm, transit_mm, cn_storage_mm=cn_storage_mm, snow_mm=snow_mm), day
 
 
 def run_soil_balance(
-    precipitation,
-    etp,
+    precipitation: np.ndarray,
+    etp: np.ndarray,
     params: SoilParameters,
     initial: SoilState,
     *,
-    runoff_cn_history_mm=None,
-    kc_by_day=None,
-    temperature=None,
+    runoff_cn_history_mm: np.ndarray | None = None,
+    kc_by_day: np.ndarray | None = None,
+    temperature: np.ndarray | None = None,
 ) -> SoilFluxes:
-    """Run the soil day by day over (T, N) arrays.
-
-    The stored soil, transit and curve-number stores are scaled by the unsealed share. The lag
-    is applied after the loop, on the whole series, and reads `runoff_cn_history_mm` (days
-    before day 0, most recent last) for its first days.
-    """
-    n_days, n_columns = precipitation.shape
-    names = ("etr", "residual_etp", "recharge", "runoff", "runoff_cn", "runoff_quick")
-    names += ("soil_storage", "transit_storage", "cn_storage", "snow_storage")
-    out = {n: np.empty((n_days, n_columns), dtype=np.float64) for n in names}
+    """Integrate the daily soil water balance over ``(T, N)`` precipitation and ETP (mm/day)."""
+    shape = precipitation.shape
+    buf = {
+        f.name: np.empty(shape, dtype=np.float64)
+        for f in fields(SoilFluxes)
+        if f.name != "end" and not f.name.endswith("_start")
+    }
+    buf["lag_storage"].fill(0.0)
     unsealed = 1.0 - params.impervious_fraction
     zeros = np.zeros_like(initial.soil_mm)
     initial_cn = initial.cn_storage_mm if initial.cn_storage_mm is not None else zeros
     initial_snow = initial.snow_mm if initial.snow_mm is not None else zeros
+
     state = initial
-    for t in range(n_days):
+    for t in range(shape[0]):
         state, day = soil_step(
             state,
             precipitation[t],
@@ -607,66 +306,62 @@ def run_soil_balance(
             kc=None if kc_by_day is None else float(kc_by_day[t]),
             temperature=None if temperature is None else temperature[t],
         )
-        for n in ("etr", "residual_etp", "recharge", "runoff", "runoff_cn", "runoff_quick"):
-            out[n][t] = getattr(day, n)
-        out["soil_storage"][t] = unsealed * state.soil_mm
-        out["transit_storage"][t] = unsealed * state.transit_mm
-        out["cn_storage"][t] = unsealed * state.cn_storage_mm
-        out["snow_storage"][t] = state.snow_mm
+        buf["etr"][t], buf["residual_etp"][t], buf["recharge"][t] = (
+            day.etr,
+            day.residual_etp,
+            day.recharge,
+        )
+        buf["runoff"][t], buf["runoff_cn"][t], buf["runoff_quick"][t] = (
+            day.runoff,
+            day.runoff_cn,
+            day.runoff_quick,
+        )
+        buf["soil_storage"][t] = unsealed * state.soil_mm
+        buf["transit_storage"][t] = unsealed * state.transit_mm
+        buf["cn_storage"][t] = unsealed * state.cn_storage_mm
+        buf["snow_storage"][t] = state.snow_mm
 
-    runoff, runoff_cn = out["runoff"], out["runoff_cn"]
-    lag_storage = np.zeros((n_days, n_columns), dtype=np.float64)
+    lag_start = np.zeros(shape[1], dtype=np.float64)
     if params.runoff_lag_days != 0.0:
-        unlagged = runoff_cn
-        runoff_cn = apply_runoff_lag(unlagged, params.runoff_lag_days, runoff_cn_history_mm)
-        runoff = runoff - unlagged + runoff_cn
-        lag_storage = np.cumsum(unlagged - runoff_cn, axis=0)
+        unlagged = buf["runoff_cn"]
+        lagged = apply_runoff_lag(unlagged, params.runoff_lag_days, runoff_cn_history_mm)
+        buf["runoff_cn"] = lagged
+        buf["runoff"] = buf["runoff"] - unlagged + lagged
+        # The lag store opens with the water still in transit in the spin-up history, so it
+        # never goes negative and the budget closes on absolute values, not only differences.
+        if runoff_cn_history_mm is not None:
+            lag_start = transit_in_history(runoff_cn_history_mm, params.runoff_lag_days)
+        buf["lag_storage"] = lag_start + np.cumsum(unlagged - lagged, axis=0)
+
     return SoilFluxes(
-        etr=out["etr"],
-        residual_etp=out["residual_etp"],
-        recharge=out["recharge"],
-        runoff=runoff,
-        runoff_cn=runoff_cn,
-        soil_storage=out["soil_storage"],
-        transit_storage=out["transit_storage"],
-        cn_storage=out["cn_storage"],
-        lag_storage=lag_storage,
-        snow_storage=out["snow_storage"],
+        **buf,
         soil_storage_start=unsealed * initial.soil_mm,
         transit_storage_start=unsealed * initial.transit_mm,
         cn_storage_start=unsealed * initial_cn,
-        lag_storage_start=np.zeros(n_columns, dtype=np.float64),
+        lag_storage_start=lag_start,
         snow_storage_start=initial_snow,
         end=state,
-        runoff_quick=out["runoff_quick"],
     )
 
 
 def spinup_state(
-    precipitation,
-    etp,
+    precipitation: np.ndarray,
+    etp: np.ndarray,
     params: SoilParameters,
     *,
-    tol_mm: float = 0.1,
-    max_cycles: int = 20,
-    kc_by_day=None,
-    temperature=None,
+    tol_mm: float = SPINUP_TOL_MM,
+    max_cycles: int = SPINUP_MAX_CYCLES,
+    kc_by_day: np.ndarray | None = None,
+    temperature: np.ndarray | None = None,
 ) -> Spinup:
-    """Repeat the days of `precipitation` and `etp` from a full soil until the stores settle.
-
-    The cycle changes of the soil, transit, curve-number and snow stores must all stay under
-    `tol_mm`. The settled cycle keeps its pre-lag curve-number runoff, the days before day 0 of
-    `runoff_lag`.
-    """
-    n_days = precipitation.shape[0]
+    """Repeat the spin-up forcing cycle from a full soil until all stores change by < ``tol_mm``."""
     state = full_soil(params)
     previous = (state.soil_mm, state.transit_mm, state.cn_storage_mm, state.snow_mm)
-    settled, change, cycles_run = False, float("inf"), 0
-    last_cycle_soil = np.empty_like(precipitation)
-    last_cycle_runoff_cn = np.empty_like(precipitation)
+    settled, change, cycles_run = np.zeros(params.ru_mm.shape, bool), float("inf"), 0
+    last_soil, last_cn = np.empty_like(precipitation), np.empty_like(precipitation)
     for cycle in range(1, max_cycles + 1):
         cycles_run = cycle
-        for t in range(n_days):
+        for t in range(precipitation.shape[0]):
             state, day = soil_step(
                 state,
                 precipitation[t],
@@ -675,29 +370,21 @@ def spinup_state(
                 kc=None if kc_by_day is None else float(kc_by_day[t]),
                 temperature=None if temperature is None else temperature[t],
             )
-            last_cycle_soil[t] = state.soil_mm
-            last_cycle_runoff_cn[t] = day.runoff_cn
+            last_soil[t], last_cn[t] = state.soil_mm, day.runoff_cn
         current = (state.soil_mm, state.transit_mm, state.cn_storage_mm, state.snow_mm)
-        change = float(max(np.max(np.abs(c - q)) for c, q in zip(current, previous, strict=True)))
-        if change < tol_mm:
-            settled = True
+        moved = np.max([np.abs(c - p) for c, p in zip(current, previous, strict=True)], axis=0)
+        settled, change = moved < tol_mm, float(moved.max())
+        if settled.all():
             break
         previous = current
-    stayed_below_ru = np.all(last_cycle_soil < params.ru_mm - RU_TOLERANCE_MM, axis=0)
-    return Spinup(
-        state=state,
-        cycles=cycles_run,
-        settled=settled,
-        last_change_mm=change,
-        never_full=(params.ru_mm > 0) & stayed_below_ru,
-        last_cycle_runoff_cn=last_cycle_runoff_cn,
-    )
+    never_full = (params.ru_mm > 0) & np.all(last_soil < params.ru_mm - RU_TOLERANCE_MM, axis=0)
+    return Spinup(state, cycles_run, settled, change, never_full, last_cn)
 
 
 def balance_residual(precipitation: np.ndarray, fluxes: SoilFluxes) -> np.ndarray:
-    """Mass-balance residual per day and column: stays near machine precision."""
+    """Daily mass-balance residual ``P - ETR - R - Q - sum(dS)`` in mm/day (near machine epsilon)."""
 
-    def change(stored, start):
+    def delta(stored: np.ndarray, start: np.ndarray) -> np.ndarray:
         return stored - np.concatenate([start[np.newaxis, :], stored[:-1]], axis=0)
 
     return (
@@ -705,41 +392,71 @@ def balance_residual(precipitation: np.ndarray, fluxes: SoilFluxes) -> np.ndarra
         - fluxes.etr
         - fluxes.recharge
         - fluxes.runoff
-        - change(fluxes.soil_storage, fluxes.soil_storage_start)
-        - change(fluxes.transit_storage, fluxes.transit_storage_start)
-        - change(fluxes.cn_storage, fluxes.cn_storage_start)
-        - change(fluxes.lag_storage, fluxes.lag_storage_start)
-        - change(fluxes.snow_storage, fluxes.snow_storage_start)
+        - delta(fluxes.soil_storage, fluxes.soil_storage_start)
+        - delta(fluxes.transit_storage, fluxes.transit_storage_start)
+        - delta(fluxes.cn_storage, fluxes.cn_storage_start)
+        - delta(fluxes.lag_storage, fluxes.lag_storage_start)
+        - delta(fluxes.snow_storage, fluxes.snow_storage_start)
     )
 
 
-# -- the orchestrator -----------------------------------------------------------------------
+# -- gridded driver and forcing guards ------------------------------------------------------
+
+
+def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
+    """Refuse missing, negative or physically implausible ``(T, N)`` daily climate arrays."""
+    sec = f"[data.{family}]"
+
+    def first(m: np.ndarray) -> str:
+        return str(np.datetime_as_string(np.asarray(days)[int(np.argwhere(m)[0][0])], unit="D"))
+
+    if np.isnan(values).any():
+        m = np.isnan(values)
+        raise DataError(
+            f"{sec} has {int(m.sum())} missing values (first {first(m)}); fill gaps", code="E201"
+        )
+    if family == "temperature":
+        lo, hi = float(values.min()), float(values.max())
+        if lo < MIN_TEMP_C or hi > MAX_TEMP_C:
+            raise DataError(
+                f"{sec} spans {lo:g} to {hi:g} degC (likely kelvin); convert to degC", code="E201"
+            )
+        return
+    if (values < 0).any():
+        m = values < 0
+        raise DataError(
+            f"{sec} has {int(m.sum())} negative values (first {first(m)}); check unit", code="E201"
+        )
+    peak = float(values.max())
+    if family == "precipitation" and len(values) >= YEAR_DAYS and peak < MIN_ANNUAL_PEAK_P_MM_DAY:
+        raise DataError(
+            f"{sec} never exceeds {peak:g} mm/day over {len(values)} days; check unit", code="E201"
+        )
+    limit = MAX_PLAUSIBLE_MM_DAY if family == "precipitation" else MAX_DAILY_ETP_MM_DAY
+    if family in ("precipitation", "etp") and peak > limit:
+        raise DataError(
+            f"{sec} peaks at {peak:g} mm/day on {first(values == peak)}, above {limit:g}; check unit",
+            code="E201",
+        )
 
 
 def soil_parameters(
     options: SoilOptions, ru_mm: np.ndarray, columns: SoilColumns | None = None
 ) -> SoilParameters:
-    """Kernel parameters for columns of capacity `ru_mm`.
-
-    The sealed share, the curve number and the infiltration ratio come from the maps the
-    columns carry, else from the options.
-    """
-    mapped = {
-        field: getattr(columns, name)
-        if columns is not None and getattr(columns, name) is not None
-        else getattr(options, field)
-        for name, (field, *_) in SOILMAPS.items()
-    }
+    """Assemble ``SoilParameters`` from ``options``, overriding scalars with any column rasters."""
+    col_imp = None if columns is None else columns.impervious
+    col_cn = None if columns is None else columns.curve_number
+    col_ir = None if columns is None else columns.infiltration_ratio
     snow = options.snow
     return SoilParameters(
         ru_mm=np.asarray(ru_mm, dtype=np.float64),
         alpha=options.alpha,
         kc=1.0 if isinstance(options.kc, SeasonalKc) else options.kc,
-        impervious_fraction=mapped["impervious_fraction"],
+        impervious_fraction=options.impervious_fraction if col_imp is None else col_imp,
         bypass_fraction=options.bypass_fraction,
         transit_time_days=options.transit_time,
-        curve_number=mapped["curve_number"],
-        infiltration_ratio=mapped["infiltration_ratio"],
+        curve_number=options.curve_number if col_cn is None else col_cn,
+        infiltration_ratio=options.infiltration_ratio if col_ir is None else col_ir,
         runoff_time_days=options.runoff_time,
         runoff_lag_days=options.runoff_lag,
         method=options.method,
@@ -748,72 +465,40 @@ def soil_parameters(
     )
 
 
-def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
-    """Refuse a (T, N) forcing grid the soil cannot read: a gap, a negative, a wrong scale."""
-    section = f"[data.{family}]"
-
-    def first(mask: np.ndarray) -> str:
-        it = int(np.argwhere(mask)[0][0])
-        return str(np.datetime_as_string(np.asarray(days)[it], unit="D"))
-
-    gaps = np.isnan(values)
-    if gaps.any():
-        raise DataError(
-            f"{section} has {int(gaps.sum())} missing values, the first on {first(gaps)}: the "
-            "soil reservoir needs a value for every day and cell. Fill the gaps, or narrow "
-            "[simulation.time] to the covered days.",
-            code="E201",
-        )
-    if family == "temperature":
-        low, high = float(values.min()), float(values.max())
-        if low < -60 or high > 60:
-            raise DataError(
-                f"{section} spans {low:g} to {high:g}, beyond any daily air temperature in "
-                "degC: the file probably holds kelvin. Convert it to degC, or declare its unit.",
-                code="E201",
-            )
-        return
-    negative = values < 0
-    if negative.any():
-        raise DataError(
-            f"{section} has {int(negative.sum())} negative values, the first on "
-            f"{first(negative)}: {family} cannot be negative. Check the file and its unit.",
-            code="E201",
-        )
-    peak = float(values.max())
-    if family == "precipitation" and len(values) >= 365 and peak < 0.5:
-        raise DataError(
-            f"{section} never exceeds {peak:g} mm/day over {len(values)} days, far below any "
-            "French climate: the file probably holds m/day or kg m-2 s-1 without saying so. "
-            "Convert it to mm/day, or declare its unit.",
-            code="E201",
-        )
-    if (family == "precipitation" and peak > 1000) or (family == "etp" and peak > 30):
-        raise DataError(
-            f"{section} reaches {peak:g} mm/day on {first(values == peak)}, beyond any daily "
-            f"{'rainfall' if family == 'precipitation' else 'reference evapotranspiration'}: "
-            "check the unit of the file and convert it to mm/day.",
-            code="E201",
-        )
-
-
-def _spinup_or_full(
-    options: SoilOptions, params, precipitation, etp, kc_by_day=None, temperature=None
-):
-    """Starting state under `options.spinup` and the `Spinup` that gave it, None for "none".
-
-    The spin-up repeats the first 365 days of the run, not the first calendar year.
-    """
+def column_balance(
+    options: SoilOptions,
+    columns: SoilColumns,
+    precipitation: np.ndarray,
+    etp: np.ndarray,
+    *,
+    kc_by_day: np.ndarray | None,
+    temperature: np.ndarray | None,
+) -> tuple[SoilParameters, Spinup | None, SoilFluxes | None]:
+    """Spin up and integrate the ``(T, N)`` columns; no fluxes when the spin-up does not settle."""
+    params = soil_parameters(options, options.ru * columns.ru_shape, columns)
     if options.spinup == "none":
-        return full_soil(params), None
-    result = spinup_state(
-        precipitation[:365],
-        etp[:365],
+        initial, spun = full_soil(params), None
+    else:
+        spun = spinup_state(
+            precipitation[:YEAR_DAYS],
+            etp[:YEAR_DAYS],
+            params,
+            kc_by_day=None if kc_by_day is None else kc_by_day[:YEAR_DAYS],
+            temperature=None if temperature is None else temperature[:YEAR_DAYS],
+        )
+        if not spun.settled.all():
+            return params, spun, None
+        initial = spun.state
+    fluxes = run_soil_balance(
+        precipitation,
+        etp,
         params,
-        kc_by_day=None if kc_by_day is None else kc_by_day[:365],
-        temperature=None if temperature is None else temperature[:365],
+        initial,
+        runoff_cn_history_mm=None if spun is None else spun.last_cycle_runoff_cn,
+        kc_by_day=kc_by_day,
+        temperature=temperature,
     )
-    return result.state, result
+    return params, spun, fluxes
 
 
 def compute_soil(
@@ -831,25 +516,17 @@ def compute_soil(
     outline: object | None = None,
     maps: dict[str, Raster] | None = None,
 ) -> SoilProduct:
-    """Run the soil over the days of a run and grid its outputs back.
-
-    `precipitation`, `etp` and `temperature` are (T, ny, nx) daily grids in mm/day and degC,
-    one value per day of `days`. `capacity` and `maps` (a raster per family of `SOILMAPS`) are
-    in `crs`, `outline` is the catchment as a shapely geometry in `crs`. `bbox` is the box of
-    the forcing grid, read only to give a step to a 1 x 1 grid.
-    """
+    """Run the daily soil balance on ``(T, ny, nx)`` grids (mm/day, degC) and return gridded fluxes."""
     days = np.asarray(days, dtype="datetime64[ns]")
     n_days, ny, nx = precipitation.shape
     if etp.shape != precipitation.shape or len(days) != n_days:
         raise DataError(
-            f"the precipitation {precipitation.shape} and the ETP {etp.shape} come on two grids "
-            f"or two series of days ({n_days} days): the soil reservoir pairs them cell by cell.",
+            f"precipitation {precipitation.shape}, ETP {etp.shape} and days ({len(days)}) must match",
             code="E201",
         )
     if options.snow is not None and temperature is None:
         raise DataError(
-            "[flow.sinks_sources.recharge.soil] turns the snow on, and [data.temperature] "
-            'loaded nothing: declare it, for instance with source = "sim2".',
+            "[flow.sinks_sources.recharge.soil] enables snow but [data.temperature] is missing",
             code="E206",
         )
     n_cells = ny * nx
@@ -862,413 +539,138 @@ def compute_soil(
     guard_forcing(precip, "precipitation", days)
     guard_forcing(etp_cells, "etp", days)
 
-    weights = cell_weights(x, y, bbox, outline)
-    if capacity is None:
-        columns = uniform_columns(x, y, weights)
-    else:
-        columns = capacity_classes(capacity, x, y, crs, bbox, weights)
+    weights = cell_weights(x, y, outline)
+    columns = (
+        uniform_columns(x, y, weights)
+        if capacity is None
+        else capacity_classes(capacity, x, y, crs, bbox, weights)
+    )
     maps = maps or {}
     columns = with_maps(
         columns,
         {
-            name: None
-            if name not in maps
-            else catchment_cell_means(maps[name], name, x, y, crs, bbox, outline)
-            for name in SOILMAPS
+            n: None if n not in maps else catchment_cell_means(maps[n], n, x, y, crs, bbox, outline)
+            for n in SOILMAPS
         },
     )
-
-    precip_columns = precip[:, columns.cell_index]
-    etp_columns = etp_cells[:, columns.cell_index]
-    temperature_columns = None if temp_cells is None else temp_cells[:, columns.cell_index]
-    kc_by_day = None
-    if isinstance(options.kc, SeasonalKc):
-        kc_by_day = seasonal_kc(days, options.kc.low, options.kc.high, options.kc.months)
-
-    parameters = soil_parameters(options, options.ru * columns.ru_shape, columns)
-    initial, spun = _spinup_or_full(
-        options, parameters, precip_columns, etp_columns, kc_by_day, temperature_columns
+    precip_cols, etp_cols = precip[:, columns.cell_index], etp_cells[:, columns.cell_index]
+    temp_cols = None if temp_cells is None else temp_cells[:, columns.cell_index]
+    kc_by_day = (
+        seasonal_kc(days, options.kc.low, options.kc.high, options.kc.months)
+        if isinstance(options.kc, SeasonalKc)
+        else None
     )
-    if spun is not None and not spun.settled:
-        first_day = days[0].astype("datetime64[D]")
+    params, spun, fluxes = column_balance(
+        options, columns, precip_cols, etp_cols, kc_by_day=kc_by_day, temperature=temp_cols
+    )
+    if fluxes is None:
         raise ConfigError(
-            "the soil storage at the end of the first year still moved by "
-            f"{spun.last_change_mm:.2f} mm after 20 repetitions of {first_day} to "
-            f"{first_day + np.timedelta64(364, 'D')}: the first year does not bring the soil to "
-            'a repeating state. Write spinup = "none" under [flow.sinks_sources.recharge.soil], '
-            "or start the run on a year that refills the soil.",
+            f"soil spin-up did not settle after {SPINUP_MAX_CYCLES} cycles ({spun.last_change_mm:.2f} mm); "
+            "set spinup = 'none' or start on a wetter year",
             code="E101",
         )
-    fluxes = run_soil_balance(
-        precip_columns,
-        etp_columns,
-        parameters,
-        initial,
-        runoff_cn_history_mm=None if spun is None else spun.last_cycle_runoff_cn,
-        kc_by_day=kc_by_day,
-        temperature=temperature_columns,
-    )
 
-    def grid(values: np.ndarray) -> np.ndarray:
-        return aggregate_to_cells(values, columns, n_cells).reshape(n_days, ny, nx)
+    def to_grid(v: np.ndarray) -> np.ndarray:
+        return aggregate_to_cells(v, columns, n_cells).reshape(n_days, ny, nx)
 
     return SoilProduct(
-        recharge=grid(fluxes.recharge),
-        residual_etp=grid(fluxes.residual_etp),
-        runoff=grid(fluxes.runoff),
+        recharge=to_grid(fluxes.recharge),
+        residual_etp=to_grid(fluxes.residual_etp),
+        runoff=to_grid(fluxes.runoff),
         days=days,
         x=np.asarray(x),
         y=np.asarray(y),
-        precipitation=precip_columns,
-        etp=etp_columns,
+        precipitation=precip_cols,
+        etp=etp_cols,
         fluxes=fluxes,
         columns=columns,
         options=options,
-        parameters=parameters,
+        parameters=params,
         spinup_cycles=0 if spun is None else spun.cycles,
         never_full_columns=0 if spun is None else int(np.sum(spun.never_full)),
         crs=crs,
-        temperature=temperature_columns,
+        temperature=temp_cols,
         kc_by_day=kc_by_day,
     )
 
 
-# -- the stored product, layout v4 ----------------------------------------------------------
-
-SCHEMA_VERSION = "hydromodpy.soil_product.v4"
-"""Version of the stored layout. A reader never tests it: a caller puts it in the key of the
-folder, so a changed version never reads an old folder."""
-
-_FLUX_ARRAYS = ("etr", "residual_etp", "recharge", "runoff", "runoff_cn", "soil_storage") + (
-    "transit_storage",
-    "cn_storage",
-    "lag_storage",
-    "snow_storage",
-)
-_START_ARRAYS = ("soil_storage_start", "transit_storage_start", "cn_storage_start") + (
-    "lag_storage_start",
-    "snow_storage_start",
-)
-
-
-def write_soil(product: SoilProduct, directory: Path) -> None:
-    """Write the product into `directory` as `soil.npz` (uncompressed) and `soil.json`."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    fluxes, columns = product.fluxes, product.columns
-    optional = {}
-    if product.temperature is not None:
-        optional["temperature"] = product.temperature
-    if product.kc_by_day is not None:
-        optional["kc_by_day"] = product.kc_by_day
-    for name in SOILMAPS:
-        if getattr(columns, name) is not None:
-            optional[f"columns_{name}"] = getattr(columns, name)
-    if fluxes.runoff_quick is not None:
-        optional["fluxes_runoff_quick"] = fluxes.runoff_quick
-    np.savez(
-        directory / "soil.npz",
-        days=product.days,
-        precipitation=product.precipitation,
-        etp=product.etp,
-        recharge_grid=product.recharge,
-        residual_etp_grid=product.residual_etp,
-        runoff_grid=product.runoff,
-        x=product.x,
-        y=product.y,
-        **{f"fluxes_{n}": getattr(fluxes, n) for n in _FLUX_ARRAYS + _START_ARRAYS},
-        end_soil_mm=fluxes.end.soil_mm,
-        end_transit_mm=fluxes.end.transit_mm,
-        end_cn_storage_mm=fluxes.end.cn_storage_mm,
-        end_snow_mm=fluxes.end.snow_mm,
-        columns_cell_index=columns.cell_index,
-        columns_class_index=columns.class_index,
-        columns_x=columns.x,
-        columns_y=columns.y,
-        columns_ru_shape=columns.ru_shape,
-        columns_cell_fraction=columns.cell_fraction,
-        columns_basin_weight=columns.basin_weight,
-        ru_mm=product.parameters.ru_mm,
-        **optional,
+def soil_of(
+    loaded: dict[str, Loaded], options: SoilOptions, time: TimeAxis, site: Site
+) -> SoilProduct:
+    """The daily soil balance of `options` on the loaded weather, over the days of the run."""
+    first = np.asarray(time.start, dtype="datetime64[D]")
+    days = np.arange(first, np.asarray(time.ends[-1], dtype="datetime64[D]"))
+    precipitation, etp, temperature = weather_grids(loaded, days, site.crs)
+    capacity = loaded.get("soil_capacity")
+    maps = {n: loaded[n].rasters[0] for n in SOILMAPS if n in loaded and loaded[n].rasters}
+    return compute_soil(
+        precipitation.values,
+        etp.values,
+        options,
+        days,
+        precipitation.x,
+        precipitation.y,
+        site.crs,
+        bbox=site.bounds,
+        temperature=None if temperature is None else temperature.values,
+        capacity=capacity.rasters[0] if capacity is not None and capacity.rasters else None,
+        outline=(site.polygons or {}).get("watershed"),
+        maps=maps or None,
     )
-    meta = {
-        "spinup_cycles": product.spinup_cycles,
-        "never_full_columns": product.never_full_columns,
-        "crs": product.crs,
-        "raster_mean_mm": columns.raster_mean_mm,
-    }
-    (directory / "soil.json").write_text(json.dumps(meta), encoding="utf-8")
 
 
-def read_soil(directory: Path, options: SoilOptions) -> SoilProduct:
-    """Rebuild the stored product, bit for bit, from `directory`.
+def weather_grids(
+    loaded: dict[str, Loaded], days: np.ndarray, crs: str
+) -> tuple[Gridded, Gridded, Gridded | None]:
+    """The rain, the ETP and the temperature on the days of the run, on the same pixels.
 
-    `options` are those of the run: the kernel parameters are rebuilt from them and from the
-    stored `ru_mm`, as the writer had them.
+    The balance pairs them pixel by pixel and day by day, so another grid, another CRS or a
+    missing day is refused. The temperature is None when none is loaded.
     """
-    directory = Path(directory)
-    try:
-        with np.load(directory / "soil.npz") as stored:
-            a = {name: stored[name] for name in stored.files}
-        meta = json.loads((directory / "soil.json").read_text(encoding="utf-8"))
-        columns = SoilColumns(
-            cell_index=a["columns_cell_index"],
-            class_index=a["columns_class_index"],
-            x=a["columns_x"],
-            y=a["columns_y"],
-            ru_shape=a["columns_ru_shape"],
-            cell_fraction=a["columns_cell_fraction"],
-            basin_weight=a["columns_basin_weight"],
-            raster_mean_mm=meta["raster_mean_mm"],
-            **{name: a.get(f"columns_{name}") for name in SOILMAPS},
-        )
-        fluxes = SoilFluxes(
-            **{n: a[f"fluxes_{n}"] for n in _FLUX_ARRAYS + _START_ARRAYS},
-            end=SoilState(
-                soil_mm=a["end_soil_mm"],
-                transit_mm=a["end_transit_mm"],
-                cn_storage_mm=a["end_cn_storage_mm"],
-                snow_mm=a["end_snow_mm"],
-            ),
-            runoff_quick=a.get("fluxes_runoff_quick"),
-        )
-        return SoilProduct(
-            recharge=a["recharge_grid"],
-            residual_etp=a["residual_etp_grid"],
-            runoff=a["runoff_grid"],
-            days=a["days"],
-            x=a["x"],
-            y=a["y"],
-            precipitation=a["precipitation"],
-            etp=a["etp"],
-            fluxes=fluxes,
-            columns=columns,
-            options=options,
-            parameters=soil_parameters(options, a["ru_mm"], columns),
-            spinup_cycles=meta["spinup_cycles"],
-            never_full_columns=meta["never_full_columns"],
-            crs=meta["crs"],
-            temperature=a.get("temperature"),
-            kc_by_day=a.get("kc_by_day"),
-        )
-    except (OSError, KeyError, EOFError, zipfile.BadZipFile) as exc:
-        raise DataError(
-            f"the stored soil product in {directory} is unreadable: {exc!r}. Delete it.",
-            code="E203",
-        ) from exc
-
-
-# -- traits and rules -----------------------------------------------------------------------
-
-
-def has_soil(soil: SoilOptions | None) -> bool:
-    """The trait `soil`: the file declares the soil section."""
-    return soil is not None
-
-
-def _soil_of(flow) -> SoilOptions | None:
-    return flow.sinks_sources.recharge.soil
-
-
-def _field(entry: object, name: str, default: object) -> object:
-    """A key of an entry, mapping or options object."""
-    return entry.get(name, default) if isinstance(entry, dict) else getattr(entry, name, default)
-
-
-def _declared(section: object) -> bool:
-    """A data section is declared when it names a source."""
-    return section is not None and bool(getattr(section, "sources", True))
-
-
-def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(flow, data, recharge_estimates):
-    # a loaded recharge or runoff beside the soil, or no precipitation or ETP section
-    if _soil_of(flow) is None:
-        return None
-    kinds = set(data.types)
-    if recharge_estimates is not None and recharge_estimates.compare_loaded:
-        # compare_loaded sets the loaded recharge and runoff aside, the model never gets them
-        kinds -= {"recharge", "runoff"}
-    where = "[flow.sinks_sources.recharge.soil]"
-    if "recharge" in kinds:
-        return (
-            f"{where} computes the recharge from the precipitation and the ETP, and data.types "
-            "also loads one from [data.recharge]: the model would receive one and ignore the "
-            'other. Remove "recharge" from data.types to keep the soil reservoir, or remove '
-            f"{where} to use the loaded recharge."
-        )
-    if "runoff" in kinds:
-        return (
-            "[data.runoff] loads a surface runoff that already takes its share of the rain the "
-            "soil reservoir receives (SIM2 RUNC, for instance): the streams, the lakes and the "
-            'gauged discharge would count that water twice. Remove "runoff" from data.types: in '
-            "soil mode the water that seeps out of saturated ground reaches the streams "
-            "through the drains, and sealed ground through impervious_fraction."
-        )
-    if not _declared(data.precipitation):
-        return (
-            f"{where} fills the soil with daily precipitation, and no [data.precipitation] "
-            "section says where to read it: add a [[data.precipitation.sources]] block, for "
-            'example source = "sim2".'
-        )
-    if not _declared(data.etp):
-        return (
-            f"{where} empties the soil with daily ETP, and no [data.etp] section says where to "
-            'read it: add a [[data.etp.sources]] block, for example source = "sim2".'
-        )
-    return None
-
-
-def refuse_a_soil_recharge_that_cannot_reach_the_streams(flow):
-    # recharge disabled, or a lake no stream network could feed
-    if _soil_of(flow) is None:
-        return None
-    sinks = flow.sinks_sources
-    if not sinks.recharge.enabled:
-        return (
-            "[flow.sinks_sources.recharge.soil] computes a recharge and its table says "
-            "enabled = false, so the model would receive none: remove enabled = false, or "
-            "remove the soil section."
-        )
-
-    def active(entries: dict) -> dict:
-        return {k: v for k, v in entries.items() if _field(v, "enabled", True)}
-
-    lakes, networks = active(sinks.lakes), active(sinks.sfr)
-    if lakes and not networks:
-        return (
-            "[flow.sinks_sources.lakes] declares a lake with no stream network: in soil mode "
-            "the water that seeps out of the ground reaches a lake only through the stream "
-            "network, so the lake would receive none of it. Declare a "
-            "[flow.sinks_sources.sfr] network, or remove [flow.sinks_sources.recharge.soil] "
-            "and load [data.runoff] as before."
-        )
-    if lakes:
-        for name, network in networks.items():
-            if _field(network, "route_drainage", True) is False:
-                return (
-                    f"[flow.sinks_sources.sfr.{name}] sets route_drainage = false with a lake "
-                    "and [flow.sinks_sources.recharge.soil]: the water of the drains would "
-                    "leave the model and the lake would receive only its own rain. Remove "
-                    "route_drainage = false (it is on by default)."
+    found: dict[str, Gridded] = {}
+    for name in ("precipitation", "etp", "temperature"):
+        grids = grids_of(loaded[name]) if name in loaded else []
+        if len(grids) > 1:
+            raise DataError(
+                f"the soil balance reads one grid of {name} and [data.{name}] loaded "
+                f"{len(grids)}, keep one source",
+                code="E206",
+            )
+        if grids:
+            refuse_other_crs(name, grids[0].crs, crs, "the grid of")
+            found[name] = _on_run_days(name, grids[0], days)
+        elif name != "temperature":
+            raise DataError(f"the soil balance needs a [data.{name}] grid, load one", code="E206")
+    rain = found["precipitation"]
+    for name, grid in found.items():
+        for axis in ("x", "y"):
+            own, other = getattr(rain, axis), getattr(grid, axis)
+            if own.shape != other.shape or not np.allclose(own, other, rtol=0.0, atol=SAME_PIXEL_M):
+                raise DataError(
+                    f"the grids of precipitation and {name} differ along {axis}, load both "
+                    "from one product",
+                    code="E209",
                 )
-    return None
+    return rain, found["etp"], found.get("temperature")
 
 
-def refuse_soil_precipitation_in_parts(flow, data):
-    # precipitation components other than ["total"]
-    if _soil_of(flow) is None or data.precipitation is None:
-        return None
-    for source in data.precipitation.sources:
-        components = getattr(source, "components", None)
-        if components is not None and list(components) != ["total"]:
-            return (
-                f"[data.precipitation] loads components = {list(components)!r}, and the soil "
-                "reservoir takes one precipitation grid: two grids would be averaged, not "
-                'added. Write components = ["total"], which counts the snow as rain.'
-            )
-    return None
-
-
-def refuse_a_soil_run_the_time_cannot_carry(flow, simulation):
-    # no window, a run shorter than the spin-up year, or a steady first period
-    soil = _soil_of(flow)
-    if soil is None:
-        return None
-    time = simulation.time
-    if time is None:
-        return (
-            "[flow.sinks_sources.recharge.soil] runs day by day over [simulation.time], which "
-            "this file does not declare: add start_datetime, end_datetime and step_value."
+def _on_run_days(name: str, grid: Gridded, days: np.ndarray) -> Gridded:
+    """The slices of a daily grid on the days of the run."""
+    if grid.stamps is None:
+        raise DataError(f"the grid of {name} carries no time axis, load a daily one", code="E206")
+    have = grid.stamps.astype("datetime64[D]")
+    row = np.minimum(np.searchsorted(have, days), have.size - 1)
+    missing = days[have[row] != days]
+    if missing.size:
+        raise DataError(
+            f"the grid of {name} covers {have[0]} to {have[-1]} and misses {missing.size} days "
+            f"of the run, the first is {missing[0]}: load the whole window",
+            code="E206",
         )
-    run_days = (time.end_datetime - time.start_datetime).days + 1
-    if soil.spinup == "first_year" and run_days < SPINUP_MIN_RUN_DAYS:
-        return (
-            'spinup = "first_year" repeats the first 52 weeks (364 days) of the run, and '
-            f'[simulation.time] covers {run_days} days: write spinup = "none" under '
-            "[flow.sinks_sources.recharge.soil] to start from a full soil, or extend the run "
-            "to 52 weeks at least."
-        )
-    if flow.flow_regime == "transient" and flow.first_period_steady:
-        return (
-            "[flow.sinks_sources.recharge.soil] sends each day's recharge to the model, and "
-            "flow.first_period_steady = true solves the first stress period "
-            f"({time.step_value} {time.step_unit or 'day'}) as a steady state under that "
-            "period's recharge alone, zero after a dry day: the run would start from a drained "
-            "aquifer. Write first_period_steady = false under [flow] and add "
-            '[flow.ic] kind = "steady_state", which starts the run from the steady state '
-            "under the mean recharge of the whole run."
-        )
-    return None
+    return replace(grid, stamps=days, values=grid.values[row])
 
 
-def refuse_a_comparison_the_run_cannot_make(flow, data, recharge_estimates):
-    # soil laws without a soil, two soils, compare_loaded without one
-    if recharge_estimates is None:
-        return None
-    soil, methods = _soil_of(flow), recharge_estimates.soil_methods
-    laws = methods == "all" or any(m in LAWS for m in methods)
-    if laws and soil is None and recharge_estimates.soil is None:
-        return (
-            "[recharge_estimates] soil_methods runs the soil laws with the soil of the run, and "
-            "this run has no [flow.sinks_sources.recharge.soil]: add [recharge_estimates.soil] "
-            "with its ru, such as ru = 150, for the comparison only."
-        )
-    if recharge_estimates.soil is not None and soil is not None:
-        return (
-            "[recharge_estimates.soil] and [flow.sinks_sources.recharge.soil] both give the "
-            "soil of the laws: remove [recharge_estimates.soil], the laws read the run's soil."
-        )
-    if recharge_estimates.compare_loaded and soil is None:
-        return (
-            "[recharge_estimates] compare_loaded sets the loaded recharge aside from a soil "
-            "run, and this run has no soil section: its loaded recharge is the run's own, "
-            "written as run. Remove compare_loaded."
-        )
-    if recharge_estimates.compare_loaded and "recharge" not in set(data.types):
-        return (
-            '[recharge_estimates] compare_loaded compares the loaded recharge, and "recharge" '
-            "is not in data.types: add it, with a [data.recharge] source such as "
-            'source = "sim2", and "runoff" with its [data.runoff] if the product has one.'
-        )
-    return None
-
-
-def refuse_a_soil_raster_without_the_soil(flow, data):
-    # a soil raster with no soil section
-    if _soil_of(flow) is not None:
-        return None
-    for family in ("soil_capacity", *SOILMAPS):
-        if getattr(data, family) is not None:
-            return (
-                f"[data.{family}] is read only by the soil reservoir, and this file declares no "
-                f"[flow.sinks_sources.recharge.soil]: declare the soil section, or remove "
-                f"[data.{family}]."
-            )
-    return None
-
-
-def refuse_a_soil_value_its_map_replaces(flow, data):
-    # a soil value written beside its map
-    soil = _soil_of(flow)
-    if soil is None:
-        return None
-    for family, (field, *_) in SOILMAPS.items():
-        if field in soil.model_fields_set and getattr(data, family) is not None:
-            return (
-                f"[flow.sinks_sources.recharge.soil] writes {field}, and [data.{family}] gives "
-                f"it cell by cell, so the run would not read the value: remove {field}, or "
-                f"remove [data.{family}]."
-            )
-    return None
-
-
-LAWS = {
-    "fao56": fao56,
-    "thornthwaite": thornthwaite,
-    "dingman": dingman,
-    "edijatno_michel": edijatno_michel,
-}
-"""The soil methods a `[flow.sinks_sources.recharge.soil]` table can name."""
+# -- registries -----------------------------------------------------------------------------
 
 TRAITS = {"soil": ("flow.sinks_sources.recharge.soil", has_soil)}
 

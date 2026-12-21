@@ -1,10 +1,7 @@
 """Which data variables a run loads: the declared types, then the inferred ones.
 
-The declared types come from `[data] types`. A type is inferred when a part of the
-project reads it: a geology zone of the domain, a stream or ocean boundary, a lake, a
-section that reads data families (the soil reservoir reads precipitation and etp), or a
-soil map section written without its type. The planner receives plain names, never the
-sections of the model, so the data layer does not read the model.
+A type is inferred when a part of the project reads it; the planner receives plain names,
+never the sections of the model.
 """
 
 from __future__ import annotations
@@ -16,7 +13,6 @@ from hydromodpy.errors import ConfigError
 
 LAKE_FAMILIES = ("lake_geometry", "lake_abacus", "lake_inflow", "lake_withdrawal")
 """Lake data the model reads: geometry and abacus build the lake, inflow and withdrawal force it."""
-
 SOIL_MAPS = ("impervious", "curve_number", "infiltration_ratio")
 """Soil maps a written [data.<map>] section loads without listing it in types."""
 
@@ -49,11 +45,7 @@ def plan(
     families_read_by: Mapping[str, Iterable[str]] | None = None,
     strict: bool = False,
 ) -> Plan:
-    """Declared types plus the inferred ones, with their reasons, in the order of the v2.
-
-    `written` names the [data.<variable>] sections the project writes. In strict mode an
-    inferred type (geology aside) needs its section, otherwise the run is refused.
-    """
+    """Declared types plus the inferred ones, with their reasons."""
     declared = tuple(types)
     explicit = set(declared)
     inferred: list[str] = []
@@ -86,10 +78,7 @@ def plan(
     sections = set(written)
     for family in ("soil_capacity", *SOIL_MAPS):
         if family in sections:
-            add(
-                family,
-                f"inferred from [data.{family}] beside [flow.sinks_sources.recharge.soil]",
-            )
+            add(family, f"inferred from [data.{family}] beside [flow.sinks_sources.recharge.soil]")
     if strict:
         missing = [t for t in inferred if t != "geology" and t not in sections]
         if missing:

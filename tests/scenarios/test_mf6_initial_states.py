@@ -1,52 +1,60 @@
-"""A steady start and a cyclic start on their oracle cases, through the lot harness.
-
-Each case runs the whole harness `run_rows` (the pipeline builds the Model, `mf6.build`
-runs the auxiliary steady solve or the spin-up cycles in their own folders beside the
-main one, MODFLOW 6 runs, the run folder is compared with the v2 snapshot). The test
-keeps the `inputs/mf6/*/ic/strt` keys and `fields/head` and asserts every row ok, and
-checks the auxiliary folders carry the v2 layout (`_ssic/ssic`, `_cyc<n>/cyc<n>`).
-Skipped when the oracle snapshot or the harness is missing.
-"""
+"""A steady start and a cyclic start of MODFLOW 6 on the island project."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import dataclasses
+import warnings
 
+import numpy as np
 import pytest
 
-NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
-ORACLE = NOTES / "oracle"
-HARNESS = NOTES / "work" / "L04" / "shared"
+from hydromodpy.model.initial import CyclicSpinupStrategy, CyclicStart, SteadyStart
+from hydromodpy.solvers import solve
+from tests.scenarios.test_mf6_packages import built
 
-CASES = {
-    "projects/initial_steady_mf6/steady_ic_modflow6": ("_ssic", "ssic"),
-    "projects/initial_cyclic/cyclic_ic": ("_cyc0", "cyc0"),
-}
+CLOSURE_M = 1e-2
+"""The start is solved to 1 mm per iteration, so the head it gives is good to 1 cm."""
 
 
-def oracle_ready(case: str) -> bool:
-    """Whether the snapshot of the case and the harness are on disk."""
-    parts = case.split("/")
-    snapshot = ORACLE / "cases" / parts[0] / parts[1]
-    return snapshot.is_dir() and (HARNESS / "oracle_run.py").is_file()
+@pytest.fixture
+def island(scratch):
+    """The model of the island (three months), its options and its call."""
+    model, _, options, call = built(scratch, "island_transient.toml")
+    return model, options, call
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_the_initial_state_matches_the_oracle(case: str, scratch):
-    if not oracle_ready(case):
-        pytest.skip(f"no oracle snapshot or harness for {case}")
-    sys.path.insert(0, str(HARNESS))
-    sys.path.insert(0, str(ORACLE))
-    import re
+def test_a_steady_start_does_not_move_under_a_constant_forcing(island):
+    model, options, call = island
+    constant = np.broadcast_to(model.recharge.mean(axis=0), model.recharge.shape)
+    model = dataclasses.replace(model, recharge=constant, initial=SteadyStart())
+    heads = solve(model, "modflow6", options, call).native["heads"]
+    active = np.asarray(model.column.idomain) > 0
+    assert np.abs(heads[-1] - heads[0])[active].max() <= CLOSURE_M
 
-    from oracle_run import run_rows
 
-    rows, result = run_rows(case, scratch)
-    rows = [r for r in rows if re.search(r"ic/strt|fields/head$", r.key)]
-    bad = [row for row in rows if row.status != "ok"]
-    assert rows, f"{case}: no ic/strt or head key compared"
-    assert not bad, f"{case}: {len(bad)} rows not ok, first: {bad[0].key} ({bad[0].status})"
-    folder, name = CASES[case]
-    solver = result.folder / "solver" / result.sim.options.name
-    assert (solver / folder / name / "mfsim.nam").is_file(), f"{case}: no auxiliary {folder}/{name}"
+def test_a_cyclic_start_that_settles_comes_back_to_its_start(island):
+    model, options, call = island
+    # a fast aquifer forgets its start in a few cycles
+    strategy = CyclicSpinupStrategy(max_cycles=30, tol_head_m=0.01)
+    model = dataclasses.replace(
+        model, K=model.K * 20.0, Sy=model.Sy * 0.2, initial=CyclicStart(strategy)
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        sim = solve(model, "modflow6", options, call)
+    spinup = sim.native["cyclic_spinup"]
+    assert spinup["settled"] and 1 < spinup["cycles"] < 30
+    assert spinup["max_head_diff_m"] <= 0.01
+    active = np.asarray(model.column.idomain) > 0
+    start = sim.native["ic"].strt.get_data()
+    assert np.abs(sim.native["heads"][-1] - start)[active].max() <= 0.01 + CLOSURE_M
+
+
+def test_a_cyclic_start_that_does_not_settle_warns(island):
+    model, options, call = island
+    strategy = CyclicSpinupStrategy(max_cycles=2, tol_head_m=1e-6)
+    model = dataclasses.replace(model, initial=CyclicStart(strategy))
+    with pytest.warns(UserWarning, match="did not settle: the head still moves by"):
+        sim = solve(model, "modflow6", options, call)
+    assert not sim.native["cyclic_spinup"]["settled"]
+    assert "heads" in sim.native

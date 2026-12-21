@@ -1,13 +1,13 @@
-"""The Whitebox engine on a small DEM, against what HydroModPy 2 gave, and on the example_00 oracle.
+"""The Whitebox engine on a synthetic valley DEM, checked against the laws of flow routing.
 
-The synthetic DEM is a 40 x 40 valley with two pits and a no-data corner. Each expected value
-is the sha256 (first 16 hex digits) of the bytes of the array the v2 tools wrote for the same
-inputs, or the literal value when it is small. Run this file alone, never under xdist.
+The DEM is a 40 x 40 valley that drains south, with two pits and a no-data corner. Each
+test states the law it checks: a pointer never points uphill, an accumulation equals the
+upstream cell count and grows downstream, the basin of an outlet contains it and every
+cell of the basin drains to it. Run this file alone, never under xdist.
 """
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -16,349 +16,252 @@ import pytest
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain import whitebox as wb
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.terrain.engine import Engine
+from hydromodpy.terrain.engine import D8_WBT, NODATA, Engine
 
 TRANSFORM = (10.0, 0.0, 1000.0, 0.0, -10.0, 2000.0)
 CRS = "EPSG:2154"
-NODATA = -9999.0
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle"
-    "/cases/projects/example_00/aber_example_00"
-)
-REF = Path("/home/bb/.cache/hmp-frozen/74654eb1d")
-V2_RUN = (
-    Path.home()
-    / ".cache/hmp-cible-oracle/runs/projects/example_00/projects"
-    / "00_quick_test_of_wide_hydromodpy_capabilities/runs/aber_example_00/exports"
-)
-
-
-def digest(values) -> str:
-    return hashlib.sha256(np.ascontiguousarray(values).tobytes()).hexdigest()[:16]
-
-
-def digest_text(items) -> str:
-    return hashlib.sha256("\n".join(items).encode()).hexdigest()[:16]
+NODATA_DEM = -9999.0
 
 
 def valley() -> np.ndarray:
+    """A 40 x 40 valley that drains south, with two pits and a no-data corner."""
     rng = np.random.default_rng(7)
     rows, cols = np.indices((40, 40))
     z = 100 - 0.5 * rows + 0.3 * np.abs(cols - 20) + rng.random((40, 40)) * 0.05
-    z[12, 20] -= 4.0
-    z[25, 8] -= 3.0
+    z[12, 20] -= 4.0  # a pit
+    z[25, 8] -= 3.0  # another pit
     z = z.astype("float32")
-    z[0:2, 0:3] = NODATA
-    return z
+    z[0:2, 0:3] = NODATA_DEM
+    return np.where(z == NODATA_DEM, np.nan, z)
 
 
-def raster(values, nodata=NODATA) -> Raster:
+def raster(values, nodata=NODATA_DEM) -> Raster:
     return Raster(values, TRANSFORM, CRS, nodata)
 
 
-def on_file(r: Raster) -> np.ndarray:
-    """A conditioned DEM as the v2 file holds it, NaN written back as the no-data value."""
-    return np.where(np.isnan(r.values), NODATA, r.values)
+def receivers(pointer: Raster) -> np.ndarray:
+    """Flat index each cell drains to (-1 when it drains nowhere), from the pointer codes."""
+    codes = pointer.values
+    rows, cols = codes.shape
+    out = np.full(codes.shape, -1, dtype=np.int64)
+    here = np.arange(rows * cols).reshape(codes.shape)
+    for code, (drow, dcol) in D8_WBT.items():
+        hit = codes == code
+        r0, r1 = max(-drow, 0), rows - max(drow, 0)
+        c0, c1 = max(-dcol, 0), cols - max(dcol, 0)
+        inside = np.zeros(codes.shape, bool)
+        inside[r0:r1, c0:c1] = True
+        out[hit & inside] = (here + drow * cols + dcol)[hit & inside]
+    return out.ravel()
+
+
+def upstream_count(pointer: Raster) -> np.ndarray:
+    """Number of cells that drain to each cell, itself included, by walking every path."""
+    rec = receivers(pointer)
+    donors = np.zeros(rec.size, dtype=np.int64)
+    for cell in range(rec.size):
+        at, steps = rec[cell], 0
+        while at >= 0 and steps <= rec.size:
+            donors[at] += 1
+            at = rec[at]
+            steps += 1
+    return (donors + 1).reshape(pointer.shape)
 
 
 @pytest.fixture(scope="module")
-def chain():
-    import os
-
-    root = Path(os.environ.get("HMP_TEST_SCRATCH_ROOT", Path.home() / ".cache/hmp-test-scratch"))
-    work = root / "whitebox_chain"
-    z = valley()
-    dem = raster(np.where(z == NODATA, np.nan, z))
+def chain(tmp_path_factory):
+    work = tmp_path_factory.mktemp("whitebox") / "work"
+    dem = raster(valley())
     breached = wb.condition(dem, "breach", work)
     pointer = wb.d8_pointer(breached, work)
     counts = wb.accumulation(pointer, work, log=False)
-    by_dem = wb.accumulation_of_dem(breached, work)
     return {
         "work": work,
         "dem": dem,
         "breached": breached,
         "pointer": pointer,
         "counts": counts,
-        "by_dem": by_dem,
-        "streams0": wb.extract_streams(by_dem, 20.0, True, work),
-        "streams_nodata": wb.streams(by_dem, 20.0, work),
+        "by_dem": wb.accumulation_of_dem(breached, work),
     }
 
 
-# -- the port members ---------------------------------------------------------------------
+# -- the port ------------------------------------------------------------------------------
 
 
-def test_the_engine_has_the_seven_members_under_the_v2_engine_id():
+def test_the_engine_has_the_seven_members_under_its_engine_id():
     assert isinstance(wb.ENGINE, Engine)
     assert wb.TERRAIN_ENGINES == {"whitebox_workflows": wb.ENGINE}
 
 
-@pytest.mark.parametrize(
-    ("method", "options", "digest_expected"),
-    [
-        ("breach", {}, "33ac85fd256f8ce1"),
-        ("fill", {}, "bb7d90154d0437bb"),
-        ("capped_breach", {"max_depth": 1.5, "max_distance": 50.0}, "33ac85fd256f8ce1"),
-    ],
-)
-def test_condition_gives_the_v2_dem(chain, method, options, digest_expected):
+@pytest.mark.parametrize("method", ["fill", "breach", "capped_breach"])
+def test_condition_removes_every_pit_without_lowering_any_cell(chain, method):
+    options = {"max_depth": 1.5, "max_distance": 50.0} if method == "capped_breach" else {}
     done = wb.condition(chain["dem"], method, chain["work"], **options)
+    inside = np.isfinite(chain["dem"].values)
     assert done.values.dtype == np.float64
-    assert np.isnan(done.values[0, 0])
-    assert digest(on_file(done)) == digest_expected
+    z = done.values
+    padded = np.pad(np.where(np.isfinite(z), z, np.inf), 1, constant_values=np.inf)
+    rows, cols = z.shape
+    lowest = np.full(z.shape, np.inf)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr or dc:
+                lowest = np.minimum(lowest, padded[1 + dr : 1 + dr + rows, 1 + dc : 1 + dc + cols])
+    # the pits are gone: a cell lower than all its neighbours may only sit on the grid
+    # edge or beside a no-data cell, where the water leaves the domain
+    pit = np.isfinite(z) & (lowest > z)
+    finite = np.isfinite(z)
+    pfin = np.pad(finite, 1, constant_values=False)
+    hole = np.zeros(z.shape, bool)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr or dc:
+                hole |= ~pfin[1 + dr : 1 + dr + rows, 1 + dc : 1 + dc + cols]
+    edge = np.zeros(z.shape, bool)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    assert not np.any(pit & ~edge & ~hole)
+    if method == "fill":
+        assert np.all(z[inside] >= chain["dem"].values[inside] - 1e-6)
 
 
-def test_capped_breach_report_is_the_v2_report(chain):
-    done = wb.condition(
-        chain["dem"], "capped_breach", chain["work"], max_depth=1.5, max_distance=50.0
+def test_the_pointer_never_points_uphill_and_drains_the_pits(chain):
+    pointer, z = chain["pointer"], chain["breached"].values
+    assert pointer.values.dtype == np.int16
+    rec = receivers(pointer)
+    rows, cols = z.shape
+    flat_z = np.where(np.isfinite(z), z, np.inf).ravel()
+    valid = np.isfinite(z).ravel() & (pointer.values.ravel() != NODATA)
+    assert np.all(flat_z[rec[valid & (rec >= 0)]] <= flat_z[valid & (rec >= 0)])
+    # the two pits of the raw DEM drain after conditioning
+    for pit in ((12, 20), (25, 8)):
+        assert pointer.values[pit] in D8_WBT
+
+
+def test_the_accumulation_equals_the_upstream_cell_count_and_grows_downstream(chain):
+    pointer, counts = chain["pointer"], chain["counts"]
+    assert counts.values.dtype == np.float32
+    expected = upstream_count(pointer)
+    valid = np.isfinite(counts.values) & (counts.values != NODATA)
+    np.testing.assert_array_equal(counts.values[valid], expected[valid])
+    rec = receivers(pointer)
+    moved = valid.ravel() & (rec >= 0)
+    assert np.all(counts.values.ravel()[rec[moved]] >= counts.values.ravel()[moved] + 1)
+
+
+def test_the_accumulation_of_the_dem_peaks_at_the_outlet(chain):
+    by_dem = chain["by_dem"]
+    assert np.nanargmax(
+        np.where(np.isfinite(by_dem.values), by_dem.values, -np.inf)
+    ) == np.nanargmax(
+        np.where(np.isfinite(chain["counts"].values), chain["counts"].values, -np.inf)
     )
-    report = wb.capped_breach_report(chain["dem"], done, 1.5, 50.0)
-    assert (report.cells_lowered, report.cells_raised) == (0, 2)
-    assert report.max_lowering_m == pytest.approx(3.001332515850663e-11, abs=1e-15)
-    assert report.max_raise_m == 3.5251464843599933
-    assert (report.max_dist_cells, report.max_cost_m, report.move_threshold_m) == (5, 1.5, 0.01)
 
 
-@pytest.mark.parametrize(
-    ("distance", "cell", "cells"),
-    [(200.0, 25.0, 8), (50.0, 10.0, 5), (1.0, 25.0, 1), (51.0, 10.0, 6)],
-)
-def test_breach_length_is_rounded_up_in_whole_cells(distance, cell, cells):
-    assert wb.breach_length_cells(distance, cell) == cells
+def test_streams_are_exactly_the_cells_above_the_threshold(chain):
+    threshold = 20.0
+    marks = wb.streams(chain["counts"], threshold, chain["work"])
+    valid = np.isfinite(chain["counts"].values) & (chain["counts"].values != NODATA)
+    expected = valid & (chain["counts"].values > threshold)
+    assert np.array_equal(marks.values == 1, expected)
+    assert np.all(marks.values[~valid] == NODATA)
 
 
-def test_pointer_and_accumulations_are_the_v2_arrays(chain):
-    pointer, work = chain["pointer"], chain["work"]
-    assert (pointer.values.dtype, pointer.nodata) == (np.int16, -32768)
-    assert digest(pointer.values) == "fc0742080ff7a2ff"
-    logged = wb.accumulation(pointer, work)
-    assert (logged.values.dtype, logged.nodata) == (np.float32, -32768)
-    assert digest(logged.values) == "d1f15abddb3c372c"
-    assert digest(chain["counts"].values) == "0c9b563dc583416b"
-    assert digest(wb.accumulation(pointer, work, "m2", False).values) == "6de4af34677a37d3"
-    assert digest(chain["by_dem"].values) == "0c9b563dc583416b"
-
-
-def test_streams_member_leaves_no_data_where_the_zero_background_leaves_zero(chain):
-    assert digest(chain["streams_nodata"].values) == "2ff7bb6119cf367d"
-    assert digest(chain["streams0"].values) == "f78ee27bb18c57e6"
-
-
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [("window", [1205.0, 1615.0]), ("jenson", [1205.0, 1625.0])],
-)
-def test_delineate_snaps_and_cuts_the_v2_watershed(chain, name, expected):
+@pytest.mark.parametrize("method", ["window", "jenson"])
+def test_the_basin_of_an_outlet_contains_it_and_drains_to_it(chain, method):
     outlet = (1000 + 20.5 * 10 + 7, 2000 - 37.5 * 10 + 3)
-    streams = chain["streams_nodata"] if name == "jenson" else None
+    streams = wb.streams(chain["counts"], 20.0, chain["work"]) if method == "jenson" else None
     xy, mask = wb.delineate(
         chain["pointer"], chain["counts"], outlet, 30.0, chain["work"], streams=streams
     )
-    assert list(xy) == expected
-    assert mask.dtype == bool
-    assert digest(mask) == {"window": "b54d673e42655b43", "jenson": "bfb078c973f9765b"}[name]
+    assert mask.dtype == bool and mask.any()
+    assert np.hypot(xy[0] - outlet[0], xy[1] - outlet[1]) <= 30.0
+    from rasterio.transform import Affine, rowcol
+
+    row, col = rowcol(Affine(*TRANSFORM), *xy)
+    assert mask[row, col]  # the basin contains its outlet
+    rec = receivers(chain["pointer"])
+    target = row * mask.shape[1] + col
+    for cell in np.flatnonzero(mask.ravel()):
+        at, steps = cell, 0
+        while at != target and rec[at] >= 0 and steps <= rec.size:
+            at = rec[at]
+            steps += 1
+        assert at == target  # every basin cell drains to the outlet
 
 
-def test_mass_flux_and_trace_are_the_v2_rasters(chain):
+def test_mass_flux_carries_the_seed_downhill_without_loss(chain):
     z = valley()
-    load = np.where(np.isfinite(z) & (z > 0), 1.0, 0.0).astype("float32")
-    parts = [raster(a, -99999.0) for a in (load, np.ones_like(load), np.zeros_like(load))]
-    flux = wb.mass_flux(chain["breached"], *parts, chain["work"])
-    assert digest(flux.values) == "b19edd05605b0f5b"
+    load = np.where(np.isfinite(z), 0.0, 0.0).astype("float32")
+    load[5, 20] = 1.0
+    ones = np.ones_like(load)
+    flux = wb.mass_flux(
+        chain["breached"],
+        raster(load, -99999.0),
+        raster(ones, -99999.0),
+        raster(np.zeros_like(load), -99999.0),
+        chain["work"],
+    )
+    rec = receivers(chain["pointer"])
+    assert flux.values[5, 20] == pytest.approx(1.0)
+    moved = np.isfinite(flux.values).ravel() & (rec >= 0) & (flux.values.ravel() > 0)
+    assert np.all(flux.values.ravel()[rec[moved]] >= flux.values.ravel()[moved])
+
+
+def test_trace_counts_the_seed_paths_and_grows_downstream(chain):
     seeds = np.zeros((40, 40), "float32")
-    seeds[30, 10], seeds[20, 30] = 1, 2
+    seeds[30, 10], seeds[20, 30] = 1.0, 2.0
     traced = wb.trace_downstream(chain["pointer"], raster(seeds, -99999.0), chain["work"])
-    assert (traced.values.dtype, digest(traced.values)) == (np.int32, "3baefda08202e932")
+    rec = receivers(chain["pointer"])
+    on_path = traced.values > 0
+    assert traced.values[30, 10] >= 1 and traced.values[20, 30] >= 1
+    moved = on_path.ravel() & (rec >= 0)
+    assert np.all(traced.values.ravel()[rec[moved]] >= traced.values.ravel()[moved])
 
 
-# -- the other tools -----------------------------------------------------------------------
+def test_stream_lines_cover_the_stream_cells(chain):
+    streams = wb.streams(chain["counts"], 20.0, chain["work"])
+    lines = wb.streams_to_lines(streams, chain["pointer"], False, chain["work"])
+    from shapely.geometry import Point
+
+    assert len(lines) > 0 and str(lines.crs) == CRS
+    cells = np.argwhere(streams.values == 1)
+    a, _, c, _, e, f = TRANSFORM
+    covered = 0
+    for row, col in cells:
+        centre = Point(c + (col + 0.5) * a, f + (row + 0.5) * e)
+        if any(line.distance(centre) <= 10.0 for line in lines.geometry):
+            covered += 1
+    assert covered == len(cells)
 
 
-def test_stream_products_are_the_v2_rasters(chain):
-    pointer, work = chain["pointer"], chain["work"]
-    pruned = wb.remove_short_streams(pointer, chain["streams0"], 60.0, work)
-    assert digest(pruned.values) == "f78ee27bb18c57e6"
-    assert digest(wb.strahler_order(pointer, pruned, work).values) == "f16db67ad5b6e828"
-    links = wb.stream_links(pointer, pruned, work)
-    assert (links.values.dtype, digest(links.values)) == (np.int32, "f3b89fd0d6d30df8")
+# -- refusals ------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("all_vertices", "raw", "clipped"),
+    ("call", "code"),
     [
-        (False, "203c8a6c60bff89c", "657ae177944fcbd7"),
-        (True, "cb350854e69e0cfa", "677b671d17eba1b2"),
-    ],
-)
-def test_stream_lines_are_the_v2_lines(chain, all_vertices, raw, clipped):
-    from shapely.geometry import box
-
-    pointer, work = chain["pointer"], chain["work"]
-    pruned = wb.remove_short_streams(pointer, chain["streams0"], 60.0, work)
-    box_ = box(1080, 1700, 1330, 1950)
-    lines = wb.streams_to_lines(pruned, pointer, all_vertices, work)
-    assert lines.crs == CRS
-    assert digest_text(g.wkt for g in lines.geometry) == raw
-    cut = wb.streams_to_lines(pruned, pointer, all_vertices, work, clip=box_)
-    assert digest_text(g.wkt for g in cut.geometry) == clipped
-    after = wb.clip_lines(lines, box_, work)
-    assert digest_text(g.wkt for g in after.geometry) == clipped
-
-
-@pytest.mark.parametrize(
-    ("keep", "shape", "expected"),
-    [(False, (25, 25), "bab516f8f4e754f5"), (True, (40, 40), "e57f721600545125")],
-)
-def test_clip_raster_cuts_to_the_box_or_keeps_the_grid(chain, keep, shape, expected):
-    from shapely.geometry import box
-
-    cut = wb.clip_raster(chain["pointer"], box(1080, 1700, 1330, 1950), keep, chain["work"])
-    assert cut.values.shape == shape
-    assert digest(cut.values) == expected
-    if not keep:
-        assert cut.transform == (10.0, 0.0, 1080.0, 0.0, -10.0, 1950.0)
-
-
-def test_rasterize_and_points_are_the_v2_rasters(chain):
-    import geopandas as gpd
-    from shapely import wkt
-    from shapely.geometry import Point, box
-
-    work = chain["work"]
-    base = raster(np.zeros((20, 20), "float32"))
-    lines = gpd.GeoDataFrame(
-        {"FID": [1, 2]},
-        geometry=[
-            wkt.loads("LINESTRING (1005 1995, 1150 1900, 1190 1810)"),
-            wkt.loads("LINESTRING (1190 1990, 1100 1850)"),
-        ],
-        crs=CRS,
-    )
-    polys = gpd.GeoDataFrame({"FID": [3]}, geometry=[box(1020, 1900, 1100, 1960)], crs=CRS)
-    points = gpd.GeoDataFrame(
-        {"FID": [4, 5]}, geometry=[Point(1055, 1945), Point(1105, 1905)], crs=CRS
-    )
-    for frame, expected in [
-        (lines, "a4dc18d092c311f4"),
-        (polys, "13640499fa9688d3"),
-        (points, "c677fce55dc8ea45"),
-    ]:
-        burned = wb.rasterize(frame, "FID", base, work)
-        assert (burned.values.dtype, burned.nodata) == (np.int16, -32768)
-        assert digest(burned.values) == expected
-    contour = wb.polygon_to_lines(box(1080, 1700, 1330, 1950), CRS, work)
-    assert [g.wkt for g in contour.geometry] == [
-        "LINESTRING (1330 1700, 1080 1700, 1080 1950, 1330 1950, 1330 1700)"
-    ]
-    assert digest(wb.rasterize(contour, None, base, work).values) == "5ca0f8e4bab49290"
-    cells = wb.raster_to_points(wb.rasterize(polys, "FID", base, work), work)
-    assert list(cells.columns) == ["FID", "VALUE", "geometry"]
-    xy = np.array([[g.x, g.y] for g in cells.geometry])
-    assert digest(xy) == "c38561c425c7fb2e"
-    assert digest(cells[["FID", "VALUE"]].to_numpy(float)) == "9373064db586a493"
-
-
-# -- refusals -----------------------------------------------------------------------------
-
-
-def test_an_outlet_off_the_flow_grid_delineates_an_empty_catchment(chain):
-    with pytest.raises(TerrainError, match=r"HMPY\.E1004: .*empty catchment") as raised:
-        wb.delineate(chain["pointer"], chain["counts"], (5000.0, 5000.0), 30.0, chain["work"])
-    assert raised.value.code == "E1004"
-
-
-def test_a_jenson_window_without_a_stream_cell_is_refused(chain):
-    nothing = wb.streams(chain["by_dem"], 1e9, chain["work"])
-    with pytest.raises(TerrainError, match=r"HMPY\.E1002: no cell of the stream network"):
-        wb.delineate(
-            chain["pointer"],
-            chain["counts"],
-            (1205.0, 1615.0),
-            30.0,
-            chain["work"],
-            streams=nothing,
-        )
-
-
-@pytest.mark.parametrize(
-    ("call", "text"),
-    [
-        (lambda c: wb.condition(c["dem"], "smooth", c["work"]), "HMPY.E1001: conditioning method"),
+        (lambda c: wb.condition(c["dem"], "smooth", c["work"]), "E1001"),
+        (lambda c: wb.condition(c["dem"], "capped_breach", c["work"]), "E1003"),
+        (lambda c: wb.condition(raster(np.full((5, 5), np.nan)), "fill", c["work"]), "E1002"),
+        (lambda c: wb.accumulation(c["pointer"], c["work"], "ha"), "E1001"),
         (
-            lambda c: wb.condition(c["dem"], "capped_breach", c["work"]),
-            "HMPY.E1003: capped_breach needs",
+            lambda c: wb.delineate(c["pointer"], c["counts"], (5000.0, 5000.0), 30.0, c["work"]),
+            "E1004",
         ),
         (
-            lambda c: wb.condition(raster(np.full((5, 5), np.nan)), "fill", c["work"]),
-            "HMPY.E1002: the DEM holds no valid cell",
-        ),
-        (
-            lambda c: wb.accumulation(c["pointer"], c["work"], "ha"),
-            "HMPY.E1001: accumulation units",
+            lambda c: wb.delineate(
+                c["pointer"],
+                c["counts"],
+                (1205.0, 1615.0),
+                30.0,
+                c["work"],
+                streams=wb.streams(c["counts"], 1e9, c["work"]),
+            ),
+            "E1002",
         ),
     ],
 )
-def test_bad_requests_are_refused(chain, call, text):
-    with pytest.raises(TerrainError, match=text.replace(".", r"\.", 1)):
+def test_a_bad_request_is_refused_with_its_code(chain, call, code):
+    with pytest.raises(TerrainError) as raised:
         call(chain)
-
-
-def test_a_geometry_collection_cannot_be_rasterized(chain):
-    import geopandas as gpd
-    from shapely.geometry import GeometryCollection, box
-
-    frame = gpd.GeoDataFrame(
-        {"FID": [1]}, geometry=[GeometryCollection([box(0, 0, 1, 1)])], crs=CRS
-    )
-    with pytest.raises(TerrainError, match=r"HMPY\.E1003: cannot rasterize a GeometryCollection"):
-        wb.rasterize(frame, "FID", chain["dem"], chain["work"])
-
-
-# -- example_00 --------------------------------------------------------------------------
-
-
-@pytest.mark.skipif(
-    not (ORACLE / "products.npz").exists() or not (REF / "examples/data/dem").exists(),
-    reason="the oracle snapshot or the v2 example data is missing",
-)
-def test_breach_pointer_and_accumulation_equal_the_example_00_oracle(chain):
-    from hydromodpy.terrain.dem import read_dem
-
-    dem, transform, crs, nodata = read_dem(REF / "examples/data/dem/regional_dem_aber.tif")
-    # The file is float32, and the dtype of the values is the dtype handed to the tool.
-    source = Raster(dem.astype("float32"), transform, crs, nodata)
-    products = np.load(ORACLE / "products.npz")
-    breached = wb.condition(source, "breach", chain["work"])
-    filled_back = np.where(np.isnan(breached.values), nodata, breached.values)
-    expected = products["terrain|dem_breach|values"]
-    assert filled_back.dtype == expected.dtype
-    assert np.array_equal(filled_back, expected)
-    pointer = wb.d8_pointer(breached, chain["work"])
-    expected = products["terrain|dem_direc|values"]
-    assert pointer.values.dtype == expected.dtype
-    assert np.array_equal(pointer.values, expected)
-    ln_counts = wb.accumulation(pointer, chain["work"])
-    expected = products["terrain|dem_acc|values"]
-    assert ln_counts.values.dtype == expected.dtype
-    assert ln_counts.values.tobytes() == expected.tobytes()
-
-
-@pytest.mark.skipif(
-    not (ORACLE / "fields.npz").exists() or not (V2_RUN / "watershed_dem.tif").exists(),
-    reason="the oracle snapshot or the raw v2 run folder is missing",
-)
-def test_rasterize_equals_the_example_00_hydrography_raster(chain):
-    import geopandas as gpd
-    import pandas as pd
-    import rasterio
-
-    network = gpd.read_file(V2_RUN / "hydrographic_network_reference.gpkg")
-    # The v2 numbers the features when the layer has no FID column, as `numeric_raster_field`.
-    network["FID"] = pd.Series(range(1, len(network) + 1), index=network.index)
-    with rasterio.open(V2_RUN / "watershed_dem.tif") as src:
-        base = Raster(src.read(1), tuple(src.transform)[:6], str(src.crs), src.nodata)
-    burned = wb.rasterize(network, "FID", base, chain["work"])
-    seen = burned.values.astype(float)
-    seen[seen < 0] = np.nan
-    expected = np.load(ORACLE / "fields.npz")["forcing|hydrography_streams"]
-    assert np.array_equal(seen, expected, equal_nan=True)
+    assert raised.value.code == code

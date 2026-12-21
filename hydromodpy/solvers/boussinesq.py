@@ -1,29 +1,26 @@
-"""Boussinesq flow on a triangle mesh: one head unknown per cell, solved in process.
+"""Unconfined flow in one layer of triangles: the 2D Boussinesq (1904) equation.
 
-The equation per cell i, in SI units (m, s, m3/s, m/s):
+`_boussinesq_jacobian` writes the finite-volume balance of a cell and its Newton solver,
+`_boussinesq_petsc` the PETSc closures. This file turns a `Model` into the arrays of that
+balance, marches the stress periods and writes the run. All quantities are SI.
 
-    Sy dV(h)/dt + sum_e Q_e(h) + drain(h) + A q_ex(h) - A rch - wells = 0
+Each steady period is solved on its own. A transient period is cut into `nstp` equal
+backward-Euler steps (the step multiplier of the time axis is not read). A `SteadyStart`
+first solves the equilibrium of the period-mean forcing. Water above the ground leaves
+through a drain of conductance C (m2/s): the one of the Drain boundary, else K A / 1 m.
 
-with V = A Sy max(h - z_bottom, 0), Q_e = -tau (h_b - h_a) the flux of interior edge e
-(harmonic K, arithmetic saturated thickness, tau = K_harm 0.5 (b_a + b_b) L / d), the
-one-way drain C max(h - z_top, 0), and the regularized partition release
-q_ex = exp(-depth / r) max(lateral inflow + recharge + wells, 0) / A at the land surface.
-Dirichlet cells (the sides, the stream and the ocean of [flow.bc]) carry an identity row;
-their exchange is exported as the constant-head budget term. Time is backward Euler, one
-step per sub-period of a stress period, equal steps (tsmult 1), and a steady period is
-one steady solve. The nonlinear solve is the damped Newton of `_boussinesq_jacobian`,
-run by one engine of `NEWTON_ENGINES` at the end of this file: `local` and `scipy` build a dense
-matrix and run on at most `DENSE_ENGINE_MAX_CELLS` cells, `scipy_sparse` above, and `petsc`
-runs `_boussinesq_petsc.solve_step` in the `hmp_petsc` environment.
+`sim.native` holds `mesh`, `forcing`, `head0`, `lengths`, `steady`, `nstp` and `runtime`,
+then after `run` the head at time zero `start`, the period `heads` (nper, n), their times
+`elapsed` (s: zero and each period end, only zero for a single steady period), and per period
+the mean `fluxes`, the last `results` and the nonlinear `iterations`.
 
-`sim.native` is a dict: `mesh` (the Mesh of the solver), `forcing` (recharge, wells,
-prescribed heads and drain conductance per period), `head0`, `lengths`, `steady`, `nstp`,
-then after the run `history` (head per period plus the initial one), `elapsed`, `fluxes`
-(one Assembly per period) and `results` (one SolveResult per period).
+Reference: Boussinesq, J. (1904), J. Math. Pures Appl., 10, 5-78.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,27 +35,23 @@ from hydromodpy.errors import SolverError
 from hydromodpy.grid import geometry
 from hydromodpy.grid import locate as locate_point
 from hydromodpy.model import Model
-from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads
 from hydromodpy.model.column import centre_column
-from hydromodpy.model.initial import HeadRule, SteadyStart, start_heads
+from hydromodpy.model.initial import HeadRule, SteadyStart, start_heads, steady_forcing
 from hydromodpy.solvers import Sim, StepView, _boussinesq_petsc
 from hydromodpy.solvers._boussinesq_jacobian import (
     Mesh,
     SolveResult,
     Step,
     assemble,
-    base_jacobian,
-    color_columns_by_row_overlap,
-    colored_fd_saturation_triplets,
-    coupling_rows_by_column,
-    dense_fd_jacobian,
-    drop_prescribed_rows,
+    diagonal_shift,
     interiorize_initial_guess,
     jacobian,
-    jacobian_shift,
+    mean_assembly,
     newton,
     residual,
     solve_with_continuation,
+    storage_volume,
 )
 from hydromodpy.time import ends_epoch_s, lengths
 
@@ -82,7 +75,7 @@ SUPPORTS = frozenset(
     }
 )
 MESHES = frozenset({"triangle"})
-COLUMN = centre_column  # one layer, both surfaces sampled at the cell centres, as in the v2
+COLUMN = centre_column
 MUTABLE = frozenset()
 WRITES = (
     "head",
@@ -100,933 +93,687 @@ WRITES = (
     "metrics",
 )
 
-DENSE_ENGINE_MAX_CELLS = 400
-"""The dense engines build an n x n Jacobian; above this many cells they are refused."""
-
 STATION = "catchment"
-"""The station the discharge and well-pumping series are written at."""
+"""Station of the simulated discharge and pumping series."""
+
+DENSE_ENGINE_MAX_CELLS = 400
+"""Above this size a dense Jacobian costs more than a sparse one."""
+
+SEEPAGE_BED_M = 1.0
+"""Bed thickness (m) of the drain K A / b when no Drain row tells another one."""
+
+TOL_RESIDUAL_M3_S = 1.0e-9
+TOL_STATE_M = 1.0e-9
+"""Default stops on the cell balance and on the head update."""
+
+MAX_ITERATIONS_DENSE = 20
+MAX_ITERATIONS_SPARSE = 60
+"""Default Newton budgets: a large mesh needs more steps to move its seepage front."""
+
+SPARSE_SHIFT_ATTEMPTS = 6
+"""Tries of a singular sparse solve, the diagonal shift ten times larger each time."""
 
 
-class Options(BaseModel):
-    """[solver.boussinesq] how the Boussinesq solve runs, every key of the v2."""
+@dataclass(frozen=True)
+class Forcing:
+    """Forcing of every stress period, SI, (nper, n) except `open_top` (nper,)."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    backend: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = Field(
-        "auto",
-        description="Engine of the nonlinear solve: 'local' and 'scipy' build a dense matrix "
-        "and run on at most 400 cells, 'scipy_sparse' has no limit, 'petsc' needs hmp_petsc, "
-        "'auto' runs 'local' up to 400 cells and 'scipy_sparse' above.",
-    )
-    surface_interaction_model: Literal[
-        "auto", "regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"
-    ] = Field(
-        "auto",
-        description="Surface closure: 'regularized_partition' on every engine but petsc "
-        "('auto' resolves to it), the PETSc ones only on the petsc engine.",
-    )
-    partition_release_depth_m: float = Field(
-        0.05, gt=0, description="Depth scale of the regularized partition, in m."
-    )
-    max_iterations: int | None = Field(
-        None, gt=0, description="Override of the Newton iteration budget."
-    )
-    tol_residual_inf: float | None = Field(
-        None, gt=0, description="Override of the inf-norm residual tolerance, m3/s."
-    )
-    tol_state_update_inf: float | None = Field(
-        None, gt=0, description="Override of the inf-norm state-update tolerance, m."
-    )
-    vi_substeps_per_period: int = Field(1, gt=0, description="PETSc VI substeps per period.")
-    vi_substep_on_failure: bool = False
-    vi_max_adaptive_substeps: int | None = Field(None, gt=0)
-    ts_vi_steps_per_period: int = Field(4, gt=0, description="PETSc TS VI steps per period.")
-    ts_vi_adapt: bool = False
-    ts_vi_dt_min_fraction: float = Field(1.0 / 64.0, gt=0)
-    ts_vi_dt_max_fraction: float = Field(1.0 / 4.0, gt=0)
-    ts_vi_type: str = "beuler"
-    ts_vi_snes_type: str = "vinewtonrsls"
-    exchange_mesh: Path | None = Field(
-        None, description="A mesh bundle to read the cells from; not read in this version."
-    )
-    wall_clock_limit_s: float | None = Field(
-        None, gt=0, description="Calibration wall-clock budget, s."
-    )
+    recharge: np.ndarray  # m/s
+    wells: np.ndarray  # m3/s, negative when pumping
+    prescribed: np.ndarray  # m, fixed head, NaN on free cells
+    drain: np.ndarray  # m2/s, conductance of the surface drain
+    open_top: np.ndarray  # bool, the drain conductance is set by the user
 
 
 @dataclass(frozen=True)
 class Runtime:
-    """The resolved nonlinear settings of one run."""
+    """The nonlinear settings of one run, resolved from `Options`."""
 
     engine: str
-    tol: float
-    tol_state: float
+    surface: str
+    tol: float  # m3/s
+    tol_state: float  # m
     max_iterations: int
-    min_damping: float
-    petsc: _boussinesq_petsc.PetscSettings | None = None
-    """The PETSc settings, set when the engine is "petsc"; see `_boussinesq_petsc`."""
+    radius: float  # m, release depth of the regularised seepage
+    options: Options
+    on_iteration: object = None  # called (iteration, head, residual) by the Newton engines
 
 
 def mesh_of(model: Model) -> Mesh:
-    """The solver arrays of the Model: areas, centres, column, K, Sy and the edge table."""
-    grid = model.grid
-    geo = geometry(grid)
-    col = model.column
-    n = grid.n_cells
-    k = np.asarray(model.K, dtype=float)
-    sy = np.asarray(model.Sy, dtype=float) if model.Sy is not None else np.zeros((1, n))
-    centres = np.asarray(grid.centres, dtype=float)[:, :2]
-    ea = geo.edge_cells[:, 0].astype(np.int64)
-    eb = geo.edge_cells[:, 1].astype(np.int64)
-    inner = eb >= 0
-    mid = geo.edge_midpoint
-    dist_mid_a = np.hypot(mid[:, 0] - centres[ea, 0], mid[:, 1] - centres[ea, 1])
-    dist_mid_b = np.where(
-        inner, np.hypot(mid[:, 0] - centres[eb, 0], mid[:, 1] - centres[eb, 1]), np.nan
-    )
-    dist = np.where(
-        inner,
-        np.hypot(centres[eb, 0] - centres[ea, 0], centres[eb, 1] - centres[ea, 1]),
-        dist_mid_a,
-    )
-    bed = _drain_bed(model, np.asarray(k[0], dtype=float), np.asarray(geo.areas, dtype=float))
+    """Triangle areas, levels, K, S_y and the interior edges of the Model."""
+    geo = geometry(model.grid)
+    centres = np.asarray(model.grid.centres, dtype=float)[:, :2]
+    inner = geo.edge_cells[:, 1] >= 0
+    a, b = geo.edge_cells[inner].astype(np.int64).T
     return Mesh(
         area=np.asarray(geo.areas, dtype=float),
-        centres=centres,
-        z_top=np.asarray(col.top, dtype=float),
-        z_bot=np.asarray(col.botm, dtype=float)[0],
-        K=np.asarray(k[0], dtype=float),
-        Sy=np.asarray(sy[0], dtype=float),
-        ea=ea,
-        eb=eb,
-        length=np.asarray(geo.edge_length, dtype=float),
-        dist=dist,
-        dist_mid_a=dist_mid_a,
-        dist_mid_b=dist_mid_b,
-        bed=bed,
+        z_top=np.asarray(model.column.top, dtype=float),
+        z_bot=np.asarray(model.column.botm, dtype=float)[0],
+        K=np.asarray(model.K, dtype=float)[0],
+        Sy=np.zeros(model.grid.n_cells) if model.Sy is None else np.asarray(model.Sy, float)[0],
+        ea=a,
+        eb=b,
+        length=np.asarray(geo.edge_length, dtype=float)[inner],
+        dist=np.hypot(*(centres[b] - centres[a]).T),
     )
 
 
-def _drain_bed(model: Model, K: np.ndarray, area: np.ndarray) -> float:
-    """The bed thickness a derived drain conductance crosses, recovered from the Drain rows."""
-    for b in model.boundaries:
-        if isinstance(b, Drain) and np.asarray(b.conductance).ndim == 1:
-            row = np.asarray(b.conductance, dtype=float)
-            if np.all(row == row[0]) or row.size == 0:
-                continue
-            with np.errstate(divide="ignore", invalid="ignore"):
-                beds = K[b.cells] * area[b.cells] / row[b.cells > 0]
-            beds = beds[np.isfinite(beds) & (beds > 0)]
-            if beds.size:
-                return float(np.median(beds))
-    return 1.0
-
-
-def prescribed_by_period(model: Model, nper: int, n: int) -> list[np.ndarray]:
-    """The Dirichlet head of each cell per period, NaN on free cells, in the v2 merge order."""
-    heads = [b for b in model.boundaries if isinstance(b, FixedHead)]
-    out = []
-    for kper in range(nper):
-        values = np.full(n, np.nan)
-        for b in heads:
-            for i, cell in enumerate(np.asarray(b.cells, dtype=int)):
-                value = float(np.asarray(b.head, dtype=float)[kper, i])
-                previous = values[cell]
-                if np.isfinite(previous) and not np.isclose(previous, value, rtol=0.0, atol=1e-12):
-                    raise SolverError(
-                        f"flow.bc.{b.name} overlaps another prescribed-head boundary on cell "
-                        f"{cell} with conflicting values ({previous} vs {value})",
-                        code="E405",
-                    )
-                values[cell] = value
-        out.append(values)
+def prescribed_by_period(model: Model, nper: int, n: int) -> np.ndarray:
+    """Fixed head (nper, n) in m, NaN on free cells; `merge_fixed_heads` ranks a shared cell."""
+    out = np.full((nper, n), np.nan)
+    rows = tuple(b for b in model.boundaries if isinstance(b, FixedHead))
+    merged = merge_fixed_heads(rows, nper)
+    if merged is not None:
+        out[:, merged.cells] = merged.head
     return out
 
 
 def well_flux_by_period(model: Model, nper: int, n: int) -> np.ndarray:
-    """The well flux of each cell per period, m3/s, negative pumps, summed per cell."""
-    out = np.zeros((nper, n), dtype=float)
+    """Net well rate (nper, n) in m3/s, negative when pumping."""
+    out = np.zeros((nper, n))
     for well in model.wells:
-        if int(well.layer) != 0:
+        if well.layer != 0:
             raise SolverError(
-                f"Well '{well.name}' targets layer={int(well.layer)} but the boussinesq "
-                "backend is 2D and supports only layer 0",
+                f"well '{well.name}' is in layer {well.layer}; boussinesq has layer 0 only",
                 code="E407",
             )
         rate = np.asarray(well.rate, dtype=float)
         if rate.size != nper:
             raise SolverError(
-                f"Well '{well.name}' has {rate.size} rates for {nper} periods", code="E405"
+                f"well '{well.name}' has {rate.size} rates for {nper} periods; align its series",
+                code="E405",
             )
-        out[:, int(well.cell)] += rate
+        out[:, well.cell] += rate
     return out
 
 
-def drain_by_period(model: Model, mesh: Mesh, nper: int) -> list[np.ndarray]:
-    """The drain conductance of each cell per period, m2/s, the ocean cells muted.
+def drain_by_period(model: Model, mesh: Mesh, nper: int) -> tuple[np.ndarray, np.ndarray]:
+    """Drain conductance (nper, n) in m2/s, and per period whether the user set it.
 
-    A configured conductance applies to every cell but the ocean; a value <= 0 leaves
-    each cell its derived conductance K A / bed, as in the v2, where a drain acts at the
-    top of every free cell even when [flow.bc.drainage] is disabled.
+    A cell without a row of the Drain boundary (a free stream cell) drains through K A / b,
+    with b the bed thickness of the derived rows.
     """
-    n = mesh.n
-    derived = mesh.K * mesh.area / float(mesh.bed)
-    drains = [b for b in model.boundaries if isinstance(b, Drain)]
-    ocean = np.zeros(n, dtype=bool)
-    for b in model.boundaries:
-        if isinstance(b, FixedHead) and b.name == "ocean":
-            ocean[np.asarray(b.cells, dtype=int)] = True
-    out = []
+    k_area = mesh.K * mesh.area
+    drain = next((b for b in model.boundaries if isinstance(b, Drain)), None)
+    if drain is None:
+        return np.tile(k_area / SEEPAGE_BED_M, (nper, 1)), np.zeros(nper, dtype=bool)
+    rows = np.atleast_2d(np.asarray(drain.conductance, dtype=float))
+    starts = np.zeros(1) if drain.periods is None else np.asarray(drain.periods)
+    conductance = np.tile(k_area / _derived_bed(rows, k_area[drain.cells]), (nper, 1))
+    open_top = np.zeros(nper, dtype=bool)
     for kper in range(nper):
-        if not drains:
-            conductance = derived.copy()
-        else:
-            d = drains[0]
-            row = np.asarray(d.conductance, dtype=float)
-            if row.ndim == 2:
-                periods = np.asarray(d.periods, dtype=int)
-                row = row[
-                    min(int(np.searchsorted(periods, kper, side="right") - 1), row.shape[0] - 1)
-                ]
-            if row.size == n and np.all(row == row[0]):
-                conductance = np.full(n, float(row[0]))
-            else:
-                conductance = derived.copy()
-                conductance[np.asarray(d.cells, dtype=int)] = row
-        conductance[ocean] = 0.0
-        out.append(conductance)
-    return out
+        row = rows[np.searchsorted(starts, kper, side="right") - 1]
+        conductance[kper, drain.cells] = row
+        open_top[kper] = _set_by_user(row, k_area[drain.cells])
+    return conductance, open_top
+
+
+def _derived_bed(rows: np.ndarray, k_area: np.ndarray) -> float:
+    """Bed thickness b (m) of the drain rows that hold K A / b, 1 m when none tells it.
+
+    A row that varies between cells is derived: a configured conductance is one value.
+    """
+    for row in rows:
+        if np.unique(row).size > 1:
+            beds = k_area[row > 0.0] / row[row > 0.0]
+            beds = beds[np.isfinite(beds) & (beds > 0.0)]
+            if beds.size:
+                return float(np.median(beds))
+    return SEEPAGE_BED_M
+
+
+def _set_by_user(conductance: np.ndarray, k_area: np.ndarray) -> bool:
+    """True when a drain row is a conductance of [flow.bc.drainage] rather than K A / b.
+
+    The Model keeps C only. A derived row has one bed thickness b = K A / C on every cell,
+    a configured one has one C for all cells. Where K A is uniform the two only differ when
+    C is not K A / 1 m.
+    """
+    drains = conductance > 0.0  # a filled sink keeps a row with C = 0
+    derived = k_area / _derived_bed(conductance[None, :], k_area)
+    return not np.allclose(conductance[drains], derived[drains], rtol=1.0e-9, atol=0.0)
+
+
+def forcing_of(model: Model, mesh: Mesh) -> Forcing:
+    """The forcing arrays of every period of the Model."""
+    nper = int(model.time.ends.size)
+    recharge = np.zeros((nper, mesh.n)) if model.recharge is None else model.recharge
+    drain, open_top = drain_by_period(model, mesh, nper)
+    return Forcing(
+        recharge=np.asarray(recharge, dtype=float),
+        wells=well_flux_by_period(model, nper, mesh.n),
+        prescribed=prescribed_by_period(model, nper, mesh.n),
+        drain=drain,
+        open_top=open_top,
+    )
+
+
+def step_of(
+    forcing: Forcing, kper: int, dt: float | None, head_prev: np.ndarray, radius: float
+) -> Step:
+    """The `Step` of period `kper`; `dt` is None at steady state."""
+    return Step(
+        recharge=forcing.recharge[kper],
+        wells=forcing.wells[kper],
+        prescribed=forcing.prescribed[kper],
+        drain=forcing.drain[kper],
+        dt=dt,
+        head_prev=head_prev,
+        radius=radius,
+        open_top=bool(forcing.open_top[kper]),
+    )
 
 
 def initial_head(model: Model, mesh: Mesh) -> np.ndarray:
-    """The start head of the run, from the head rule; a steady start begins at the top."""
-    ic = model.initial
-    if isinstance(ic, HeadRule | SteadyStart):
-        return start_heads(ic, mesh.z_top, mesh.z_bot[None, :])[0]
+    """Head (m) at time zero from a head rule; a steady start guesses from the ground."""
+    start = model.initial
+    if isinstance(start, HeadRule | SteadyStart):
+        return start_heads(start, mesh.z_top, mesh.z_bot[None, :])[0]
     raise SolverError(
-        f"boussinesq starts from a head rule or a steady start, not from a "
-        f"{type(ic).__name__}: this version reads no restart",
+        f"boussinesq cannot start from {type(start).__name__}; use a head rule or steady_state",
         code="E407",
     )
 
 
-def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
-    """The refusals of the v2 adapter: what this slice of the solver does not build."""
-    if options.backend == "petsc" and importlib.util.find_spec("petsc4py") is None:
-        raise SolverError(
-            "solver.boussinesq.backend = 'petsc' needs the PETSc engines, which run under "
-            "hmp_petsc; this build has no petsc4py and runs " + ", ".join(sorted(NEWTON_ENGINES)),
-            code="E407",
-        )
-    surface = str(options.surface_interaction_model or "auto").strip().lower() or "auto"
-    if engine_name(options, n) != "petsc" and surface not in ("auto", "regularized_partition"):
-        raise SolverError(
-            f"solver.boussinesq.surface_interaction_model = "
-            f"{options.surface_interaction_model!r} runs only on the petsc engine "
-            f"(hmp_petsc); this run uses '{engine_name(options, n)}', which takes 'auto' "
-            "or 'regularized_partition'",
-            code="E407",
-        )
-    if options.exchange_mesh is not None:
-        raise SolverError(
-            "solver.boussinesq.exchange_mesh is not read in this version: build the Model "
-            "on the mesh of the project, or in Python",
-            code="E407",
-        )
-    if model.column.botm.shape[0] != 1:
-        raise SolverError(
-            "solver.backend = 'boussinesq' solves one layer over the whole aquifer, and the "
-            f"column builds {model.column.botm.shape[0]} layer(s), which it would ignore. "
-            "Remove [domain.layers], or run a flow solver that lists 'layers' in its supports",
-            code="E407",
-        )
-    if model.K is None or not np.all(np.isfinite(model.K)):
-        raise SolverError("boussinesq reads K on every cell, set [flow.param.K]", code="E405")
-    if model.lakes:
-        raise SolverError(
-            "boussinesq has no lake package: the run declares lakes, which only a solver "
-            "honoring the lake boundary can build. Drop [flow.sinks_sources.lakes], or run "
-            "a flow solver that lists 'lake' in its supports",
-            code="E407",
-        )
-    if model.transfers:
-        raise SolverError(
-            "boussinesq routes no transfer: the run declares transfers, which it would "
-            "ignore. Drop the movers, or run a flow solver that honors them",
-            code="E407",
-        )
-    if model.barriers:
-        raise SolverError(
-            "boussinesq reads no flow barrier: the run declares barriers, which it would "
-            "ignore. Drop [flow.sinks_sources.flow_barriers], or run a MODFLOW solver",
-            code="E407",
-        )
-    engine = engine_name(options, n)
-    if engine in ("local", "scipy") and n > DENSE_ENGINE_MAX_CELLS:
-        raise SolverError(
-            f"solver.boussinesq.backend = '{options.backend}' builds a dense Jacobian by "
-            f"design and runs on at most {DENSE_ENGINE_MAX_CELLS} cells; this mesh has {n}. "
-            "Remove the key, or set it to 'auto', to run 'scipy_sparse' on this mesh",
-            code="E407",
-        )
-
-
-def engine_name(options: Options, n: int) -> str:
-    """The engine that runs: 'auto' is 'local' up to DENSE_ENGINE_MAX_CELLS, else sparse."""
-    name = str(options.backend or "auto").strip().lower() or "auto"
-    if name == "auto":
-        return "local" if n <= DENSE_ENGINE_MAX_CELLS else "scipy_sparse"
-    if name not in NEWTON_ENGINES:
-        raise SolverError(
-            f"solver.boussinesq.backend = {options.backend!r} is not an engine of this "
-            f"build, which runs {sorted(NEWTON_ENGINES)}",
-            code="E407",
-        )
-    return name
-
-
-def runtime_of(options: Options, engine: str) -> Runtime:
-    """The nonlinear settings of the run, the v2 defaults with the overrides applied."""
-    max_iterations = 60 if engine == "scipy_sparse" else 20
-    if options.max_iterations is not None:
-        max_iterations = int(options.max_iterations)
-    petsc = (
-        _boussinesq_petsc.PetscSettings.from_options(options, engine) if engine == "petsc" else None
-    )
-    return Runtime(
-        engine=engine,
-        tol=float(options.tol_residual_inf or 1.0e-9),
-        tol_state=float(options.tol_state_update_inf or 1.0e-9),
-        max_iterations=max_iterations,
-        min_damping=1.0e-4,
-        petsc=petsc,
-    )
+# -- solver contract -----------------------------------------------------------------------
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
-    """Build the solver arrays, the per-period forcing and the initial head, nothing solved."""
+    """Refuse what the equation does not cover, then lay out the arrays of the run."""
     del upstream
     n = model.grid.n_cells
     _refuse_unsupported(model, options, n)
-    transient = not bool(np.all(np.asarray(model.time.steady, dtype=bool)))
-    if transient and model.Sy is None:
-        raise SolverError(
-            "boussinesq solves a transient run with Sy on every cell, set [flow.param.Sy]",
-            code="E405",
-        )
+    if model.Sy is None and not np.all(model.time.steady):
+        raise SolverError("a transient run needs S_y; set [flow.param.Sy]", code="E405")
     mesh = mesh_of(model)
-    time = model.time
-    nper = int(time.ends.size)
-    forcing = {
-        "recharge": (
-            np.asarray(model.recharge, dtype=float)
-            if model.recharge is not None
-            else np.zeros((nper, n))
-        ),
-        "wells": well_flux_by_period(model, nper, n),
-        "prescribed": prescribed_by_period(model, nper, n),
-        "drain": drain_by_period(model, mesh, nper),
-    }
     native = {
         "mesh": mesh,
-        "forcing": forcing,
+        "forcing": forcing_of(model, mesh),
         "head0": initial_head(model, mesh),
-        "lengths": lengths(time),
-        "steady": np.asarray(time.steady, dtype=bool),
-        "nstp": np.asarray(time.nstp, dtype=int),
-        "engine": engine_name(options, n),
+        "lengths": lengths(model.time),
+        "steady": np.asarray(model.time.steady, dtype=bool),
+        "nstp": np.asarray(model.time.nstp, dtype=int),
         "runtime": runtime_of(options, engine_name(options, n)),
-        "radius": float(options.partition_release_depth_m),
     }
     return Sim(model=model, options=options, call=call, solver=__name__, native=native)
 
 
-def _step_of(native: dict, kper: int, dt: float | None, head_prev: np.ndarray) -> Step:
-    """The Step of one period (dt None) or one backward-Euler step of it."""
-    forcing = native["forcing"]
-    return Step(
-        recharge=np.asarray(forcing["recharge"][kper], dtype=float),
-        wells=np.asarray(forcing["wells"][kper], dtype=float),
-        prescribed=np.asarray(forcing["prescribed"][kper], dtype=float),
-        drain=np.asarray(forcing["drain"][kper], dtype=float),
-        dt=dt,
-        head_prev=np.asarray(head_prev, dtype=float),
-        radius=float(native["radius"]),
-    )
+def run(sim: Sim, on_step=None) -> Sim:
+    """March the stress periods: one steady solve, or `nstp` backward-Euler steps."""
+    nat = sim.native
+    mesh, forcing, rt = nat["mesh"], nat["forcing"], nat["runtime"]
+    engine = NEWTON_ENGINES[rt.engine]
+    head = nat["head0"]
+    if isinstance(sim.model.initial, SteadyStart):
+        head = _steady_start(sim, engine)
+    nat["start"] = head
+
+    heads, fluxes, results, iterations = [], [], [], []
+    time = 0.0
+    for kper, length in enumerate(nat["lengths"]):
+        steady = bool(nat["steady"][kper])
+        count = 1 if steady else int(nat["nstp"][kper])
+        dt = float(length) / count
+        substeps = []
+        for _ in range(count):
+            check_stop(sim.call)
+            time += dt
+            step = step_of(forcing, kper, None if steady else dt, head, rt.radius)
+            watched = dataclasses.replace(
+                rt, on_iteration=functools.partial(_observe, on_step, time, dt)
+            )
+            with sim.call.clock.span("steady" if steady else "step"):
+                result = engine(mesh, step, head, watched)
+            _check(result)
+            head = result.head
+            substeps.append(result)
+            _observe(on_step, time, dt, 0, head, result.assembly.solver_residual)
+        heads.append(head)
+        fluxes.append(mean_assembly([s.assembly for s in substeps]))
+        results.append(result)
+        iterations.append(sum(s.iterations for s in substeps))
+
+    nat["heads"] = np.vstack(heads)
+    nat["elapsed"] = np.concatenate([[0.0], np.cumsum(nat["lengths"])])
+    if len(heads) == 1 and nat["steady"][0]:
+        nat["elapsed"] = np.zeros(1)
+    nat["fluxes"] = fluxes
+    nat["results"] = results
+    nat["iterations"] = iterations
+    return sim
 
 
-def _observe(on_step, time_end: float, dt: float, iteration: int, head, res) -> None:
-    """One StepView: the head as a read-only (1, n) view, the residual when there is one."""
+def _steady_start(sim: Sim, engine) -> np.ndarray:
+    """Equilibrium head (m) of the period-mean forcing of the run."""
+    mesh, rt = sim.native["mesh"], sim.native["runtime"]
+    forcing = forcing_of(steady_forcing(sim.model), mesh)
+    step = step_of(forcing, 0, None, mesh.z_top, rt.radius)
+    with sim.call.clock.span("steady_start"):
+        result = engine(mesh, step, mesh.z_top, rt)
+    _check(result)
+    return result.head
+
+
+def _observe(on_step, time: float, dt: float, iteration: int, head, balance) -> None:
+    """Show `on_step` a read-only head; iteration 0 is the converged step."""
     if on_step is None:
         return
     view = np.asarray(head, dtype=float).reshape(1, -1).view()
     view.setflags(write=False)
     on_step(
-        StepView(
-            time=float(time_end),
-            dt=float(dt),
-            iteration=int(iteration),
-            head=view,
-            residual=None if res is None else np.asarray(res, dtype=float),
-            native=None,
-        )
+        StepView(time=time, dt=dt, iteration=iteration, head=view, residual=balance, native=None)
     )
-
-
-def run(sim: Sim, on_step=None) -> Sim:
-    """Solve every period, steady ones as one steady balance, transient ones step by step."""
-    nat = sim.native
-    mesh: Mesh = nat["mesh"]
-    rt: Runtime = nat["runtime"]
-    engine = NEWTON_ENGINES[rt.engine]
-    call = sim.call
-    lengths = np.asarray(nat["lengths"], dtype=float)
-    steady = np.asarray(nat["steady"], dtype=bool)
-    nstp = np.asarray(nat["nstp"], dtype=int)
-    nper = lengths.size
-
-    head = np.asarray(nat["head0"], dtype=float)
-    if isinstance(sim.model.initial, SteadyStart):
-        head = _steady_start(sim, nat, mesh, rt, engine, head)
-
-    transient = not bool(np.all(steady))
-    history = [head.copy()]
-    elapsed = [0.0]
-    fluxes: list = []
-    results: list[SolveResult] = []
-    iterations: list[int] = []
-    if not transient:
-        step = _step_of(nat, 0, None, head)
-        guess = interiorize_initial_guess(mesh, head) if rt.engine == "scipy_sparse" else head
-        with call.clock.span("steady"):
-            result = engine(mesh, step, guess, rt, None)
-        _check(result)
-        _observe(
-            on_step,
-            float(lengths[0]),
-            float(lengths[0]),
-            0,
-            result.head,
-            result.assembly.solver_residual,
-        )
-        # a steady history holds its solved state only, and its snapshot sits at 0 s
-        history = [result.head.copy()]
-        elapsed = [0.0]
-        fluxes.append(result.assembly)
-        results.append(result)
-        iterations.append(int(result.iterations))
-    else:
-        for kper in range(nper):
-            check_stop(call)
-            period_end = elapsed[-1] + float(lengths[kper])
-            if steady[kper]:
-                step = _step_of(nat, kper, None, head)
-                guess = (
-                    interiorize_initial_guess(mesh, head) if rt.engine == "scipy_sparse" else head
-                )
-                with call.clock.span("period"):
-                    result = engine(mesh, step, guess, rt, None)
-                _check(result)
-                if kper == 0:
-                    history[0] = result.head.copy()
-                _observe(
-                    on_step,
-                    period_end,
-                    float(lengths[kper]),
-                    0,
-                    result.head,
-                    result.assembly.solver_residual,
-                )
-                fluxes.append(result.assembly)
-                results.append(result)
-                iterations.append(int(result.iterations))
-            else:
-                n_steps = int(nstp[kper])
-                dt = float(lengths[kper]) / n_steps
-                step_fluxes = []
-                step_result = None
-                step_iterations = 0
-                for _ in range(n_steps):
-                    check_stop(call)
-                    step = _step_of(nat, kper, dt, head)
-
-                    def on_iteration(k, h, res, _end=period_end, _dt=dt):
-                        _observe(on_step, _end, _dt, k, h, res)
-
-                    with call.clock.span("step"):
-                        step_result = engine(mesh, step, head, rt, on_iteration)
-                    _check(step_result)
-                    head = step_result.head
-                    step_iterations += int(step_result.iterations)
-                    _observe(on_step, period_end, dt, 0, head, step_result.assembly.solver_residual)
-                    step_fluxes.append(step_result.assembly)
-                fluxes.append(_mean_assembly(step_fluxes))
-                results.append(step_result)
-                iterations.append(step_iterations)
-            head = results[-1].head
-            history.append(np.asarray(head, dtype=float).copy())
-            elapsed.append(period_end)
-    nat["history"] = history
-    nat["elapsed"] = np.asarray(elapsed, dtype=float)
-    nat["fluxes"] = fluxes
-    nat["results"] = results
-    nat["iterations"] = iterations
-    nat["transient"] = transient
-    nat["heads"] = np.vstack(history[1:] if transient else history)
-    return sim
-
-
-def _steady_start(sim: Sim, nat: dict, mesh: Mesh, rt: Runtime, engine) -> np.ndarray:
-    """The steady solve a `steady_state` start runs first, on the mean recharge, from the top."""
-    recharge = np.asarray(nat["forcing"]["recharge"], dtype=float)
-    lens = np.asarray(nat["lengths"], dtype=float)
-    if recharge.shape[0] > 1 and float(lens.sum()) > 0.0:
-        mean_rate = (recharge * lens[:, None]).sum(axis=0) / float(lens.sum())
-    else:
-        mean_rate = recharge[0]
-    step = Step(
-        recharge=mean_rate,
-        wells=np.asarray(nat["forcing"]["wells"][0], dtype=float),
-        prescribed=np.asarray(nat["forcing"]["prescribed"][0], dtype=float),
-        drain=np.asarray(nat["forcing"]["drain"][0], dtype=float),
-        dt=None,
-        head_prev=np.asarray(mesh.z_top, dtype=float),
-        radius=float(nat["radius"]),
-    )
-    guess = (
-        interiorize_initial_guess(mesh, mesh.z_top)
-        if rt.engine == "scipy_sparse"
-        else np.asarray(mesh.z_top, dtype=float)
-    )
-    with sim.call.clock.span("steady_start"):
-        result = engine(mesh, step, guess, rt, None)
-    _check(result)
-    return result.head
 
 
 def _check(result: SolveResult) -> None:
-    """Refuse a step that did not converge, with its reason in one line."""
+    """Refuse a solve that did not converge."""
     if not result.converged:
         raise SolverError(
-            f"boussinesq did not converge: {result.reason} "
-            f"(residual_inf={result.residual_norm:.3e} m3/s)",
+            f"boussinesq did not converge ({result.reason}, residual "
+            f"{result.residual_norm:.3e}); raise max_iterations or change backend",
             code="E401",
         )
 
 
-def _mean_assembly(assemblies: list) -> object:
-    """The step-length-weighted mean of the fluxes of one period, equal steps here."""
-    if len(assemblies) == 1:
-        return assemblies[0]
-    means = {}
-    for name in (
-        "drain_flux",
-        "excess_rate",
-        "recharge",
-        "wells",
-        "prescribed_flux",
-        "flow_residual",
-        "solver_residual",
-    ):
-        means[name] = np.mean(
-            [np.asarray(getattr(a, name), dtype=float) for a in assemblies], axis=0
-        )
-    means["internal_flux"] = np.mean(
-        [np.asarray(a.internal_flux, dtype=float) for a in assemblies], axis=0
-    )
-    from hydromodpy.solvers._boussinesq_jacobian import Assembly
+def _storage_release(nat: dict) -> np.ndarray:
+    """Storage term (nper, n) in m3/s, positive when a cell releases water.
 
-    return Assembly(**means)
+    A steady period has none. On a fixed-head cell the storage change is already part of the
+    constant-head flux.
+    """
+    volume = storage_volume(nat["mesh"], np.vstack([nat["start"], nat["heads"]]))
+    release = -np.diff(volume, axis=0) / nat["lengths"][:, None]
+    held = np.isfinite(nat["forcing"].prescribed)
+    return np.where(held | nat["steady"][:, None], 0.0, release)
+
+
+def _budget_terms(nat: dict) -> dict[str, np.ndarray]:
+    """Budget terms (nper, n) in m3/s, positive into the aquifer."""
+    area = nat["mesh"].area
+    flux = {
+        name: np.stack([getattr(f, name) for f in nat["fluxes"]])
+        for name in ("recharge", "drain_flux", "wells", "excess_rate", "prescribed_flux")
+    }
+    terms = {
+        "recharge": flux["recharge"] * area,
+        "drain": -flux["drain_flux"],
+        "well": flux["wells"],
+        "surface_excess": -flux["excess_rate"] * area,
+        "constant_head": -flux["prescribed_flux"],
+    }
+    if not np.all(nat["steady"]):
+        terms["storage"] = _storage_release(nat)
+    return terms
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Write the heads, the budget terms, the derived fields, the tables and the state."""
-    import pandas as pd
-
-    nat = sim.native
-    model = sim.model
-    mesh: Mesh = nat["mesh"]
-    time = model.time
-    heads = np.asarray(nat["heads"], dtype=float)  # (nper, n), one row per period end
-    nper, n = heads.shape
-    fluxes = nat["fluxes"]
-
-    # a steady run stamps its one snapshot at the start (elapsed 0), a transient one at
-    # the end of each period, as the v2 extractor reads snapshot_elapsed_seconds
-    if bool(np.all(np.asarray(nat["steady"], dtype=bool))):
-        stamps_epoch = np.asarray([time.start.astype("datetime64[s]").astype(np.int64)])
+    """Write the heads, budget fields, water-table maps, tables and the final head."""
+    nat, time = sim.native, sim.model.time
+    mesh, heads = nat["mesh"], nat["heads"]
+    # A single steady period stands for the whole window: it is stamped at its start.
+    if nat["elapsed"].size == 1:
+        stamps = np.asarray([time.start.astype("datetime64[s]").astype(np.int64)])
     else:
-        stamps_epoch = ends_epoch_s(time)[:nper]
-    store.write_time(stamps_epoch)
-    if keep is None or "head" in keep:
-        store.write_field("head", heads[:, None, :])
+        stamps = ends_epoch_s(time)
+    store.write_time(stamps)
 
-    recharge = np.stack([np.asarray(f.recharge, dtype=float) for f in fluxes])  # (nper, n) m/s
-    wells = np.stack([np.asarray(f.wells, dtype=float) for f in fluxes])
-    drain = -np.stack([np.asarray(f.drain_flux, dtype=float) for f in fluxes])
-    excess = -np.stack([np.asarray(f.excess_rate, dtype=float) for f in fluxes]) * mesh.area
-    constant_head = -np.stack([np.asarray(f.prescribed_flux, dtype=float) for f in fluxes])
-    storage = _storage_flux(nat, mesh, nper)
-
-    terms = {
-        "recharge": recharge * mesh.area,
-        "drain": drain,
-        "well": wells,
-        "surface_excess": excess,
-        "constant_head": constant_head,
-    }
-    if storage is not None:
-        terms["storage"] = storage
-    for name, stack in terms.items():
-        if keep is not None and name not in keep:
-            continue
-        values = stack if name == "surface_excess" else stack[:, None, :]
-        store.write_field(name, values)
-
-    if keep is None or "watertable_elevation" in keep:
-        store.write_field("watertable_elevation", heads)
-    if keep is None or "watertable_depth" in keep:
-        store.write_field("watertable_depth", np.maximum(mesh.z_top - heads, 0.0))
-    if keep is None or "release_flux" in keep:
-        release = outflow_per_cell(drain[:, None, :]) + outflow_per_cell(excess)
-        store.write_field("release_flux", release)
-
-    order = ("recharge", "drain", "well", "surface_excess", "constant_head", "storage")
-    rows = []
-    for name in order:
-        if name not in terms:
-            continue
-        stack = terms[name]
-        for t in range(nper):
-            step = stack[t]
-            rows.append(
-                {
-                    "timestep": t,
-                    "zone_id": "domain",
-                    "component": name,
-                    "flux_in": float(np.maximum(step, 0.0).sum()),
-                    "flux_out": abs(float(np.minimum(step, 0.0).sum())),
-                    "unit": "m3 s-1",
-                }
-            )
-    rows.sort(key=lambda r: r["timestep"])
-    store.write_table("budgets", pd.DataFrame(rows))
-
-    all_terms = np.stack([terms[name][:, None, :] for name in order if name in terms])
-    mb_rows = []
-    for t in range(nper):
-        stack = all_terms[:, t]
-        inflow, outflow = inflow_outflow(stack)
-        s_in = s_out = 0.0
-        if "storage" in terms:
-            s = terms["storage"][t]
-            s_in = float(np.maximum(s, 0.0).sum())
-            s_out = float(np.maximum(-s, 0.0).sum())
-        total_in, total_out = float(inflow[0]), float(outflow[0])
-        mb_rows.append(
-            {
-                "timestep": t,
-                "quantity": "water_budget",
-                "total_in": total_in,
-                "total_out": total_out,
-                "storage_in": s_in,
-                "storage_out": s_out,
-                "percent_error": percent_error(
-                    total_in + s_in, total_out + s_out, total_in + s_in - total_out - s_out
-                ),
-                "unit": "m3 s-1",
-            }
-        )
-    store.write_table("mass_balance", pd.DataFrame(mb_rows))
-
-    discharge = np.maximum(-drain, 0.0).sum(axis=1) + np.maximum(-excess, 0.0).sum(axis=1)
-    pumping = np.maximum(-wells, 0.0).sum(axis=1)
-    stamps = pd.to_datetime(stamps_epoch, unit="s", utc=True)
-    series = pd.concat(
-        [
-            pd.DataFrame(
-                {
-                    "station_id": STATION,
-                    "variable": "discharge",
-                    "source": "simulated",
-                    "component": None,
-                    "timestep": np.arange(nper, dtype=np.int64),
-                    "time": stamps,
-                    "value": discharge,
-                    "unit": "m3 s-1",
-                }
-            ),
-            pd.DataFrame(
-                {
-                    "station_id": STATION,
-                    "variable": "well_pumping",
-                    "source": "simulated",
-                    "component": None,
-                    "timestep": np.arange(nper, dtype=np.int64),
-                    "time": stamps,
-                    "value": pumping,
-                    "unit": "m3 s-1",
-                }
-            ),
-        ],
-        ignore_index=True,
+    terms = _budget_terms(nat)
+    fields = {"head": heads[:, None, :]}
+    for name, term in terms.items():
+        fields[name] = term if name == "surface_excess" else term[:, None, :]
+    fields["watertable_elevation"] = heads
+    fields["watertable_depth"] = np.maximum(mesh.z_top - heads, 0.0)
+    fields["release_flux"] = outflow_per_cell(terms["drain"]) + outflow_per_cell(
+        terms["surface_excess"]
     )
-    store.write_table("timeseries", series)
+    for name, values in fields.items():
+        if keep is None or name in keep:
+            store.write_field(name, values)
 
-    metrics = pd.DataFrame(
-        {
-            "metric": [
-                "boussinesq_converged",
-                "boussinesq_nonlinear_iterations",
-                "boussinesq_last_residual_norm_inf",
-            ],
-            "value": [
-                1.0,
-                float(sum(int(r.iterations) for r in nat["results"])),
-                float(nat["results"][-1].residual_norm),
-            ],
-        }
-    )
-    store.write_table("metrics", metrics.assign(station_id=None, variable="runtime"))
-
+    _write_tables(nat, terms, stamps, store)
     at = str(time.ends[-1].astype("datetime64[s]")) if time.dated else None
     store.write_state("head", heads[-1][None, :], {"at": at})
     store.write_state("lake_stage", np.zeros(0), {"at": at})
 
 
-def _storage_flux(nat: dict, mesh: Mesh, nper: int) -> np.ndarray | None:
-    """The storage term of each period, MODFLOW sign, None for a steady run.
+def _write_tables(nat: dict, terms: dict, stamps: np.ndarray, store) -> None:
+    """Budgets per term, water balance per period, discharge and pumping series, metrics."""
+    import pandas as pd
 
-    The change of the drainable volume between the two ends of the period, so the steps
-    of a period telescope; a first period solved steady changes nothing.
-    """
-    history = nat["history"]
-    if len(history) <= 1:
-        return None
-    elapsed = np.asarray(nat["elapsed"], dtype=float)
-    volume = mesh.area * mesh.Sy * np.maximum(np.vstack(history) - mesh.z_bot, 0.0)
-    flux = -np.diff(volume, axis=0) / np.diff(elapsed).reshape(-1, 1)
-    prescribed = nat["forcing"]["prescribed"]
-    for kper in range(nper):
-        free = ~np.isfinite(np.asarray(prescribed[kper], dtype=float))
-        flux[kper] = flux[kper] * free
-    return flux
+    nper = stamps.size
+    budgets = [
+        {
+            "timestep": t,
+            "zone_id": "domain",
+            "component": name,
+            "flux_in": float(np.maximum(term[t], 0.0).sum()),
+            "flux_out": float(np.maximum(-term[t], 0.0).sum()),
+            "unit": "m3 s-1",
+        }
+        for t in range(nper)
+        for name, term in terms.items()
+    ]
+    store.write_table("budgets", pd.DataFrame(budgets))
+
+    # (period, term, cell): every cell of every term counts on its own side.
+    exchanges = np.stack([v for name, v in terms.items() if name != "storage"], axis=1)
+    total_in, total_out = inflow_outflow(exchanges)
+    storage = terms.get("storage", np.zeros((nper, 1)))
+    released = np.maximum(storage, 0.0).sum(axis=1)
+    stored = np.maximum(-storage, 0.0).sum(axis=1)
+    balance = [
+        {
+            "timestep": t,
+            "quantity": "water_budget",
+            "total_in": float(total_in[t]),
+            "total_out": float(total_out[t]),
+            "storage_in": float(released[t]),
+            "storage_out": float(stored[t]),
+            "percent_error": percent_error(
+                float(total_in[t] + released[t]),
+                float(total_out[t] + stored[t]),
+                float(total_in[t] + released[t] - total_out[t] - stored[t]),
+            ),
+            "unit": "m3 s-1",
+        }
+        for t in range(nper)
+    ]
+    store.write_table("mass_balance", pd.DataFrame(balance))
+
+    series = {
+        "discharge": _discharge(nat),
+        "well_pumping": np.maximum(-terms["well"], 0.0).sum(axis=1),
+    }
+    frames = [
+        pd.DataFrame(
+            {
+                "station_id": STATION,
+                "variable": variable,
+                "source": "simulated",
+                "component": None,
+                "timestep": np.arange(nper),
+                "time": pd.to_datetime(stamps, unit="s", utc=True),
+                "value": values,
+                "unit": "m3 s-1",
+            }
+        )
+        for variable, values in series.items()
+    ]
+    store.write_table("timeseries", pd.concat(frames, ignore_index=True))
+
+    metrics = {
+        "boussinesq_converged": 1.0,
+        "boussinesq_nonlinear_iterations": float(sum(r.iterations for r in nat["results"])),
+        "boussinesq_last_residual_norm_inf": float(nat["results"][-1].residual_norm),
+    }
+    table = pd.DataFrame({"metric": list(metrics), "value": list(metrics.values())})
+    store.write_table("metrics", table.assign(station_id=None, variable="runtime"))
 
 
-def observe(sim: Sim, requests) -> dict:
-    """Head at cells and discharge on the domain, one series per request, all periods."""
-    nat = sim.native
-    heads = np.asarray(nat["heads"], dtype=float)
-    mesh: Mesh = nat["mesh"]
-    fluxes = nat["fluxes"]
-    discharge = np.array(
-        [
-            float(
-                np.maximum(f.drain_flux, 0.0).sum()
-                + np.maximum(f.excess_rate * mesh.area, 0.0).sum()
-            )
-            for f in fluxes
-        ]
-    )
-    out = {}
+def _discharge(nat: dict) -> np.ndarray:
+    """Outflow of the drain and of the seepage face of the domain per period, m3/s."""
+    area = nat["mesh"].area
+    return np.array([f.drain_flux.sum() + (f.excess_rate * area).sum() for f in nat["fluxes"]])
+
+
+def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
+    """Head (m) of a cell or discharge (m3/s) of the domain, per period."""
+    out: dict[str, np.ndarray] = {}
     for q in requests:
         if q.name == "head" and q.support == "cell":
             k, i, j = (int(v) for v in q.cell)
             if k != 0 or i != 0:
-                raise LookupError(f"boussinesq serves head at (0, 0, cell_id), not at {q.cell}")
-            series = heads[:, j]
+                raise LookupError(f"boussinesq serves head at (0, 0, cell_id), got {q.cell}")
+            series = sim.native["heads"][:, j]
         elif q.name == "discharge" and q.support == "domain":
-            series = discharge
+            series = _discharge(sim.native)
         else:
             raise LookupError(
-                f"boussinesq does not produce {q.name!r} on support {q.support!r}: it serves "
-                "head at cells and discharge on the domain"
+                "boussinesq serves head on cells and discharge on domain, "
+                f"not {q.name!r} on {q.support!r}"
             )
-        times = q.times
-        if times == "last":
+        if q.times == "last":
             series = series[-1:]
-        elif times != "all":
-            series = series[np.asarray(list(times), dtype=int)]
+        elif q.times != "all":
+            series = series[np.asarray(list(q.times), dtype=int)]
         out[q.id] = np.asarray(series, dtype=float)
     return out
 
 
 def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
-    """The cell holding (x, y) as (0, 0, cell), the nearest one within one cell size."""
+    """(0, 0, cell) under the point, else the nearest centroid within one cell size."""
     grid = sim.model.grid
     cell = int(locate_point(grid, [[float(x), float(y)]])[0])
     if cell < 0:
         centres = np.asarray(grid.centres, dtype=float)[:, :2]
         distances = np.hypot(centres[:, 0] - x, centres[:, 1] - y)
-        nearest = int(np.argmin(distances))
-        if distances[nearest] > float(np.sqrt(np.max(grid.area))):
+        cell = int(np.argmin(distances))
+        # a gauge just outside the outline still belongs to the catchment
+        if distances[cell] > np.sqrt(np.max(grid.area)):
             return None
-        cell = nearest
     return (0, 0, cell)
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int:
-    """0: the solver has one layer, so every column starts at layer 0."""
+    """The model has one layer."""
+    del sim, row, col
     return 0
 
 
-# --- the engines ---------------------------------------------------------------------
+# -- nonlinear engines ---------------------------------------------------------------------
 
 
-def _dense_matrix(triplets, n: int) -> np.ndarray:
-    """The COO triplets of a Jacobian as a dense matrix."""
+def _dense_matrix(triplets: tuple, n: int) -> np.ndarray:
+    """Dense (n, n) Jacobian from COO triplets."""
     data, rows, cols = triplets
-    matrix = np.zeros((n, n), dtype=float)
+    matrix = np.zeros((n, n))
     np.add.at(matrix, (rows, cols), data)
     return matrix
 
 
-def _engine_local(
-    mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime, on_iteration=None
-) -> SolveResult:
-    """The 'local' engine: dense forward-difference Jacobian, np.linalg.solve, inf-norm search.
+def _solve_dense(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> np.ndarray:
+    """LU solve of the dense Jacobian."""
+    del relative_residual
+    return np.linalg.solve(_dense_matrix(triplets, rhs.size), rhs)
 
-    A direct solve that stalls on a seepage face (the doubled-K case drives the toe cells
-    onto the bottom kink, where no damping of the Newton step lowers the residual) is
-    retried down the release-depth ladder of `solve_with_continuation`, as the sparse
-    engine does: a wider release depth smooths the seepage kink, and the last rung solves
-    at the depth the run asks for.
-    """
 
-    def once(m: Mesh, s: Step, guess: np.ndarray) -> SolveResult:
-        def jac_fn(mm, ss, h):
-            return dense_fd_jacobian(mm, ss, h, residual(mm, ss, h))
+def _solve_sparse(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> np.ndarray:
+    """Sparse LU solve, with a fading diagonal shift when the Jacobian is singular."""
+    from scipy import sparse
+    from scipy.sparse import linalg
 
-        def linear(matrix, rhs, res_norm, initial_norm):
-            del res_norm, initial_norm
-            try:
-                return np.linalg.solve(matrix, rhs)
-            except np.linalg.LinAlgError as exc:
-                raise RuntimeError("dense Jacobian solve failed") from exc
+    data, rows, cols = triplets
+    matrix = sparse.csc_matrix((data, (rows, cols)), shape=(rhs.size, rhs.size))
+    shift = 0.0
+    for _ in range(SPARSE_SHIFT_ATTEMPTS + 1):
+        shifted = matrix + shift * sparse.eye(rhs.size, format="csc") if shift else matrix
+        try:
+            delta = np.asarray(linalg.spsolve(shifted, rhs)).reshape(-1)
+        except RuntimeError:  # SuperLU on an exactly singular factor
+            delta = np.full(rhs.size, np.nan)
+        if np.all(np.isfinite(delta)):
+            return delta
+        shift = 10.0 * shift if shift else diagonal_shift(matrix.diagonal(), relative_residual)
+    raise np.linalg.LinAlgError("singular sparse Jacobian")
 
+
+def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
+    """Dense Newton, then Powell's hybrid method, then a continuation on the release depth."""
+
+    def dense_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
         return newton(
-            m,
-            s,
+            mesh,
+            step,
             guess,
             tol=rt.tol,
             max_iterations=rt.max_iterations,
-            min_damping=rt.min_damping,
-            linear_solve=linear,
-            jacobian_fn=jac_fn,
-            label="dense",
-            on_iteration=on_iteration,
+            linear_solve=_solve_dense,
+            on_iteration=rt.on_iteration,
         )
 
-    direct = once(mesh, step, head0)
+    direct = dense_newton(mesh, step, head0)
     if direct.converged:
         return direct
-    return solve_with_continuation(once, mesh, step, head0, direct)
+    # The seepage face kinks the residual: a trust region crosses where backtracking stalls.
+    hybrid = _engine_scipy(mesh, step, direct.head, rt)
+    if hybrid.converged:
+        return hybrid
+    return solve_with_continuation(dense_newton, mesh, step, head0, direct)
 
 
-def _engine_scipy(
-    mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime, on_iteration=None
-) -> SolveResult:
-    """The 'scipy' engine: scipy.optimize.root (hybr) with the semi-analytic Jacobian."""
+def _engine_scipy(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
+    """Powell's hybrid trust region (`scipy.optimize.root`) with the analytical Jacobian."""
     from scipy import optimize
 
-    head0 = np.asarray(head0, dtype=float).reshape(-1)
-
-    def jac(x):
-        return _dense_matrix(jacobian(mesh, step, x), mesh.n)
-
-    result = optimize.root(
-        lambda x: residual(mesh, step, x),
+    found = optimize.root(
+        lambda h: residual(mesh, step, h),
         head0,
-        jac=jac,
+        jac=lambda h: _dense_matrix(jacobian(mesh, step, h), mesh.n),
         method="hybr",
-        options={
-            "xtol": rt.tol_state,
-            "maxfev": max(int(rt.max_iterations), 1) * max(int(head0.size), 1) * 4,
-        },
+        options={"xtol": rt.tol_state, "maxfev": 4 * rt.max_iterations * mesh.n},
     )
-    head = np.asarray(result.x, dtype=float)
-    asm = assemble(mesh, step, head)
-    res_norm = float(np.linalg.norm(asm.solver_residual, ord=np.inf))
-    converged = bool(result.success) and res_norm <= rt.tol
-    reason = str(getattr(result, "message", "") or "").strip()
-    if bool(result.success) and not converged:
-        reason = (
-            f"{reason}; residual_inf={res_norm:.3e} still exceeds tol_residual_inf={rt.tol:.3e}"
-            if reason
-            else f"residual_inf={res_norm:.3e} still exceeds tol_residual_inf={rt.tol:.3e}"
-        )
-    return SolveResult(head, asm, converged, int(getattr(result, "nfev", 0)), res_norm, reason)
+    asm = assemble(mesh, step, found.x)
+    norm = float(np.abs(asm.solver_residual).max())
+    text = " ".join(found.message.split())
+    return SolveResult(found.x, asm, found.success and norm <= rt.tol, int(found.nfev), norm, text)
 
 
-def _engine_scipy_sparse(
-    mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime, on_iteration=None
-) -> SolveResult:
-    """The 'scipy_sparse' engine: sparse Newton, spsolve with a shift, L2 line search."""
-    rows_by_col = coupling_rows_by_column(mesh)
-    column_groups = color_columns_by_row_overlap(rows_by_col)
+def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
+    """Sparse Newton with a continuation on the release depth.
 
-    def once(m: Mesh, s: Step, guess: np.ndarray) -> SolveResult:
-        from scipy import sparse
-        from scipy.sparse import linalg
+    The line search reduces the Euclidean norm: on a large mesh the worst cell moves last,
+    and the maximum norm would refuse good steps.
+    """
 
-        def jac_fn(mm, ss, h):
-            base = base_jacobian(mm, ss, h)
-            sat = drop_prescribed_rows(
-                colored_fd_saturation_triplets(mm, ss, h, rows_by_col, column_groups),
-                ss.prescribed,
-            )
-            return (
-                np.concatenate([base[0], sat[0]]),
-                np.concatenate([base[1], sat[1]]),
-                np.concatenate([base[2], sat[2]]),
-            )
-
-        def linear(triplets, rhs, res_norm, initial_norm):
-            data, rows, cols = triplets
-            matrix = sparse.csc_matrix((data, (rows, cols)), shape=(m.n, m.n))
-            matrix.sum_duplicates()
-            matrix.eliminate_zeros()
-            try:
-                delta = linalg.spsolve(matrix, rhs)
-                singular = delta.size > 0 and bool(np.isnan(delta).all())
-            except (RuntimeError, ValueError, TypeError):
-                singular = True
-            if singular:
-                shift = max(jacobian_shift(matrix.diagonal(), res_norm, initial_norm), 0.0)
-                identity = sparse.eye(m.n, format="csc")
-                for _ in range(6):
-                    try:
-                        delta = linalg.spsolve(
-                            matrix if shift == 0.0 else matrix + shift * identity, rhs
-                        )
-                        break
-                    except (RuntimeError, ValueError, TypeError):
-                        shift = max(1.0e-8, shift * 10.0 if shift > 0.0 else 1.0e-8)
-                else:
-                    raise RuntimeError("sparse Jacobian solve failed")
-            delta = np.asarray(delta, dtype=float).reshape(-1)
-            if not np.all(np.isfinite(delta)):
-                raise RuntimeError("sparse Jacobian solve failed")
-            return delta
-
+    def sparse_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
         return newton(
-            m,
-            s,
+            mesh,
+            step,
             guess,
             tol=rt.tol,
             max_iterations=rt.max_iterations,
-            min_damping=rt.min_damping,
-            line_search_norm=lambda r: float(np.linalg.norm(r)),
-            linear_solve=linear,
-            jacobian_fn=jac_fn,
-            label="sparse",
-            on_iteration=on_iteration,
+            linear_solve=_solve_sparse,
+            merit_order=2,
+            on_iteration=rt.on_iteration,
         )
 
-    direct = once(mesh, step, head0)
+    # No trust region backs this engine, so a steady solve never starts on a kink.
+    guess = interiorize_initial_guess(mesh, head0) if step.dt is None else head0
+    direct = sparse_newton(mesh, step, guess)
     if direct.converged:
         return direct
-    return solve_with_continuation(once, mesh, step, head0, direct)
+    return solve_with_continuation(sparse_newton, mesh, step, guess, direct)
+
+
+# -- options and refusals ------------------------------------------------------------------
+
+
+class Options(BaseModel):
+    """[solver.boussinesq] nonlinear engine and surface closure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = Field(
+        "auto", description="auto is local up to 400 cells, then scipy_sparse."
+    )
+    surface_interaction_model: Literal[
+        "auto", "regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"
+    ] = Field("auto", description="Surface closure; only petsc has the last three.")
+    partition_release_depth_m: float = Field(0.05, gt=0, description="Release depth, m.")
+    max_iterations: int | None = Field(None, gt=0, description="Newton iteration cap.")
+    tol_residual_inf: float | None = Field(None, gt=0, description="Cell balance stop, m3/s.")
+    tol_state_update_inf: float | None = Field(None, gt=0, description="Head update stop, m.")
+    vi_substeps_per_period: int = Field(1, gt=0, description="vi_obstacle sub-steps.")
+    vi_substep_on_failure: bool = Field(
+        False, description="Double the vi_obstacle sub-steps until the step converges."
+    )
+    vi_max_adaptive_substeps: int | None = Field(
+        None, gt=0, description="Most sub-steps of that retry."
+    )
+    ts_vi_steps_per_period: int = Field(4, gt=0, description="ts_vi_obstacle TS steps.")
+    ts_vi_adapt: bool = Field(False, description="Adaptive TS step, refused.")
+    # The two fractions would bound the adaptive TS step, so nothing reads them.
+    ts_vi_dt_min_fraction: float = Field(
+        1.0 / 64.0, gt=0, description="Smallest adaptive TS step, fraction of the period."
+    )
+    ts_vi_dt_max_fraction: float = Field(
+        1.0 / 4.0, gt=0, description="Largest adaptive TS step, fraction of the period."
+    )
+    ts_vi_type: str = Field("beuler", description="PETSc TS type.")
+    ts_vi_snes_type: str = Field("vinewtonrsls", description="PETSc SNES type of a TS step.")
+    exchange_mesh: Path | None = Field(None, description="External mesh bundle, refused.")
+    wall_clock_limit_s: float | None = Field(None, gt=0, description="Calibration budget, s.")
+
+
+def engine_name(options: Options, n: int) -> str:
+    """The engine of a mesh of `n` cells."""
+    if options.backend != "auto":
+        return options.backend
+    return "local" if n <= DENSE_ENGINE_MAX_CELLS else "scipy_sparse"
+
+
+def surface_name(options: Options, engine: str) -> str:
+    """The surface closure of an engine."""
+    if options.surface_interaction_model != "auto":
+        return options.surface_interaction_model
+    return "complementarity" if engine == "petsc" else "regularized_partition"
+
+
+def runtime_of(options: Options, engine: str) -> Runtime:
+    """The settings of one run, engine defaults filled in."""
+    iterations = (
+        MAX_ITERATIONS_SPARSE if engine in ("scipy_sparse", "petsc") else MAX_ITERATIONS_DENSE
+    )
+    return Runtime(
+        engine=engine,
+        surface=surface_name(options, engine),
+        tol=options.tol_residual_inf or TOL_RESIDUAL_M3_S,
+        tol_state=options.tol_state_update_inf or TOL_STATE_M,
+        max_iterations=options.max_iterations or iterations,
+        radius=options.partition_release_depth_m,
+        options=options,
+    )
+
+
+def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
+    """Refuse the features and settings this solver cannot honour."""
+    engine = engine_name(options, n)
+    surface = surface_name(options, engine)
+    refusals = (
+        (
+            options.backend == "petsc" and importlib.util.find_spec("petsc4py") is None,
+            "backend='petsc' needs petsc4py; run under hmp_petsc or choose another backend",
+        ),
+        (
+            engine != "petsc" and surface != "regularized_partition",
+            f"surface_interaction_model='{surface}' needs backend='petsc'",
+        ),
+        (
+            surface == "ts_vi_obstacle" and options.ts_vi_adapt,
+            "petsc4py has no adaptive TS step; set ts_vi_adapt=false",
+        ),
+        (
+            options.exchange_mesh is not None,
+            "exchange_mesh is not read; give the triangle mesh in [mesh]",
+        ),
+        (
+            model.column.botm.shape[0] != 1,
+            "boussinesq has one layer; remove [domain.layers] or use MODFLOW",
+        ),
+        (bool(model.lakes), "boussinesq has no lakes; drop them or use MODFLOW"),
+        (bool(model.transfers), "boussinesq has no transfers; drop them or use MODFLOW"),
+        (bool(model.barriers), "boussinesq has no flow barriers; drop them or use MODFLOW"),
+        (
+            engine in ("local", "scipy") and n > DENSE_ENGINE_MAX_CELLS,
+            f"backend='{engine}' is dense, at most {DENSE_ENGINE_MAX_CELLS} cells and the mesh "
+            f"has {n}; use 'auto' or 'scipy_sparse'",
+        ),
+    )
+    for refused, message in refusals:
+        if refused:
+            raise SolverError(message, code="E407")
+    if model.K is None or not np.all(np.isfinite(model.K)):
+        raise SolverError("boussinesq needs K on every cell; set [flow.param.K]", code="E405")
 
 
 NEWTON_ENGINES = {
@@ -1035,4 +782,3 @@ NEWTON_ENGINES = {
     "scipy_sparse": _engine_scipy_sparse,
     "petsc": _boussinesq_petsc.solve_step,
 }
-"""The engines of the nonlinear solve; "petsc" runs the PETSc engines under hmp_petsc."""

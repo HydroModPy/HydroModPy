@@ -49,7 +49,7 @@ PARQUET_OPTIONS: dict[str, Any] = {
     "write_page_index": True,
     "version": "2.6",
 }
-"""Write options of every Parquet table, the ones of the v2."""
+"""Write options of every Parquet table."""
 
 
 # -- Atomic writes ---------------------------------------------------------------

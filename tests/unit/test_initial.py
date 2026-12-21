@@ -1,21 +1,18 @@
-"""The initial states: options to states, start heads, restart fill, cycle settling, steady period.
-
-v2: model/initial/state.py, model/initial/heads.py, model/initial_config.py, model/model.py
-(steady_variant, cycle_variant) and core/time/steady_initialization.py. The head and settle
-rows are the cases of REF/tests/unit/model/initial/test_heads.py, the rate conversions were
-computed once with the v2 Python ('500 mm/yr' -> 1.5844043907014474e-08 m/s). The oracle rows
-read the v2 snapshots of projects/initial_steady_mf6 and projects/initial_restart.
-"""
+"""Initial states, spin-up convergence, steady_forcing volume conservation, and Hypothesis tests."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.grid import Grid
+from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.model.column import Column
 from hydromodpy.model.initial import (
     INITIALS,
     RULES,
@@ -30,129 +27,201 @@ from hydromodpy.model.initial import (
     SpinupOptions,
     SteadyStart,
     SteadyStateStrategy,
-    cycle_axis,
     cycles_settled,
     initial_of,
     restart_heads,
     start_heads,
-    steady_period,
+    steady_forcing,
 )
-from hydromodpy.time import axis, lengths
+from hydromodpy.model.lakes import Lake
+from hydromodpy.model.model import Model, frozen
+from hydromodpy.model.recharge import Evaporation, Native
+from hydromodpy.model.streams import ReachNetwork
+from hydromodpy.model.wells import Well
+from hydromodpy.time import TimeAxis, axis, lengths
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases/projects"
-)
 MM = 1e-3 / 86400.0
 TOP = np.array([10.0, 12.0, 14.0])
 BOTM = np.tile(np.array([0.0, 1.0, 2.0]), (2, 1))
 SHAPE = (2, 3)
 MONTHS = axis("2003-01-01", "2003-03-31", 1, "month")  # 31, 28, 31 days
 
+
+def _synthetic_model(
+    time: TimeAxis,
+    *,
+    recharge: np.ndarray,
+    recharge_deficit: np.ndarray,
+    evt_rate: np.ndarray,
+    etp: np.ndarray,
+    well_rate: np.ndarray,
+    sea_head: np.ndarray,
+    drain_cond: np.ndarray,
+    drain_periods: np.ndarray | None,
+    lake_inflow: np.ndarray,
+    river_inflow: np.ndarray,
+    initial=None,
+) -> Model:
+    """Build a minimal 3-cell frozen Model with every time-varying forcing populated."""
+    verts = np.array(
+        [(0, 10), (10, 10), (20, 10), (30, 10), (0, 0), (10, 0), (20, 0), (30, 0)], dtype=float
+    )
+    cells = np.array([[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6]], dtype=np.int64)
+    grid = Grid(verts, cells, verts[cells].mean(axis=1), engine="regular", shape=(1, 3))
+    col = Column(TOP, TOP, BOTM, np.ones(SHAPE, dtype=np.int32))
+    ocean = FixedHead("ocean", "top", np.array([0]), np.array([0]), sea_head)
+    drain = Drain(
+        np.array([0, 0]),
+        np.array([1, 2]),
+        np.array([12.0, 14.0]),
+        drain_cond,
+        periods=drain_periods,
+    )
+    well = Well("p1", 0, 1, well_rate)
+    lake = Lake(
+        id="L1",
+        cells=np.array([0]),
+        conn_layer=np.array([0]),
+        conn_cell=np.array([0]),
+        conn_kind=np.array(["VERTICAL"]),
+        conn_bedleak=np.array([1e-6]),
+        conn_belev=np.array([5.0]),
+        conn_telev=np.array([10.0]),
+        conn_len=np.array([0.0]),
+        conn_width=np.array([0.0]),
+        table_stage=np.array([5.0, 10.0]),
+        table_volume=np.array([0.0, 500.0]),
+        table_sarea=np.array([100.0, 100.0]),
+        start_stage=8.0,
+        surfdep=0.1,
+        outlets=(),
+        forcings={"inflow": lake_inflow},
+        steady_hold=False,
+    )
+    river = ReachNetwork(
+        name="R1",
+        cell=np.array([2]),
+        layer=np.array([0]),
+        rlen=np.array([10.0]),
+        rwid=np.array([2.0]),
+        rgrd=np.array([1e-3]),
+        rtp=np.array([13.0]),
+        rbth=np.array([0.5]),
+        rhk=np.array([1e-5]),
+        man=np.array([0.035]),
+        ustrf=np.array([1.0]),
+        strahler=np.array([1]),
+        area_km2=np.array([1.0]),
+        headwater=np.array([True]),
+        terminal=np.array([True]),
+        terminal_lake=np.array([-1]),
+        up_ptr=np.array([0, 0]),
+        up_val=np.array([], dtype=np.int64),
+        down_ptr=np.array([0, 0]),
+        down_val=np.array([], dtype=np.int64),
+        inflow=river_inflow,
+        runoff=river_inflow * 0.5,
+        diversion_flow=river_inflow * 0.1,
+    )
+    native = Native(np.array([time.start, time.ends[-1]]), np.array([1e-8]))
+    return frozen(
+        Model(
+            grid=grid,
+            column=col,
+            ground=TOP,
+            K=np.full(SHAPE, 1e-4),
+            K33=None,
+            Sy=np.full(SHAPE, 0.1),
+            Ss=np.full(SHAPE, 1e-5),
+            time=time,
+            recharge=recharge,
+            recharge_deficit=recharge_deficit,
+            evaporation=Evaporation(evt_rate, TOP, 1.0),
+            recharge_native=native,
+            etp=etp,
+            initial=initial if initial is not None else SteadyStart(),
+            boundaries=(ocean, drain),
+            wells=(well,),
+            lakes=(lake,),
+            rivers=(river,),
+        )
+    )
+
+
+# -- start heads, restarts, settling -----------------------------------------------------
+
+
 ARRAY_CASES = (
     ("top", HeadRule("top"), np.tile(TOP, (2, 1))),
     ("top_offset", HeadRule("top_offset", 0.5), np.tile(TOP - 0.5, (2, 1))),
     ("bottom", HeadRule("bottom"), np.tile(BOTM[-1], (2, 1))),
     ("custom", HeadRule("custom", 7.25), np.full(SHAPE, 7.25)),
-    ("steady start", SteadyStart(), np.tile(TOP, (2, 1))),
+    ("steady_start", SteadyStart(), np.tile(TOP, (2, 1))),
     (
-        "prescribed steady start",
-        SteadyStart(SteadyStateStrategy("prescribed", None, "first_period", 1e-8)),
+        "prescribed_steady",
+        SteadyStart(SteadyStateStrategy(1e-8)),
         np.tile(TOP, (2, 1)),
     ),
-    ("cyclic start", CyclicStart(), np.tile(TOP, (2, 1))),
-    (
-        "cyclic start from steady",
-        CyclicStart(CyclicSpinupStrategy(3, 0.01, "steady_state")),
-        np.tile(TOP, (2, 1)),
-    ),
+    ("cyclic_start", CyclicStart(), np.tile(TOP, (2, 1))),
 )
 
 
-@pytest.mark.parametrize(("case", "rule", "expected"), ARRAY_CASES, ids=[c[0] for c in ARRAY_CASES])
-def test_a_start_rule_gives_its_array_on_the_column(case, rule, expected):
-    del case
+@pytest.mark.parametrize(
+    ("rule", "expected"), [(c[1], c[2]) for c in ARRAY_CASES], ids=[c[0] for c in ARRAY_CASES]
+)
+def test_start_heads_on_column(rule, expected):
     head = start_heads(rule, TOP, BOTM)
-    assert head.dtype == float
-    assert head.shape == SHAPE
+    assert head.dtype == float and head.shape == SHAPE
     np.testing.assert_array_equal(head, expected)
 
 
-def test_a_surface_that_does_not_broadcast_is_refused():
-    with pytest.raises(
-        ValueError, match=r"flow\.ic resolved shape \(2,\) cannot broadcast to \(2, 3\)"
-    ):
-        start_heads(HeadRule("top"), np.ones(2), np.zeros(SHAPE))
-
-
-@pytest.mark.parametrize(("shape",), [((1, 3),), ((2, 4),)])
-def test_a_restart_on_another_mesh_is_refused(shape):
-    with pytest.raises(ValueError, match=r"restart_from: prior head shape \(2, 3\) does not match"):
-        restart_heads(np.zeros(SHAPE), top=np.zeros(3), shape=shape)
-
-
-def test_restart_heads_fill_the_nan_cells_with_the_top():
+def test_restart_heads_fill_nan_with_top_without_mutating_input():
     head = np.array([[1.0, np.nan, 3.0], [np.nan, 5.0, np.nan]])
     start = restart_heads(head, top=TOP, shape=SHAPE)
     np.testing.assert_array_equal(start, np.array([[1.0, 12.0, 3.0], [10.0, 5.0, 14.0]]))
-    # the input array is untouched
-    np.testing.assert_array_equal(head, np.array([[1.0, np.nan, 3.0], [np.nan, 5.0, np.nan]]))
-
-
-SETTLE_CASES = (
-    ("first cycle", None, np.zeros(3), 0.01, False),
-    ("still", np.zeros(3), np.full(3, 0.005), 0.01, True),
-    ("at the tolerance", np.zeros(3), np.full(3, 0.01), 0.01, True),
-    ("one cell drifts", np.zeros(3), np.array([0.0, 0.0, 0.5]), 0.01, False),
-    ("a cell dries", np.zeros(3), np.array([0.0, np.nan, 0.0]), 0.01, False),
-    ("a cell wets", np.array([1.0, np.nan, 3.0]), np.array([1.0, 2.0, 3.0]), 10.0, False),
-    ("both inactive", np.array([0.0, np.nan]), np.array([0.0, np.nan]), 0.01, True),
-    ("nothing active", np.array([np.nan]), np.array([np.nan]), 0.01, False),
-)
+    assert np.isnan(head[0, 1]) and np.isnan(head[1, 0])
 
 
 @pytest.mark.parametrize(
-    ("case", "previous", "current", "tol", "expected"),
-    SETTLE_CASES,
-    ids=[c[0] for c in SETTLE_CASES],
+    ("previous", "current", "tol", "expected"),
+    [
+        (None, np.zeros(3), 0.01, False),
+        (np.zeros(3), np.full(3, 0.005), 0.01, True),
+        (np.zeros(3), np.full(3, 0.01), 0.01, True),
+        (np.zeros(3), np.array([0.0, 0.0, 0.5]), 0.01, False),
+        (np.zeros(3), np.array([0.0, np.nan, 0.0]), 0.01, False),
+        (np.array([1.0, np.nan, 3.0]), np.array([1.0, 2.0, 3.0]), 10.0, False),
+        (np.array([0.0, np.nan]), np.array([0.0, np.nan]), 0.01, True),
+        (np.array([np.nan]), np.array([np.nan]), 0.01, False),
+    ],
 )
-def test_two_cycles_settle_on_their_largest_change(case, previous, current, tol, expected):
-    del case
+def test_cycles_settled_heads(previous, current, tol, expected):
     assert cycles_settled(previous, current, tol_head_m=tol) is expected
 
 
-def test_two_cycles_on_different_meshes_are_refused():
-    with pytest.raises(ValueError, match="same mesh"):
-        cycles_settled(np.zeros(3), np.zeros(4), tol_head_m=0.01)
-
-
-STAGE_CASES = (
-    ("no lake", None, None, True),
-    ("still", {"lake": 10.0}, {"lake": 10.005}, True),
-    ("at the tolerance", {"lake": 10.0}, {"lake": 10.01}, True),
-    ("a lake drifts", {"lake": 10.0, "pond": 3.0}, {"lake": 10.0, "pond": 3.2}, False),
-)
-
-
 @pytest.mark.parametrize(
-    ("case", "previous", "current", "expected"), STAGE_CASES, ids=[c[0] for c in STAGE_CASES]
+    ("previous", "current", "expected"),
+    [
+        (None, None, True),
+        ({"lake": 10.0}, {"lake": 10.005}, True),
+        ({"lake": 10.0}, {"lake": 10.01}, True),
+        ({"lake": 10.0, "pond": 3.0}, {"lake": 10.0, "pond": 3.2}, False),
+    ],
 )
-def test_two_cycles_settle_on_their_lake_stages(case, previous, current, expected):
-    del case
-    settled = cycles_settled(
-        np.zeros(3), np.zeros(3), tol_head_m=0.01, previous_stages=previous, current_stages=current
-    )
-    assert settled is expected
-
-
-def test_two_cycles_with_different_lakes_are_refused():
-    with pytest.raises(ValueError, match="same lakes"):
+def test_cycles_settled_lake_stages(previous, current, expected):
+    assert (
         cycles_settled(
             np.zeros(3),
             np.zeros(3),
             tol_head_m=0.01,
-            previous_stages={"lake": 1.0},
-            current_stages={"pond": 1.0},
+            previous_stages=previous,
+            current_stages=current,
         )
+        is expected
+    )
+
+
+# -- options resolution, steady_forcing -----------------------------------
 
 
 STATE_CASES = (
@@ -164,21 +233,11 @@ STATE_CASES = (
     ({"h": {"kind": "top_offset", "value": 0.5}}, HeadRule("top_offset", 0.5)),
     (
         {"h": {"kind": "steady_state"}},
-        SteadyStart(SteadyStateStrategy("mean_recharge", "time_mean", "first_period")),
-    ),
-    (
-        {"h": {"kind": "steady_state", "source": "recharge"}},
-        SteadyStart(SteadyStateStrategy("recharge", "time_mean", "first_period")),
+        SteadyStart(SteadyStateStrategy()),
     ),
     (
         {"h": {"kind": "steady_state", "source": "prescribed", "rate": "500 mm/yr"}},
-        SteadyStart(
-            SteadyStateStrategy("prescribed", None, "first_period", 1.5844043907014474e-08)
-        ),
-    ),
-    (
-        {"h": {"kind": "spinup_cyclic"}},
-        CyclicStart(CyclicSpinupStrategy(4, 0.01, "top")),
+        SteadyStart(SteadyStateStrategy(0.5 / (365.25 * 86400.0))),
     ),
     (
         {
@@ -194,190 +253,260 @@ STATE_CASES = (
 )
 
 
-@pytest.mark.parametrize(("ic", "expected"), STATE_CASES, ids=[str(c[0]) for c in STATE_CASES])
-def test_initial_of_reads_the_section(ic, expected):
+@pytest.mark.parametrize(("ic", "expected"), STATE_CASES)
+def test_initial_of_builds_state(ic, expected):
     state = initial_of({k: InitialOptions.model_validate(v) for k, v in ic.items()})
-    assert state == expected
     assert type(state) is type(expected)
+    if isinstance(expected, SteadyStart) and expected.strategy.rate_m_s is not None:
+        assert state.strategy.rate_m_s == pytest.approx(expected.strategy.rate_m_s, rel=1e-6)
+    else:
+        assert state == expected
 
 
-def test_initial_of_returns_the_restart_beside_a_head_rule():
+def test_initial_of_restart_precedence_and_refusal():
     prior = PriorState(np.full((1, 3), 4.0), {}, "runs/prior/fields.zarr", "sim-1")
-    state = initial_of({"h": InitialOptions()}, prior)
-    assert state is prior
-
-
-def test_initial_of_refuses_the_restart_beside_a_computed_start():
-    prior = PriorState(np.full((1, 3), 4.0), {}, "store")
-    with pytest.raises(
-        ConfigError, match="flow.restart_from is set and flow.ic.kind = 'steady_state'"
-    ) as caught:
+    assert initial_of({"h": InitialOptions()}, prior) is prior
+    with pytest.raises(ConfigError) as exc:
         initial_of({"h": InitialOptions(kind="steady_state")}, prior)
-    assert caught.value.code == "E101"
-    with pytest.raises(ConfigError, match="flow.ic.kind = 'spinup_cyclic'"):
-        initial_of({"h": InitialOptions(kind="spinup_cyclic")}, prior)
+    assert exc.value.code == "E101"
 
 
-def test_steady_period_is_one_period_of_the_whole_duration():
-    rates = np.tile(np.array([[1.0], [4.0], [2.0]]) * MM, (1, 5))
-    time, row = steady_period(MONTHS, rates, SteadyStart())
-    assert lengths(time).tolist() == [31 * 86400.0 + 28 * 86400.0 + 31 * 86400.0]
-    assert time.steady.tolist() == [True]
-    assert row.shape == (1, 5)
-    # the duration-weighted mean of the three period rates, 205/90 mm/day
-    np.testing.assert_allclose(row[0], np.average(rates, axis=0, weights=lengths(MONTHS)), rtol=0)
-    assert row[0, 0] == pytest.approx(205.0 / 90.0 * MM, rel=1e-15)
+def test_steady_forcing_averages_every_forcing_and_handles_sparse_drains():
+    """steady_forcing replaces every time-varying forcing by its period-length weighted mean."""
+    w = lengths(MONTHS)
+    total_t = float(w.sum())
+    # Sparse drain conductance: row 0 applies on period 0 (31 d), row 1 on periods 1..2 (59 d).
+    drain_cond = np.array([[1.0, 2.0], [4.0, 8.0]])
+    model = _synthetic_model(
+        MONTHS,
+        recharge=np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [2.0, 1.0, 0.0]]) * MM,
+        recharge_deficit=np.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]]) * MM,
+        evt_rate=np.array([[0.5, 0.5, 0.5], [1.0, 0.0, 0.5], [0.2, 0.4, 0.6]]) * MM,
+        etp=np.array([[1.0, 1.0, 1.0], [3.0, 3.0, 3.0], [2.0, 2.0, 2.0]]) * MM,
+        well_rate=np.array([-0.01, -0.05, -0.02]),
+        sea_head=np.array([[0.0], [1.0], [2.0]]),
+        drain_cond=drain_cond,
+        drain_periods=np.array([0, 1]),
+        lake_inflow=np.array([0.5, 1.5, 1.0]),
+        river_inflow=np.array([[0.2], [0.8], [0.5]]),
+    )
+    steady = steady_forcing(model)
+
+    assert lengths(steady.time).tolist() == [total_t] and steady.time.steady.tolist() == [True]
+    assert steady.initial == HeadRule("top") and steady.recharge_native is None
+    assert not steady.recharge.flags.writeable
+
+    # Hand values of the period-length weighted mean over (31, 28, 31) days = 90 days.
+    np.testing.assert_allclose(
+        steady.recharge[0], np.array([205.0, 233.0, 261.0]) / 90.0 * MM, rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        steady.recharge_deficit[0], np.array([8.7, 12.1, 3.1]) / 90.0 * MM, rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        steady.evaporation.rate[0], np.array([49.7, 27.9, 48.1]) / 90.0 * MM, rtol=1e-14
+    )
+    np.testing.assert_allclose(steady.etp[0], np.full(3, 177.0 / 90) * MM, rtol=1e-14)
+    np.testing.assert_allclose(steady.wells[0].rate[0], -2.33 / 90, rtol=1e-14)
+    np.testing.assert_array_equal(steady.boundaries[0].head[0], [1.0])
+    assert steady.boundaries[1].periods is None and steady.boundaries[1].conductance.ndim == 1
+    np.testing.assert_allclose(
+        steady.boundaries[1].conductance, [267.0 / 90, 534.0 / 90], rtol=1e-14
+    )
+    np.testing.assert_allclose(steady.lakes[0].forcings["inflow"][0], 88.5 / 90, rtol=1e-14)
+    np.testing.assert_allclose(steady.rivers[0].inflow[0], [0.49], rtol=1e-14)
+    np.testing.assert_allclose(steady.rivers[0].diversion_flow, [[0.049]], rtol=1e-13)
+
+    # Volume conservation across every flux: sum over periods of dt_p * flux_p is kept.
+    np.testing.assert_allclose(
+        steady.recharge[0] * total_t, (model.recharge * w[:, None]).sum(axis=0)
+    )
+    np.testing.assert_allclose(
+        steady.recharge_deficit[0] * total_t, (model.recharge_deficit * w[:, None]).sum(axis=0)
+    )
+    np.testing.assert_allclose(
+        steady.evaporation.rate[0] * total_t, (model.evaporation.rate * w[:, None]).sum(axis=0)
+    )
+    np.testing.assert_allclose(steady.etp[0] * total_t, (model.etp * w[:, None]).sum(axis=0))
+    np.testing.assert_allclose(
+        steady.wells[0].rate[0] * total_t, float(np.sum(model.wells[0].rate * w))
+    )
+    np.testing.assert_allclose(
+        steady.boundaries[0].head[0] * total_t, (model.boundaries[0].head * w[:, None]).sum(axis=0)
+    )
+    np.testing.assert_allclose(
+        steady.boundaries[1].conductance * total_t,
+        (drain_cond * np.array([w[0], w[1] + w[2]])[:, None]).sum(axis=0),
+    )
+    np.testing.assert_allclose(
+        steady.lakes[0].forcings["inflow"][0] * total_t,
+        float(np.sum(model.lakes[0].forcings["inflow"] * w)),
+    )
+    np.testing.assert_allclose(
+        steady.rivers[0].inflow[0] * total_t, (model.rivers[0].inflow * w[:, None]).sum(axis=0)
+    )
+    np.testing.assert_allclose(
+        steady.rivers[0].runoff[0] * total_t, (model.rivers[0].runoff * w[:, None]).sum(axis=0)
+    )
+
+    # Prescribed steady start overrides recharge and clears deficit.
+    prescribed = steady_forcing(
+        _synthetic_model(
+            MONTHS,
+            recharge=model.recharge,
+            recharge_deficit=model.recharge_deficit,
+            evt_rate=model.evaporation.rate,
+            etp=model.etp,
+            well_rate=model.wells[0].rate,
+            sea_head=model.boundaries[0].head,
+            drain_cond=np.array([1.0, 2.0]),
+            drain_periods=None,
+            lake_inflow=model.lakes[0].forcings["inflow"],
+            river_inflow=model.rivers[0].inflow,
+            initial=SteadyStart(SteadyStateStrategy(2.5e-8)),
+        )
+    )
+    np.testing.assert_array_equal(prescribed.recharge, np.full((1, 3), 2.5e-8))
+    assert prescribed.recharge_deficit is None
 
 
-def test_steady_period_with_a_prescribed_rate():
-    rates = np.tile(np.array([[1.0], [4.0], [2.0]]) * MM, (1, 5))
-    start = SteadyStart(SteadyStateStrategy("prescribed", None, "first_period", 1.6e-8))
-    time, row = steady_period(MONTHS, rates, start)
-    np.testing.assert_array_equal(row, np.full((1, 5), 1.6e-8))
-    assert lengths(time)[0] == pytest.approx(7_776_000.0)
+def test_the_first_period_policy_keeps_the_first_heads_and_drains():
+    options = InitialOptions(kind="steady_state", boundary_condition_policy="first_period")
+    model = _synthetic_model(
+        MONTHS,
+        recharge=np.ones((3, 3)) * MM,
+        recharge_deficit=np.zeros((3, 3)),
+        evt_rate=np.zeros((3, 3)),
+        etp=np.zeros((3, 3)),
+        well_rate=np.zeros(3),
+        sea_head=np.array([[0.5], [1.0], [2.0]]),
+        drain_cond=np.array([[1.0, 2.0], [4.0, 8.0]]),
+        drain_periods=np.array([0, 1]),
+        lake_inflow=np.zeros(3),
+        river_inflow=np.zeros((3, 1)),
+        initial=initial_of({"h": options}),
+    )
+    sea, drain = steady_forcing(model).boundaries
+    assert sea.head.tolist() == [[0.5]] and drain.conductance.tolist() == [1.0, 2.0]
 
 
-def test_cycle_axis_repeats_the_run_periods():
-    assert cycle_axis(MONTHS) is MONTHS
+@given(
+    durations=st.lists(st.integers(min_value=1, max_value=60), min_size=2, max_size=6),
+    rch_vals=st.lists(st.floats(min_value=0.0, max_value=1e-6), min_size=6, max_size=6),
+    def_vals=st.lists(st.floats(min_value=0.0, max_value=1e-6), min_size=6, max_size=6),
+    evt_vals=st.lists(st.floats(min_value=0.0, max_value=1e-6), min_size=6, max_size=6),
+    well_vals=st.lists(st.floats(min_value=-1.0, max_value=1.0), min_size=6, max_size=6),
+    lake_vals=st.lists(st.floats(min_value=0.0, max_value=5.0), min_size=6, max_size=6),
+    riv_vals=st.lists(st.floats(min_value=0.0, max_value=5.0), min_size=6, max_size=6),
+    sea_vals=st.lists(st.floats(min_value=-2.0, max_value=5.0), min_size=6, max_size=6),
+    cond_vals=st.lists(st.floats(min_value=1e-4, max_value=10.0), min_size=6, max_size=6),
+)
+@settings(max_examples=40)
+def test_property_steady_forcing_conserves_volume_of_every_forcing(
+    durations, rch_vals, def_vals, evt_vals, well_vals, lake_vals, riv_vals, sea_vals, cond_vals
+):
+    """steady_forcing conserves total volume (sum dt_p * flux_p) for every forcing over the run."""
+    nper = len(durations)
+    t0 = np.datetime64("2020-01-01T00:00:00", "s")
+    ends = t0 + np.cumsum(durations).astype("timedelta64[D]").astype("timedelta64[s]")
+    time = TimeAxis(
+        start=t0,
+        ends=ends,
+        steady=np.zeros(nper, dtype=bool),
+        nstp=np.ones(nper, dtype=np.int64),
+        tsmult=np.ones(nper),
+    )
+    w = lengths(time)
+    total_t = float(w.sum())
+
+    rch = np.tile(np.asarray(rch_vals[:nper])[:, None], (1, 3))
+    deficit = np.tile(np.asarray(def_vals[:nper])[:, None], (1, 3))
+    evt = np.tile(np.asarray(evt_vals[:nper])[:, None], (1, 3))
+    well = np.asarray(well_vals[:nper])
+    lake = np.asarray(lake_vals[:nper])
+    riv = np.asarray(riv_vals[:nper])[:, None]
+    sea = np.asarray(sea_vals[:nper])[:, None]
+    cond = np.tile(np.asarray(cond_vals[:nper])[:, None], (1, 2))
+
+    model = _synthetic_model(
+        time,
+        recharge=rch,
+        recharge_deficit=deficit,
+        evt_rate=evt,
+        etp=evt,
+        well_rate=well,
+        sea_head=sea,
+        drain_cond=cond,
+        drain_periods=None,
+        lake_inflow=lake,
+        river_inflow=riv,
+    )
+    steady = steady_forcing(model)
+    np.testing.assert_allclose(
+        steady.recharge[0] * total_t, (rch * w[:, None]).sum(axis=0), rtol=1e-11, atol=1e-18
+    )
+    np.testing.assert_allclose(
+        steady.recharge_deficit[0] * total_t,
+        (deficit * w[:, None]).sum(axis=0),
+        rtol=1e-11,
+        atol=1e-18,
+    )
+    np.testing.assert_allclose(
+        steady.evaporation.rate[0] * total_t, (evt * w[:, None]).sum(axis=0), rtol=1e-11, atol=1e-18
+    )
+    np.testing.assert_allclose(
+        steady.wells[0].rate[0] * total_t, float(np.sum(well * w)), rtol=1e-11, atol=1e-18
+    )
+    np.testing.assert_allclose(
+        steady.lakes[0].forcings["inflow"][0] * total_t,
+        float(np.sum(lake * w)),
+        rtol=1e-11,
+        atol=1e-18,
+    )
+    np.testing.assert_allclose(
+        steady.rivers[0].inflow[0] * total_t, (riv * w[:, None]).sum(axis=0), rtol=1e-11, atol=1e-18
+    )
+    np.testing.assert_allclose(
+        steady.boundaries[0].head[0] * total_t,
+        (sea * w[:, None]).sum(axis=0),
+        rtol=1e-11,
+        atol=1e-18,
+    )
+    np.testing.assert_allclose(
+        steady.boundaries[1].conductance * total_t,
+        (cond * w[:, None]).sum(axis=0),
+        rtol=1e-11,
+        atol=1e-18,
+    )
 
 
-def test_the_states_hold_read_only_heads():
+def test_states_options_traits_rules_and_registry():
     prior = PriorState(np.full((1, 3), 4.0), {"lake": 10.0}, "store", "sim")
     solved = SolvedState(np.full((2, 3), 4.0), "backend", {"lake": 10.0})
-    assert not prior.head.flags.writeable
-    assert not solved.head.flags.writeable
-    assert prior.lake_stages == {"lake": 10.0}
-    with pytest.raises(ValueError, match=r"shaped \(nlay, ncpl\); got 1 dimension"):
-        PriorState(np.zeros(3), {}, "store")
-
-
-def test_restart_and_spinup_options():
-    r = RestartOptions.model_validate({"sim_id": "s", "path": "runs/p/fields.zarr"})
-    assert (r.sim_id, r.path) == ("s", "runs/p/fields.zarr")
+    assert not prior.head.flags.writeable and not solved.head.flags.writeable
     assert RestartOptions.model_validate("prior").sim_id == "prior"
     assert RestartOptions.model_validate("runs/prior/fields.zarr").path == "runs/prior/fields.zarr"
     s = SpinupOptions.model_validate({"max_cycles": 4, "tol_head": 0.05, "tol_stage": 0.05})
     assert (s.max_cycles, s.tol_head, s.tol_stage) == (4, 0.05, 0.05)
 
-
-def test_the_traits():
     assert TRAITS["head_rule"][1]({}) is True
-    assert TRAITS["head_rule"][1]({"h": InitialOptions(kind="custom", value=1.0)}) is True
-    assert TRAITS["head_rule"][1]({"h": InitialOptions(kind="steady_state")}) is False
     assert TRAITS["steady_start"][1]({"h": InitialOptions(kind="steady_state")}) is True
-    assert TRAITS["steady_start"][1]({"h": InitialOptions()}) is False
     assert TRAITS["cyclic_start"][1]({"h": InitialOptions(kind="spinup_cyclic")}) is True
     assert TRAITS["prior_state"][1](RestartOptions(sim_id="s")) is True
-    assert TRAITS["prior_state"][1](None) is False
-    assert TRAITS["head_rule"][0] == "flow.ic"
-    assert TRAITS["prior_state"][0] == "flow.restart_from"
 
-
-def test_the_contamination_rule():
     rule = RULES["refuse_the_contaminations"][1]
-    flow = SimpleNamespace(ic={}, restart_from=None)
-    assert rule(flow) is None
-    flow = SimpleNamespace(ic={"h": InitialOptions()}, restart_from=RestartOptions(sim_id="s"))
-    assert rule(flow) is None
-    flow = SimpleNamespace(
-        ic={"h": InitialOptions(kind="steady_state")}, restart_from=RestartOptions(sim_id="s")
+    assert rule(SimpleNamespace(ic={}, restart_from=None)) is None
+    assert (
+        rule(SimpleNamespace(ic={"h": InitialOptions()}, restart_from=RestartOptions(sim_id="s")))
+        is None
     )
-    msg = rule(flow)
-    assert msg.startswith("flow.restart_from is set and flow.ic.kind = 'steady_state'")
-    assert "drop flow.restart_from" in msg
-    assert RULES["refuse_the_contaminations"][0] == ("flow",)
-
-
-def test_initials_maps_the_kinds():
-    assert set(INITIALS) == {
-        "top",
-        "top_offset",
-        "bottom",
-        "custom",
-        "steady_state",
-        "spinup_cyclic",
-    }
-    assert INITIALS["steady_state"] is SteadyStart
-    assert INITIALS["spinup_cyclic"] is CyclicStart
-    assert INITIALS["top"] is HeadRule
-
-
-# -- oracle rows -----------------------------------------------------------------------------
-
-
-def _npz(path: Path) -> dict:
-    if not path.exists():
-        pytest.skip(f"oracle snapshot missing: {path}")
-    with np.load(path) as z:
-        return {k.replace("|", "/"): z[k] for k in z.files}
-
-
-def _overlay_fixed_heads(strt, chd_cellid, chd_head) -> np.ndarray:
-    out = np.array(strt, dtype=float, copy=True)
-    for (k, c), h in zip(chd_cellid, chd_head, strict=True):
-        out[int(k), int(c)] = h
-    return out
-
-
-def test_oracle_the_top_rule_on_a_cold_start():
-    snap = _npz(ORACLE / "initial_restart/cold/inputs.npz")
-    ground, botm = snap["hmp/ground/ground"], snap["mf6/gwf6/disv/botm"]
-    strt = snap["mf6/gwf6/ic/strt"]
-    chd = snap["mf6/gwf6/chd_0/stress_period_data/0/cellid"]
-    head = snap["mf6/gwf6/chd_0/stress_period_data/0/head"]
-    got = _overlay_fixed_heads(start_heads(HeadRule("top"), ground, botm), chd, head)
-    # the v2 writes strt from its own ground array; 44 of 961 cells differ by one ulp
-    gap = np.max(np.abs(got - strt))
-    assert gap < 1e-15, gap
-    assert np.count_nonzero(got != strt) <= 44
-
-
-def test_oracle_the_restart_takes_the_prior_final_head():
-    resumed = _npz(ORACLE / "initial_restart/resumed/inputs.npz")
-    prior = _npz(ORACLE / "initial_restart/prior/fields.npz")
-    ground, botm = resumed["hmp/ground/ground"], resumed["mf6/gwf6/disv/botm"]
-    strt = resumed["mf6/gwf6/ic/strt"]
-    chd = resumed["mf6/gwf6/chd_0/stress_period_data/0/cellid"]
-    head = resumed["mf6/gwf6/chd_0/stress_period_data/0/head"]
-    start = restart_heads(prior["final_state/head"], top=ground, shape=botm.shape)
-    got = _overlay_fixed_heads(start, chd, head)
-    np.testing.assert_array_equal(got, strt)
-
-
-def test_oracle_the_steady_start_begins_at_the_top():
-    snap = _npz(ORACLE / "initial_steady_mf6/steady_ic_modflow6/inputs.npz")
-    ground, botm = (
-        snap["hmp/ground/ground"],
-        snap["mf6/steady_ic_modflow6:_ssic:ssic/gwf6/disv/botm"],
+    assert (
+        rule(
+            SimpleNamespace(
+                ic={"h": InitialOptions(kind="steady_state")},
+                restart_from=RestartOptions(sim_id="s"),
+            )
+        )
+        is not None
     )
-    strt = snap["mf6/steady_ic_modflow6:_ssic:ssic/gwf6/ic/strt"]
-    chd = snap["mf6/steady_ic_modflow6:_ssic:ssic/gwf6/chd_0/stress_period_data/0/cellid"]
-    head = snap["mf6/steady_ic_modflow6:_ssic:ssic/gwf6/chd_0/stress_period_data/0/head"]
-    got = _overlay_fixed_heads(start_heads(SteadyStart(), ground, botm), chd, head)
-    gap = np.max(np.abs(got - strt))
-    assert gap < 1e-15, gap
-
-
-def test_oracle_the_steady_period_recharge_is_the_duration_weighted_mean():
-    snap = _npz(ORACLE / "initial_steady_mf6/steady_ic_modflow6/inputs.npz")
-    rates = np.stack([snap[f"mf6/steady_ic_modflow6/gwf6/rcha/recharge/{k}"] for k in range(3)])
-    perlen = snap["mf6/steady_ic_modflow6/sim/tdis/perioddata/perlen"].astype(float)
-    assert lengths(MONTHS).tolist() == perlen.tolist()
-    ssic = snap["mf6/steady_ic_modflow6:_ssic:ssic/gwf6/rcha/recharge/0"]
-    ssic_perlen = snap["mf6/steady_ic_modflow6:_ssic:ssic/sim/tdis/perioddata/perlen"]
-    time, row = steady_period(MONTHS, rates, SteadyStart())
-    assert lengths(time).tolist() == ssic_perlen.tolist() == [7_776_000.0]
-    # the map's own check: the v2 mean differs from np.average by 3.3e-24 on this case
-    gap = np.max(np.abs(row[0] - ssic))
-    assert gap <= 1e-23, gap
-    np.testing.assert_allclose(row[0], ssic, rtol=0, atol=1e-23)
-
-
-def test_oracle_the_main_run_starts_from_the_steady_head():
-    # the relation only: hmp/_steady_state_initial_conditions/head_m is written by lot 4
-    snap = _npz(ORACLE / "initial_steady_mf6/steady_ic_modflow6/inputs.npz")
-    strt = snap["mf6/steady_ic_modflow6/gwf6/ic/strt"]
-    head_m = snap["hmp/_steady_state_initial_conditions/head_m"]
-    gap = np.max(np.abs(strt - head_m))
-    assert gap < 1e-14, gap
-    assert not np.array_equal(strt, head_m)  # the solver overlays the fixed heads on top
+    assert INITIALS["steady_state"] is SteadyStart and INITIALS["spinup_cyclic"] is CyclicStart

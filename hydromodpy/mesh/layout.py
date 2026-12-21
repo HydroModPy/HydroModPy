@@ -1,11 +1,9 @@
 """What a run stores of its mesh: the UGRID arrays of the `mesh/` group and two family tables.
 
-`ugrid(grid)` gives the arrays the v2 writes from the mesh alone, with the v2 dtypes, and
-`ugrid_attrs(grid)` their attributes. The line families are kept as two int32 bit fields,
-one per cell and one per mesh edge. Bit k of a cell is set when the cell belongs to the
-family k (`Grid.family`), bit k of an edge when the edge lies on a face row of family k.
-The two family tables of the run come from `face_family_rows` and `cell_family_rows`.
-Layers, vertical layout and descent arrays belong to the model, not to this file.
+`ugrid(grid)` gives the arrays of the `mesh/` group with their attributes
+(`ugrid_attrs`). The line families are kept as two int32 bit fields, one per cell
+(`Grid.family`) and one per mesh edge (the face rows). The two family tables of the run
+come from `face_family_rows` and `cell_family_rows`.
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ DIMENSIONS = {
     "topology": (),
     "crs": (),
 }
-"""Dimension names of each array of `ugrid`, as the v2 writes them."""
+"""Dimension names of each array of `ugrid`."""
 
 _NOT_CF_NAME = re.compile(r"[^A-Za-z0-9_.+@-]")
 _AXIS_NAMES = {"x": "projection_x_coordinate", "y": "projection_y_coordinate"}
@@ -66,7 +64,7 @@ def _checked(names: tuple[str, ...]) -> tuple[str, ...]:
     return names
 
 
-def cell_family_bits(grid: Grid) -> np.ndarray:
+def _cell_family_bits(grid: Grid) -> np.ndarray:
     """The int32 family bit field of every cell."""
     bits = np.zeros(grid.n_cells, dtype=np.int32)
     for k, name in enumerate(cell_family_names(grid)):
@@ -91,7 +89,7 @@ def face_row_edges(grid: Grid) -> np.ndarray:
     return rank
 
 
-def edge_family_bits(grid: Grid) -> np.ndarray:
+def _edge_family_bits(grid: Grid) -> np.ndarray:
     """The int32 family bit field of every mesh edge."""
     bits = np.zeros(geometry(grid).edge_nodes.shape[0], dtype=np.int32)
     table = grid.faces
@@ -115,12 +113,10 @@ def cf_flag_meanings(names: tuple[str, ...]) -> str:
 
 
 def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
-    """The arrays of the `mesh/` group that the mesh alone gives, with the v2 dtypes.
+    """The arrays of the `mesh/` group that the mesh alone gives, with the stored dtypes.
 
-    `vertices` is (n, 3) with z = 0, `face_node_connectivity` int32 padded with -1, the
-    edge tables hold int32 and the two family fields are bit fields. `face_zone` is present
-    only when the grid has zones. `crs_variable` adds the scalar `crs` the v2 copies from the
-    root of the store when the run has a CRS.
+    `face_zone` is present only when the grid has zones. `crs_variable` adds the scalar
+    `crs`.
     """
     geo = geometry(grid)
     xy = np.asarray(grid.vertices, dtype=np.float64)
@@ -133,13 +129,13 @@ def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
         "face_node_connectivity": np.asarray(grid.cells, dtype=np.int32),
         "face_x": np.ascontiguousarray(grid.centres[:, 0], dtype=np.float64),
         "face_y": np.ascontiguousarray(grid.centres[:, 1], dtype=np.float64),
-        "face_family": cell_family_bits(grid),
+        "face_family": _cell_family_bits(grid),
     }
     if grid.cell_zone is not None:
         out["face_zone"] = np.asarray(grid.cell_zone, dtype=np.int32)
     out["edge_node_connectivity"] = geo.edge_nodes.astype(np.int32)
     out["edge_face_connectivity"] = geo.edge_cells.astype(np.int32)
-    out["edge_family"] = edge_family_bits(grid)
+    out["edge_family"] = _edge_family_bits(grid)
     out["topology"] = np.zeros((), dtype=np.int32)
     if crs_variable:
         out["crs"] = np.zeros((), dtype=np.int32)
@@ -147,12 +143,8 @@ def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
 
 
 def ugrid_attrs(grid: Grid, *, crs_variable: bool = False) -> dict[str, dict[str, object]]:
-    """The attributes of each array of `ugrid`, and under `mesh` those of the group.
-
-    The group attributes hold what the grid knows (`engine`, `crs`, `engine_seed`,
-    `structured_shape`, sizes). The step that wrote the grid adds `engine_version`, the
-    request hash, the quality report and the library versions.
-    """
+    """The attributes of each array of `ugrid`, and under `mesh` those of the group, which
+    hold what the grid knows (`engine`, `crs`, `engine_seed`, `structured_shape`, sizes)."""
     geo = geometry(grid)
     cell_names, edge_names = cell_family_names(grid), edge_family_names(grid)
     group: dict[str, object] = {"engine": grid.engine}
@@ -237,11 +229,8 @@ def _family_attrs(names: tuple[str, ...], long_name: str) -> dict[str, object]:
 
 
 def face_family_rows(grid: Grid):
-    """Table `mesh_face_families` (without `sim_id`): one row per row of the face table.
-
-    Columns `face_row`, `edge_id`, `node_a`, `node_b`, `cell_a`, `cell_b` int32, `family`
-    str, `zone_left` and `zone_right` str or None, as the v2 stores them.
-    """
+    """Table `mesh_face_families` (without `sim_id`): one row per row of the face table,
+    with its edge id and its zones as names."""
     import pandas as pd
 
     table = grid.faces
@@ -256,10 +245,11 @@ def face_family_rows(grid: Grid):
     names = np.asarray(table.names, dtype=object)
     frame["family"] = names[table.family.astype(np.int64)]
     frame["edge_id"] = face_row_edges(grid).astype(np.int32)
-    for name in ("node_a", "node_b", "cell_a", "cell_b"):
-        frame[name] = getattr(table, name).astype(np.int32)
-    for name in ("zone_left", "zone_right"):
-        index = getattr(table, name)
+    frame["node_a"] = table.node_a.astype(np.int32)
+    frame["node_b"] = table.node_b.astype(np.int32)
+    frame["cell_a"] = table.cell_a.astype(np.int32)
+    frame["cell_b"] = table.cell_b.astype(np.int32)
+    for name, index in (("zone_left", table.zone_left), ("zone_right", table.zone_right)):
         zones = np.asarray(grid.zone_names, dtype=object)
         column = np.full(n, None, dtype=object)
         known = index >= 0
@@ -269,11 +259,8 @@ def face_family_rows(grid: Grid):
 
 
 def cell_family_rows(grid: Grid):
-    """Table `mesh_cell_families` (without `sim_id`): one row per cell of every chain.
-
-    Columns `family` str, `chain_id`, `position`, `cell_id` int32, `offset_m` float64 with
-    NaN where the chain gives no offset. `position` counts from upstream.
-    """
+    """Table `mesh_cell_families` (without `sim_id`): one row per cell of every chain,
+    `position` counting from upstream, `offset_m` NaN where the chain gives none."""
     import pandas as pd
 
     parts = [

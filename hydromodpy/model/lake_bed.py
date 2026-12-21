@@ -1,14 +1,13 @@
 """The lake bed carved into the column: regrid, abacus reconciliation, re-grade, carve.
 
-The bathymetry is resampled onto the lake cells by zonal mean (pixel centres inside
-the cell polygon; one on an edge is outside), with a bilinear sample at the vertex
-mean when too few pixels qualify, then reconciled to the abacus by area-weighted
-quantile mapping. The carve re-grades each lake column around the bed: fixed-area
-puts the bed at the bottom of the deepest occupied layer, marnage keeps the cell
-active with its top on the bed.
-
-v2: model/domain/lake_bed_regrid.py, lake_bed_abacus.py,
-builders/lake_column_regrade.py, builders/lake_cells.py:carve_lake_bed.
+The bathymetry raster is resampled onto the lake cells by zonal mean (pixel centres
+inside the cell polygon), with a bilinear sample at the vertex mean when too few pixels
+qualify, then reconciled to the abacus by area-weighted quantile mapping, so the carved
+bed reproduces the stage-area curve of [data.lakes.lake_abacus]. The carve re-grades
+each lake column around the bed: fixed-area puts the bed at the bottom of the deepest
+occupied layer, marnage keeps the cell active with its top on the bed. The carved bed is
+what the MF6 LAK package reads as `belev` of the VERTICAL connections and the bank band
+of the HORIZONTAL ones (Langevin et al. 2017, mf6io.pdf, LAK CONNECTIONDATA).
 """
 
 from __future__ import annotations
@@ -26,13 +25,16 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.lakes import LakeOptions
 from hydromodpy.terrain.dem import Raster
 
-AREA_SCALE_WARN_TOL = 0.05
-"""Warn when the footprint area departs from the abacus full-pool area by more than this."""
+AREA_SCALE_WARN_TOLERANCE = 0.05
+"""Departure of the mesh footprint area from the abacus full-pool area, in share, that
+warns: beyond it the reconciled bed is stretched onto a footprint that does not match
+the hypsometry, so every carved bed elevation shifts."""
 
 
 @dataclass(frozen=True)
 class LakeBed:
-    """The bed carved into the columns of one lake. `bed_by_cell` is the carved bed (after the min_thickness clamp), in m; `occupied_by_cell` is empty for a marnage lake."""
+    """The bed carved into the columns of one lake. `bed_by_cell` is the carved bed (after
+    the min_thickness clamp), in m; `occupied_by_cell` is empty for a marnage lake."""
 
     bed_by_cell: dict[int, float]
     area_by_cell: dict[int, float]
@@ -58,7 +60,7 @@ def _raster_frame(raster: Raster) -> tuple[np.ndarray, float, float, float, floa
 
 
 def _sample(frame: tuple, x: float, y: float) -> float:
-    """Bilinear sample at (x, y), NaN outside the support (v2 sampler)."""
+    """Bilinear sample at (x, y), NaN outside the raster support."""
     values, xmin, ymax, dx, dy, nrows, ncols = frame
     if dx <= 0.0 or dy <= 0.0 or nrows < 1 or ncols < 1:
         return float("nan")
@@ -212,7 +214,12 @@ def reconcile_bed_to_abacus(
     abacus_stage: Sequence[float],
     abacus_sarea: Sequence[float],
 ) -> tuple[dict[int, float], dict[str, float]]:
-    """Re-map the regridded bed to the abacus area-elevation distribution."""
+    """Re-map the regridded bed to the abacus area-elevation distribution.
+
+    Each cell is ranked by its regridded bed and given the abacus stage at the mid area
+    of its rank, scaled by footprint area over full-pool area, so the flooded area of
+    the carved bed follows the abacus sarea at every stage.
+    """
     cells = sorted(int(c) for c in bed_by_cell)
     if not cells:
         raise ConfigError("reconcile_bed_to_abacus: no lake cells", code="E101")
@@ -225,13 +232,12 @@ def reconcile_bed_to_abacus(
     footprint_area = float(np.sum(areas))
     abacus_area_max = float(sarea[-1])
     scale = footprint_area / abacus_area_max
-    if abs(scale - 1.0) > AREA_SCALE_WARN_TOL:
+    if abs(scale - 1.0) > AREA_SCALE_WARN_TOLERANCE:
         warnings.warn(
-            f"lake bed reconcile: mesh footprint area ({footprint_area:.0f} m2) departs from "
-            f"the abacus full-pool area ({abacus_area_max:.0f} m2) by "
-            f"{abs(scale - 1.0) * 100:.1f}% (area_scale={scale:.3f}); simulated storage is "
-            f"stretched onto the footprint, so a bad lake polygon or a coarse mesh boundary "
-            f"shifts every reconciled bed elevation.",
+            f"reconcile_bed_to_abacus: mesh footprint area {footprint_area:.0f} m2 departs from "
+            f"the abacus full-pool area {abacus_area_max:.0f} m2 by {abs(scale - 1.0) * 100:.1f}%; "
+            "the carved bed is stretched onto the footprint, so check the lake polygon and the "
+            "mesh boundary.",
             RuntimeWarning,
             stacklevel=2,
         )
@@ -433,7 +439,11 @@ def carve_lake_bed(
     bathymetry: Mapping[str, Raster],
     abacus: Mapping[str, Mapping[str, Sequence[float]]],
 ) -> tuple[Column, dict[str, LakeBed]]:
-    """Carve the bed of every lake with `bed_reconstruction`. Returns the new `Column` (top and botm re-graded on the lake cells, idomain untouched) and one `LakeBed` per carved lake."""
+    """Carve the bed of every lake with `bed_reconstruction`.
+
+    Returns the new `Column` (top and botm re-graded on the lake cells, idomain
+    untouched) and one `LakeBed` per carved lake.
+    """
     targets = {
         lake_id: lakes[lake_id]
         for lake_id in cells_by_lake
@@ -510,11 +520,9 @@ def carve_lake_bed(
                 kept_below = np.flatnonzero(idomain[1:, cid] != -1)
                 if kept_below.size == 0:
                     raise ConfigError(
-                        f"{where} bed_reconstruction: column {cid} "
-                        "has no layer under its top one that is not a pass-through cell "
-                        "(idomain -1), so the carved bed cannot keep an active cell under "
-                        "the lake. Lower the min_thickness of the [[domain.layers.layer]] "
-                        'under the lake, or set [domain.layers] pinch_out = "keep_min_thickness".',
+                        f"{where} bed_reconstruction: column {cid} has no active layer under "
+                        "the lake; lower min_thickness or set [domain.layers] pinch_out = "
+                        '"keep_min_thickness".',
                         code="E101",
                     )
                 occ_c = int(np.count_nonzero(botm[:, cid] > bed_by_cell[cid]))

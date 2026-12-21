@@ -1,10 +1,9 @@
 """The restart chain of `projects/initial_restart`: a prior run, then a resumed run from its final state.
 
-The resumed run's Model must receive the same prior state the v2 gave it: its start
-heads equal the oracle `inputs|mf6|gwf6|ic|strt` of the resumed run, bit for bit. A
-reference that names no run is refused, and a prior head that does not fit the cells
-of this run is refused with the v2 wording. Skipped when the oracle snapshot or the
-lot harness is missing.
+The resumed run's Model must receive the prior state the earlier run left: its start
+heads equal the recorded solver input of the resumed run. A reference that names no run
+is refused, and a prior head that does not fit the cells of this run is refused.
+Skipped when the reference snapshot or the shared harness is missing.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ def oracle_ready(case: str) -> bool:
 
 
 def load_case(case: str, scratch: Path):
-    """(config, project file, raw data root) of an oracle case, `[spinup]` attached when the schema lacks the key."""
+    """(config, project file, raw data root) of a reference case, `[spinup]` attached when the schema lacks the key."""
     sys.path.insert(0, str(HARNESS))
     import tomli_w
     from oracle_run import prepare, sources_of, strip
@@ -62,7 +61,7 @@ def call_and_project_of(case: str, path: Path, raw):
 
 
 def model_of_run(config, call, project):
-    """The Model of a run, through the pipeline steps, as the lot harness builds it."""
+    """The Model of a run, through the pipeline steps, as the shared harness builds it."""
     from hydromodpy.pipeline.data import data_of
     from hydromodpy.pipeline.mesh import mesh_of, structures_of
     from hydromodpy.pipeline.site import site_of
@@ -79,9 +78,9 @@ def outcome(folder: Path) -> str:
     return json.loads((folder / "outcome.json").read_text())["status"]
 
 
-def test_the_restart_chain_matches_the_v2_oracle(scratch):
+def test_the_restart_chain_matches_the_reference_snapshot(scratch):
     if not oracle_ready(CASE):
-        pytest.skip(f"no oracle snapshot or harness for {CASE}")
+        pytest.skip(f"no reference snapshot or harness for {CASE}")
     # the prior run, in the scratch, through the whole pipeline
     config, path, raw = load_case(f"{CASE}/prior", scratch)
     call, project = call_and_project_of(f"{CASE}/prior", path, raw)
@@ -120,7 +119,7 @@ def test_the_restart_chain_matches_the_v2_oracle(scratch):
     sys.path.insert(0, str(ORACLE))
     import compare
 
-    rows = compare.compare(snap, result2.folder)
+    rows = compare.compare(snap, result2.folder, science=True)
     bad = [
         row
         for row in rows
@@ -135,20 +134,18 @@ def test_a_missing_prior_run_is_refused(scratch):
     from hydromodpy.pipeline.spinup import prior_state_of
 
     with pytest.raises(
-        ConfigError, match="flow.restart_from = 'runs/nope/fields.zarr' names no field store"
+        ConfigError, match="restart_from names 'runs/nope/fields.zarr', which is no run"
     ):
         prior_state_of(RestartOptions(path="runs/nope/fields.zarr"), scratch)
-    with pytest.raises(
-        ConfigError, match="flow.restart_from = 'deadbeefcafe' names no field store"
-    ):
+    with pytest.raises(ConfigError, match="restart_from names 'deadbeefcafe', which is no run"):
         prior_state_of(RestartOptions(sim_id="deadbeefcafe"), scratch)
-    with pytest.raises(ConfigError, match="no sealed run of this project has that sim_id"):
+    with pytest.raises(ConfigError, match="which is no run"):
         prior_state_of(RestartOptions(sim_id="deadbeefcafe", path="runs/nope/fields.zarr"), scratch)
 
 
 def test_a_mismatched_prior_head_shape_is_refused(scratch):
     if not oracle_ready(CASE):
-        pytest.skip(f"no oracle snapshot or harness for {CASE}")
+        pytest.skip(f"no reference snapshot or harness for {CASE}")
     config, path, raw = load_case(f"{CASE}/cold", scratch)
     call, project = call_and_project_of(f"{CASE}/cold", path, raw)
 
@@ -164,6 +161,6 @@ def test_a_mismatched_prior_head_shape_is_refused(scratch):
     group.create_array("lake_stage", data=np.zeros(0))
     config.flow.restart_from = RestartOptions(path="runs/fake")
     with pytest.raises(
-        ValueError, match="restart_from: prior head shape \\(2, 10\\) does not match this run"
+        ConfigError, match="restart_from: prior head shape \\(2, 10\\) does not match mesh shape"
     ):
         model_of_run(config, call, project)

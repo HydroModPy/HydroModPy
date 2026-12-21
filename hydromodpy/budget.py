@@ -1,8 +1,12 @@
-"""The sign of a budget flux, one for every solver: the one MODFLOW gives it.
+"""The water balance of a cell, and the sign rule every budget term carries.
 
-A per-cell budget flux is in m3/s, positive when water enters the aquifer and negative
-when it leaves it. Each solver writes that sign, so a reader never guesses it. Inflow and
-outflow sums come back positive.
+All terms are in m3/s (the volume the solver reports for the step divided by the step
+length). The sign rule is the one the solver writes, so a reader never guesses it: every
+per-cell term is positive when water enters the cell and negative when it leaves it. The
+storage term follows the same rule, so it is positive when water leaves storage and enters
+the flow. Over one time step the sum of all the terms of a cell, storage included, is then
+zero. Inflow and outflow sums both come back positive, and `percent_error` writes the imbalance
+of a balance, ``100 * (in - out) / mean(in, out)``, in percent, zero when it closes.
 """
 
 from __future__ import annotations
@@ -22,9 +26,6 @@ RELEASE_TERMS = (
 )
 """Budget terms whose outflow is water released to the surface."""
 
-STORAGE_TERMS = ("storage", "storage_ss", "storage_sy")
-"""Budget terms of the storage of the aquifer."""
-
 
 def holds_flux(signed: np.ndarray) -> np.ndarray:
     """True where an element is a finite flux, not a no-flux marker."""
@@ -36,10 +37,12 @@ def inflow_outflow(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Inflow and outflow per time step of a (time, layer, cell) or (time, cell) stack.
 
-    Each (layer, cell) element is split on its own, so +1 in one layer and -0.4 in the
-    next give an inflow of 1.0 and an outflow of 0.4. `support` is None (every cell), a
-    boolean per cell, or a weight per cell in [0, 1]. A step where no element of the
-    support holds a flux gives NaN on both sides.
+    Inflow is the sum of the positive parts and outflow the sum of the negative parts,
+    so ``inflow - outflow`` is the net of the stack. Each (layer, cell) element is split
+    on its own, so +1 in one layer and -0.4 in the next give an inflow of 1.0 and an
+    outflow of 0.4. `support` is None (every cell), a boolean per cell, or a weight per
+    cell in [0, 1]. A step where no element of the support holds a flux gives NaN on
+    both sides.
     """
     signed = np.asarray(stack, dtype="float64")
     if signed.ndim == 2:
@@ -86,11 +89,14 @@ def release_per_cell(budget: dict[str, np.ndarray]) -> np.ndarray | None:
 
 
 def percent_error(total_in: float, total_out: float, in_minus_out: float) -> float:
-    """Percent discrepancy of a balance, 100 (in - out) / mean(in, out), 0 when both are 0."""
+    """Percent discrepancy of a balance, ``100 * (in - out) / mean(in, out)``.
+
+    Zero when the balance closes, including when both sums are zero.
+    """
     half = 0.5 * (total_in + total_out)
     return 100.0 * in_minus_out / half if half else 0.0
 
 
 def seepage_mask(watertable: np.ndarray, topography: np.ndarray, band_depth: float) -> np.ndarray:
-    """Cells where the water table reaches the drain band under the ground surface."""
+    """Cells where the water table outcrops: ``watertable >= topography - band_depth / 2``."""
     return np.asarray(watertable) >= np.asarray(topography) - 0.5 * band_depth

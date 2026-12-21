@@ -1,8 +1,6 @@
-"""The Model every solver reads, and the options of its sections.
+"""The frozen SI `Model` every solver reads, its option sections, traits, and cross-rules.
 
-`TRAITS` and `RULES` gather the dicts written at the end of each concept file: a trait
-names what a project asks of its solver, a rule refuses sections that do not hold
-together. The order of the union is the order a refusal is looked for.
+`TRAITS` and `RULES` gather the registries defined at the end of each concept module.
 """
 
 from . import (

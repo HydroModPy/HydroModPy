@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from hydromodpy.fields import FIELDS, SERIES
-from hydromodpy.solvers import SOLVERS, check, name_of, solver_section
+from hydromodpy.solvers import SOLVERS, check, solver_section
 from hydromodpy.store import TABLES
 
 NAMES = sorted(SOLVERS)
@@ -44,11 +44,6 @@ def test_kind_and_sets(name):
     assert isinstance(module.MESHES, frozenset) and module.MESHES
     assert isinstance(module.MUTABLE, frozenset)
     assert not module.MUTABLE or callable(module.rerun)
-
-
-@pytest.mark.parametrize("name", NAMES)
-def test_the_name_of_a_module_is_its_key(name):
-    assert name_of(SOLVERS[name]) == name
 
 
 @pytest.mark.parametrize("name", NAMES)

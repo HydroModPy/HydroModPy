@@ -1,17 +1,16 @@
-"""Soil capacity, substratum, layer base and property maps: the rasters a user brings.
+"""The rasters a user brings: soil capacity, substratum, layer base, property maps.
 
-Each one is a file or a url source, read as it is. Soil capacity and substratum take
-exactly one raster, layer base one per named base, and a property map one per named map
-that a raster flow parameter reads. A raster must declare its CRS. A `default_crs` stands
-in only when the entry writes it, the default of the class is never applied.
+Each one is a file or a url source, read as it is. Soil capacity and substratum take exactly
+one raster, layer base one per named base, a property map one per named map. A raster must
+declare its CRS; a `default_crs` stands in only when the entry writes it.
 
-v2: data/variables/user_rasters.py, data/families/files.py `RasterFileVariable`,
-data/common/geometry.py `crs_of_a_user_file`. The v2 converted the file to a cloud
-optimised copy. Here the array is read in place, so there is no derived file.
+The other data sources also find the file of a folder, require a CRS and look up their
+cached answer with the functions here.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -23,24 +22,28 @@ from hydromodpy.errors import DataError, NotFoundError
 from hydromodpy.io import sha256_file
 from hydromodpy.terrain.dem import read_raster
 
-from .source import Loaded, Request, UrlOptions, source, url_source
+from . import cache
+from .lock import key_of, locked_of
+from .source import Loaded, Request, UrlOptions, _current_row, source, url_source
 
 DEFAULT_CRS = "EPSG:2154"
 Name = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_\-]*$")]
-_CRS_DOC = (
-    "CRS to use for a raster that carries none of its own. Only a value written here is "
-    "used: without it, a file with no CRS is refused."
-)
+_CRS_DOC = "CRS of a file that declares none. Only a written value is used."
 
 
 class _Entry(BaseModel):
+    """The base of every user-raster source entry."""
+
     model_config = ConfigDict(extra="forbid")
 
 
 class _File(_Entry):
+    """A raster file of the user: its path and the CRS used when the file declares none."""
+
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Raster file (GeoTIFF, ASC). Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="Raster file (GeoTIFF, ASC). Relative: project folder, workspace:<name> "
+        "reads data/<variable>/<name>."
     )
     default_crs: str = Field(DEFAULT_CRS, description=_CRS_DOC)
 
@@ -54,24 +57,60 @@ class RasterLoaded(Loaded):
 
 
 def crs_of_a_user_file(crs: object, spec: Any, *, path: Path, variable: str) -> str:
-    """The CRS a user file declares, else the `default_crs` the entry wrote, else a refusal."""
+    """The CRS a user file declares, else the `default_crs` the entry wrote, else a refusal.
+
+    Only a `default_crs` written in the entry is used: the default of the class is never
+    applied, so a file with no CRS is refused unless the entry says one.
+    """
     text = "" if crs is None else str(crs).strip()
-    if text:
-        return text
-    if "default_crs" in getattr(spec, "model_fields_set", ()):
-        written = str(getattr(spec, "default_crs", "")).strip()
-        if written:
-            return written
+    if not text and "default_crs" in spec.model_fields_set:
+        text = str(spec.default_crs).strip()
+    return declared_crs(text, path, variable)
+
+
+def declared_crs(crs: object, path: Path, variable: str) -> str:
+    """The CRS a file declares, as a non-empty string, refused when it declares none."""
+    text = "" if crs is None else str(crs).strip()
+    if not text:
+        raise DataError(
+            f"{variable}: {path} declares no CRS, and HydroModPy does not guess one. Write it "
+            "into the file: 'gdal_edit.py -a_srs EPSG:<code> <file>' for a raster, 'ogr2ogr "
+            "-a_srs EPSG:<code> <new file> <file>' for a vector",
+            code="E201",
+        )
+    return text
+
+
+def first_file(folder: Path, extensions: Sequence[str], variable: str) -> Path:
+    """The first file of a folder with one of the extensions, in their order. The EXAMPLE
+    scaffolds are never read."""
+    for ext in extensions:
+        found = [p for p in sorted(folder.glob(f"*{ext}")) if p.stem.upper() != "EXAMPLE"]
+        if found:
+            return found[0]
+    names = ", ".join(e.lstrip(".") for e in extensions)
     raise DataError(
-        f"{variable}: {path} declares no CRS, and HydroModPy does not guess one. Write the CRS "
-        "into the file: for a raster 'gdal_edit.py -a_srs EPSG:<code> <file>', for a vector "
-        "'ogr2ogr -a_srs EPSG:<code> <new file> <file>', or a .prj file beside a shapefile",
-        code="E201",
+        f"no {variable} file ({names}) found in {folder}. Point 'path' at the file", code="E200"
     )
 
 
+def cached_row(
+    call: Call, variable: str, name: str, bbox: tuple, *, refresh: bool
+) -> cache.Row | None:
+    """The cache row of `<variable>/<name>` that covers the box and still holds its bytes.
+
+    A file changed since its sidecar was written leaves the cache, and is a refusal in a
+    frozen run. `refresh` asks for no row, so the source fetches again.
+    """
+    if refresh:
+        return None
+    locked = locked_of(call)
+    row = cache.find(cache.scan(call.data_root), variable, name, bbox=bbox, locked=locked)
+    return _current_row(row, locked, key_of(variable, name, None))
+
+
 def user_path(variable: str, spec: Any, call: Call) -> Path:
-    """The file of a source entry, resolved under the data root. It must exist."""
+    """The absolute path of the file of `spec.path`, refused when it is not on disk."""
     path = Path(spec.path)
     path = path if path.is_absolute() else call.data_root / path
     if not path.is_file():
@@ -90,19 +129,19 @@ def read_user_raster(variable: str, spec: Any, call: Call) -> RasterLoaded:
         variable=variable,
         rasters=(replace(raster, crs=crs),),
         files=(path,),
-        name=getattr(spec, "name", None),
+        name=spec.name if "name" in spec.model_fields_set else None,
         sha256=sha256_file(path),
     )
 
 
 def _reader(variable: str):
+    """The `file` source of one raster variable, and the read behind its `url` source."""
+
     def read(spec: Any, request: Request, call: Call) -> RasterLoaded:
+        """Read the raster of `spec.path` as a user raster."""
         return read_user_raster(variable, spec, call)
 
     return source(variable, "file", kind="files")(read), read
-
-
-# -- soil capacity (mm) and substratum (m) ----------------------------------------------------
 
 
 class SoilCapacityFile(_File):
@@ -110,7 +149,7 @@ class SoilCapacityFile(_File):
 
 
 class SoilCapacityUrl(UrlOptions):
-    """A remote soil capacity raster, downloaded into the data cache."""
+    """A soil capacity raster at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
@@ -129,7 +168,7 @@ class SubstratumFile(_File):
 
 
 class SubstratumUrl(UrlOptions):
-    """A remote substratum raster, downloaded into the data cache."""
+    """A substratum raster at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
@@ -137,14 +176,11 @@ class SubstratumUrl(UrlOptions):
 
 
 class SubstratumData(_Entry):
-    """[data.substratum]: exactly one bottom surface per model."""
+    """[data.substratum]: exactly one raster of the aquifer bottom or thickness."""
 
     sources: list[Annotated[SubstratumFile | SubstratumUrl, Field(discriminator="source")]] = Field(
         min_length=1, max_length=1, description="Exactly one substratum data source."
     )
-
-
-# -- layer base (m) and property map ---------------------------------------------------------
 
 
 class LayerBaseFile(_File):
@@ -154,7 +190,7 @@ class LayerBaseFile(_File):
 
 
 class LayerBaseUrl(UrlOptions):
-    """A remote layer base raster, downloaded into the data cache."""
+    """A layer base raster at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
@@ -162,13 +198,14 @@ class LayerBaseUrl(UrlOptions):
 
 
 def _unique(names: list[str], what: str, section: str) -> None:
+    """Refuse when `names` holds a double."""
     doubles = sorted({n for n in names if names.count(n) > 1})
     if doubles:
         raise ValueError(f"[[data.{section}.sources]] names a {what} twice: {doubles}.")
 
 
 class LayerBaseData(_Entry):
-    """[data.layer_base]: one raster per layer base, each under its own name."""
+    """[data.layer_base]: one raster per named layer base."""
 
     sources: list[Annotated[LayerBaseFile | LayerBaseUrl, Field(discriminator="source")]] = Field(
         min_length=1, description="One raster per layer base, each under its own name."
@@ -188,7 +225,7 @@ class PropertyMapFile(_File):
 
 
 class PropertyMapData(_Entry):
-    """[data.property_map]: one raster per map, each under its own name."""
+    """[data.property_map]: one raster per named property map."""
 
     sources: list[PropertyMapFile] = Field(
         min_length=1, description="One raster per property map, each under its own name."

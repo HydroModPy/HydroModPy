@@ -1,11 +1,9 @@
-"""The product store of a project: terrain rasters and meshes kept between runs.
+"""The product store of a project: terrain rasters kept between runs.
 
-A product is a folder `<root>/.hmp/products/<key[:2]>/<key>/` with its files and a
-`meta.json` (`key`, `kind`, `bytes`, `written_at`). The key is the SHA-256 of what the
-product depends on (inputs, method, engine), so a second run with the same DEM and the
-same options reads the rasters back instead of running the engine again. A product is
-written in a hidden folder, then moved in place by one rename: a reader never sees half
-of it, and two runs that build it at the same time keep the first.
+Each product lives in a folder of `.hmp/products` named by the SHA-256 key of what
+it depends on, with its rasters and a manifest (`terrain.json` for the terrain).
+A folder whose files do not match the manifest is refused, so a half-written
+product is never read back.
 """
 
 from __future__ import annotations
@@ -23,6 +21,7 @@ import numpy as np
 
 from hydromodpy.errors import StoreError
 from hydromodpy.terrain.dem import Raster
+from hydromodpy.terrain.engine import NODATA
 
 TERRAIN_SCHEMA = "hydromodpy.terrain_product.v1"
 FILES = {
@@ -30,8 +29,6 @@ FILES = {
     "pointer": "dem_direc.tif",
     "accumulation": "dem_acc.tif",
 }
-"""File names of the three terrain rasters, as the v2 names them."""
-NODATA = -32768.0
 
 
 def store_dir(root: Path) -> Path:
@@ -87,7 +84,6 @@ def write_raster(path: Path, raster: Raster, nodata: float | None = None) -> Non
     if np.issubdtype(values.dtype, np.floating) and fill is not None:
         values = np.where(np.isfinite(values), values, fill).astype(values.dtype)
     rows, cols = values.shape
-    tiled = rows >= 16 and cols >= 16
     profile = {
         "driver": "GTiff",
         "height": rows,
@@ -99,7 +95,7 @@ def write_raster(path: Path, raster: Raster, nodata: float | None = None) -> Non
         "nodata": fill,
         "compress": "deflate",
     }
-    if tiled:
+    if rows >= 16 and cols >= 16:
         profile |= {
             "tiled": True,
             "blockxsize": 256 if cols >= 256 else 16,
@@ -133,11 +129,7 @@ def put_terrain(
     accumulation: Raster,
     record: dict[str, str] | None = None,
 ) -> Path:
-    """Store the three rasters of the terrain engine with their `terrain.json`.
-
-    The conditioned DEM keeps the no-data value of its source, as the v2 product did.
-    `record` is what the conditioning reported (the capped breach limits it reached).
-    """
+    """Store the three rasters of the terrain engine with their `terrain.json`."""
 
     def write(folder: Path) -> None:
         names = {k: v.format(method=method) for k, v in FILES.items()}
@@ -164,11 +156,7 @@ def put_terrain(
 
 
 def get_terrain(root: Path, key: str) -> tuple[Raster, Raster, Raster] | None:
-    """(conditioned DEM with NaN on no-data, pointer, accumulation), or None on a miss.
-
-    The rasters come back with the dtypes a fresh run gives. A product whose schema or file
-    sizes differ from its `terrain.json` is refused, since a run must not read it.
-    """
+    """(conditioned DEM with NaN on no-data, pointer, accumulation), or None on a miss."""
     folder = find(root, key)
     if folder is None:
         return None

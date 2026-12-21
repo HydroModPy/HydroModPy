@@ -52,7 +52,7 @@ def sample_bilinear(values: np.ndarray, frame: Frame, x: np.ndarray, y: np.ndarr
     """Values of a raster at points, by bilinear weights of the four nearest pixel centres.
 
     A nodata neighbour takes weight 0 and the others are renormalised. A point outside the
-    raster, or with no valid neighbour, gives NaN. The four terms are summed in the v2 order.
+    raster, or with no valid neighbour, gives NaN.
     """
     grid = np.asarray(values, dtype=float)
     grid = np.where(grid == frame.nodata, np.nan, grid)

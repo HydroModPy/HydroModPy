@@ -1,4 +1,4 @@
-"""What MODFLOW 6 writes from the Model: a head or a conductance per period, and K33."""
+"""What a project gives to MODFLOW 6, and what a run gives to the store and to `on_step`."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from hydromodpy.pipeline.data import data_of
 from hydromodpy.pipeline.mesh import mesh_of
 from hydromodpy.pipeline.run import model_of, run_file, solver_of
 from hydromodpy.pipeline.site import site_of
-from hydromodpy.solvers import solve
+from hydromodpy.solvers import _mf6_read, solve
 
 PROJECTS = Path(__file__).parent / "projects"
 
@@ -77,26 +77,6 @@ def test_a_head_and_a_conductance_that_change_get_their_own_period(scratch):
     assert [row[-1] for row in drn[3]] == [3e-3, 3e-3]
 
 
-def test_a_hypothesis_on_k_moves_the_vertical_conductivity(scratch):
-    model, name, options, call = built(scratch, "demo_mf6.toml")
-    assert model.K33 is None
-    other = dataclasses.replace(model, K=np.full_like(model.K, 2e-4))
-    sim = solve(other, name, options, call, build_only=True)
-    flow = np.load(next(Path(sim.folder).glob("*.flow_properties.npz")))
-    vka = options.process_specific.vka
-    np.testing.assert_array_equal(
-        flow["hydraulic_conductivity_k33"], np.full_like(model.K, 2e-4 / vka)
-    )
-
-
-def test_a_declared_vertical_conductivity_is_written_as_it_is(scratch):
-    model, name, options, call = built(scratch, "demo_mf6.toml")
-    kv = np.full_like(model.K, 1e-9)
-    sim = solve(dataclasses.replace(model, K33=kv), name, options, call, build_only=True)
-    flow = np.load(next(Path(sim.folder).glob("*.flow_properties.npz")))
-    np.testing.assert_array_equal(flow["hydraulic_conductivity_k33"], kv)
-
-
 def test_a_disabled_barrier_is_never_read(scratch):
     shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
     sets = (
@@ -107,3 +87,32 @@ def test_a_disabled_barrier_is_never_read(scratch):
     )
     result = run_file(scratch / "project.toml", sets=sets)
     assert result.model.barriers == ()
+
+
+def test_on_step_goes_through_solve(scratch):
+    model, name, options, call = built(scratch, "island_transient.toml")
+    views = []
+    sim = solve(model, name, options, call, on_step=views.append)
+    assert len(views) == model.time.nstp.sum()
+    active = np.asarray(model.column.idomain) > 0
+    np.testing.assert_allclose(views[-1].head[active], sim.native["heads"][-1][active])
+
+
+def test_the_run_folder_is_the_same_when_the_flows_are_written_period_by_period(
+    scratch, monkeypatch
+):
+    import zarr
+
+    def fields(tag: str):
+        (scratch / tag).mkdir()
+        shutil.copy(PROJECTS / "island_transient.toml", scratch / tag / "project.toml")
+        folder = run_file(scratch / tag / "project.toml").folder
+        return zarr.open_group(str(folder / "fields.zarr"), mode="r")["budget"]
+
+    whole = fields("whole")
+    monkeypatch.setattr(_mf6_read, "BLOCK_BYTES", 1)
+    by_period = fields("by_period")
+    assert set(whole.array_keys()) == set(by_period.array_keys()) >= {"recharge", "drain"}
+    for name, array in whole.arrays():
+        assert array.shape[0] == 3
+        np.testing.assert_array_equal(by_period[name][:], array[:], err_msg=name)

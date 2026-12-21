@@ -1,16 +1,7 @@
 """`hydromodpy.lock`: write it from the sidecars, read it, verify it, freeze a run on it.
 
-A lockfile pins every file a project reads. It is a TOML document of schema
-`hydromodpy.lock.v2`: a `[hydromodpy]` header (versions, git commits, the instant of the
-snapshot) and one `[[input]]` per row of the data cache and per user file. The `path` of a
-cache row is relative to the data folder, the `path` of a user file is relative to the
-project root, both in POSIX form.
-
-A frozen run is a `Call` whose `lock` names the lockfile. `locked_of(call)` reads it, and
-the `reject_frozen_*` functions take the result first: `None` means the run is not frozen.
-A frozen run refuses a cache miss, a row the lockfile does not pin, a file of other bytes,
-any new download, and a user file the lockfile does not pin by its bytes. Each refusal is
-a DataError E210.
+A frozen run is a `Call` whose `lock` names the lockfile; every refusal of a frozen run is
+a DataError E210 raised by `reject_frozen`.
 """
 
 from __future__ import annotations
@@ -45,11 +36,7 @@ def lockfile_path(project_root: Path | str) -> Path:
 
 @dataclass(frozen=True)
 class LockedInput:
-    """One `[[input]]`: a row of the data cache, or a user file.
-
-    An `empty` input pins a station that answered nothing: its `path` is the name its
-    sidecar describes, and it has no digest and no size.
-    """
+    """One `[[input]]`: a row of the data cache, or a user file."""
 
     variable: str
     source: str
@@ -102,9 +89,6 @@ class LockMismatch:
     path: str | None = None
 
 
-# -- read ------------------------------------------------------------------------------
-
-
 def _parse(path: Path | str):
     import tomlkit
 
@@ -141,12 +125,6 @@ def read_inputs(path: Path | str) -> list[LockedInput]:
     return out
 
 
-def read_meta(path: Path | str) -> dict[str, Any]:
-    """The `[hydromodpy]` header as a plain dict."""
-    header = _parse(path).get("hydromodpy")
-    return {str(k): v for k, v in header.items()} if isinstance(header, dict) else {}
-
-
 def locked_of(call: Call) -> LockedInputs | None:
     """The lockfile of a frozen call, read once, or None when the call is not frozen."""
     if call.lock is None:
@@ -159,166 +137,19 @@ def locked_of(call: Call) -> LockedInputs | None:
     return LockedInputs(path.parent.resolve(), path, tuple(read_inputs(path)))
 
 
-# -- the six refusals of a frozen run ----------------------------------------------------
-
-
-def _key(variable: str, source: str, station_id: str | None) -> str:
+def key_of(variable: str, source: str, station_id: str | None) -> str:
+    """The `variable/source/station` key of an input, the one a refusal names."""
     return f"{variable}/{source}/{station_id or '-'}"
 
 
-def _frozen(message: str) -> DataError:
-    return DataError(message, code="E210")
+def reject_frozen(locked: LockedInputs | None, message: str) -> None:
+    """The one refusal of a frozen run: E210 with `message` when a lockfile pins this call.
 
-
-def _not_pinned_empty(locked: LockedInputs, variable: str, source: str, station_id: str | None):
-    if station_id is not None and any(i.empty for i in locked.pinned(variable, source, station_id)):
-        raise _frozen(
-            f"Frozen data mode found a file for {_key(variable, source, station_id)}, and "
-            "hydromodpy.lock pins an empty answer for it. Write the lockfile again with `hmp data lock`"
-        )
-
-
-def reject_frozen_cache_miss(
-    locked: LockedInputs | None,
-    *,
-    data_root: Path | None,
-    variable: str,
-    source: str,
-    station_id: str | None,
-) -> None:
-    """Refuse a search the data cache cannot answer."""
-    if locked is None:
-        return
-    raise _frozen(
-        f"Frozen data mode forbids cache misses: {_key(variable, source, station_id)} is absent "
-        f"from the data cache at {data_root or 'a store without a data folder'}. "
-        "Run once without --frozen to fill it"
-    )
-
-
-def reject_frozen_row(
-    locked: LockedInputs | None,
-    *,
-    variable: str,
-    source: str,
-    station_id: str | None,
-    path: str,
-    sha256: str | None,
-) -> None:
-    """Refuse a row the lockfile does not pin, or pins with other bytes."""
-    if locked is None:
-        return
-    _not_pinned_empty(locked, variable, source, station_id)
-    pinned = locked.row(variable, source, station_id, path)
-    key = _key(variable, source, station_id)
-    if pinned is None:
-        raise _frozen(
-            f"Frozen data mode forbids data cache rows absent from hydromodpy.lock: {key}. "
-            "Pin it with `hmp data lock`"
-        )
-    if sha256 != pinned.sha256:
-        raise _frozen(
-            f"Frozen data mode detected a SHA-256 mismatch for {key}. "
-            "Restore the file or write the lockfile again"
-        )
-
-
-def reject_frozen_empty(
-    locked: LockedInputs | None, *, variable: str, source: str, station_id: str | None
-) -> None:
-    """Refuse an empty answer the lockfile does not pin, or a station it pins a file for."""
-    if locked is None:
-        return
-    key = _key(variable, source, station_id)
-    pinned = locked.pinned(variable, source, station_id)
-    for item in pinned:
-        if not item.empty:
-            raise _frozen(
-                f"Frozen data mode found an empty answer for {key}, and hydromodpy.lock pins "
-                f"the file {item.path} for it. Write the lockfile again with `hmp data lock`"
-            )
-    if not pinned:
-        raise _frozen(
-            f"Frozen data mode forbids data cache rows absent from hydromodpy.lock: {key} "
-            "(an empty answer). Pin it with `hmp data lock`"
-        )
-
-
-def reject_frozen_record(
-    locked: LockedInputs | None,
-    *,
-    variable: str,
-    source: str,
-    station_id: str | None,
-    path: str,
-    sha256: str | None,
-) -> None:
-    """Refuse a new row of the cache that the lockfile does not pin."""
-    if locked is None:
-        return
-    if sha256 is not None:
-        _not_pinned_empty(locked, variable, source, station_id)
-    pinned = locked.row(variable, source, station_id, path)
-    key = _key(variable, source, station_id)
-    if pinned is None:
-        raise _frozen(
-            "Frozen data mode forbids registering a downloaded artefact absent from "
-            f"hydromodpy.lock: {key}. Run once without --frozen, then pin it with `hmp data lock`"
-        )
-    if sha256 != pinned.sha256:
-        raise _frozen(
-            "Frozen data mode forbids registering an artefact whose SHA-256 does not match "
-            f"hydromodpy.lock: {key}. Restore the file or write the lockfile again"
-        )
-
-
-def reject_frozen_download(
-    locked: LockedInputs | None,
-    *,
-    variable: str,
-    source: str,
-    station_id: str | None,
-    detail: str,
-) -> None:
-    """Refuse a request that would reach the network, before it is made."""
-    if locked is None:
-        return
-    raise _frozen(
-        f"Frozen data mode forbids a download: {_key(variable, source, station_id)} {detail}"
-    )
-
-
-def reject_frozen_user_file(locked: LockedInputs | None, *, variable: str, path: Path) -> None:
-    """Refuse a user file the lockfile does not pin, or pins with other bytes."""
-    if locked is None:
-        return
-    resolved = Path(path).resolve()
-    for item in locked.inputs:
-        if (
-            item.source == USER_FILE_SOURCE
-            and item.variable == variable
-            and (locked.project_root / item.path).resolve() == resolved
-        ):
-            if sha256_file(resolved) != item.sha256:
-                raise _frozen(
-                    "Frozen data mode forbids a user file whose SHA-256 does not match "
-                    f"hydromodpy.lock: {variable}/file/{resolved}. Restore it or write the lockfile again"
-                )
-            return
-    if locked.path.name == LOCKFILE_NAME:
-        remedy = "Pin it with `hmp data lock`."
-    else:  # the pins of a replay come from the inputs of the run it plays
-        remedy = (
-            f"{locked.path} does not list it, so this run cannot be replayed frozen. "
-            "Run its configuration again: the new run records every file it reads."
-        )
-    raise _frozen(
-        f"Frozen data mode forbids a user file absent from {locked.path.name}: "
-        f"{variable}/file/{resolved}. {remedy}"
-    )
-
-
-# -- write -------------------------------------------------------------------------------
+    `message` says what the lockfile does not pin, in the words of the field, after the
+    "Frozen data mode" prefix. The call sites build it from `key_of` and what they found.
+    """
+    if locked is not None:
+        raise DataError(f"Frozen data mode {message}", code="E210")
 
 
 def _git_head(cwd: Path) -> str | None:
@@ -387,11 +218,7 @@ def lock_project(
     project_root: Path | str | None = None,
     now: datetime | None = None,
 ) -> Path:
-    """Write `hydromodpy.lock` at `dest` from the sidecars under `data_root` and `user_files`.
-
-    The sha256 of the config schema is read by `config`, which this layer cannot import,
-    so the caller passes it. Every record carries the one instant of the snapshot.
-    """
+    """Write `hydromodpy.lock` at `dest` from the sidecars under `data_root` and `user_files`."""
     import tomlkit
 
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
@@ -436,9 +263,6 @@ def lock_project(
     return Path(dest)
 
 
-# -- verify ------------------------------------------------------------------------------
-
-
 def verify(
     data_root: Path | None,
     lockfile: Path | str,
@@ -446,13 +270,7 @@ def verify(
     project_root: Path | str | None = None,
     strict: bool = False,
 ) -> list[LockMismatch]:
-    """What differs between `lockfile` and the files on disk.
-
-    A file gone is `missing`, a file of other bytes is `sha256`, a pinned empty row whose
-    sidecar is gone is `missing`. Without `strict`, a row of the cache the lockfile does not
-    name is `missing` too. With `strict` only the named files are checked, as a frozen run
-    does. A lockfile that names nothing is read without `strict`.
-    """
+    """What differs between `lockfile` and the files on disk."""
     from . import cache
 
     lockfile = Path(lockfile)

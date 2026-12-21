@@ -4,7 +4,7 @@ The `__init__.py` of a folder gathers the dicts of its files in one line, and
 `with_plugins` adds the entry points of one `importlib.metadata` group, then freezes the
 result. Nothing registers at import, so the order of imports never matters.
 
-The rules for a plugin are the rules of the v2:
+The rules for a plugin:
 
 - the entry-point name is the name the registry serves;
 - a name the build already ships is ignored, with a warning;
@@ -92,4 +92,4 @@ GROUPS = {
     "calibration.evaluator": "a function that turns a parameter sample into a cost",
     "calibration.optimizer": "an optimizer (ask and tell)",
 }
-"""The seven entry-point groups. The v2 extractor group is part of a solver module."""
+"""The seven entry-point groups."""

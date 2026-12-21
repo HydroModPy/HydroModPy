@@ -1,13 +1,11 @@
 """The regular engine: a structured grid of square cells, row 0 at the north.
 
-The node arithmetic is the one of a structured finite-difference grid with a zero rotation,
-so the nodes and cells are equal to the bit to the v2 grid built from the same rows and columns.
-
-A grid cannot follow a line. A `cell` family (rivers) is rasterized with the thin-line rule
-of a raster line tool and ordered along the line. A `face` family becomes a staircase: the cells
-are labelled by the polygon of `domain boundary + family lines` that holds their centre, and
-the faces between two labels are the family faces. A barrier splits no polygon where it ends
-inside the domain, so its staircase is the faces whose two centres lie across it.
+The node arithmetic is the one of a structured finite-difference grid with a zero
+rotation. A grid cannot follow a line: a `cell` family (rivers) is rasterized with the
+thin-line rule of a raster line tool and ordered along the line, and a `face` family
+becomes a staircase, the faces between two labels of the polygons of `domain boundary +
+family lines`. A barrier that ends inside the domain splits no polygon, so its staircase
+is the faces whose two centres lie across it.
 """
 
 from __future__ import annotations
@@ -18,8 +16,8 @@ from hydromodpy.errors import MeshError
 from hydromodpy.grid import BOX_SIDES, Chain, Grid, amend, cell_polygons, geometry
 from hydromodpy.mesh.cells import annotate_side_cells, crossed_edges, line_crossing_cell_mask
 from hydromodpy.mesh.families import stack_faces
+from hydromodpy.mesh.inputs import BARRIERS, LineFamily, MeshPlan
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.mesh.plan import BARRIERS, LineFamily, MeshPlan
 
 PITCH_RTOL = 1.0e-9
 """Relative gap under which a requested size equals the DEM pitch."""
@@ -29,6 +27,10 @@ WINDOW_MARGIN_CELLS = 2
 
 END_SNAP_REL = 1.0e-7
 """A line end this share of the domain span from the boundary is noded into it."""
+
+TANGENT_STEP_SHARE = 1.0e-6
+"""Share of the line length stepped along it to get its tangent at a point: local, and
+at least 1 um so the step survives the float64 noise of Lambert-93 coordinates."""
 
 SIDE_STATEMENT = (
     "a side head applies to the cells that have a face on the side: their centre is "
@@ -55,13 +57,10 @@ def quad_grid(
     return vertices, cells
 
 
-def plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float, float, bool]:
-    """Shape, pitch and whether the grid is the DEM grid: (nrow, ncol, dx, dy, native).
-
-    `[mesh.regular] shape` fixes the shape. Without it the grid is the DEM grid when the
-    nominal size equals its pitch, and a coarser one otherwise. A resampled grid spans the
-    DEM bounds.
-    """
+def _plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float, float, bool]:
+    """(nrow, ncol, dx, dy, native): the shape and pitch, and whether the grid is the DEM
+    grid. `[mesh.regular] shape` fixes the shape; without it the grid is the DEM grid when
+    the nominal size equals its pitch, and a coarser one over the DEM bounds otherwise."""
     g = plan.grid
     shape = None if options.regular is None else options.regular.shape
     if shape is None:
@@ -91,7 +90,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
             "remove [mesh.triangle] path or pick another engine",
             code="E303",
         )
-    nrow, ncol, dx, dy, native = plan_layout(options, plan)
+    nrow, ncol, dx, dy, native = _plan_layout(options, plan)
     g = plan.grid
     vertices, cells = quad_grid(nrow, ncol, dx, dy, g.xmin, g.ymin)
     centres = vertices[cells].mean(axis=1)
@@ -156,7 +155,7 @@ def _window(grid: Grid, line, dy: float, dx: float, ymin: float) -> tuple[slice,
 
 
 def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.ndarray:
-    """Cell ids crossed by one oriented line, ordered by their first crossing."""
+    """Cell ids crossed by one oriented line, ordered by their first crossing along it."""
     import shapely
 
     rows, cols = _window(grid, line, dy, dx, ymin)
@@ -272,11 +271,9 @@ def _staircase_edges(grid: Grid, domain, family: LineFamily) -> tuple[np.ndarray
 
 
 def _noded_boundary(domain, lines):
-    """The domain boundary with the line ends that lie on it inserted as its vertices.
-
-    A line clipped to the domain ends on the boundary only within rounding, so the union
-    would not node it there and the line would split nothing.
-    """
+    """The domain boundary with the line ends that lie on it inserted as its vertices: a
+    clipped line ends on the boundary only within rounding, and the union would not node
+    it there."""
     import shapely
 
     minx, miny, maxx, maxy = domain.bounds
@@ -323,7 +320,7 @@ def _first_is_left(line, midpoints: np.ndarray, first: np.ndarray, second: np.nd
     import shapely
 
     along = shapely.line_locate_point(line, shapely.points(midpoints))
-    step = 1.0e-6 * max(line.length, 1.0)
+    step = TANGENT_STEP_SHARE * max(line.length, 1.0)
     before = shapely.line_interpolate_point(line, np.maximum(along - step, 0.0))
     after = shapely.line_interpolate_point(line, np.minimum(along + step, line.length))
     foot = shapely.line_interpolate_point(line, along)
@@ -342,11 +339,8 @@ def _zone_ids(zones: tuple[str, ...], line_of: np.ndarray, names: tuple[str, ...
 def _staircase_rows(
     grid: Grid, family: LineFamily, stairs: np.ndarray, names: tuple[str, ...]
 ) -> dict[str, np.ndarray]:
-    """The table columns of the staircase edges of one family.
-
-    Each edge goes to its nearest source line. `cell_a` is the cell on the left of that line
-    and the zones are the ones that line carries.
-    """
+    """The table columns of the staircase edges of one family: each edge goes to its
+    nearest source line, `cell_a` is the cell on the left of that line."""
     import shapely
     from shapely.strtree import STRtree
 

@@ -1,4 +1,4 @@
-"""Store kernels: the 16-bit mantissa rounding of the v2, sentinels, conform, table refusals."""
+"""Store kernels: the 16-bit mantissa rounding of the compact precision, sentinels, conform, refusals."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ FLOAT32_MAX = float(np.finfo(np.float32).max)
 ULP16 = 2.0**-16  # spacing of a float in [1, 2) with 16 explicit mantissa bits
 
 # (input, rounded). One bit of 2**-17 is half a step: ties go to the even mantissa.
-# 130.123456789 is the value of the v2 precision test, 130.123046875 = 130 + 63/512.
+# 130.123456789 rounds to 130 + 63/512 = 130.123046875 at 16 kept bits.
 ROUNDING = [
     (1.0, 1.0),
     (1.0 + 2.0**-17, 1.0),  # tie, lower mantissa is even
@@ -44,7 +44,7 @@ def test_round_mantissa_rows(value, expected):
 
 
 def test_relative_error_stays_under_half_a_step():
-    # v2 bound 7.63e-6 = 2**-17, on values spread over 60 decades.
+    # Half a kept step is 2**-17 relative, on values spread over 60 decades.
     rng = np.random.default_rng(20260929)
     spread = 10.0 ** rng.uniform(-30.0, 30.0, 50_000) * rng.choice([-1.0, 1.0], 50_000)
     relative = np.abs(round_mantissa(spread).astype(np.float64) - spread) / np.abs(spread)

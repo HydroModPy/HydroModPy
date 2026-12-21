@@ -5,12 +5,12 @@ from __future__ import annotations
 import numpy as np
 
 from hydromodpy.grid import Grid
+from hydromodpy.mesh.inputs import MeshPlan
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.mesh.plan import MeshPlan
 
 
 def catchment(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """One polygon cell on the catchment of the plan, counter-clockwise, its centre inside it."""
+    """One polygon cell on the catchment of the plan, counter-clockwise, centred inside it."""
     import shapely
     from shapely.geometry import Polygon
     from shapely.geometry.polygon import orient

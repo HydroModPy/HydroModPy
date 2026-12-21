@@ -1,4 +1,9 @@
-"""Land cover maps: the pivot, the soil group, the OCS GE burn, the options. Values are the v2 ones."""
+"""Land cover laws: the curve number is a published GCN250 row of the pivot class, the soil
+group of a HYSOGs code, the sealed share and the infiltration ratio burn on the 10 m grid.
+
+The OCS GE archive is a small 7z written by the test; only the download of the listing is
+stubbed, everything from the archive to the burned map runs. No network is opened.
+"""
 
 from __future__ import annotations
 
@@ -31,10 +36,11 @@ def test_the_twelve_source_keys():
     ]  # fmt: skip
 
 
-def test_each_class_reads_its_row_and_a_sealed_class_is_no_data():
+def test_each_class_gets_the_gcn250_row_of_its_pivot_and_a_sealed_class_is_no_data():
     classes, labels = lc.coded(np.array([[211, 231, 112, 512]]), None)
-    groups = np.full((1, 4), 2, dtype=np.int8)
+    groups = np.full((1, 4), 2, dtype=np.int8)  # soil group C
     grid = lc.curve_number_grid(classes, labels, lc.crosswalk_of("clc", {}), groups, section="s")
+    # CLC 211 and 231 are the pivot 11 and 10, CLC 112 and 512 are sealed: no curve number
     assert grid[0].tolist() == [75.0, 75.0, NODATA, NODATA]
 
 
@@ -48,77 +54,98 @@ def test_a_class_no_table_names_is_refused_with_its_share():
 
 def test_the_section_overrides_a_row_and_a_custom_legend_writes_every_class():
     classes, labels = lc.coded(np.array([[30, 40]]), None)
-    groups = np.zeros((1, 2), dtype=np.int8)
+    groups = np.zeros((1, 2), dtype=np.int8)  # soil group A
 
     def grid(legend, rows):
         return lc.curve_number_grid(
             classes, labels, lc.crosswalk_of(legend, rows), groups, section="s"
         )[0].tolist()
 
-    assert grid("worldcover", {}) == [54.0, 57.0]
+    assert grid("worldcover", {}) == [54.0, 57.0]  # GCN250 rows of CCI 130 and 10, group A
     assert grid("worldcover", {"30": 11}) == [57.0, 57.0]
     assert grid("custom", {"30": 60, "40": 0}) == [35.0, NODATA]
 
 
-def test_a_hysogs_raster_gives_its_group_and_reads_a_wet_group_as_d(tmp_path):
+def test_a_hysogs_raster_gives_its_group_and_a_wet_group_reads_as_d(tmp_path):
     path = tmp_path / "hysogs.tif"
     transform = from_origin(0.0, 10.0, 10.0, 10.0)
     with rasterio.open(path, "w", driver="GTiff", width=6, height=1, count=1, dtype="uint8",
                        crs="EPSG:2154", transform=transform, nodata=255) as out:  # fmt: skip
         out.write(np.array([[1, 2, 3, 4, 13, 255]], dtype=np.uint8), 1)
     groups = lc.soil_groups((1, 6), transform, "EPSG:2154", hsg=None, hsg_path=path)
-    assert groups[0].tolist() == [0, 1, 2, 3, 3, -1]
+    assert groups[0].tolist() == [0, 1, 2, 3, 3, -1]  # 1-4 are A-D, 11-14 read as D
     assert lc.soil_groups((1, 2), transform, "EPSG:2154", hsg="B", hsg_path=None).tolist() == [
         [1, 1]
     ]
 
 
-def four_covers():
+COVERS = ["CS1.1.1.2", "CS2.1.1.1", "CS2.2.1", "CS1.2.2"]  # sealed, forest, grass, built
+
+
+def make_archive(tmp_path: Path) -> Path:
     import geopandas as gpd
+    import py7zr
     from shapely.geometry import box
 
-    return gpd.GeoDataFrame(
-        {"code_cs": ["CS1.1.1.2", "CS2.1.1.1", "CS2.2.1", "CS1.2.2"]},
-        geometry=[box(0, 0, 10, 10), box(10, 0, 20, 10), box(20, 0, 30, 10), box(30, 0, 40, 10)],
+    folder = tmp_path / "pkg"
+    folder.mkdir()
+    covers = gpd.GeoDataFrame(
+        {"code_cs": COVERS},
+        geometry=[box(i * 10, 0, i * 10 + 10, 10) for i in range(4)],
         crs="EPSG:2154",
     )
+    covers.to_file(folder / "OCCUPATION_SOL.gpkg", driver="GPKG")
+    archive = tmp_path / "ocs.7z"
+    with py7zr.SevenZipFile(archive, "w") as packed:
+        packed.write(str(folder / "OCCUPATION_SOL.gpkg"), "pkg/OCCUPATION_SOL.gpkg")
+    return archive
+
+
+def test_an_archive_gives_its_cover_polygons_inside_the_box(tmp_path):
+    archive = make_archive(tmp_path)
+    frame = lc.cover_polygons(archive, (0.0, 0.0, 40.0, 10.0))
+    assert frame["code_cs"].tolist() == COVERS
+    assert str(frame.crs) == "EPSG:2154"
+    kept = lc.cover_polygons(archive, (0.0, 0.0, 40.0, 10.0), covers=["CS2.1.1.1"])
+    assert kept["code_cs"].tolist() == ["CS2.1.1.1"]
+    outside = lc.cover_polygons(archive, (1000.0, 1000.0, 1010.0, 1010.0))
+    assert outside.empty
 
 
 @pytest.fixture
 def ocsge(monkeypatch, tmp_path):
-    covers = four_covers()
-    monkeypatch.setattr(lc, "department_archives", lambda *a, **k: ([tmp_path / "a.7z"], ["D035"]))
+    archive = make_archive(tmp_path)
+    # only the listing download is stubbed: the archive itself is read from disk
     monkeypatch.setattr(
         lc,
-        "cover_polygons",
-        lambda archive, bbox, keep=None: (
-            covers if keep is None else covers[covers["code_cs"].isin(keep)]
-        ),
+        "department_archives",
+        lambda *a, **k: ([archive], ["OCS-GE_2-0__GPKG_LAMB93_D035_2023"]),
     )
-    request = Request("x", tmp_path / "data", bbox=(0.0, 0.0, 40.0, 10.0), crs="EPSG:2154")
-    return request, Call.local(tmp_path, data_root=tmp_path)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    return call
 
 
-def ask(fn, spec, request, call, variable):
-    from dataclasses import replace
+def ask(fn, spec, tmp_path, call, variable):
+    request = Request(
+        variable, tmp_path / "data" / variable, bbox=(0.0, 0.0, 40.0, 10.0), crs="EPSG:2154"
+    )
+    return fn(spec, request, call)
 
-    return fn(spec, replace(request, variable=variable, folder=request.folder / variable), call)
 
-
-def test_ocsge_covers_burn_their_rows_and_leave_the_sealed_ground_out(ocsge):
-    request, call = ocsge
-    spec = lc.CurveNumberOcsge(year=2023, hsg="A")
-    got = ask(lc.curve_number_ocsge, spec, request, call, "curve_number")
+def test_ocsge_covers_burn_their_gcn250_row_and_the_sealed_ground_stays_no_data(ocsge, tmp_path):
+    call = ocsge
+    got = ask(lc.curve_number_ocsge, lc.CurveNumberOcsge(year=2023, hsg="A"), tmp_path, call,
+              "curve_number")  # fmt: skip
     assert row(got.files[0]) == [NODATA, 35.0, 57.0, NODATA]
-    assert lc.editions_of(got.files[0]) == "D035"
-    assert got.rasters[0].values[0].tolist() == [np.nan, 35.0, 57.0, np.nan] or np.isnan(
-        got.rasters[0].values[0, 0]
-    )
+    with rasterio.open(got.files[0]) as src:
+        assert src.tags()[lc.EDITIONS_TAG].endswith("2023")
+    # the map read back: no-data comes as NaN, the rest as the burned values
+    np.testing.assert_array_equal(got.rasters[0].values[0], np.array([np.nan, 35.0, 57.0, np.nan]))
 
 
-def test_the_sealed_share_is_one_on_the_sealed_covers(ocsge):
-    request, call = ocsge
-    got = ask(lc.impervious_ocsge, lc.ImperviousOcsge(year=2023), request, call, "impervious")
+def test_the_sealed_share_is_one_on_the_sealed_covers(ocsge, tmp_path):
+    call = ocsge
+    got = ask(lc.impervious_ocsge, lc.ImperviousOcsge(year=2023), tmp_path, call, "impervious")
     assert row(got.files[0]) == [1.0, 0.0, 0.0, 0.0]
 
 
@@ -129,27 +156,30 @@ RATIOS = [
 
 
 @pytest.mark.parametrize(("ratios", "expected"), RATIOS)
-def test_each_cover_takes_the_longest_key_and_sealed_stays_nodata(ocsge, ratios, expected):
-    request, call = ocsge
+def test_each_cover_takes_its_longest_key_and_the_sealed_stays_no_data(
+    ocsge, tmp_path, ratios, expected
+):
+    call = ocsge
     spec = lc.InfiltrationRatioOcsge(year=2023, ratios=ratios)
-    got = ask(lc.infiltration_ratio_ocsge, spec, request, call, "infiltration_ratio")
+    got = ask(lc.infiltration_ratio_ocsge, spec, tmp_path, call, "infiltration_ratio")
     assert row(got.files[0]) == pytest.approx(expected)
-    assert rasterio.open(got.files[0]).nodata == -1.0
+    with rasterio.open(got.files[0]) as src:
+        assert src.nodata == -1.0
 
 
-def test_a_cover_no_key_starts_is_refused_with_its_share(ocsge):
-    request, call = ocsge
+def test_a_cover_no_key_starts_is_refused_with_its_share(ocsge, tmp_path):
+    call = ocsge
     spec = lc.InfiltrationRatioOcsge(year=2023, ratios={"CS2": 0.5})
     with pytest.raises(DataError, match=r"CS1\.2\.2 \(33\.3 %\)") as info:
-        ask(lc.infiltration_ratio_ocsge, spec, request, call, "infiltration_ratio")
+        ask(lc.infiltration_ratio_ocsge, spec, tmp_path, call, "infiltration_ratio")
     assert info.value.code == "E209"
 
 
-def test_a_built_map_is_read_back_and_a_frozen_run_does_not_build(ocsge, tmp_path):
-    request, call = ocsge
+def test_a_built_map_is_read_back_on_the_next_call(ocsge, tmp_path):
+    call = ocsge
     spec = lc.ImperviousOcsge(year=2023)
-    first = ask(lc.impervious_ocsge, spec, request, call, "impervious")
-    again = ask(lc.impervious_ocsge, spec, request, call, "impervious")
+    first = ask(lc.impervious_ocsge, spec, tmp_path, call, "impervious")
+    again = ask(lc.impervious_ocsge, spec, tmp_path, call, "impervious")
     assert first.files == again.files
 
 
@@ -168,7 +198,7 @@ def test_a_clc_raster_of_the_user_becomes_a_curve_number_map(tmp_path):
     )
     spec = lc.CurveNumberLandCover(path="clc.tif", nomenclature="clc", hsg="D")
     got = lc.curve_number_land_cover(spec, request, call)
-    assert row(got.files[0]) == [79.0, 78.0, NODATA]
+    assert row(got.files[0]) == [79.0, 78.0, NODATA]  # GCN250 of CLC 311 and 211, group D
 
 
 def test_a_map_file_is_read_as_it_is(tmp_path):
@@ -191,7 +221,7 @@ TILES = [
 
 
 @pytest.mark.parametrize(("bbox", "names"), TILES)
-def test_worldcover_tile_names(bbox, names):
+def test_worldcover_tile_names_cover_the_box(bbox, names):
     assert lc.worldcover_tiles(bbox) == names
 
 
@@ -223,21 +253,114 @@ def test_a_year_before_every_edition_is_refused_with_the_editions():
         lc.ocsge_edition(LISTING, "035", 2015)
 
 
+def test_the_edition_of_a_built_map_is_read_back_and_is_its_product_version(ocsge, tmp_path):
+    from hydromodpy.data import cache
+
+    call = ocsge
+    got = ask(lc.impervious_ocsge, lc.ImperviousOcsge(year=2023), tmp_path, call, "impervious")
+    assert lc.editions_of(got.files[0]).endswith("2023")
+    rows = cache.scan(call.data_root).rows
+    row = next(r for r in rows if r.path == got.files[0])
+    assert row.product_version is not None and row.product_version.endswith("2023")
+    assert row.license == "etalab-2.0"
+
+
+def test_a_built_map_names_its_request_and_its_sidecar_is_written_once(ocsge, tmp_path):
+    from hydromodpy.data import cache
+
+    spec = lc.ImperviousOcsge(year=2023)
+    built = ask(lc.impervious_ocsge, spec, tmp_path, ocsge, "impervious")
+    sidecar = cache.sidecar_path_for(built.files[0])
+    written = sidecar.stat().st_mtime_ns
+    hit = ask(lc.impervious_ocsge, spec, tmp_path, ocsge, "impervious")
+    assert built.provenance[0].origin.startswith("impervious_ocsge box=")
+    assert hit.provenance[0].origin == str(built.files[0])
+    assert sidecar.stat().st_mtime_ns == written
+
+
+# -- the WorldCover tiles ---------------------------------------------------------------------------------
+
+
+def test_a_worldcover_tile_that_fails_is_refused_not_skipped(monkeypatch, tmp_path):
+    import rasterio
+    from rasterio.errors import RasterioIOError
+
+    from hydromodpy.data import http as http_module
+
+    monkeypatch.setattr(lc.http, "resolve", lambda call, url, **kw: http_module.Resolved(url))
+
+    def failing_open(url, *args, **kwargs):
+        raise RasterioIOError(f"GDAL: HTTP error 500 while reading {url}")
+
+    monkeypatch.setattr(rasterio, "open", failing_open)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    with pytest.raises(DataError, match="could not be read") as info:
+        lc.worldcover_classes(call, (-1.0, 48.0, -0.5, 48.5), 2021)
+    assert info.value.code == "E204"
+    assert lc.WORLDCOVER_ORIGIN in str(info.value)
+
+
+def test_a_worldcover_404_tile_is_skipped_and_the_answering_one_is_read(monkeypatch, tmp_path):
+    import rasterio
+    from rasterio.errors import RasterioIOError
+    from rasterio.transform import from_origin
+
+    from hydromodpy.data import http as http_module
+
+    tile = tmp_path / "tile.tif"
+    with rasterio.open(
+        tile, "w", driver="GTiff", width=10, height=10, count=1, dtype="uint8",
+        crs="EPSG:4326", transform=from_origin(-1.0, 48.5, 0.05, 0.05), nodata=0,
+    ) as dst:  # fmt: skip
+        dst.write(np.full((10, 10), 30, dtype="uint8"), 1)
+
+    monkeypatch.setattr(lc.http, "resolve", lambda call, url, **kw: http_module.Resolved(url))
+    real_open = rasterio.open
+
+    def fake_open(url, *args, **kwargs):
+        if isinstance(url, str) and "N48W003" in url:
+            return real_open(tile)
+        raise RasterioIOError("GDAL: HTTP error 404 for " + str(url))  # open sea: no tile
+
+    monkeypatch.setattr(rasterio, "open", fake_open)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    classes, transform = lc.worldcover_classes(call, (-1.0, 48.0, 0.5, 48.5), 2021)
+    assert classes.shape == (10, 30)  # the box at 0.05 deg
+    assert (classes[:, :10] == 30).all()  # the answering tile covers the western tenth
+    assert (classes[:, 10:] == 0).all()  # the 404 tile left no-data, not a hole in the code
+
+
+def test_every_tile_404_leaves_a_refusal_not_an_empty_map(monkeypatch, tmp_path):
+    import rasterio
+    from rasterio.errors import RasterioIOError
+
+    from hydromodpy.data import http as http_module
+
+    monkeypatch.setattr(lc.http, "resolve", lambda call, url, **kw: http_module.Resolved(url))
+    monkeypatch.setattr(
+        rasterio, "open", lambda url, *a, **k: (_ for _ in ()).throw(RasterioIOError("404"))
+    )
+    call = Call.local(tmp_path, data_root=tmp_path)
+    with pytest.raises(DataError, match="no tile over the box") as info:
+        lc.worldcover_classes(call, (-1.0, 48.0, 0.5, 48.5), 2021)
+    assert info.value.code == "E204"
+
+
 def test_ratio_of_reads_no_key_as_none():
     assert lc.ratio_of("CS2.1.1.1", {"CS2.2": 0.4}) is None
     assert lc.ratio_of("CS2.1.1.1", {"CS": 0.4, "CS2.1.1.1": 0.9}) == 0.9
 
 
 REFUSALS = [
-    (lc.CurveNumberData, {"source": "ocsge", "year": 2023}, "hydrologic soil group"),
+    (lc.CurveNumberData, {"source": "ocsge", "year": 2023}, "needs a soil group"),
     (lc.CurveNumberData, {"source": "worldcover", "hsg": "C", "hsg_path": "s.tif"},
-     "hydrologic soil group"),
+     "needs a soil group"),
     (lc.CurveNumberData, {"source": "worldcover", "hsg": "C", "classes": {"30": 999}},
      "to no ESA CCI class"),
     (lc.CurveNumberData, {"source": "land_cover", "path": "lc.tif", "nomenclature": "osm",
                           "hsg": "C"}, "nomenclature"),
     (lc.InfiltrationRatioData, {"source": "ocsge", "year": 2023, "ratios": {"CS1.1.1.2": 0.1}},
-     "hold only the sealed covers"),
+     "sealed covers"),
     (lc.InfiltrationRatioData, {"source": "ocsge", "year": 2023, "ratios": {"CLC231": 0.6}},
      "start no OCS GE cover code"),
     (lc.InfiltrationRatioData, {"source": "ocsge", "year": 2023, "ratios": {"CS2": 1.2}},

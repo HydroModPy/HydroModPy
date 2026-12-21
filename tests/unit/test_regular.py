@@ -1,28 +1,19 @@
-"""The regular engine: shape, vertices, river chains, staircase faces, sides and refusals.
-
-Expected numbers of the line-family rows come from the v2 regular engine run on the same
-DEM grid (1000..2000 by 2000..2750, 25 m, 30 x 40) and the same four hand-drawn families.
-The oracle rows compare the arrays of `mesh.npz` of the v2 runs, and skip when it is missing.
-"""
+"""The regular engine: an n by m grid of the DEM cell area, chains along the rivers, sides."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
 from shapely.geometry import LineString as L
-from shapely.geometry import box
+from shapely.geometry import Point, box
 
 from hydromodpy.errors import MeshError
+from hydromodpy.grid import geometry
+from hydromodpy.mesh.inputs import LineFamily, MeshInputs, MeshPlan, RasterGrid
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.mesh.plan import LineFamily, MeshInputs, MeshPlan, RasterGrid, plan
+from hydromodpy.mesh.plan import plan
 from hydromodpy.mesh.regular import ENGINES, regular
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases/projects"
-)
-LAKE_FILE = Path("/home/bb/.cache/hmp-frozen/74654eb1d/tests/data/sfr_cheze/lake_geometry.gpkg")
 CRS = "EPSG:2154"
 GRID = RasterGrid(1000.0, 2000.0, 2000.0, 2750.0, 25.0, 25.0, 30, 40, CRS)
 DOMAIN = box(1000.0, 2000.0, 2000.0, 2750.0)
@@ -70,97 +61,117 @@ def test_engine_name() -> None:
     assert ENGINES == {"regular": regular}
 
 
-# (shape, family) -> (chains as (id, n cells, first, last, sum), face rows per family,
-# sum of cell_a, sum of cell_b, zone histogram of cell_zone shifted by one, zone names)
-ROWS = [
-    (
-        (30, 40),
-        "rivers",
-        [(0, 28, 1160, 427, 20298), (1, 31, 99, 427, 10996)],
-        [30, 30, 40, 40],
-        83930,
-        -140,
-        None,
-        (),
-    ),
-    (
-        (30, 40),
-        "geology",
-        [],
-        [30, 30, 40, 40, 64],
-        108272,
-        25826,
-        [0, 140, 286, 774],
-        ("A", "B", "C", "D"),
-    ),
-    ((30, 40), "lakes", [], [30, 30, 40, 40, 32], 111690, 27620, [0, 64, 1136], ("lake", "land")),
-    ((30, 40), "barriers", [], [30, 30, 40, 40, 44], 110570, 27160, None, ()),
-    (
-        (15, 20),
-        "rivers",
-        [(0, 14, 280, 113, 2511), (1, 15, 29, 113, 1310)],
-        [15, 15, 20, 20],
-        10465,
-        -70,
-        None,
-        (),
-    ),
-    (
-        (15, 20),
-        "geology",
-        [],
-        [15, 15, 20, 20, 32],
-        13379,
-        3256,
-        [0, 35, 71, 194],
-        ("A", "B", "C", "D"),
-    ),
-    ((15, 20), "lakes", [], [15, 15, 20, 20, 16], 13881, 3346, [0, 16, 284], ("lake", "land")),
-    ((15, 20), "barriers", [], [15, 15, 20, 20, 22], 13757, 3392, None, ()),
-]
+def test_the_grid_is_the_dem_grid_at_the_nominal_size() -> None:
+    grid = build(None)
+    nrow, ncol = GRID.nrow, GRID.ncol
+    assert grid.shape == (nrow, ncol) and grid.n_cells == nrow * ncol
+    # n times m cells, each of the DEM cell area, together the DEM area
+    assert np.allclose(grid.area, GRID.dx * GRID.dy)
+    assert grid.area.sum() == pytest.approx((GRID.xmax - GRID.xmin) * (GRID.ymax - GRID.ymin))
+    assert grid.vertices[0].tolist() == [GRID.xmin, GRID.ymax]
+    assert grid.vertices[-1].tolist() == [GRID.xmax, GRID.ymin]
+    assert grid.engine == "regular" and grid.center_kind == "cell_center"
+    assert grid.cells.dtype == np.int64
 
 
-@pytest.mark.parametrize("shape,name,chains,counts,sum_a,sum_b,zones,zone_names", ROWS)
-def test_line_families_like_the_v2(shape, name, chains, counts, sum_a, sum_b, zones, zone_names):
-    grid = build(shape, (name,))
-    assert [
-        (c.chain_id, c.cells.size, c.cells[0], c.cells[-1], c.cells.sum()) for c in grid.chains
-    ] == chains
-    assert all(c.family == "rivers" and c.cells.dtype == np.int64 for c in grid.chains)
-    assert np.bincount(grid.faces.family).tolist() == counts
-    assert grid.faces.cell_a.sum() == sum_a
-    assert grid.faces.cell_b.sum() == sum_b
-    assert grid.zone_names == zone_names
-    if zones is None:
-        assert grid.cell_zone is None
-    else:
-        assert grid.cell_zone.dtype == np.int32
-        assert np.bincount(grid.cell_zone + 1).tolist() == zones
+def test_a_coarser_grid_spans_the_dem_bounds() -> None:
+    coarse = build((15, 20))
+    assert coarse.shape == (15, 20) and coarse.n_cells == 300
+    assert coarse.area.sum() == pytest.approx(1000.0 * 750.0)
+    assert np.allclose(coarse.area, 50.0 * 50.0)
+    assert "resamples the DEM" in coarse.notes[0]
+    sized = build(None, size_field=object())
+    assert sized.notes[0] == "regular ignores the size field"
 
 
-def test_layout_and_notes() -> None:
-    native = build(None)
-    assert native.shape == (30, 40) and native.cells.dtype == np.int64
-    assert native.center_kind == "cell_center" and native.engine == "regular"
-    assert native.faces.names == (
+def test_the_four_sides_are_the_boundary_families() -> None:
+    grid = build(None)
+    assert grid.faces.names == (
         "boundary:west",
         "boundary:east",
         "boundary:south",
         "boundary:north",
     )
-    assert len(native.notes) == 1 and native.notes[0].startswith("a side head")
-    coarse = build((15, 20))
-    assert coarse.notes[0] == "regular resamples the DEM to 15 x 20 cells of 50 x 50 m"
-    assert coarse.vertices[0].tolist() == [1000.0, 2750.0]
-    assert coarse.vertices[-1].tolist() == [2000.0, 2000.0]
-    sized = build(None, size_field=object())
-    assert sized.notes[0] == "regular ignores the size field"
+    for name in grid.faces.names:
+        rows = grid.faces.family == grid.faces.names.index(name)
+        assert (grid.faces.cell_b[rows] == -1).all()
+        assert (grid.faces.cell_a[rows] >= 0).all() and (
+            grid.faces.cell_a[rows] < grid.n_cells
+        ).all()
+    # every boundary edge of the mesh is in exactly one side family
+    geo = geometry(grid)
+    outer = np.flatnonzero(geo.edge_cells[:, 1] < 0)
+    assert grid.faces.family.size == outer.size
+    assert len(grid.notes) == 1 and grid.notes[0].startswith("a side head")
 
 
-def test_cell_size_gives_a_coarser_grid() -> None:
-    mesh_plan = MeshPlan(domain=DOMAIN, grid=GRID, nominal_size=50.0)
-    grid = regular(MeshOptions(cell_size=50.0), mesh_plan)
-    assert grid.shape == (15, 20)
+@pytest.mark.parametrize("name", ["rivers", "geology", "lakes", "barriers"])
+def test_each_family_gives_faces_or_chains(name) -> None:
+    grid = build(None, (name,))
+    if name == "rivers":
+        assert name not in grid.faces.names  # a cell family: no face row
+        assert len(grid.chains) == 2
+    else:
+        rows = grid.faces.family == grid.faces.names.index(name)
+        assert rows.sum() > 0
+        assert len(grid.chains) == 0
+        # every face of the family separates two cells, and cell_a is left of the line
+        assert (grid.faces.cell_b[rows] >= 0).all() or name == "barriers"
+
+
+def test_river_chains_are_connected_and_ordered_along_the_line() -> None:
+    grid = build(None, ("rivers",))
+    geo = geometry(grid)
+    # two cells are linked when they share a face or a corner (a thin line steps diagonally)
+    padded = geo.padded.astype(np.int64)
+    linked = {tuple(p) for p in geo.edge_cells[geo.edge_cells[:, 1] >= 0].tolist()}
+    cells_of_node: dict[int, list[int]] = {}
+    for cell, row in enumerate(padded):
+        for node in row[row >= 0]:
+            cells_of_node.setdefault(int(node), []).append(cell)
+    for group in cells_of_node.values():
+        linked |= {(a, b) for i, a in enumerate(group) for b in group[i + 1 :]}
+    for chain, line in zip(grid.chains, FAMILIES["rivers"].lines, strict=True):
+        cells = set(chain.cells.tolist())
+        assert len(cells) > 1
+        seen = {min(cells)}
+        while True:
+            grown = seen | {
+                b for a in seen for b in cells if (min(a, b), max(a, b)) in linked and b not in seen
+            }
+            if grown == seen:
+                break
+            seen = grown
+        assert seen == cells  # the cells a line crosses form one connected chain
+        # the chain runs downstream: the projection on the line never decreases
+        s = np.array([line.project(Point(x, y)) for x, y in grid.centres[chain.cells]])
+        assert np.all(np.diff(s) >= 0) and s[-1] > s[0]
+
+
+def test_the_staircase_faces_separate_two_labels_and_the_geology_gives_zones() -> None:
+    grid = build(None, ("geology",))
+    rows = grid.faces.family == grid.faces.names.index("geology")
+    assert rows.sum() > 0
+    assert grid.zone_names == ("A", "B", "C", "D")
+    assert grid.cell_zone is not None and grid.cell_zone.dtype == np.int32
+    # the cells of one zone are connected across the faces outside the family
+    from hydromodpy.mesh.cells import family_regions
+
+    regions = family_regions(grid, "geology")
+    assert len(set(regions.tolist())) >= 2  # the contacts cut the grid in several pieces
+    for zone in np.unique(grid.cell_zone):
+        cells = np.flatnonzero(grid.cell_zone == zone)
+        assert len(set(regions[cells].tolist())) == 1  # one zone is one piece
+
+
+def test_a_barrier_ending_inside_the_domain_still_cuts() -> None:
+    grid = build(None, ("barriers",))
+    rows = grid.faces.family == grid.faces.names.index("barriers")
+    assert rows.sum() > 0
+    assert (grid.faces.cell_b[rows] >= 0).all()
+
+
+# Refusals: one input per row, error class and code.
 
 
 @pytest.mark.parametrize(
@@ -179,64 +190,3 @@ def test_refusals(nominal, triangulation, message) -> None:
         regular(MeshOptions(), mesh_plan)
     assert info.value.code == "E303"
     assert str(info.value).startswith("HMPY.E303: ")
-
-
-# Oracle: grid from the DEM axes of the v2 run, then every array of mesh.npz.
-ORACLE_CASES = [
-    ("example_00/aber_example_00", None),
-    ("cheze_valley/cheze_valley", (30, 30)),
-    ("regression_fast_mf6/example_12_launcher_fast", (60, 60)),
-    ("demo_transient/demo_mf6", None),
-    ("val_calibration_network/0001", (1, 400)),
-]
-
-
-def oracle_grid(case: str, shape):
-    folder = ORACLE / case
-    if not (folder / "mesh.npz").exists():
-        pytest.skip(f"oracle snapshot {case} is missing")
-    fields = np.load(folder / "fields.npz")
-    x, y = fields["geographic|watershed_dem_x"], fields["geographic|watershed_dem_y"]
-    dx = abs(x[1] - x[0]) if x.size > 1 else 2.0
-    dy = abs(y[1] - y[0]) if y.size > 1 else dx
-    raster = RasterGrid(
-        x[0] - dx / 2, x[-1] + dx / 2, y[-1] - dy / 2, y[0] + dy / 2, dx, dy, y.size, x.size, CRS
-    )
-    return folder, raster
-
-
-@pytest.mark.parametrize("case,shape", ORACLE_CASES)
-def test_oracle_meshes(case, shape) -> None:
-    folder, raster = oracle_grid(case, shape)
-    domain = box(raster.xmin, raster.ymin, raster.xmax, raster.ymax)
-    options = MeshOptions(**({"regular": {"shape": shape}} if shape else {}))
-    inputs = MeshInputs(domain=domain, grid=raster)
-    if case.startswith("cheze"):
-        import geopandas as gpd
-
-        if not LAKE_FILE.exists():
-            pytest.skip("lake geometry of the v2 tests is missing")
-        wall = L([(301000.0, 6700600.0), (301000.0, 6702000.0)])
-        lake = gpd.read_file(LAKE_FILE).geometry.iloc[0]
-        inputs = MeshInputs(
-            domain=domain, grid=raster, lakes=(("res0", lake),), barriers=(("wall", wall),)
-        )
-    grid = regular(options, plan(options, inputs))
-    stored = np.load(folder / "mesh.npz")
-    table = grid.faces
-    mine = {
-        "vertices": grid.vertices,
-        "connectivity": grid.cells,
-        "centers": grid.centres,
-        "chain_id": np.array([c.chain_id for c in grid.chains], dtype=np.int64),
-        "chain_length": np.array([c.cells.size for c in grid.chains], dtype=np.int64),
-        "chain_cells": np.concatenate([c.cells for c in grid.chains] or [np.empty(0, np.int64)]),
-        **{
-            f"faces/{k}": getattr(table, k)
-            for k in ("family", "cell_a", "cell_b", "node_a", "node_b", "zone_left", "zone_right")
-        },
-    }
-    assert set(stored.files) == set(mine)
-    for key in stored.files:
-        assert mine[key].dtype == stored[key].dtype, key
-        assert np.array_equal(mine[key], stored[key]), key

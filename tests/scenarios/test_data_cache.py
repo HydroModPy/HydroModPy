@@ -7,7 +7,6 @@ call of the source function would be refused before it runs. Nothing opens the n
 
 from __future__ import annotations
 
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -18,13 +17,11 @@ from hydromodpy.call import Call
 from hydromodpy.data import cache, lock
 from hydromodpy.data.source import FileOptions, Loaded, Record, Request, source
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.io import sha256_file
 
-EXAMPLES = Path("/home/bb/.cache/hmp-frozen/74654eb1d/examples/data")
-ETP = EXAMPLES / "etp" / "etp_sim2_2a58bb92_20150101_20201231.nc"
 BOX = (321284.0, 6800837.0, 336209.0, 6809762.0)
 START, END = datetime(2015, 1, 1), datetime(2020, 12, 31)
-
-pytestmark = pytest.mark.skipif(not ETP.is_file(), reason="the v2 examples are not on this machine")
+DAYS = 10  # the grid built below holds ten daily samples on a 2x2 box
 
 
 class Spec(FileOptions):
@@ -33,15 +30,37 @@ class Spec(FileOptions):
 
 @pytest.fixture
 def data_root(scratch: Path) -> Path:
-    folder = scratch / "data" / "etp"
+    """A data root holding one cached SIM2 grid, built here: ten days of etp on a 2x2 box."""
+    import xarray as xr
+
+    root = scratch / "data"
+    folder = root / "etp"
     folder.mkdir(parents=True)
-    for suffix in ("", ".json"):
-        shutil.copy(f"{ETP}{suffix}", folder / f"{ETP.name}{suffix}")
-    return scratch / "data"
+    time = np.arange("2015-01-01", "2015-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
+    ds = xr.Dataset({"etp": (("time", "y", "x"), np.ones((DAYS, 2, 2)))}, coords={"time": time})
+    ds["etp"].attrs["units"] = "mm/day"
+    ds.attrs["crs"] = "EPSG:2154"
+    ds.attrs["frequency"] = "D"
+    path = folder / "etp_sim2_cached.nc"
+    ds.to_netcdf(path)
+    cache.record(
+        root,
+        path,
+        variable="etp",
+        source="sim2",
+        bbox=BOX,
+        crs="EPSG:2154",
+        date_start=datetime(2015, 1, 1),
+        date_end=datetime(2020, 12, 31),
+        frequency="D",
+        unit="mm/day",
+        license="etalab-2.0",
+    )
+    return root
 
 
 def etp_source(counter: list):
-    @source("etp", "sim2", kind="fields", selectors=("extent",))
+    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         counter.append(request.bbox)
         raise AssertionError("the network must not be reached")
@@ -71,15 +90,18 @@ def test_a_covered_request_never_reaches_the_source(data_root, bbox, start, end)
     )
     assert counter == []
     assert len(loaded.fields) == 1
-    assert "etp" in loaded.fields[0].data_vars
-    assert loaded.fields[0]["etp"].shape == (2192, 3, 4)
+    assert loaded.fields[0]["etp"].shape == (DAYS, 2, 2)  # the shape of the cached file
+    assert float(loaded.fields[0]["etp"].sum()) == float(DAYS * 4)
+    (one,) = loaded.provenance  # the cache hit is stamped too: one entry, hashed at read time
+    assert one.source == "etp_sim2" and one.path == data_root / "etp" / "etp_sim2_cached.nc"
+    assert one.sha256 == sha256_file(one.path)
 
 
 def test_a_box_outside_the_cache_asks_the_source_and_its_host_is_refused(data_root):
     counter: list = []
     outside = (0.0, 0.0, 10.0, 10.0)
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",))
+    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         counter.append(1)
         return Loaded("etp")
@@ -98,7 +120,7 @@ def test_a_new_grid_is_written_with_its_sidecar_and_answers_the_next_request(scr
     call = Call.bounded(scratch, hosts=("api.geosas.fr",), data_root=root)
     calls: list = []
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",))
+    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         calls.append(request.bbox)
         time = np.arange("2015-01-01", "2015-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
@@ -220,7 +242,7 @@ def test_a_frozen_run_replays_the_cache_and_refuses_the_rest(data_root, scratch)
         etp_source(counter)(None, request_for(root, (0.0, 0.0, 10.0, 10.0)), frozen)
     assert raised.value.code == "E210"
 
-    nc = root / "etp" / ETP.name
+    nc = root / "etp" / "etp_sim2_cached.nc"
     nc.write_bytes(nc.read_bytes() + b"x")
     with pytest.raises(DataError, match="SHA-256 mismatch") as raised:
         etp_source(counter)(None, request_for(root), frozen)

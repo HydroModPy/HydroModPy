@@ -1,7 +1,8 @@
-"""Mesh files: .msh read and write, domain outline, VTU, and mesh bundles."""
+"""Mesh files: a `.msh` written is read back as the same triangles, and the refusals."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 
 from hydromodpy.errors import MeshError, NotFoundError
 from hydromodpy.grid import Grid
+from hydromodpy.mesh.inputs import Triangulation
 from hydromodpy.mesh.msh import (
     domain_polygon,
     read_bundle,
@@ -17,12 +19,6 @@ from hydromodpy.mesh.msh import (
     to_vtu,
     triangulation_domain,
     write_msh,
-)
-from hydromodpy.mesh.plan import Triangulation
-
-BUNDLES = Path("/home/bb/.cache/hmp-frozen/74654eb1d/validation_cases/shared/mesh_bundles")
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases/validation"
 )
 
 HEAD = "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
@@ -57,55 +53,6 @@ def msh(tmp_path: Path, text: str, name: str = "m.msh") -> Path:
     return path
 
 
-# bundle, oracle case whose mesh is the same file once assembled by the triangle engine
-IDENTITY = [
-    (
-        "dupuit_circular_island_ocean_irregular_tri_radial_48",
-        "dupuit_circular_island_ocean_2d__modflow6_irregular_tri",
-    ),
-    (
-        "boussinesq_circular_island_piecewise_k_irregular_tri_radial_48",
-        "boussinesq_circular_island_piecewise_k_2d__modflow6_irregular_tri",
-    ),
-    (
-        "sloping_substratum_irregular_tri_400x50",
-        "dupuit_fixed_head_1d__modflow6_irregular_tri",
-    ),
-    (
-        "brutsaert_recession_linearized_deep_irregular_tri_400x30",
-        "brutsaert_recession_linearized_deep_1d__modflow6_irregular_tri",
-    ),
-    (
-        "patch_test_skewed_triangles_100x40",
-        "patch_test_skewed_triangles__modflow6_irregular_tri",
-    ),
-    (
-        "hantush_recharge_mound_tri_conforming",
-        "hantush_recharge_mound_2d__modflow6_irregular_tri",
-    ),
-    (
-        "late_time_unconfined_pumping_irregular_tri_refined_center",
-        "late_time_unconfined_pumping_2d__modflow6_irregular_tri",
-    ),
-    (
-        "stream_depletion_glover_balmer_tri_refined_well",
-        "stream_depletion_glover_balmer_2d__modflow6_irregular_tri",
-    ),
-]
-
-
-@pytest.mark.parametrize(("bundle", "case"), IDENTITY)
-def test_bundle_msh_is_the_oracle_mesh(bundle, case):
-    msh_file, npz = BUNDLES / bundle / "mesh_2d.msh", ORACLE / case / "mesh.npz"
-    if not (msh_file.is_file() and npz.is_file()):
-        pytest.skip("oracle or bundle not on disk")
-    ref, read = np.load(npz), read_msh(msh_file)
-    assert np.array_equal(read.vertices, ref["vertices"])
-    assert read.vertices.dtype == ref["vertices"].dtype
-    assert np.array_equal(read.triangles, ref["connectivity"])
-    assert read.triangles.dtype == ref["connectivity"].dtype
-
-
 def test_labels_and_node_tags(tmp_path):
     t = read_msh(msh(tmp_path, HEAD + NAMES + BODY))
     assert t.vertices.tolist() == [[0, 0], [100, 0], [100, 100], [0, 100], [50, 50]]
@@ -118,7 +65,7 @@ def test_labels_and_node_tags(tmp_path):
     assert t.edge_labels["west"].tolist() == [[3, 0]]
 
 
-def test_write_then_read_gives_the_same_arrays(tmp_path):
+def test_write_then_read_gives_the_same_triangulation(tmp_path):
     original = read_msh(msh(tmp_path, HEAD + NAMES + BODY))
     back = read_msh(write_msh(tmp_path / "w.msh", original))
     assert np.array_equal(back.vertices, original.vertices)
@@ -134,9 +81,8 @@ def test_float_precision_survives_a_write(tmp_path):
     assert np.array_equal(read_msh(write_msh(tmp_path / "p.msh", t)).vertices, vertices)
 
 
-T_JUNCTION = BODY.replace("\n9\n", "\n3\n").split("$Elements")[0] + (
-    "$Elements\n3\n1 2 2 9 1 10 20 50\n2 2 2 9 1 20 30 50\n3 2 2 9 1 30 10 50\n$EndElements\n"
-)
+# Refusals: one input per row, error class and code.
+
 
 REFUSALS = [
     ("no format", "$Nodes\n0\n$EndNodes\n", "no $MeshFormat section"),
@@ -154,17 +100,10 @@ REFUSALS = [
         "invalid node line",
     ),
     ("unknown node", HEAD + BODY.replace("10 20 50", "10 20 77", 1), "77"),
-    (
-        "t-junction",
-        HEAD
-        + "$Nodes\n5\n1 0 0 0\n2 1 0 0\n3 2 0 0\n4 0 1 0\n5 2 1 0\n$EndNodes\n"
-        "$Elements\n2\n1 2 2 9 1 1 3 4\n2 2 2 9 1 3 5 4\n$EndElements\n".replace("1 3 4", "1 3 4"),
-        None,
-    ),
 ]
 
 
-@pytest.mark.parametrize(("label", "text", "reason"), [r for r in REFUSALS if r[2]])
+@pytest.mark.parametrize(("label", "text", "reason"), REFUSALS)
 def test_unreadable_file_is_refused(tmp_path, label, text, reason):
     with pytest.raises(MeshError, match=rf"HMPY\.E303: .*{re.escape(reason)}") as info:
         read_msh(msh(tmp_path, text))
@@ -200,6 +139,9 @@ def test_duplicate_vertices_warn(tmp_path):
         read_msh(path)
 
 
+# The domain outline: boundary edges only, holes included, one piece.
+
+
 def test_domain_polygon_square_with_hole():
     # a 3x3 square of nodes, the centre cell removed
     xy = np.array([[i, j] for j in range(4) for i in range(4)], dtype=float)
@@ -220,9 +162,19 @@ def test_domain_polygon_of_padded_polygons():
     assert domain_polygon(xy, cells).area == pytest.approx(3.0)
 
 
-def test_domain_of_a_triangulation(tmp_path):
+def test_domain_of_a_triangulation_covers_its_triangles(tmp_path):
     t = read_msh(msh(tmp_path, HEAD + NAMES + BODY))
-    assert triangulation_domain(t).area == pytest.approx(10000.0)
+    domain = triangulation_domain(t)
+    assert domain.area == pytest.approx(10000.0)
+    corners = t.vertices[t.triangles]
+    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+    covered = (
+        0.5
+        * np.abs(
+            (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        ).sum()
+    )
+    assert domain.area == pytest.approx(covered)
 
 
 def test_two_pieces_have_no_single_domain():
@@ -236,117 +188,100 @@ def test_no_boundary_has_no_polygon():
         domain_polygon(np.zeros((3, 2)), np.empty((0, 3), dtype=np.int64))
 
 
-def grid_of(cells: np.ndarray, n: int) -> Grid:
-    xy = np.column_stack((np.arange(n, dtype=float), np.arange(n) ** 2 % 5))
-    return Grid(vertices=xy, cells=cells, centres=np.zeros((len(cells), 2)), engine="test")
+# The VTU export and the exchange bundle: written, read back, same content.
 
 
-def test_vtu_triangles_round_trip(tmp_path):
+def two_triangle_grid() -> Grid:
+    return Grid(
+        vertices=np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        cells=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64),
+        centres=np.array([[20 / 3, 10 / 3], [10 / 3, 20 / 3]]),
+        engine="triangle",
+    )
+
+
+def test_to_vtu_writes_a_grid_read_back_identical(tmp_path):
     import meshio
 
-    cells = np.array([[0, 1, 2], [1, 2, 3]], dtype=np.int64)
-    out = to_vtu(grid_of(cells, 4), tmp_path / "t.vtu", {"head": np.array([1.5, 2.5])})
-    back = meshio.read(out)
-    assert [b.type for b in back.cells] == ["triangle"]
-    assert np.array_equal(back.cells[0].data, cells)
-    assert back.cell_data["head"][0].tolist() == [1.5, 2.5]
-    assert back.points.shape == (4, 3) and not back.points[:, 2].any()
+    grid = two_triangle_grid()
+    head = np.array([5.0, 6.0])
+    path = to_vtu(grid, tmp_path / "mesh.vtu", cell_data={"head": head})
+    back = meshio.read(path)
+    np.testing.assert_allclose(back.points[:, :2], grid.vertices)
+    assert [block.type for block in back.cells] == ["triangle"]
+    np.testing.assert_array_equal(back.cells[0].data, grid.cells)
+    np.testing.assert_allclose(back.cell_data["head"][0], head)
 
 
-def test_vtu_polygons_and_components(tmp_path):
-    import meshio
-
-    cells = np.array([[0, 1, 2, -1], [1, 2, 3, 4], [2, 3, 4, 5]], dtype=np.int32)
-    values = np.arange(6.0).reshape(3, 2)
-    out = to_vtu(grid_of(cells, 6), tmp_path / "p.vtu", {"h": values})
-    back = meshio.read(out)
-    assert [b.type for b in back.cells] == ["polygon", "polygon"]
-    assert [len(b.data) for b in back.cells] == [1, 2]
-    assert np.array_equal(np.vstack(back.cell_data["h"]), values)
+def test_to_vtu_refuses_a_cell_array_of_the_wrong_length(tmp_path):
+    with pytest.raises(MeshError, match="HMPY.E303: .*one value per cell"):
+        to_vtu(two_triangle_grid(), tmp_path / "m.vtu", cell_data={"head": np.zeros(3)})
 
 
-def test_vtu_refuses_a_short_array(tmp_path):
-    cells = np.array([[0, 1, 2]], dtype=np.int64)
-    with pytest.raises(MeshError, match="HMPY.E303: cell array 'h' has 2 rows for 1 cells"):
-        to_vtu(grid_of(cells, 3), tmp_path / "x.vtu", {"h": np.zeros(2)})
+BUNDLE_METADATA = {
+    "schema_version": "mesh_catchment_bundle_v1",
+    "files": {"mesh": "mesh_2d.msh"},
+}
+NODES_CSV = "node_id,x,y\n1,0.0,0.0\n2,10.0,0.0\n3,10.0,10.0\n4,0.0,10.0\n"
+CELLS_CSV = (
+    "cell_id,geom_type,centroid_x,centroid_y,area_m2,ncvert,n0,n1,n2\n"
+    "0,triangle,6.666,3.333,50.0,3,1,2,3\n"
+    "1,triangle,3.333,6.666,50.0,3,1,3,4\n"
+)
+EDGES_CSV = (
+    "edge_id,node_a,node_b,cell_a,cell_b,length_m,edge_kind,is_river\n"
+    "0,1,2,0,1,10.0,interior,false\n"
+    "1,2,3,0,-1,14.142135623730951,boundary,false\n"
+)
+FRACTIONS_CSV = "cell_id,geology_key,fraction\n0,granite,1.0\n"
 
 
-DUPUIT = BUNDLES / "dupuit_circular_island_ocean_irregular_tri_radial_48"
-
-
-@pytest.mark.skipif(not DUPUIT.is_dir(), reason="bundle not on disk")
-def test_read_bundle_tables():
-    bundle = read_bundle(DUPUIT)
-    nodes, cells, edges = bundle["nodes"], bundle["cells"], bundle["edges"]
-    assert bundle["metadata"]["bundle_schema_version"] == "mesh_catchment_bundle_v1"
-    assert bundle["metadata"]["crs"] == "EPSG:2154"
-    assert bundle["mesh_path"] == (DUPUIT / "mesh_2d.msh").resolve()
-    assert bundle["mesh_summary"] is not None
-    assert len(nodes["x"]) == 625 and len(cells["cell_id"]) == 1200
-    assert cells["nodes"].shape == (1200, 3)
-    assert cells["nodes"][:2].tolist() == [[0, 1, 2], [0, 2, 3]]
-    assert nodes["x"][:2].tolist() == [265705.0, 265725.0]
-    assert nodes["z_top"][0] == 12.0
-    assert cells["area_m2"][0] == pytest.approx(26.105238)
-    assert cells["hydraulic_conductivity_m_s"][0] == 5e-6
-    assert cells["storage_coefficient"][0] == 0.1
-    assert cells["geology_key"][0] == "ring_1"
-    assert edges["cell_b"].dtype == np.int64 and edges["is_river"].dtype == bool
-    assert edges["edge_kind"][0] == "internal" and edges["cell_b"][0] == 47
-    boundary = edges["edge_kind"] == "boundary"
-    assert boundary.any() and (edges["cell_b"][boundary] == -1).all()
-    assert bundle["geology_fractions"]["fraction"].dtype == np.float64
-
-
-@pytest.mark.skipif(not DUPUIT.is_dir(), reason="bundle not on disk")
-def test_bundle_nodes_are_the_msh_vertices():
-    bundle = read_bundle(DUPUIT)
-    t = read_msh(bundle["mesh_path"])
-    xy = np.column_stack((bundle["nodes"]["x"], bundle["nodes"]["y"]))
-    assert np.allclose(xy, t.vertices, atol=1e-6)
-    assert np.array_equal(bundle["cells"]["nodes"], t.triangles)
-
-
-def write_small_bundle(folder: Path, *, ncvert: bool) -> Path:
+def bundle(tmp_path: Path, with_summary: bool = True) -> Path:
+    folder = tmp_path / "bundle"
     folder.mkdir()
-    (folder / "metadata.json").write_text('{"crs": "EPSG:2154", "files": {"mesh": "x.msh"}}')
-    (folder / "nodes.csv").write_text("node_id,x,y\n0,0,0\n1,1,0\n2,1,1\n3,0,1\n4,2,1\n")
-    head = "cell_id,geom_type,ncvert," if ncvert else "cell_id,geom_type,"
-    count = lambda n: f"{n}," if ncvert else ""  # noqa: E731
-    (folder / "cells.csv").write_text(
-        head
-        + "n0,n1,n2,n3,centroid_x,centroid_y,area_m2,z_top_centroid,geology_code\n"
-        + f"0,triangle,{count(3)}0,1,2,,0.7,0.3,0.5,4.5,\n"
-        + f"1,quad,{count(4)}0,1,2,3,0.5,0.5,1.0,,7\n"
-    )
-    (folder / "edges.csv").write_text(
-        "edge_id,node_a,node_b,cell_a,cell_b,length_m,edge_kind,is_river\n"
-        "0,0,2,0,1,1.4,internal,TRUE\n1,0,1,0,,1.0,boundary,false\n"
-    )
+    (folder / "metadata.json").write_text(json.dumps(BUNDLE_METADATA))
+    if with_summary:
+        (folder / "mesh_summary.json").write_text(json.dumps({"n_cells": 2}))
+    (folder / "mesh_2d.msh").write_text(HEAD + NAMES + BODY)
+    (folder / "nodes.csv").write_text(NODES_CSV)
+    (folder / "cells.csv").write_text(CELLS_CSV)
+    (folder / "edges.csv").write_text(EDGES_CSV)
+    (folder / "cell_geology_fractions.csv").write_text(FRACTIONS_CSV)
     return folder
 
 
-@pytest.mark.parametrize("ncvert", [True, False])
-def test_read_bundle_variable_nodes_and_optional_columns(tmp_path, ncvert):
-    bundle = read_bundle(write_small_bundle(tmp_path / "b", ncvert=ncvert))
-    cells, edges = bundle["cells"], bundle["edges"]
-    assert cells["nodes"].tolist() == [[0, 1, 2, -1], [0, 1, 2, 3]]
-    assert np.isnan(cells["z_top_centroid"][1]) and cells["z_top_centroid"][0] == 4.5
-    assert np.isnan(cells["z_bottom_mean"]).all()
-    assert cells["geology_code"].tolist() == [-1, 7]
-    assert cells["geology_key"].tolist() == ["", ""]
-    assert edges["cell_b"].tolist() == [1, -1]
-    assert edges["is_river"].tolist() == [True, False]
-    assert bundle["mesh_path"] == (tmp_path / "b" / "x.msh").resolve()
-    assert bundle["mesh_summary"] is None
-    assert bundle["geology_fractions"]["cell_id"].size == 0
+def test_read_bundle_reads_the_tables_back(tmp_path):
+    out = read_bundle(bundle(tmp_path))
+    assert out["metadata"]["schema_version"] == "mesh_catchment_bundle_v1"
+    assert out["mesh_summary"] == {"n_cells": 2}
+    assert out["mesh_path"].name == "mesh_2d.msh" and out["mesh_path"].is_file()
+    assert out["nodes"]["x"].tolist() == [0.0, 10.0, 10.0, 0.0]
+    assert out["cells"]["nodes"].tolist() == [[1, 2, 3], [1, 3, 4]]
+    assert out["cells"]["area_m2"].tolist() == [50.0, 50.0]
+    # the empty cell_b column reads -1, the boundary edge
+    assert out["edges"]["cell_b"].tolist() == [1, -1]
+    assert out["edges"]["is_river"].tolist() == [False, False]
+    assert out["geology_fractions"]["fraction"].tolist() == [1.0]
 
 
-def test_bundle_refusals(tmp_path):
-    (tmp_path / "empty").mkdir()
-    with pytest.raises(NotFoundError, match=r"HMPY\.E002: .*metadata\.json is missing"):
+def test_read_bundle_without_optional_files(tmp_path):
+    folder = bundle(tmp_path, with_summary=False)
+    (folder / "mesh_summary.json").unlink(missing_ok=True)
+    (folder / "cell_geology_fractions.csv").unlink()
+    (folder / "edges.csv").unlink()
+    out = read_bundle(folder)
+    assert out["mesh_summary"] is None
+    assert out["edges"]["edge_id"].size == 0
+    assert out["geology_fractions"]["cell_id"].size == 0
+
+
+def test_read_bundle_refuses_a_folder_without_metadata(tmp_path):
+    with pytest.raises(NotFoundError, match="metadata.json"):
         read_bundle(tmp_path / "empty")
-    bundle = write_small_bundle(tmp_path / "b", ncvert=True)
-    (bundle / "nodes.csv").write_text("node_id,x\n0,0\n")
-    with pytest.raises(MeshError, match=r"HMPY\.E303: nodes\.csv has no column 'y'"):
-        read_bundle(bundle)
+
+
+def test_read_bundle_refuses_a_table_without_its_required_column(tmp_path):
+    folder = bundle(tmp_path)
+    (folder / "nodes.csv").write_text("node_id,x\n1,0.0\n")
+    with pytest.raises(MeshError, match="HMPY.E303: nodes.csv has no column 'y'"):
+        read_bundle(folder)

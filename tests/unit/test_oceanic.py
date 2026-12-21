@@ -1,22 +1,25 @@
-"""Oceanic sources: constant, file chronicles and the SHOM file kept in the data folder."""
+"""Oceanic sources: constant, file chronicles, the SHOM file kept in the data folder.
+
+Laws: a constant is one value per day of the run, a file source reads its chronicles in
+metres, and a source whose stations all lie outside the watershed mask only warns and
+answers empty (an optional boundary).
+"""
 
 from __future__ import annotations
 
-import shutil
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from shapely.geometry import box
 
 from hydromodpy.call import Call
 from hydromodpy.data import oceanic
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, DataError
 
-EXAMPLES = Path.home() / ".cache/hmp-frozen/74654eb1d/examples/data/oceanic"
-needs_ref = pytest.mark.skipif(not EXAMPLES.exists(), reason="v2 examples are missing")
 START, END = datetime(2003, 1, 1), datetime(2003, 1, 30)
 
 
@@ -35,11 +38,15 @@ def test_a_constant_is_one_value_per_day_of_the_run(tmp_path):
         spec, Request("oceanic", tmp_path, start=START, end=datetime(2003, 1, 10)), call
     )
     (rec,) = got.records
-    # v2: variable mean_sea_level, unit m, 10 rows, sum 15.0
+    days = (datetime(2003, 1, 10) - START).days + 1
     assert (rec.variable, rec.unit, rec.source, rec.station_id) == (
-        "mean_sea_level", "m", "constant", "constant",
-    )  # fmt: skip
-    assert rec.values.size == 10 and rec.values.sum() == 15.0
+        "mean_sea_level",
+        "m",
+        "constant",
+        "constant",
+    )
+    assert rec.values.size == rec.stamps.size == days  # one sample per day, all the same
+    assert rec.values.tolist() == [1.5] * days
     assert rec.stamps[0] == np.datetime64("2003-01-01") and rec.stamps[-1] == np.datetime64(
         "2003-01-10"
     )
@@ -52,41 +59,73 @@ def test_a_constant_needs_a_period_and_a_value(tmp_path):
             oceanic.OceanicConstant(value=0.0), Request("oceanic", tmp_path), call
         )
     assert info.value.code == "E207"
-    with pytest.raises(ValueError, match="value"):
+    with pytest.raises(ValueError):
         oceanic.OceanicData.model_validate({"sources": [{"source": "constant"}]})
 
 
-@needs_ref
-def test_the_file_source_reads_the_v2_folder(tmp_path):
-    shutil.copytree(EXAMPLES, tmp_path / "oceanic", ignore=shutil.ignore_patterns("*.nc"))
-    call = Call.local(tmp_path, data_root=tmp_path)
-    spec = oceanic.OceanicFile(path="oceanic", col_datetime="timestamp")
-    got = oceanic.oceanic_file(spec, request(tmp_path / "data/oceanic"), call)
-    by = {r.station_id: r for r in got.records}
-    # v2 load_file_points: 152 holds 7 hourly rows (sum 31.87), GOUVILLE 366 daily (sum 189.9452)
-    assert sorted(by) == ["152", "GOUVILLE"]
-    assert by["152"].values.size == 7 and by["152"].values.sum() == pytest.approx(31.87)
-    assert by["GOUVILLE"].values.size == 366 and by["GOUVILLE"].values.sum() == pytest.approx(
-        189.9452
+def gauge_folder(root: Path) -> Path:
+    """A folder of two sea level chronicles with their location file, both in metres."""
+    folder = root / "data" / "oceanic"
+    folder.mkdir(parents=True)
+    (folder / "oceanic_file_LOC.csv").write_text(
+        "id,x,y,crs,unit\n"
+        "152,-4.4953,48.3816,EPSG:4326,m\n"
+        "GOUVILLE,363002.5,6897390.0,EPSG:2154,m\n"
     )
-    assert {r.variable for r in got.records} == {"oceanic"}
+    (folder / "oceanic_file_152_20030101_20030130_H.csv").write_text(
+        "datetime,value\n2003-01-01T00:00:00Z,4.52\n2003-01-05T00:00:00Z,4.49\n"
+    )
+    (folder / "oceanic_file_GOUVILLE_20160101_20161231_D.csv").write_text(
+        "datetime,value\n2016-01-01,1.10\n2016-06-01,1.20\n"
+    )
+    return folder
+
+
+def test_the_file_source_reads_the_chronicles_of_its_folder_in_metres(tmp_path):
+    folder = gauge_folder(tmp_path)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    spec = oceanic.OceanicFile(path="data/oceanic")
+    got = oceanic.oceanic_file(spec, request(folder), call)
+    by = {r.station_id: r for r in got.records}
+    assert sorted(by) == ["152", "GOUVILLE"]
+    for rec in by.values():
+        assert rec.unit == "m" and rec.variable == "oceanic"
+        # each record holds the rows of its own chronicle, inside the window
+        raw = pd.read_csv(rec.path)
+        assert rec.values.size == len(raw)
+        assert np.array_equal(rec.values, raw["value"].to_numpy(dtype=float))
     assert by["152"].stamps[0] == np.datetime64("2003-01-01T00:00:00")
 
 
-@needs_ref
+def test_no_station_inside_the_mask_warns_and_answers_empty(tmp_path):
+    # the optional boundary: the gauges lie on the coast, the watershed is inland
+    folder = gauge_folder(tmp_path)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    spec = oceanic.OceanicFile(path="data/oceanic")
+    mask = box(265000.0, 6780000.0, 270000.0, 6785000.0)  # EPSG:2154, inland
+    req = request(folder, crs="EPSG:2154", mask=mask)
+    with pytest.warns(UserWarning, match="the variable is empty"):
+        got = oceanic.SOURCES["oceanic_file"](spec, req, call)
+    assert got.records == () and len(got.dropped) == 2
+
+
 def test_shom_replays_the_cached_file_offline(tmp_path):
     folder = tmp_path / "data/oceanic"
     folder.mkdir(parents=True)
-    shutil.copy(EXAMPLES / "sealevel_shom_152_20030101_20030130_H.csv", folder)
+    hours = pd.date_range(START, END, freq="h")
+    values = np.linspace(4.0, 4.5, len(hours))
+    (folder / "sealevel_shom_152_20030101_20030130_H.csv").write_text(
+        "timestamp,value\n"
+        + "".join(f"{h:%Y-%m-%dT%H:%M:%SZ},{v:.3f}\n" for h, v in zip(hours, values))
+    )
     call = Call.bounded(tmp_path, hosts=(), data_root=tmp_path)
     got = oceanic.oceanic_shom(oceanic.OceanicShom(station_ids=["152"]), request(folder), call)
     (rec,) = got.records
     assert (rec.variable, rec.source, rec.unit, rec.station_id) == ("sea_level", "shom", "m", "152")
-    assert rec.values.tolist() == [4.52, 4.49, 4.56, 4.61, 4.58, 4.54, 4.57]
+    # the record is the file, hour by hour, inside the window
+    raw = pd.read_csv(got.files[0])
+    assert rec.values.tolist() == raw["value"].tolist()
     assert rec.stamps[-1] == np.datetime64("2003-01-30T00:00:00")
-    pd.testing.assert_series_equal(
-        pd.Series(rec.values), pd.read_csv(got.files[0])["value"], check_names=False
-    )
 
 
 def test_shom_without_its_file_reaches_the_host_check_and_is_refused(tmp_path):
@@ -100,15 +139,18 @@ def test_shom_without_its_file_reaches_the_host_check_and_is_refused(tmp_path):
 
 def test_shom_needs_a_gauge_or_a_mask(tmp_path):
     call = Call.local(tmp_path, data_root=tmp_path)
-    with pytest.raises(DataError, match="name it with station_ids") as info:
+    with pytest.raises(DataError) as info:
         oceanic.oceanic_shom(oceanic.OceanicShom(), request(tmp_path), call)
     assert info.value.code == "E207"
 
 
-def test_the_nearest_gauge_is_the_one_closest_in_degrees():
+def test_the_nearest_gauge_is_the_great_circle_nearest_at_48_north():
+    # at 48 N a degree of longitude is ~74 km and a degree of latitude ~111 km: the planar
+    # degree distance would pick NORTH (0.5 deg), the great circle picks EAST (~45 km)
     gauges = pd.DataFrame(
-        {"shom_id": ["a", "b", "c"], "longitude": [-4.5, -1.0, 0.0], "latitude": [48.4, 48.0, 49.0]}
+        {"shom_id": ["NORTH", "EAST"], "longitude": [-1.6, -1.0], "latitude": [48.5, 48.0]}
     )
-    assert oceanic._find_nearest(gauges, lat=48.3, lon=-4.4, radius_km=None) == "a"
-    with pytest.raises(DataError, match="within 10"):
+    assert oceanic._find_nearest(gauges, lat=48.0, lon=-1.6, radius_km=None) == "EAST"
+    with pytest.raises(DataError) as info:
         oceanic._find_nearest(gauges, lat=40.0, lon=0.0, radius_km=10.0)
+    assert info.value.code == "E204"

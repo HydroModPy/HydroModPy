@@ -1,11 +1,23 @@
-"""The static fields a run writes beside the heads: the mesh group, the geographic rasters, the descent.
+"""The static fields a run writes beside the heads, in `fields.zarr` of the run folder.
 
 The solver writes the time-varying fields and the derived properties; this step writes
-what the run knows around them, with the names, dtypes, dims and attributes of the v2:
-the UGRID `mesh/` group with the vertical arrays of the column, the descent of the model
-under `mesh/descent_*`, the rasters of the geographic step under `geographic/` and the
-CRS. v2: `results/zarr_store/geometry_writer.py`, `solver/modflow_common/descent_store.py`,
-`catchment/preprocess/store_ingestion.py`, `workflow/steps/run_outputs.py`.
+what the run knows around them. The store follows the CF-1.11 and UGRID-1.0 conventions,
+so any reader that opens it can plot the grid and locate it on the ground:
+
+- the CRS is written as CF grid-mapping attributes, on the root `crs` variable and on
+  each raster `<name>_crs` variable, the way a NetCDF reader expects them;
+- the UGRID `mesh/` group holds the topology of the grid (nodes, faces, cells) plus the
+  vertical arrays of the solved column: `topography`, `z_interfaces`, `layer_thickness`,
+  `idomain`;
+- the descent of the model is stored under `mesh/descent_*`, one array per face, with the
+  report counts as attributes of the receiver array;
+- the rasters of the geographic step are stored under `geographic/`, each on its own
+  x/y grid with its own transform: putting them on the DEM grid would resample them and
+  lose the resolution they were read at.
+
+The activity flags of `mesh/idomain` are integers because MODFLOW reads idomain as
+integers: -1 pass-through, 0 inactive, 1 active. All altitudes are metres, all areas
+square metres.
 """
 
 from __future__ import annotations
@@ -23,10 +35,10 @@ from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.routing import resolve_diagonal_neighbors
 
 RASTER_NODATA = -9999.0
-"""No-data value of a geographic raster that declares none (the v2 RASTER_NODATA)."""
+"""No-data value of a geographic raster that declares none, the usual GeoTIFF nodata."""
 
 BASIN_VERSION = 1
-"""Version of the basin rule, stored with the basin (v2 BASIN_VERSION)."""
+"""Version of the basin rule, stored with the basin so a reader knows which rule found the outlet."""
 
 ROOT_CRS_KEYS = (
     "grid_mapping_name",
@@ -35,7 +47,7 @@ ROOT_CRS_KEYS = (
     "semi_major_axis",
     "inverse_flattening",
 )
-"""Attributes the root `crs` variable carries, the ones `write_crs` of the v2 keeps."""
+"""The CF grid-mapping attributes the root `crs` variable carries, with the WKT and the EPSG code."""
 
 Z_INTERFACE_ATTRS: dict[str, object] = {
     "long_name": "Altitude of layer interfaces",
@@ -43,6 +55,7 @@ Z_INTERFACE_ATTRS: dict[str, object] = {
     "standard_name": "altitude",
     "positive": "up",
 }
+"""The attributes of `mesh/z_interfaces`, altitudes in metres, positive up."""
 
 IDOMAIN_FLAGS: dict[str, object] = {
     "_FillValue": -128,
@@ -50,23 +63,7 @@ IDOMAIN_FLAGS: dict[str, object] = {
     "flag_values": [-1, 0, 1],
     "flag_meanings": "pass_through inactive active",
 }
-"""The activity flags of `mesh/idomain`, with the integer sentinel the v2 stamps on it."""
-
-DESCENT_ARRAYS = (
-    ("descent_receiver", "receiver", "int64", "Receiver cell of the descent"),
-    ("descent_surface", "surface", "float64", "Filled surface of the descent"),
-    ("descent_base_level", "base_level", "bool", "Seeds of the descent"),
-    (
-        "descent_constant_head",
-        "constant_head",
-        "bool",
-        "Constant-head cells, where water leaves the model",
-    ),
-    ("descent_raised", "raised", "bool", "Cells the descent raised"),
-    ("descent_channel", "channel", "bool", "Cells of the channel tree"),
-    ("descent_pinned", "pinned", "bool", "Cells draining to their pin"),
-)
-"""The per-face descent arrays, (zarr name, Descent field, dtype, long_name)."""
+"""The activity flags of `mesh/idomain` in the MODFLOW convention, with the int8 fill value."""
 
 _DEGREE_AXES = {
     "x": {"standard_name": "longitude", "units": "degrees_east"},
@@ -79,7 +76,7 @@ _METRE_AXES = {
 
 
 def crs_attributes(crs: str | None) -> dict[str, object]:
-    """The CF grid-mapping attributes of a CRS (`to_cf` plus `epsg_code`), empty without one."""
+    """The CF grid-mapping attributes of a CRS, `to_cf` plus `epsg_code`; empty without one."""
     if not crs:
         return {}
     from pyproj import CRS
@@ -99,7 +96,7 @@ def crs_attributes(crs: str | None) -> dict[str, object]:
 
 
 def _grid_mapping_attrs(crs: str) -> dict[str, object]:
-    """The attrs of a raster `<name>_crs` variable: exactly `to_cf`, as the v2 writes them."""
+    """The CF grid-mapping attributes of a raster `<name>_crs` variable, from `to_cf`."""
     if not crs:
         return {}
     from pyproj import CRS
@@ -112,6 +109,7 @@ def _grid_mapping_attrs(crs: str) -> dict[str, object]:
 
 
 def _root_crs_attrs(crs: str) -> dict[str, object]:
+    """The attributes of the root `crs` variable: the CF keys of ROOT_CRS_KEYS, with fallbacks."""
     attrs = {k: v for k, v in crs_attributes(crs).items() if k in ROOT_CRS_KEYS}
     attrs.setdefault("grid_mapping_name", "latitude_longitude")
     attrs.setdefault("crs_wkt", str(crs))
@@ -119,6 +117,7 @@ def _root_crs_attrs(crs: str) -> dict[str, object]:
 
 
 def _is_geographic(crs: str) -> bool:
+    """Whether the CRS is geographic, so its axes are degrees and not metres."""
     from pyproj import CRS
     from pyproj.exceptions import CRSError
 
@@ -211,14 +210,41 @@ def _write_descent(store: FolderStore, grid: Grid, model: Model) -> None:
             "max_lake_flood_m": float(descent.max_lake_flood_m),
             "max_pinned_raise_m": float(descent.max_pinned_raise_m),
         }
-        for name, field_name, dtype, long_name in DESCENT_ARRAYS:
-            attrs = receiver_attrs if name == "descent_receiver" else {"long_name": long_name}
-            store.write_array(
-                f"mesh/{name}",
-                np.asarray(getattr(descent, field_name), dtype=dtype),
-                ("face",),
-                attrs,
-            )
+        descent_arrays = {
+            "descent_receiver": (descent.receiver, "int64", receiver_attrs),
+            "descent_surface": (
+                descent.surface,
+                "float64",
+                {"long_name": "Filled surface of the descent"},
+            ),
+            "descent_base_level": (
+                descent.base_level,
+                "bool",
+                {"long_name": "Seeds of the descent, the rim and the constant-head cells"},
+            ),
+            "descent_constant_head": (
+                descent.constant_head,
+                "bool",
+                {"long_name": "Constant-head cells, where water leaves the model"},
+            ),
+            "descent_raised": (
+                descent.raised,
+                "bool",
+                {"long_name": "Cells the descent raised"},
+            ),
+            "descent_channel": (
+                descent.channel,
+                "bool",
+                {"long_name": "Cells of the channel tree"},
+            ),
+            "descent_pinned": (
+                descent.pinned,
+                "bool",
+                {"long_name": "Cells draining to their pin"},
+            ),
+        }
+        for name, (values, dtype, attrs) in descent_arrays.items():
+            store.write_array(f"mesh/{name}", np.asarray(values, dtype=dtype), ("face",), attrs)
         feet = np.unique(np.asarray(descent.dam_foot, dtype=np.int64))
         store.write_array(
             "mesh/descent_dam_foot",
@@ -240,7 +266,8 @@ def _write_descent(store: FolderStore, grid: Grid, model: Model) -> None:
                     "basin_version": BASIN_VERSION,
                 },
             )
-        # The v2 stores the fraction with the basin it weighs only.
+        # The fraction weighs the cells inside the delineated catchment, so it is
+        # stored only when a basin exists.
         if descent.basin is not None and descent.catchment_fraction is not None:
             store.write_array(
                 "mesh/catchment_fraction",
@@ -262,7 +289,7 @@ def _write_descent(store: FolderStore, grid: Grid, model: Model) -> None:
 def _write_geographic(store: FolderStore, site: Site) -> None:
     """The rasters of the geographic step under `geographic/`, each on its own x/y grid."""
     fields = geographic_fields(site)
-    crs = str(getattr(site, "crs", "") or "")
+    crs = site.crs or ""
     cf = _grid_mapping_attrs(crs)
     geographic = _is_geographic(crs)
     for name in STORED_RASTERS:
@@ -308,7 +335,7 @@ def _write_geographic(store: FolderStore, site: Site) -> None:
 def write_fields(store: FolderStore, site: Site, grid: Grid, model: Model) -> None:
     """Write the static fields of the run: the CRS, the mesh group, the column, the descent, the rasters."""
     n_layers = int(np.atleast_2d(np.asarray(model.column.botm)).shape[0])
-    crs = getattr(site, "crs", None) or grid.crs
+    crs = site.crs or grid.crs
     if crs:
         store.write_array("crs", np.zeros((), dtype="int32"), (), _root_crs_attrs(str(crs)))
     _write_mesh(store, grid, n_layers)

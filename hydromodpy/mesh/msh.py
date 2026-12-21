@@ -1,12 +1,11 @@
-"""Mesh files: gmsh `.msh` (format 2.2 ASCII), VTU for ParaView, and mesh exchange bundles.
+"""Mesh files: gmsh `.msh` (format 2.2 ASCII) read and written, VTU for ParaView, exchange
+bundles, and the domain outline.
 
-`read_msh` gives a `Triangulation` in the order of the file. Its named line groups
-(`$PhysicalNames`) become edge labels. `domain_polygon` gives the outline of a mesh from
-its boundary edges. `to_vtu` writes a `Grid` and its cell values. `read_bundle` reads a
-folder `mesh_2d.msh` + CSV tables + `metadata.json` as plain arrays and dicts.
-
-The v2 read the file with meshio and fell back to its own parser. Here one parser reads
-the format 2.2 ASCII subset, with node tags mapped to indices in file order as meshio does.
+`read_msh` gives a `Triangulation` in the order of the file; its named line groups
+(`$PhysicalNames`) become edge labels. `write_msh` writes one back, `to_vtu` writes a
+`Grid` for ParaView, `read_bundle` reads a mesh exchange bundle folder back as plain
+arrays. `domain_polygon` gives the outline of a mesh from its boundary edges. One parser
+reads the format 2.2 ASCII subset, with node tags mapped to indices in file order.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ import numpy as np
 
 from hydromodpy.errors import MeshError, NotFoundError
 from hydromodpy.grid import Grid
-from hydromodpy.mesh.plan import Triangulation
+from hydromodpy.mesh.inputs import Triangulation
 
 VERTEX_TOLERANCE = 1e-9
 """Distance below which two vertices, or a vertex and an edge, touch, relative to the extent."""
@@ -31,9 +30,6 @@ POINTS_SHOWN = 5
 
 _LINE, _TRIANGLE = 1, 2
 """Gmsh element types of a two-node line and of a three-node triangle."""
-
-BUNDLE_SCHEMA_VERSION = "mesh_catchment_bundle_v1"
-"""Version of the bundle format, as `metadata.json` declares it."""
 
 
 # -- read ----------------------------------------------------------------------
@@ -59,7 +55,7 @@ def read_msh(path: str | Path) -> Triangulation:
             f"{source} cannot be read as a triangulation: {exc}, write it as gmsh 2.2 ASCII",
             code="E303",
         ) from exc
-    check_triangulation(vertices, triangles, source=str(source))
+    _check_triangulation(vertices, triangles, source=str(source))
     return Triangulation(vertices=vertices, triangles=triangles, edge_labels=labels)
 
 
@@ -119,12 +115,12 @@ def _parse_msh22(lines: list[str]) -> tuple[np.ndarray, np.ndarray, dict[str, np
     return points, np.asarray(triangles, dtype=np.int64), labels
 
 
-def check_triangulation(vertices: np.ndarray, triangles: np.ndarray, *, source: str) -> None:
+def _check_triangulation(vertices: np.ndarray, triangles: np.ndarray, *, source: str) -> None:
     """Refuse a T-junction and warn on duplicate vertices of a triangulation.
 
-    The tolerance is `VERTEX_TOLERANCE` times the diagonal of the vertex bounds. `source`
-    names the mesh in the messages. A vertex inside the edge of a triangle that does not
-    hold it leaves boundary edges inside the domain, closed to flow.
+    The tolerance is `VERTEX_TOLERANCE` times the diagonal of the vertex bounds. A vertex
+    inside the edge of a triangle that does not hold it leaves boundary edges inside the
+    domain, closed to flow.
     """
     import shapely
     from scipy.spatial import cKDTree
@@ -180,9 +176,8 @@ def _coordinates(points: np.ndarray) -> str:
 def domain_polygon(vertices: np.ndarray, cells: np.ndarray):
     """Outline of a planar mesh from its boundary edges, holes included.
 
-    A boundary edge belongs to one cell. `cells` holds node indices, -1 after the last
-    node of a cell, so triangles, quads and polygons all work. The outer ring is the
-    polygon of largest area, and the polygons it contains are its holes.
+    A boundary edge belongs to one cell. The outer ring is the polygon of largest area,
+    and the polygons it contains are its holes.
     """
     from shapely.geometry import LineString, Polygon
     from shapely.ops import polygonize, unary_union
@@ -256,6 +251,9 @@ def write_msh(path: str | Path, triangulation: Triangulation) -> Path:
     return target
 
 
+# -- VTU for ParaView ----------------------------------------------------------
+
+
 def to_vtu(
     grid: Grid,
     path: str | Path,
@@ -264,7 +262,7 @@ def to_vtu(
     """Write a `Grid` and per-cell arrays to a VTU file for ParaView, and return the path.
 
     A 2-D array of shape (n_cells, k) is written as k components. Cells of one node count
-    make a triangle or quad block. Any other grid makes one polygon block per run of cells
+    make a triangle or quad block, any other mix makes one polygon block per run of cells
     of one node count. A VTU file carries no CRS.
     """
     import meshio
@@ -296,11 +294,14 @@ def to_vtu(
     return target
 
 
-# -- bundles -------------------------------------------------------------------
+# -- exchange bundles ------------------------------------------------------------
 
-_KINDS = {"i": "integer", "f": "float", "of": "float or NaN", "oi": "integer or -1"}
-"""Column kinds of the bundle tables. `of` and `oi` may be absent or empty in the file."""
+_BUNDLE_SCHEMA_VERSION = "mesh_catchment_bundle_v1"
+"""Version of the bundle format, as `metadata.json` declares it."""
 
+# Column kinds of the bundle tables: i integer, f float, of float or NaN, oi integer or
+# -1, b bool, s text. The kinds i and f are required in the file, the others take their
+# default (NaN, -1, empty) when the column is absent or empty.
 _NODES = {"node_id": "i", "x": "f", "y": "f", "z_top": "of", "z_bottom": "of"}
 _CELLS = {
     "cell_id": "i",
@@ -331,43 +332,52 @@ _EDGES = {
 }
 _FRACTIONS = {"cell_id": "i", "geology_key": "s", "fraction": "f"}
 _REQUIRED = {"i", "f"}
-"""Kinds of a column the file must hold. The others take their default when absent."""
 
 
 def read_bundle(folder: str | Path) -> dict:
-    """Read a mesh exchange bundle as plain arrays and dicts.
+    """Read a mesh exchange bundle folder as plain arrays and dicts.
 
-    The result holds `metadata` and `mesh_summary` (dicts, the summary `None` when absent),
-    `mesh_path` (the `.msh` the metadata names, resolved), and the tables `nodes`, `cells`,
-    `edges` and `geology_fractions`, each a dict of column name to array. An optional float
-    column that is absent or empty is NaN, an optional integer one is -1 (so `cell_b` is -1
-    on the boundary). `cells["nodes"]` is (n_cells, width) node ids as the file gives them,
-    -1 after the last node of a cell. A table file that is absent gives empty arrays.
+    The folder holds `metadata.json` (required), an optional `mesh_summary.json`, the
+    `.msh` the metadata names, and the CSV tables `nodes.csv`, `cells.csv`, `edges.csv`,
+    `cell_geology_fractions.csv`. The result holds `metadata` and `mesh_summary` (dicts,
+    the summary None when absent), `mesh_path` (the `.msh` the metadata names, resolved),
+    and the tables `nodes`, `cells`, `edges`, `geology_fractions`, each a dict of column
+    name to array. An optional float column that is absent or empty reads NaN, an
+    optional integer one -1 (so `cell_b` is -1 on the boundary). `cells["nodes"]` is the
+    (n_cells, width) vertex ids of each cell, -1 padded after its last corner. A table
+    file that is absent gives empty arrays.
     """
     base = Path(folder).resolve()
     metadata_path = base / "metadata.json"
     if not metadata_path.is_file():
         raise NotFoundError(f"{metadata_path} is missing, a bundle needs its metadata.json")
     metadata = dict(json.loads(metadata_path.read_text(encoding="utf-8")))
+    version = metadata.get("schema_version")
+    if version is not None and version != _BUNDLE_SCHEMA_VERSION:
+        raise MeshError(
+            f"bundle {base} declares schema_version {version!r}, this reader takes "
+            f"{_BUNDLE_SCHEMA_VERSION!r}: rewrite the bundle",
+            code="E303",
+        )
     summary_path = base / "mesh_summary.json"
     summary = (
         json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else None
     )
     files = metadata.get("files") if isinstance(metadata.get("files"), dict) else {}
-    cells = _table(base / "cells.csv", _CELLS)
+    cells = _bundle_table(base / "cells.csv", _CELLS)
     cells["nodes"] = _cell_nodes(base / "cells.csv")
     return {
         "metadata": metadata,
         "mesh_summary": summary,
         "mesh_path": (base / str(files.get("mesh", "mesh_2d.msh"))).resolve(),
-        "nodes": _table(base / "nodes.csv", _NODES),
+        "nodes": _bundle_table(base / "nodes.csv", _NODES),
         "cells": cells,
-        "edges": _table(base / "edges.csv", _EDGES),
-        "geology_fractions": _table(base / "cell_geology_fractions.csv", _FRACTIONS),
+        "edges": _bundle_table(base / "edges.csv", _EDGES),
+        "geology_fractions": _bundle_table(base / "cell_geology_fractions.csv", _FRACTIONS),
     }
 
 
-def _rows(path: Path) -> list[dict[str, str]]:
+def _bundle_rows(path: Path) -> list[dict[str, str]]:
     """The rows of a CSV file as dicts of text, none when the file is absent."""
     if not path.is_file():
         return []
@@ -375,9 +385,9 @@ def _rows(path: Path) -> list[dict[str, str]]:
         return [dict(row) for row in csv.DictReader(stream)]
 
 
-def _table(path: Path, columns: dict[str, str]) -> dict[str, np.ndarray]:
-    """One table as arrays by column. A required column the file lacks is refused."""
-    rows = _rows(path)
+def _bundle_table(path: Path, columns: dict[str, str]) -> dict[str, np.ndarray]:
+    """One CSV table as arrays by column. A required column the file lacks is refused."""
+    rows = _bundle_rows(path)
     table: dict[str, np.ndarray] = {}
     for name, kind in columns.items():
         if rows and name not in rows[0] and kind in _REQUIRED:
@@ -404,9 +414,9 @@ def _table(path: Path, columns: dict[str, str]) -> dict[str, np.ndarray]:
 
 
 def _cell_nodes(path: Path) -> np.ndarray:
-    """Node ids of each cell. `ncvert` gives the count, else every filled `n<k>` counts."""
+    """Vertex ids of each cell. `ncvert` gives the count, else every filled `n<k>` counts."""
     lists: list[list[int]] = []
-    for row in _rows(path):
+    for row in _bundle_rows(path):
         ncvert = (row.get("ncvert") or "").strip()
         if ncvert:
             lists.append([int(row[f"n{k}"]) for k in range(int(ncvert))])

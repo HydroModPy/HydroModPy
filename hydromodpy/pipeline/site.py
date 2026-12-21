@@ -1,7 +1,9 @@
 """The site step of a run: the DEM of [data.dem], the terrain engine, the river network.
 
-The order is the v2 one. The DEM is asked over the box the catchment declares, the
-engine conditions it and delineates the domain, then the network is traced on it.
+The DEM is asked over the box the catchment declares, the
+engine conditions it and delineates the domain, then the network is traced on it. A second
+pass on a corrected ground (`pipeline/ground.py`) rebuilds the site the same way, through
+`site_on`.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from pathlib import Path
 
 from hydromodpy.call import Call, OutOfBounds, require_path
 from hydromodpy.data import SOURCES
+from hydromodpy.data.dem import DemRgeAlti
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, NotFoundError
 from hydromodpy.registry import with_plugins
@@ -63,9 +66,11 @@ def dem_of(data, geographic: GeographicOptions, call: Call) -> tuple[Raster, str
     if data.dem is None:
         return None
     spec = data.dem.sources[0]
+    # only the RGE ALTI source asks a resolution; the other DEM sources read what they find
+    resolution_m = spec.resolution_m if isinstance(spec, DemRgeAlti) else None
     bbox, crs = (None, None)
     if spec.source not in ("file", "url"):
-        bbox, crs = dem_extent(geographic, spec.source, getattr(spec, "resolution_m", None))
+        bbox, crs = dem_extent(geographic, spec.source, resolution_m)
     request = Request(variable="dem", folder=call.data_root / "data" / "dem", bbox=bbox, crs=crs)
     loaded = with_plugins("data.source", SOURCES)[f"dem_{spec.source}"](spec, request, call)
     return loaded.rasters[0], loaded.state
@@ -85,19 +90,25 @@ def project_file(path: Path | str, call: Call, key: str) -> Path:
     return path
 
 
-def site_of(geographic: GeographicOptions, data, call: Call) -> Site:
-    """The site of the run, its terrain products kept in the product store of the project."""
+def with_polygon_file(geographic: GeographicOptions, call: Call) -> GeographicOptions:
+    """The options with the polygon file of the catchment read from the project folder."""
     catch = geographic.catchment
-    if catch is not None and catch.kind == "from_polyg_shp":
-        path = project_file(catch.polyg_shp_path, call, "geographic.catchment.polyg_shp_path")
-        geographic = geographic.model_copy(
-            update={"catchment": catch.model_copy(update={"polyg_shp_path": path})}
-        )
+    if catch is None or catch.kind != "from_polyg_shp":
+        return geographic
+    path = project_file(catch.polyg_shp_path, call, "geographic.catchment.polyg_shp_path")
+    catch = catch.model_copy(update={"polyg_shp_path": path})
+    return geographic.model_copy(update={"catchment": catch})
+
+
+def work_of(call: Call) -> Path:
+    """The terrain work folder of the project, where the engine writes its products."""
     work = call.root / ".hmp" / "terrain"
     work.mkdir(parents=True, exist_ok=True)
-    dem, state = None, "raw"
-    if geographic.source_mode == "standard":
-        dem, state = dem_of(data, geographic, call) or (None, "raw")
+    return work
+
+
+def site_on(geographic: GeographicOptions, dem: Raster | None, state: str, call: Call) -> Site:
+    """The site built on one DEM (`state` = "raw" or "conditioned"), with its river network."""
     engines = with_plugins("terrain.engine", TERRAIN_ENGINES)
     if geographic.terrain_engine not in engines:
         raise ConfigError(
@@ -105,10 +116,22 @@ def site_of(geographic: GeographicOptions, data, call: Call) -> Site:
             f"{sorted(engines)}, pick one or install its plugin",
             code="E101",
         )
-    engine = engines[geographic.terrain_engine]
-    site = build_site(geographic, dem, engine, work, state, store=call.root)
+    site = build_site(
+        geographic, dem, engines[geographic.terrain_engine], work_of(call), state, store=call.root
+    )
+    # the ground step re-delineates on a corrected DEM with the state of the first pass
+    site = replace(site, metadata={**site.metadata, "dem_state": state})
     if geographic.source_mode == "synthetic" or not geographic.river_network.enabled:
         return site
-    rasters, lines, summary = streams.network(site, geographic.river_network, work)
+    rasters, lines, summary = streams.network(site, geographic.river_network, work_of(call))
     meta = {**site.metadata, **{f"river_network_{k}": str(v) for k, v in summary.items()}}
     return replace(site, rasters={**site.rasters, **rasters}, network=lines, metadata=meta)
+
+
+def site_of(geographic: GeographicOptions, data, call: Call) -> Site:
+    """The site of the run, its terrain products kept in the product store of the project."""
+    geographic = with_polygon_file(geographic, call)
+    dem, state = None, "raw"
+    if geographic.source_mode == "standard":
+        dem, state = dem_of(data, geographic, call) or (None, "raw")
+    return site_on(geographic, dem, state, call)

@@ -24,7 +24,7 @@ on_windows = pytest.mark.skipif(os.name != "nt", reason="proves a Windows behavi
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        # `native_io_path` of the v2 (core/io/filesystem.py), the Windows branch.
+        # The Windows branch of the long-path prefix.
         ("C:\\data\\run", "\\\\?\\C:\\data\\run"),
         ("\\\\srv\\share\\run", "\\\\?\\UNC\\srv\\share\\run"),
         ("\\\\?\\C:\\data\\run", "\\\\?\\C:\\data\\run"),
@@ -43,7 +43,7 @@ def test_native_path_is_the_resolved_path_off_windows(scratch):
 @pytest.mark.parametrize(
     ("length", "windows", "refused"),
     [
-        # `check_project_root` of the v2: 259 - 160 = 99 characters at most.
+        # 259 - 160 = 99 characters at most on Windows.
         (99, True, False),
         (100, True, True),
         (500, False, False),
@@ -243,7 +243,6 @@ def test_bin_dir(monkeypatch, scratch):
 @pytest.mark.parametrize(
     ("stem", "library", "system", "expected"),
     [
-        # `_SOLVER_FILENAMES` of the v2 (solver/modflow_common/binaries.py).
         ("mf6", False, "linux", "mf6"),
         ("mf6", False, "win", "mf6.exe"),
         ("mf6", False, "win32", "mf6.exe"),

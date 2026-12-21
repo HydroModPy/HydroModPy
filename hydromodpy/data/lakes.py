@@ -1,14 +1,8 @@
 """Lake data: footprint, stage-volume-area table, bed raster, and four observed series.
 
-Geometry, bathymetry and abacus are files or urls read in place. Levels, inflow, outflow
-and withdrawal are folders of chronicles whose station id is the lake id, read by
-`stations.read_chronicles`. The `lake_*` matchers pair what was loaded with the lake ids
-of the flow section.
-
-v2: data/variables/lake_geometry, lake_bathymetry, lake_abacus (config, custom, read),
-lake_series.py, ingest/tables.py `convert_abacus_to_parquet`, schemas/abacus.py. The v2
-wrote a GeoParquet or Parquet copy of each file. Here the frame is returned as read.
-An abacus is a table, so it travels in `Loaded.features` as a DataFrame.
+Geometry, bathymetry and abacus are files or urls read in place. Levels, inflow, outflow and
+withdrawal are folders of chronicles whose station id is the lake id. The `lake_*` matchers
+pair what was loaded with the lake ids of the flow section; an abacus travels in `features`.
 """
 
 from __future__ import annotations
@@ -29,18 +23,17 @@ from .source import INTERNAL_UNIT, Loaded, Request, UrlOptions, source, url_sour
 from .stations import StationFile
 
 DEFAULT_CRS = "EPSG:2154"
-_CRS_DOC = (
-    "CRS to use for a file that carries none of its own. Only a value written here is "
-    "used: without it, a file with no CRS is refused."
-)
+_CRS_DOC = "CRS of a file that declares none. Only a written value is used."
 
 
 class _Entry(BaseModel):
+    """The base of every lake source entry."""
+
     model_config = ConfigDict(extra="forbid")
 
 
 class _Section(_Entry):
-    """A lake section. `refused` maps a v2 key that no step read to the reason it is refused."""
+    """A lake section. `refused` maps a key that no step read to the reason it is refused."""
 
     refused: ClassVar[Mapping[str, str]] = {}
 
@@ -54,28 +47,26 @@ class _Section(_Entry):
         return data
 
 
-# -- geometry -------------------------------------------------------------------------------
-
-
 class LakeGeometryFile(_Entry):
     """A lake footprint (polygons, and the dam line or outlet points) as SHP, GPKG or GeoJSON."""
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Vector file. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="Vector file. Relative: project folder, workspace:<name> reads "
+        "data/lake_geometry/<name>."
     )
     default_crs: str = Field(DEFAULT_CRS, description=_CRS_DOC)
 
 
 class LakeGeometryUrl(UrlOptions):
-    """A remote lake footprint, downloaded into the data cache."""
+    """A lake footprint at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
 
 
 class LakeGeometryData(_Section):
-    """[data.lake_geometry]"""
+    """[data.lake_geometry]: the footprint sources."""
 
     refused = {
         "id": (
@@ -96,7 +87,8 @@ def read_geometry(spec: Any, request: Request, call: Call) -> Loaded:
     frame = gpd.read_file(path)
     if frame.empty:
         raise DataError(
-            f"lake_geometry: {path} holds no feature. Give a file with a lake", code="E201"
+            f"lake_geometry: {path} holds no polygon. Give a file with a lake footprint",
+            code="E201",
         )
     crs = crs_of_a_user_file(frame.crs, spec, path=path, variable="lake_geometry")
     if frame.crs is None:
@@ -107,28 +99,26 @@ def read_geometry(spec: Any, request: Request, call: Call) -> Loaded:
 lake_geometry_file = source("lake_geometry", "file", kind="files")(read_geometry)
 
 
-# -- bathymetry -----------------------------------------------------------------------------
-
-
 class LakeBathymetryFile(_Entry):
     """A lake bed raster (GeoTIFF, ASC), used when a lake enables bed reconstruction."""
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Raster file. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="Raster file. Relative: project folder, workspace:<name> reads "
+        "data/lake_bathymetry/<name>."
     )
     default_crs: str = Field(DEFAULT_CRS, description=_CRS_DOC)
 
 
 class LakeBathymetryUrl(UrlOptions):
-    """A remote lake bed raster, downloaded into the data cache."""
+    """A lake bed raster at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
 
 
 class LakeBathymetryData(_Section):
-    """[data.lake_bathymetry]"""
+    """[data.lake_bathymetry]: the bed raster sources."""
 
     refused = {
         "id": (
@@ -142,18 +132,15 @@ class LakeBathymetryData(_Section):
 
 
 def read_bathymetry(spec: Any, request: Request, call: Call) -> Loaded:
+    """The bed raster of `spec.path`, read as a user raster."""
     return read_user_raster("lake_bathymetry", spec, call)
 
 
 lake_bathymetry_file = source("lake_bathymetry", "file", kind="files")(read_bathymetry)
 
 
-# -- abacus ---------------------------------------------------------------------------------
-
 ABACUS_COLUMNS = ("lake_id", "stage", "volume", "sarea")
-_LAKE_ID = Field(
-    None, description="Lake id written into the table when the file has no lake_id column."
-)
+_LAKE_ID = Field(None, description="Lake id written into the table when the file has no lake_id")
 
 
 class LakeAbacusFile(_Entry):
@@ -161,13 +148,14 @@ class LakeAbacusFile(_Entry):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="CSV or Parquet table. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="CSV or Parquet table. Relative: project folder, workspace:<name> reads "
+        "data/lake_abacus/<name>."
     )
     lake_id: str | None = _LAKE_ID
 
 
 class LakeAbacusUrl(UrlOptions):
-    """A remote abacus table, downloaded into the data cache."""
+    """A stage-volume-area table at a URL, downloaded once into the data cache."""
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
@@ -175,7 +163,7 @@ class LakeAbacusUrl(UrlOptions):
 
 
 class LakeAbacusData(_Section):
-    """[data.lake_abacus]"""
+    """[data.lake_abacus]: the table sources."""
 
     refused = {
         "id": (
@@ -189,14 +177,18 @@ class LakeAbacusData(_Section):
 
 
 def _check_abacus(frame, name: str):
-    """The abacus contract of the v2: floats, no gap, stage rising, volume not falling."""
+    """The abacus law: numeric columns, stage strictly rising, volume not falling.
+
+    The area `sarea` is only kept at 0 or more here. A model that fits the lake bed to it
+    also requires it not to fall with stage (`model.lake_bed`).
+    """
     import pandas as pd
 
     missing = [c for c in ABACUS_COLUMNS if c not in frame.columns]
     if missing:
         raise DataError(
-            f"abacus contract violated ({name}): missing columns {missing}. Write stage, "
-            "volume and sarea",
+            f"abacus contract violated ({name}): missing columns {missing}. Write lake_id, "
+            "stage, volume and sarea",
             code="E201",
         )
     frame = frame[list(ABACUS_COLUMNS)].copy()
@@ -242,8 +234,6 @@ def read_abacus(spec: Any, request: Request, call: Call) -> Loaded:
 lake_abacus_file = source("lake_abacus", "file", kind="files")(read_abacus)
 
 
-# -- observed series ------------------------------------------------------------------------
-
 SERIES = {
     "lake_levels": "lake_level",
     "lake_inflow": "lake_inflow",
@@ -260,8 +250,11 @@ class LakeSeriesData(_Entry):
 
 
 def _series(variable: str, record_variable: str):
+    """The `file` source of one lake series, read as chronicles of the lake ids."""
+
     @source(variable, "file", kind="points")
     def read(spec: StationFile, request: Request, call: Call) -> Loaded:
+        """Read the chronicles of the series of one lake variable."""
         return read_chronicles(
             spec,
             request,
@@ -272,9 +265,6 @@ def _series(variable: str, record_variable: str):
         )
 
     return read
-
-
-# -- matching what was loaded to the lakes ---------------------------------------------------
 
 
 def lake_polygons(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str, Any]:
@@ -293,7 +283,7 @@ def lake_polygons(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str
 
 
 def lake_abacus(loaded: Sequence[Loaded]) -> dict[str, dict[str, list[float]]]:
-    """The stage, volume and sarea columns of each lake."""
+    """The abacus of each lake: its stage, volume and sarea columns as lists."""
     found: dict[str, dict[str, list[float]]] = {}
     for item in loaded:
         if item.features is None:

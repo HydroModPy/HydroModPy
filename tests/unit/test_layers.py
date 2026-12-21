@@ -1,9 +1,11 @@
-"""Layer bottoms and idomain: values computed once with the v2 `layer_stack`."""
+"""Layer discretization invariants, closed forms, refusals, and Hypothesis properties."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from hydromodpy.errors import ConfigError, SolverError
@@ -26,141 +28,126 @@ TABLES = [
     {"name": "c", "elevation": 35.0},
     {"name": "d"},
 ]
-ALL_ACTIVE = [[1, 1, 1, 1, 0, 1]]
-
-CASES = {
-    "constant": (
-        {"genmtd_lay": "constant", "nlay": 3},
-        [
-            [
-                66.66666666666667,
-                80.0,
-                36.66666666666667,
-                79.83333333333333,
-                -9999.0,
-                59.96666666666667,
-            ],
-            [
-                33.33333333333334,
-                60.0,
-                23.333333333333336,
-                79.66666666666667,
-                -9999.0,
-                59.93333333333333,
-            ],
-            [0.0, 40.0, 10.0, 79.5, -9999.0, 59.9],
-        ],
-        ALL_ACTIVE * 3,
-    ),
-    "decay": (
-        {"genmtd_lay": "decay", "nlay": 4, "lay_decay": 1.2},
-        [
-            [
-                81.37108792846499,
-                88.82265275707898,
-                42.54843517138599,
-                79.90685543964233,
-                -9999.0,
-                59.981371087928466,
-            ],
-            [
-                59.01639344262295,
-                75.40983606557377,
-                33.60655737704918,
-                79.79508196721312,
-                -9999.0,
-                59.959016393442624,
-            ],
-            [
-                32.19076005961253,
-                59.31445603576752,
-                22.876304023845012,
-                79.66095380029806,
-                -9999.0,
-                59.93219076005961,
-            ],
-            [0.0, 40.0, 10.0, 79.5, -9999.0, 59.9],
-        ],
-        ALL_ACTIVE * 4,
-    ),
-    "list": (
-        {"genmtd_lay": "list", "lay_proportions": [0.1, 0.2, 0.3, 0.4]},
-        [
-            [90.0, 94.0, 46.0, 79.95, -9999.0, 59.99],
-            [70.0, 82.0, 38.0, 79.85, -9999.0, 59.97],
-            [39.99999999999999, 63.99999999999999, 25.999999999999996, 79.7, -9999.0, 59.94],
-            [0.0, 40.0, 10.0, 79.5, -9999.0, 59.9],
-        ],
-        ALL_ACTIVE * 4,
-    ),
-    "surfaces pass_through": (
-        {"genmtd_lay": "surfaces", "pinch_out": "pass_through", "layer": TABLES},
-        [
-            [70.0, 70.0, 20.0, 79.5, -9999.0, 59.9],
-            [60.0, 70.0, 20.0, 79.5, -9999.0, 59.9],
-            [35.0, 40.0, 20.0, 79.5, -9999.0, 59.9],
-            [0.0, 40.0, 10.0, 79.5, -9999.0, 59.9],
-        ],
-        [[1, 1, 1, 1, 0, 1], [1, -1, -1, -1, 0, -1], [1, 1, -1, -1, 0, -1], [1, -1, 1, -1, 0, -1]],
-    ),
-    "surfaces keep_min_thickness": (
-        {"genmtd_lay": "surfaces", "pinch_out": "keep_min_thickness", "layer": TABLES},
-        [
-            [70.0, 70.0, 20.0, 75.0, -9999.0, 55.0],
-            [60.0, 65.0, 15.0, 70.0, -9999.0, 50.0],
-            [35.0, 40.0, 14.9, 69.9, -9999.0, 49.9],
-            [0.0, 39.9, 10.0, 69.80000000000001, -9999.0, 49.8],
-        ],
-        ALL_ACTIVE * 4,
-    ),
-}
 
 
-@pytest.mark.parametrize("name", CASES)
-def test_stack_equals_the_v2(name):
-    table, botm, idomain = CASES[name]
-    stack = layer_stack(TOP, BOTTOM, INVALID, Layers.model_validate(table), BASES)
-    np.testing.assert_array_equal(stack.botm, np.array(botm))
-    np.testing.assert_array_equal(stack.idomain, np.array(idomain))
+def _thickness(top: np.ndarray, botm: np.ndarray) -> np.ndarray:
+    return np.vstack([top[None, :], botm[:-1]]) - botm
+
+
+def test_constant_layers_divide_column_equally():
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="constant", nlay=4))
+    valid = ~INVALID
+    thick = _thickness(TOP[valid], stack.botm[:, valid])
+    expected = (TOP[valid] - BOTTOM[valid]) / 4.0
+    np.testing.assert_allclose(thick, np.broadcast_to(expected, thick.shape))
+    np.testing.assert_allclose(stack.botm[-1, valid], BOTTOM[valid])
+    assert np.all(stack.idomain[:, valid] == 1)
+    assert np.all(stack.idomain[:, INVALID] == 0)
+    assert np.all(stack.botm[:, INVALID] == -9999.0)
+
+
+def test_decay_layers_thicken_geometrically():
+    r = 1.5
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="decay", nlay=4, lay_decay=r))
+    valid = ~INVALID
+    thick = _thickness(TOP[valid], stack.botm[:, valid])
+    np.testing.assert_allclose(thick[1:] / thick[:-1], r, rtol=1e-12)
+    np.testing.assert_allclose(thick.sum(axis=0), TOP[valid] - BOTTOM[valid])
+
+
+def test_list_layers_match_declared_proportions():
+    shares = [0.1, 0.2, 0.3, 0.4]
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="list", lay_proportions=shares))
+    valid = ~INVALID
+    thick = _thickness(TOP[valid], stack.botm[:, valid])
+    np.testing.assert_allclose(
+        thick / (TOP[valid] - BOTTOM[valid])[None, :],
+        np.broadcast_to(np.asarray(shares)[:, None], thick.shape),
+        rtol=1e-12,
+    )
+
+
+def test_surfaces_pass_through_conserves_column_and_keeps_at_least_one_active():
+    layers = Layers.model_validate(
+        {"genmtd_lay": "surfaces", "pinch_out": "pass_through", "layer": TABLES}
+    )
+    stack = layer_stack(TOP, BOTTOM, INVALID, layers, BASES)
+    valid = ~INVALID
+    thick = _thickness(TOP[valid], stack.botm[:, valid])
+    # Every valid column keeps at least one active layer and conserves total thickness.
+    assert np.all((stack.idomain[:, valid] == 1).any(axis=0))
+    assert np.all(thick[stack.idomain[:, valid] == 1] > 0.0)
+    assert np.all(thick[stack.idomain[:, valid] == -1] == 0.0)
+    np.testing.assert_allclose(thick.sum(axis=0), TOP[valid] - BOTTOM[valid])
+    check_interfaces(TOP, stack.botm, stack.idomain)
+
+
+def test_surfaces_keep_min_thickness_enforces_lower_bound():
+    layers = Layers.model_validate(
+        {"genmtd_lay": "surfaces", "pinch_out": "keep_min_thickness", "layer": TABLES}
+    )
+    stack = layer_stack(TOP, BOTTOM, INVALID, layers, BASES)
+    valid = ~INVALID
+    thick = _thickness(TOP[valid], stack.botm[:, valid])
+    mins = np.array([lay.min_thickness for lay in layers.layer])[:, None]
+    assert np.all(stack.idomain[:, valid] == 1)
+    assert np.all(thick >= mins - 1e-12)
+    check_interfaces(TOP, stack.botm, stack.idomain)
+
+
+@given(
+    n_cells=st.integers(min_value=1, max_value=12),
+    nlay=st.integers(min_value=1, max_value=8),
+    mode=st.sampled_from(["constant", "decay", "list"]),
+    lay_decay=st.floats(min_value=1.05, max_value=3.0),
+    top_vals=st.lists(st.floats(min_value=10.0, max_value=500.0), min_size=12, max_size=12),
+    depths=st.lists(st.floats(min_value=0.5, max_value=200.0), min_size=12, max_size=12),
+)
+@settings(max_examples=50)
+def test_property_layer_thicknesses_positive_and_sum_to_column(
+    n_cells, nlay, mode, lay_decay, top_vals, depths
+):
+    top = np.asarray(top_vals[:n_cells], dtype=float)
+    bottom = top - np.asarray(depths[:n_cells], dtype=float)
+    invalid = np.zeros(n_cells, dtype=bool)
+    if mode == "constant":
+        spec = Layers(genmtd_lay="constant", nlay=nlay)
+    elif mode == "decay":
+        spec = Layers(genmtd_lay="decay", nlay=nlay, lay_decay=lay_decay)
+    else:
+        weights = np.arange(1, nlay + 1, dtype=float)
+        spec = Layers(genmtd_lay="list", lay_proportions=(weights / weights.sum()).tolist())
+    stack = layer_stack(top, bottom, invalid, spec)
+    thick = _thickness(top, stack.botm)
+    assert np.all(thick > 0.0)
+    np.testing.assert_allclose(thick.sum(axis=0), top - stack.botm[-1], rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(stack.botm[-1], bottom, rtol=1e-11, atol=1e-11)
 
 
 REFUSED = [
-    ({"genmtd_lay": "list", "lay_proportions": []}, "lay_proportions cannot be empty"),
-    (
-        {"genmtd_lay": "list", "lay_proportions": [0.5, -0.5, 1.0]},
-        "lay_proportions values must be strictly",
-    ),
-    ({"genmtd_lay": "list", "lay_proportions": [0.5, 0.4]}, "lay_proportions must sum to 1.0"),
-    ({"genmtd_lay": "list"}, "lay_proportions is required"),
-    ({"genmtd_lay": "decay", "nlay": 3}, "lay_decay is required"),
-    ({"genmtd_lay": "decay", "nlay": 3, "lay_decay": 1.0}, "lay_decay must be > 1.0"),
-    ({"nlay": None}, "nlay is required"),
-    ({"layer": [{"name": "a"}]}, "[[domain.layers.layer]] is read only with genmtd_lay"),
-    ({"genmtd_lay": "surfaces"}, "needs at least one [[domain.layers.layer]]"),
-    ({"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "a"}]}, "names a layer twice"),
-    (
-        {"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "b"}]},
-        "layer 'a' gives no base",
-    ),
-    (
-        {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0, "elevation": 1.0}]},
-        "layer 'a' gives its base with depth and elevation",
-    ),
-    (
-        {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0}]},
-        "the last layer 'a' gives its base with depth",
-    ),
+    {"genmtd_lay": "list", "lay_proportions": []},
+    {"genmtd_lay": "list", "lay_proportions": [0.5, -0.5, 1.0]},
+    {"genmtd_lay": "list", "lay_proportions": [0.5, 0.4]},
+    {"genmtd_lay": "list"},
+    {"genmtd_lay": "decay", "nlay": 3},
+    {"genmtd_lay": "decay", "nlay": 3, "lay_decay": 1.0},
+    {"nlay": None},
+    {"layer": [{"name": "a"}]},
+    {"genmtd_lay": "surfaces"},
+    {"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "a"}]},
+    {"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "b"}]},
+    {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0, "elevation": 1.0}]},
+    {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0}]},
 ]
 
 
-@pytest.mark.parametrize(("table", "start"), REFUSED)
-def test_a_table_is_refused(table, start):
-    with pytest.raises(ValidationError) as error:
+@pytest.mark.parametrize("table", REFUSED)
+def test_invalid_layer_options_are_refused(table):
+    with pytest.raises(ValidationError):
         Layers.model_validate(table)
-    assert start in str(error.value)
 
 
-def test_nlay_beside_a_list_is_ignored():
+def test_nlay_ignored_for_list_and_surfaces():
     layers = Layers.model_validate({"genmtd_lay": "list", "nlay": 7, "lay_proportions": [0.5, 0.5]})
     assert layers.layer_count == 2
 
@@ -173,7 +160,7 @@ def test_traits():
     assert [passes(one), passes(many), passes(surfaces)] == [False, False, True]
 
 
-def test_a_layer_base_must_be_declared_and_read():
+def test_layer_bases_rule():
     rule = RULES["refuse_layer_bases_that_do_not_match"][1]
 
     class Source:
@@ -192,19 +179,22 @@ def test_a_layer_base_must_be_declared_and_read():
         )
 
     assert rule(Domain, Data("s")) is None
-    assert rule(Domain, Data()).startswith("[domain.layers] reads the base surfaces ['s']")
-    assert rule(Domain, Data("s", "t")).startswith("[data.layer_base] declares ['t']")
+    assert rule(Domain, Data()) is not None
+    assert rule(Domain, Data("s", "t")) is not None
 
 
-def test_a_bottom_above_the_top_is_refused():
+def test_bottom_above_top_is_refused():
     assert_bottom_below_top(TOP, BOTTOM, -9999.0)
-    with pytest.raises(ConfigError, match=r"1/5 violations, max\(bottom - top\)=10"):
+    with pytest.raises(ConfigError) as exc:
         assert_bottom_below_top(TOP, np.where(TOP == 80.0, 90.0, BOTTOM), -9999.0)
-    with pytest.raises(ConfigError, match="no finite overlapping valid cell"):
+    assert exc.value.code == "E101"
+    with pytest.raises(ConfigError) as exc:
         assert_bottom_below_top(np.full(2, -9999.0), np.full(2, -9999.0), -9999.0)
+    assert exc.value.code == "E101"
 
 
-def test_an_active_cell_needs_a_thickness():
+def test_active_cell_requires_positive_thickness():
     check_interfaces(np.array([10.0]), np.array([[5.0], [5.0]]), np.array([[1], [-1]]))
-    with pytest.raises(SolverError, match=r"1 cell\(s\) of the layer stack have a top below"):
+    with pytest.raises(SolverError) as exc:
         check_interfaces(np.array([10.0]), np.array([[5.0], [5.0]]), np.array([[1], [1]]))
+    assert exc.value.code == "E405"

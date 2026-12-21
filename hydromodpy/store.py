@@ -5,9 +5,9 @@ A solver never reads `runs/`. Its `read(sim, store, keep)` writes fields by thei
 port: the folder of a run (`runs/zarr_store.py`, Zarr and Parquet) and `MemoryStore`, for
 tests and scripts.
 
-A time-varying float field is kept in the compact precision of the v2: float32 whose
-mantissa is rounded to nearest, ties to even, at 16 explicit bits (CF-1.11 bitround).
-The rounding is done once, from float64, so the float32 cast that follows is exact.
+A time-varying float field is kept in the compact precision: float32 whose mantissa is
+rounded to nearest, ties to even, at 16 explicit bits (CF-1.11 bitround). The rounding is
+done once, from float64, so the float32 cast that follows is exact.
 """
 
 from __future__ import annotations

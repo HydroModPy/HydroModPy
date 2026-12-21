@@ -1,11 +1,13 @@
-"""Units: one table, text to (kind, factor to SI), and the three functions that read it.
+"""Units: one table, text to (kind, factor to SI), and the functions that read it.
 
-The model works in SI. A bare number in the TOML is SI. A string with a unit
-(``"0.8 mm/day"``) is converted here, once, when the config is read.
+The model works in SI: the internal unit of every quantity is its SI unit, listed per
+kind in `SI_SPELLING` below (m, s, m2, m3, m/s, m3/s, m2/s, 1/m, 1/s, W/m2, 1). A bare
+number in the TOML is SI. A string with a unit (``"0.8 mm/day"``) is converted here,
+once, when the config is read.
 
 A unit text is matched after it is lower-cased and stripped of spaces, ``^``, ``*``
 and ``.``, so ``"m^2/s"``, ``"M2/S"`` and ``"m2 / s"`` are one spelling. A year is
-365.25 days and a month is a twelfth of it, the conventions of the v2.
+365.25 days and a month is a twelfth of it.
 """
 
 from __future__ import annotations
@@ -180,11 +182,8 @@ UNITS: dict[str, tuple[str, float]] = {
     "mm/hour": ("velocity", 1.0e-3 / _H),
     "mm/d": ("velocity", 1.0e-3 / _DAY),
     "mm/day": ("velocity", 1.0e-3 / _DAY),
-    "mm/week": ("velocity", 1.6534391534391533e-09),  # the v2 value, one ulp off 1e-3 / _WEEK
-    "mm/month": (
-        "velocity",
-        3.8025705376834746e-10,
-    ),  # the v2 value, one ulp off 1e-3 / _MONTH
+    "mm/week": ("velocity", 1.0e-3 / _WEEK),
+    "mm/month": ("velocity", 1.0e-3 / _MONTH),
     "mm/y": ("velocity", 1.0e-3 / _YEAR),
     "mm/yr": ("velocity", 1.0e-3 / _YEAR),
     "mm/year": ("velocity", 1.0e-3 / _YEAR),

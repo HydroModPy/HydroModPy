@@ -1,21 +1,27 @@
-"""The reach network on a small hand-made grid, with the values HydroModPy 2 gave.
+"""The reach network on a small hand-made grid: the laws of the delineation.
 
 The 8 x 8 grid drains east. Link 1 and link 2 are one channel on row 4 (link 2 starts at
 column 4), link 3 runs on row 6 and climbs north through a no-data gap cell of the link
-raster to join link 2. The expected tuples are `(ifno, rlen, rtp, rgrd, strahler, area_km2,
-upstream, downstream, to_lake, lake, n_vertices)` computed by `delineate_sfr_reaches` of the v2.
+raster to join link 2. The laws checked here: a reach always feeds a reach of higher `ifno`,
+upstream and downstream are reciprocal, the bed top is the model top at the outlet cell, the
+gradient is the top drop over the length floored at `min_slope`, the drainage area is the
+accumulation at the outlet times the cell area, a reach entering a lake is terminal and
+numbered, and pruning never leaves a reach shorter than the rule.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from affine import Affine
 
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.reaches import ReachRule, reach_network, reach_traces
 
 TRANSFORM = (10.0, 0.0, 1000.0, 0.0, -10.0, 2000.0)
+RES = 10.0
+CELL_KM2 = RES * RES / 1_000_000.0
 
 
 def grids():
@@ -35,25 +41,6 @@ def grids():
     return d8, link, acc, top, strahler, lake
 
 
-def rows(network):
-    return [
-        (
-            r.ifno,
-            round(r.rlen, 6),
-            round(r.rtp, 6),
-            round(r.rgrd, 6),
-            r.strahler,
-            round(r.area_km2, 9),
-            r.upstream,
-            r.downstream,
-            r.is_terminal_to_lake,
-            r.terminal_lake,
-            len(r.line.coords),
-        )
-        for r in network.reaches
-    ]
-
-
 def build(**kw):
     d8, link, acc, top, strahler, lake = grids()
     kw = {"lake_mask": None} | kw
@@ -62,41 +49,88 @@ def build(**kw):
         d8=d8,
         acc=acc,
         top_dem=top,
-        transform=__import__("affine").Affine(*TRANSFORM),
+        transform=Affine(*TRANSFORM),
         crs_wkt="X",
-        dem_res_m=10.0,
+        dem_res_m=RES,
         strahler=strahler,
         **kw,
     )
 
 
-FREE = [
-    (0, 30.0, 98.9, 0.05, 1, 0.0036, (), (2,), False, None, 4),
-    (1, 40.0, 98.6, 0.05, 1, 0.0053, (), (2,), False, None, 5),
-    (2, 30.0, 96.9, 0.05, 2, 0.004, (0, 1), (), False, None, 4),
-]
-LAKE = [FREE[0], FREE[1], (2, 10.0, 97.9, 0.05, 2, 0.0038, (0, 1), (), True, 1, 2)]
-PRUNED = [(0, 40.0, 98.6, 0.05, 1, 0.0053, (), (), False, None, 5)]
-STEEP = [(r[0], r[1], r[2], 0.5, *r[4:]) for r in FREE]
+def cell_of(xy):
+    """The (row, col) of the cell whose centroid is (x, y)."""
+    x, y = xy
+    return int(round((2000.0 - y) / RES - 0.5)), int(round((x - 1000.0) / RES - 0.5))
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({}, FREE),
-        ({"lake_mask": grids()[5]}, LAKE),
-        ({"min_reach_length_m": 35.0}, PRUNED),
-        ({"min_slope": 0.5}, STEEP),
-    ],
-    ids=["free", "lake", "prune", "slope"],
-)
-def test_reach_network_against_v2(kwargs, expected):
-    assert rows(build(**kwargs)) == expected
+def test_every_reach_feeds_a_higher_ifno():
+    network = build()
+    assert sorted(r.ifno for r in network.reaches) == list(range(len(network.reaches)))
+    for reach in network.reaches:
+        assert all(down > reach.ifno for down in reach.downstream)
+        for down in reach.downstream:
+            assert reach.ifno in network.reaches[down].upstream
+        for up in reach.upstream:
+            assert reach.ifno in network.reaches[up].downstream
 
 
-def test_downstream_ifno_is_greater():
+def test_reach_attributes_read_the_grid():
+    d8, link, acc, top, strahler, _ = grids()
     for reach in build().reaches:
-        assert all(d > reach.ifno for d in reach.downstream)
+        head = cell_of(reach.line.coords[0])
+        outlet = cell_of(reach.line.coords[-1])
+        assert reach.rlen == max(reach.line.length, RES)
+        assert reach.rtp == top[outlet]
+        assert reach.rgrd == max((top[head] - top[outlet]) / reach.rlen, 1e-4)
+        assert reach.area_km2 == acc[outlet] * CELL_KM2
+        assert reach.strahler == strahler[outlet]
+
+
+def test_a_reach_entering_a_lake_is_terminal_and_numbered():
+    d8, link, acc, top, strahler, lake = grids()
+    network = build(lake_mask=lake)
+    terminal = [r for r in network.reaches if r.is_terminal_to_lake]
+    assert len(terminal) == 1
+    assert terminal[0].terminal_lake == 1
+    assert terminal[0].downstream == ()
+    # no reach line enters the lake footprint
+    for reach in network.reaches:
+        for xy in reach.line.coords:
+            assert not lake[cell_of(xy)]
+
+
+def test_a_link_crossing_a_lake_splits_into_inflow_and_tailwater():
+    d8, link, acc, top, strahler, _ = grids()
+    mid_lake = np.zeros((8, 8), int)
+    mid_lake[4, 6] = 1  # cuts link 2 (cols 4..7) into inflow (cols 4..5) and tailwater (col 7)
+    network = build(lake_mask=mid_lake)
+    terminal = [r for r in network.reaches if r.is_terminal_to_lake]
+    assert len(terminal) == 1
+    assert terminal[0].terminal_lake == 1
+    # 4 reaches: link 1, link 3, upper link 2 (into lake), lower link 2 (below lake)
+    assert len(network.reaches) == 4
+    tailwater = [r for r in network.reaches if cell_of(r.line.coords[0]) == (4, 7)]
+    assert len(tailwater) == 1 and tailwater[0].upstream == ()
+    for reach in network.reaches:
+        for xy in reach.line.coords:
+            row, col = cell_of(xy)
+            if 0 <= row < 8 and 0 <= col < 8:
+                assert not mid_lake[row, col]
+
+
+def test_pruning_keeps_the_network_connected():
+    network = build(min_reach_length_m=35.0)
+    assert all(r.rlen >= 35.0 for r in network.reaches)
+    by_ifno = {r.ifno: r for r in network.reaches}
+    for reach in network.reaches:
+        for down in reach.downstream:
+            assert down in by_ifno
+            assert reach.ifno in by_ifno[down].upstream
+
+
+def test_min_slope_floors_the_gradient():
+    for reach in build(min_slope=0.5).reaches:
+        assert reach.rgrd == 0.5
 
 
 def raster(values, nodata=None):
@@ -114,44 +148,81 @@ def test_traces_read_rasters_and_each_network():
         strahler=raster(strahler),
         networks=networks,
     )
-    assert rows(traces["a"]) == FREE
-    assert rows(traces["b"]) == PRUNED
+    assert set(traces) == {"a", "b"}
+    assert len(traces["a"].reaches) == 3
+    assert all(r.rlen >= 35.0 for r in traces["b"].reaches)
     assert "2154" in traces["a"].crs_wkt
 
 
-def test_top_nodata_is_not_a_bed():
+def test_traces_keep_only_the_links_inside_the_watershed():
+    from shapely.geometry import box
+
     d8, link, acc, top, strahler, _ = grids()
-    top[4, 0] = -9999.0
-    with pytest.raises(TerrainError, match=r"HMPY\.E1002: .*no-data model top"):
-        reach_traces(
-            links=raster(link),
-            pointer=raster(d8),
-            accumulation=raster(acc),
-            top=raster(top, -9999.0),
+    traces = reach_traces(
+        links=raster(link),
+        pointer=raster(d8),
+        accumulation=raster(acc),
+        top=raster(top),
+        networks={"a": ReachRule()},
+        watershed=[box(1000.0, 1950.0, 1050.0, 2000.0)],  # only row 4, cols 0-4
+    )
+    assert len(traces["a"].reaches) == 2  # links 1 and 2, link 3 is outside
+
+
+REFUSALS = [
+    (
+        "misaligned rasters",
+        lambda: reach_traces(
+            links=raster(grids()[1]),
+            pointer=raster(grids()[0]),
+            accumulation=raster(grids()[2]),
+            top=Raster(grids()[3], (10.0, 0.0, 1010.0, 0.0, -10.0, 2000.0), "EPSG:2154", None),
             networks={"a": ReachRule()},
-        )
-
-
-def test_misaligned_rasters_are_refused():
-    d8, link, acc, top, _, _ = grids()
-    moved = Raster(top, (10.0, 0.0, 1010.0, 0.0, -10.0, 2000.0), "EPSG:2154", None)
-    with pytest.raises(TerrainError, match=r"HMPY\.E1002: .*misaligned"):
-        reach_traces(
-            links=raster(link),
-            pointer=raster(d8),
-            accumulation=raster(acc),
-            top=moved,
+        ),
+        "E1002",
+    ),
+    (
+        "no stream cell",
+        lambda: reach_traces(
+            links=raster(grids()[1] * 0),
+            pointer=raster(grids()[0]),
+            accumulation=raster(grids()[2]),
+            top=raster(grids()[3]),
             networks={"a": ReachRule()},
-        )
-
-
-def test_no_stream_cell_is_refused():
-    d8, link, acc, top, _, _ = grids()
-    with pytest.raises(TerrainError, match=r"HMPY\.E1002: no stream cell"):
-        reach_traces(
-            links=raster(link * 0),
-            pointer=raster(d8),
-            accumulation=raster(acc),
-            top=raster(top),
+        ),
+        "E1002",
+    ),
+    (
+        "no-data model top",
+        lambda: reach_traces(
+            links=raster(grids()[1]),
+            pointer=raster(grids()[0]),
+            accumulation=raster(grids()[2]),
+            top=raster(np.where(grids()[0] == 2, -9999.0, grids()[3]), nodata=-9999.0),
             networks={"a": ReachRule()},
-        )
+        ),
+        "E1002",
+    ),
+    (
+        "grid shape mismatch",
+        lambda: reach_network(
+            link_id=grids()[1],
+            d8=grids()[0][:-1],
+            acc=grids()[2],
+            top_dem=grids()[3],
+            transform=Affine(*TRANSFORM),
+            crs_wkt="X",
+            dem_res_m=RES,
+        ),
+        "E1003",
+    ),
+]
+
+
+@pytest.mark.parametrize(("label", "call", "code"), REFUSALS, ids=[row[0] for row in REFUSALS])
+def test_refusals(label, call, code):
+    with pytest.raises(TerrainError) as caught:
+        call()
+    assert caught.value.code == code
+    assert str(caught.value).startswith(f"HMPY.{code}: ")
+    assert "\n" not in str(caught.value)

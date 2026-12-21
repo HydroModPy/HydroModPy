@@ -1,4 +1,4 @@
-"""Registry plugins: the entry points of a fake group, the v2 rules of what is served."""
+"""Registry plugins: the entry points of a fake group, the rules of what is served."""
 
 from __future__ import annotations
 

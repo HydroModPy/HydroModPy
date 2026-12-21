@@ -11,7 +11,7 @@ from hydromodpy.store import MemoryStore
 
 N_CELLS = 3
 TIME = np.array([86400, 172800, 259200], dtype=np.int64)
-# 130.5 and 131.25 are exact at 16 bits. 130.123456789 rounds to 130.123046875 (v2 value).
+# 130.5 and 131.25 are exact at 16 kept bits; 130.123456789 rounds to 130 + 63/512.
 HEAD = np.array(
     [
         [[130.5, 131.25, 130.123456789]],

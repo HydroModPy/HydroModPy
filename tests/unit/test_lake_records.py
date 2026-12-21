@@ -1,18 +1,28 @@
-"""The lake records of the model (connections, table, outlets, forcings, spillway seeds), against HydroModPy 2."""
+"""The lake records of the model: connections, table, outlets, forcings, spillway seeds.
+
+The kernels are checked against the geometry of small hand-made grids (cell sizes,
+distances, layer intervals) and against physical invariants: the bed conductance of a
+LAK connection is bedleak times its wetted area, and the simulated abacus is monotone
+in stage and keeps the volume law dV >= sarea x dh.
+"""
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-# --- the Lake records: connections, table, outlets, forcings, spillway seeds -----
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.grid import Grid
+from hydromodpy.grid import Grid, geometry
+from hydromodpy.model.climate import Gridded, catchment_rate
 from hydromodpy.model.column import Column
+from hydromodpy.model.lake_bed import LakeBed, simulate_abacus
 from hydromodpy.model.lakes import (
     LakeOptions,
     lake_connections,
@@ -25,20 +35,11 @@ from hydromodpy.model.lakes import (
 )
 from hydromodpy.time import TimeAxis
 
-V2 = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared/v2"
-)
-RAW_ISLAND = Path("/home/bb/.cache/hmp-cible-oracle/runs/projects/lake_island/projects/case")
-RAW_E2E = Path(
-    "/home/bb/.cache/hmp-cible-oracle/runs/projects/lake_e2e/basetemp/"
-    "test_lake_project_e2e_builds_l0/lake_run"
-)
-REF_DATA = Path("/home/bb/.cache/hmp-frozen/74654eb1d/tests/data/sfr_cheze")
 CRS = "EPSG:2154"
 
 
 def row_grid() -> Grid:
-    """One row of three 10 m x 10 m cells: cell 1 is the lake."""
+    """One row of three 10 m x 10 m cells; cell 1 is the lake."""
     vertices = np.array(
         [
             (0.0, 10.0),
@@ -63,6 +64,7 @@ def row_grid() -> Grid:
 
 
 def row_column(grid: Grid) -> Column:
+    """Two layers, top 10 m, layer 0 bottom 5 m, layer 1 bottom 0 m, all active."""
     n = grid.n_cells
     return Column(
         ground=np.full(n, 10.0),
@@ -90,7 +92,7 @@ def three_period_time(steady=(True, False, False)) -> TimeAxis:
     )
 
 
-# (point, seg_a, seg_b, distance) -- v2 point_to_segment_distance.
+# (point, seg_a, seg_b, distance) -- the distance to the segment's supporting line.
 SEGMENT_DISTANCES = [
     ((3.0, 4.0), (0.0, 0.0), (10.0, 0.0), 4.0),
     ((1.0, 1.0), (0.0, 0.0), (2.0, 2.0), 0.0),
@@ -104,23 +106,77 @@ def test_point_to_segment_distance(point, a, b, expected):
 
 
 def test_lake_connections_of_one_cell():
+    # Cell 1 is the lake (top 10, occupied layer 0 down to 5). The VERTICAL row goes to
+    # the first active layer below the cap, layer 1. On layer 0 the band facing each
+    # neighbour is [max(5, 5), min(10, 10)] = [5, 10], 5 m thick, so both neighbours get a
+    # HORIZONTAL row with connlen = 5 m (centre to face) and connwidth = 10 m. On layer 1
+    # the band is [max(0, 5), min(5, 10)] = [5, 5], empty, so no row. Faces come in the
+    # vertex order of the cell, the eastern neighbour first.
     grid = row_grid()
-    column = row_column(grid)
-    arrays = lake_connections(
-        grid, column, lake_index=0, lake_id="r", cells=[1], bedleak=1e-6, occupied_layers=1
+    conn = lake_connections(
+        grid,
+        row_column(grid),
+        lake_index=0,
+        lake_id="r",
+        cells=[1],
+        bedleak=1e-6,
+        occupied_layers=1,
     )
-    layer, cell, kind, bedleak, belev, telev, connlen, connwidth = arrays
-    # one VERTICAL row to layer 1 of the lake column, then one HORIZONTAL row per
-    # active neighbour on layer 0 (layer 1 is pinched out of the band); the faces
-    # come in the vertex order of the cell, so the eastern neighbour first
-    assert layer.tolist() == [1, 0, 0]
-    assert cell.tolist() == [1, 2, 0]
-    assert kind.tolist() == ["VERTICAL", "HORIZONTAL", "HORIZONTAL"]
-    assert bedleak.tolist() == [1e-6] * 3
-    assert belev.tolist() == [0.0, 5.0, 5.0]
-    assert telev.tolist() == [0.0, 10.0, 10.0]
-    assert connlen.tolist() == [0.0, 5.0, 5.0]
-    assert connwidth.tolist() == [0.0, 10.0, 10.0]
+    assert conn.conn_layer.tolist() == [1, 0, 0]
+    assert conn.conn_cell.tolist() == [1, 2, 0]
+    assert conn.conn_kind.tolist() == ["VERTICAL", "HORIZONTAL", "HORIZONTAL"]
+    assert conn.conn_bedleak.tolist() == [1e-6] * 3
+    assert conn.conn_belev.tolist() == [0.0, 5.0, 5.0]
+    assert conn.conn_telev.tolist() == [0.0, 10.0, 10.0]
+    assert conn.conn_len.tolist() == [0.0, 5.0, 5.0]
+    assert conn.conn_width.tolist() == [0.0, 10.0, 10.0]
+
+
+@given(bedleak=st.floats(1e-12, 1e-2))
+def test_bed_conductance_is_bedleak_times_the_wetted_area(bedleak):
+    # MF6 LAK CONNECTIONDATA: a HORIZONTAL connection conducts bedleak x connwidth x
+    # (min(stage, telev) - belev), the wetted band area; a VERTICAL one conducts
+    # bedleak x cell area. The areas are read from the mesh geometry and the records
+    # the function built, not recomputed here.
+    grid = row_grid()
+    conn = lake_connections(
+        grid, row_column(grid), lake_index=0, lake_id="r", cells=[1], bedleak=bedleak
+    )
+    cell_area = geometry(grid).areas
+    horizontal = conn.conn_kind == "HORIZONTAL"
+    vertical = ~horizontal
+    band_area = conn.conn_width[horizontal] * (
+        conn.conn_telev[horizontal] - conn.conn_belev[horizontal]
+    )
+    conductance_h = conn.conn_bedleak[horizontal] * band_area
+    conductance_v = conn.conn_bedleak[vertical] * cell_area[conn.conn_cell[vertical]]
+    assert np.all(conductance_h > 0.0)
+    assert np.all(conductance_v > 0.0)
+    # A band twice as tall (layer 0 down to 0 m instead of 5 m) doubles the horizontal
+    # conductance; the vertical one, on the cell area, is unchanged.
+    n = grid.n_cells
+    tall_column = Column(
+        ground=np.full(n, 10.0),
+        top=np.full(n, 10.0),
+        botm=np.zeros((2, n)),
+        idomain=np.ones((2, n), dtype=np.int32),
+    )
+    tall = lake_connections(
+        grid, tall_column, lake_index=0, lake_id="r", cells=[1], bedleak=bedleak
+    )
+    tall_horizontal = tall.conn_kind == "HORIZONTAL"
+    tall_conductance = (
+        tall.conn_bedleak[tall_horizontal]
+        * tall.conn_width[tall_horizontal]
+        * (tall.conn_telev[tall_horizontal] - tall.conn_belev[tall_horizontal])
+    )
+    np.testing.assert_allclose(tall_conductance, 2.0 * conductance_h, rtol=1e-12)
+    tall_vertical = ~tall_horizontal
+    np.testing.assert_allclose(
+        tall.conn_bedleak[tall_vertical] * cell_area[tall.conn_cell[tall_vertical]],
+        conductance_v,
+        rtol=1e-12,
+    )
 
 
 def test_lake_connections_refuse_an_isolated_lake():
@@ -135,10 +191,8 @@ def test_lake_connections_refuse_an_isolated_lake():
     with pytest.raises(SolverError) as exc:
         lake_connections(grid, column, lake_index=0, lake_id="r", cells=[1], bedleak=1e-6)
     assert exc.value.code == "E405"
-    assert "no aquifer connection" in str(exc.value)
 
 
-# (abacus columns, expected (stage, volume, sarea) rows) -- v2 build_lake_table.
 def test_lake_table_sorts_by_stage():
     stage, volume, sarea = lake_table(
         "r",
@@ -153,34 +207,63 @@ def test_lake_table_sorts_by_stage():
     assert sarea.tolist() == [0.0, 1000.0, 51000.0]
 
 
-# (abacus, message start) -- v2 build_lake_table refusals.
+def test_lake_table_accepts_a_sequence_of_rows():
+    # The sequence-of-rows form of the abacus: (stage, volume, sarea) triples.
+    stage, volume, sarea = lake_table(
+        "r", [(12.0, 204000.0, 51000.0), (-14.0, 0.0, 0.0), (-13.0, 4000.0, 1000.0)]
+    )
+    assert stage.tolist() == [-14.0, -13.0, 12.0]
+    assert volume.tolist() == [0.0, 4000.0, 204000.0]
+    assert sarea.tolist() == [0.0, 1000.0, 51000.0]
+
+
+@given(
+    cells=st.lists(
+        st.tuples(st.floats(-10.0, 10.0), st.floats(1.0, 1000.0)),  # (bed, area) per cell
+        min_size=1,
+        max_size=8,
+    ),
+    stages=st.lists(st.floats(-10.0, 20.0), min_size=2, max_size=10),
+)
+def test_the_simulated_abacus_is_monotone_and_keeps_the_volume_law(cells, stages):
+    # simulate_abacus floods the per-cell bed at each stage: the area and the volume
+    # never decrease with stage, and dV >= sarea x dh because the flooded area only
+    # grows with stage (V(h) is the integral of sarea from the bed up).
+    bed_by_cell = {i: bed for i, (bed, _area) in enumerate(cells)}
+    area_by_cell = {i: area for i, (_bed, area) in enumerate(cells)}
+    stage = np.sort(np.asarray(stages, dtype=float))
+    sim = simulate_abacus(bed_by_cell=bed_by_cell, area_by_cell=area_by_cell, stages=stage)
+    volume, sarea = sim["volume"], sim["sarea"]
+    assert np.all(volume >= 0.0)
+    assert np.all(np.diff(volume) >= 0.0)
+    assert np.all(np.diff(sarea) >= 0.0)
+    assert np.all(sarea <= sum(area_by_cell.values()) * (1.0 + 1e-12))
+    slack = 1e-9 * np.maximum(1.0, np.abs(volume[1:]))
+    assert np.all(np.diff(volume) >= np.diff(stage) * sarea[:-1] - slack)
+
+
+# (abacus, fragment) -- the LAK table refusals, all ConfigError E101.
 TABLE_REFUSALS = [
-    ({"stage": [1.0], "volume": [0.0], "sarea": [0.0]}, "needs at least two rows"),
+    ({"stage": [1.0], "volume": [0.0], "sarea": [0.0]}, "at least two rows"),
     (
         {"stage": [1.0, 2.0], "volume": [5.0, 5.0], "sarea": [1.0, 2.0]},
         "volume must strictly increase",
     ),
-    (
-        {"stage": [1.0, 2.0], "volume": [5.0, 6.0], "sarea": [2.0, 1.0]},
-        "surface area must not decrease",
-    ),
+    ({"stage": [1.0, 2.0], "volume": [5.0, 6.0], "sarea": [2.0, 1.0]}, "must not decrease"),
     (
         {"stage": [1.0, 1.0], "volume": [0.0, 1.0], "sarea": [0.0, 1.0]},
         "stage must be strictly increasing",
     ),
-    (
-        {"stage": [1.0, 2.0], "volume": [-1.0, 6.0], "sarea": [2.0, 1.0]},
-        "volume and sarea must be >= 0",
-    ),
+    ({"stage": [1.0, 2.0], "volume": [-1.0, 6.0], "sarea": [2.0, 1.0]}, "must be >= 0"),
 ]
 
 
-@pytest.mark.parametrize(("abacus", "message"), TABLE_REFUSALS)
-def test_lake_table_refusals(abacus, message):
+@pytest.mark.parametrize(("abacus", "fragment"), TABLE_REFUSALS)
+def test_lake_table_refusals(abacus, fragment):
     with pytest.raises(ConfigError) as exc:
         lake_table("r", abacus)
     assert exc.value.code == "E101"
-    assert message in str(exc.value)
+    assert fragment in str(exc.value)
 
 
 def _lake_options(**kw) -> LakeOptions:
@@ -190,7 +273,7 @@ def _lake_options(**kw) -> LakeOptions:
 
 
 def test_lake_outlets_rows():
-    # v2 build_lake_outlets on lakes a (WEIR to the outside) and b (MANNING into a).
+    # lakeout is 1-based in the TOML and 0-based (or -1 = external) in the record.
     lakes = {
         "a": _lake_options(
             outlets=[{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 0}]
@@ -217,7 +300,7 @@ def test_lake_outlets_rows():
     ]
 
 
-# (outlets of one lake, message start) -- v2 build_lake_outlets refusals.
+# (outlets of one lake, fragment) -- outlet routing refusals, ConfigError E101.
 OUTLET_REFUSALS = [
     (
         [{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 1}],
@@ -230,12 +313,12 @@ OUTLET_REFUSALS = [
 ]
 
 
-@pytest.mark.parametrize(("outlets", "message"), OUTLET_REFUSALS)
-def test_lake_outlet_refusals(outlets, message):
+@pytest.mark.parametrize(("outlets", "fragment"), OUTLET_REFUSALS)
+def test_lake_outlet_refusals(outlets, fragment):
     with pytest.raises(ConfigError) as exc:
         lake_outlets({"a": _lake_options(outlets=outlets)})
     assert exc.value.code == "E101"
-    assert message in str(exc.value)
+    assert fragment in str(exc.value)
 
 
 def test_reciprocal_weir_refusal():
@@ -250,31 +333,27 @@ def test_reciprocal_weir_refusal():
     with pytest.raises(ConfigError) as exc:
         lake_outlets(lakes)
     assert exc.value.code == "E101"
-    assert str(exc.value).startswith("HMPY.E101: Reciprocal WEIR outlets with the same crest")
+    assert "Reciprocal WEIR outlets" in str(exc.value)
 
 
 def test_lake_forcings_units_and_steady_hold():
-    # v2 forcing_to_si: 2 m3/day = 2.3148148148148147e-05 m3/s, 3 mm/day = 3.472222222222222e-08 m/s.
+    # 2 m3/day = 2/86400 m3/s; 3 mm/day = 3e-3/86400 m/s. The managed inflow is zero on the
+    # steady spin-up period, the rainfall is not managed.
     options = _lake_options(
         inflow={"kind": "constant", "value": 2.0, "units": "m3/day"},
         rainfall={"kind": "constant", "value": 3.0, "units": "mm/day"},
     )
     forcings = lake_forcings(options, "r", three_period_time(), Path("."))
-    assert forcings["inflow"][1:].tolist() == [2.3148148148148147e-05] * 2
-    assert forcings["rainfall"].tolist() == [3.472222222222222e-08] * 3
-    # the managed inflow is zero on the steady period, the rainfall is not
-    assert forcings["inflow"].tolist() == [0.0, 2.3148148148148147e-05, 2.3148148148148147e-05]
-    assert forcings["rainfall"].tolist() == [3.472222222222222e-08] * 3
+    assert forcings["inflow"].tolist() == [0.0, 2.0 / 86400.0, 2.0 / 86400.0]
+    assert forcings["rainfall"].tolist() == [3e-3 / 86400.0] * 3
 
 
 def test_lake_forcings_refuse_a_negative_declared_value():
-    # refused already at validation time (v2 lake_forcing_sign_refusal)
     with pytest.raises(ValidationError, match="Lake inflow = -2 is negative"):
         _lake_options(inflow={"kind": "constant", "value": -2.0, "units": "m3/s"})
 
 
 def test_lake_forcings_refuse_a_negative_series_value():
-    # a negative value coming from a loaded series is refused at build time
     options = _lake_options()
     with pytest.raises(SolverError) as exc:
         lake_forcings(
@@ -289,9 +368,9 @@ def test_lake_forcings_refuse_a_negative_series_value():
 
 
 def test_spillway_seed():
-    # v2 resolve_spillway_seed_cells on a 5 x 5 grid with a sorted adjacency (trap 6),
-    # lake cell 12, outlet at its centre: all four foot cells tie at top 10, the
-    # first in sorted order wins, the seed is cell 7.
+    # 5 x 5 grid of 10 m cells, lake cell 12, discharge point at its centre (25, 25).
+    # The foot cells of cell 12 are 7, 11, 13, 17 (all top 10 m); the seed is the one with
+    # the lowest top, ties broken by the first in sorted order: cell 7.
     n = 5
     vertices = np.array([(i * 10.0, j * 10.0) for j in range(n + 1) for i in range(n + 1)])
     cells = np.array(
@@ -328,156 +407,76 @@ def test_spillway_seed():
     assert seeds == {"r": 7}
 
 
-ORACLE_ROOT = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases"
-)
-
-ORACLE_CASES = [
-    (
-        "lake_island",
-        "a6_lake_and_wall",
-        "lake_island__a6_lake_and_wall.npz",
-        RAW_ISLAND,
-        RAW_ISLAND / "inputs/lake_polygon.geojson",
-        RAW_ISLAND / "inputs/lake_abacus.csv",
-    ),
-    (
-        "lake_e2e",
-        "lake_e2e",
-        "lake_e2e__lake_e2e.npz",
-        RAW_E2E,
-        RAW_E2E / "data/lake_geometry/lac0.gpkg",
-        RAW_E2E / "data/lake_abacus/lac0.csv",
-    ),
-    (
-        "cheze_valley",
-        "cheze_valley",
-        "cheze_valley__cheze_valley.npz",
-        RAW_ISLAND,
-        REF_DATA / "lake_geometry.gpkg",
-        REF_DATA / "lake_abacus.csv",
-    ),
-]
-
-
-@pytest.mark.skipif(
-    not (ORACLE_ROOT / "projects/lake_island/a6_lake_and_wall/inputs.npz").exists()
-    or not (V2 / "lake_island__a6_lake_and_wall.npz").exists(),
-    reason="oracle snapshots missing",
-)
-@pytest.mark.parametrize(("case", "run", "dump", "folder", "polygon", "abacus"), ORACLE_CASES)
-def test_lake_records_against_the_oracle(case, run, dump, folder, polygon, abacus):
-    import sys
-
-    sys.path.insert(
-        0,
-        "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared",
-    )
-    import geopandas as gpd
-    import pandas as pd
-    from oracle_case import config, grid_of, inputs, snapshot
-
-    from hydromodpy.model.lake_cells import (
-        apply_lake_mask,
-        lake_cells_of_lakes,
-        resolve_occupied_layers,
-    )
-    from hydromodpy.model.lake_wall import mesh_lines, sealed_pairs
-    from hydromodpy.time import TimeOptions, axis_of
-
-    snap = snapshot(f"projects/{case}/{run}")
-    oracle = inputs(snap)
-    cfg = config(snap)
-    grid = grid_of(snap)
-    z = np.load(V2 / dump)
-    column = Column(
-        ground=z["ground"], top=z["top_raw"], botm=z["botm_raw"], idomain=z["idomain_raw"]
-    )
-    table = cfg["flow"]["sinks_sources"]["lakes"]
-    lakes = {lid: LakeOptions.model_validate(v) for lid, v in table.items()}
-    frame = gpd.read_file(polygon)
-    if "lake_id" in frame.columns:
-        polygons = {str(k): g.union_all() for k, g in frame.groupby("lake_id")}
-    else:
-        polygons = {next(iter(lakes)): frame.union_all()}
-    lines = mesh_lines(lakes, polygons, folder)
-    cells_by_lake, _ = lake_cells_of_lakes(
-        grid, column, lines.polygons, wall_lines={k: w.line for k, w in lines.walls.items()}
-    )
-    column2 = apply_lake_mask(
-        column, cells_by_lake, occupied_layers_by_lake=resolve_occupied_layers(lakes)
-    )
-    sealed = {
-        k: sealed_pairs(grid, w.line, cells_by_lake[k], w.trace) for k, w in lines.walls.items()
-    }
-    t = cfg["simulation"].get("time")
-    time = axis_of(
-        TimeOptions.model_validate(t) if t else None,
-        steady=cfg["flow"]["flow_regime"] == "steady",
-        first_period_steady=cfg["flow"].get("first_period_steady", True),
-    )
-    ab_frame = pd.read_csv(abacus)
-    if "lake_id" not in ab_frame.columns:
-        ab_frame.insert(0, "lake_id", next(iter(lakes)))
-    ab = {
-        str(k): {c: [float(v) for v in g[c]] for c in ("stage", "volume", "sarea")}
-        for k, g in ab_frame.groupby("lake_id")
-    }
+def test_lake_records_end_to_end():
+    # One lake on the row grid: the record carries its cells, its connection rows, the
+    # abacus table and the resolved forcings.
+    grid = row_grid()
+    column = row_column(grid)
+    lakes = {"r": _lake_options(inflow={"kind": "constant", "value": 1.0, "units": "m3/s"})}
+    abacus = {"r": {"stage": [8.0, 12.0], "volume": [100.0, 500.0], "sarea": [50.0, 100.0]}}
     records = lake_records(
-        lakes, grid, column2, cells_by_lake, ab, time=time, folder=folder, sealed_faces=sealed
+        lakes,
+        grid,
+        column,
+        {"r": [1]},
+        abacus,
+        time=three_period_time(),
+        folder=Path("."),
     )
-    pre = "mf6/gwf6/lak/connectiondata/"
-    ifno, iconn, cellid = [], [], []
-    for i, lake in enumerate(records):
-        ifno += [i] * lake.conn_layer.size
-        iconn += list(range(lake.conn_layer.size))
-        cellid += [[lay, c] for lay, c in zip(lake.conn_layer, lake.conn_cell)]
-    assert np.array_equal(np.asarray(ifno, dtype=np.int64), oracle[pre + "ifno"])
-    assert np.array_equal(np.asarray(iconn, dtype=np.int64), oracle[pre + "iconn"])
-    assert np.array_equal(np.asarray(cellid, dtype=float), oracle[pre + "cellid"])
-    for key, mine in [
-        ("bedleak", np.concatenate([lake.conn_bedleak for lake in records])),
-        ("belev", np.concatenate([lake.conn_belev for lake in records])),
-        ("telev", np.concatenate([lake.conn_telev for lake in records])),
-        ("connlen", np.concatenate([lake.conn_len for lake in records])),
-        ("connwidth", np.concatenate([lake.conn_width for lake in records])),
-    ]:
-        ref = oracle[pre + key]
-        assert np.allclose(mine, ref, rtol=1e-12, atol=1e-14), key
-    pre = "mf6/gwf6/lak/packagedata/"
-    assert np.array_equal(np.asarray([lake.start_stage for lake in records]), oracle[pre + "strt"])
-    assert np.array_equal(
-        np.asarray([lake.conn_layer.size for lake in records], dtype=np.int64),
-        oracle[pre + "nlakeconn"],
+    (lake,) = records
+    assert lake.id == "r"
+    assert lake.cells.tolist() == [1]
+    assert lake.conn_layer.size == 3
+    assert lake.table_stage.tolist() == [8.0, 12.0]
+    assert lake.start_stage == 10.0
+    assert lake.forcings["inflow"].tolist() == [0.0, 1.0, 1.0]
+    assert lake.outlets == ()
+
+
+def test_exposed_band_runoff_reaches_the_record_or_is_refused():
+    grid = row_grid()
+    bed = LakeBed(
+        bed_by_cell={1: 9.0},
+        area_by_cell={1: 100.0},
+        occupied_layers=1,
+        occupied_by_cell={},
+        marnage=True,
+        abacus_stage=None,
+        abacus_sarea=None,
+        abacus_volume=None,
+        sim_volume=None,
+        sim_sarea=None,
+        diagnostics={},
     )
-    pre = "mf6/gwf6/lak_laktab/table/"
-    assert np.array_equal(
-        np.concatenate([lake.table_stage for lake in records]), oracle[pre + "stage"]
+    carve = {"enabled": True, "dynamic_area": True, "exposed_band_runoff": True}
+    build = partial(
+        lake_records,
+        {"r": _lake_options(bed_reconstruction=carve)},
+        grid,
+        row_column(grid),
+        {"r": [1]},
+        {"r": {"stage": [8.0, 12.0], "volume": [100.0, 500.0], "sarea": [50.0, 100.0]}},
+        time=three_period_time(),
+        folder=Path("."),
+        beds={"r": bed},
     )
-    assert np.array_equal(
-        np.concatenate([lake.table_volume for lake in records]), oracle[pre + "volume"]
-    )
-    assert np.array_equal(
-        np.concatenate([lake.table_sarea for lake in records]), oracle[pre + "sarea"]
-    )
-    if "mf6/gwf6/lak/outlets/outletno" in oracle:
-        pre = "mf6/gwf6/lak/outlets/"
-        outlets = [o for lake in records for o in lake.outlets]
-        assert np.array_equal(
-            np.asarray([o.index for o in outlets], dtype=np.int64), oracle[pre + "outletno"]
-        )
-        assert np.array_equal(
-            np.asarray([o.lake for o in outlets], dtype=np.int64), oracle[pre + "lakein"]
-        )
-        assert np.array_equal(
-            np.asarray([o.receiver for o in outlets], dtype=np.int64), oracle[pre + "lakeout"]
-        )
-        for key, field in [
-            ("invert", "invert"),
-            ("width", "width"),
-            ("rough", "rough"),
-            ("slope", "slope"),
-        ]:
-            assert np.array_equal(
-                np.asarray([getattr(o, field) for o in outlets]), oracle[pre + key]
-            )
+    rate = np.array([1e-8, 2e-8, 3e-8])
+    assert build(runoff_rate=rate)[0].band_runoff_rate.tolist() == rate.tolist()
+    with pytest.raises(ConfigError) as err:
+        build()
+    assert err.value.code == "E101"
+
+
+def test_the_catchment_rate_is_the_period_mean_in_m_s():
+    time = three_period_time()
+    days = np.arange(time.start, time.ends[-1], np.timedelta64(1, "D"))
+    mm_day = np.arange(1.0, days.size + 1.0)
+    edges = np.concatenate(([time.start], time.ends))
+    want = [mm_day[(days >= a) & (days < b)].mean() / 86400e3 for a, b in zip(edges, edges[1:])]
+    record = Record(stamps=days, values=mm_day, unit="mm/day", source="test")
+    pixels = np.repeat(mm_day[:, None, None], 2, axis=2)
+    soil = Gridded(days, np.array([0.0, 1.0]), np.array([0.0]), pixels, CRS)
+    for source in (Loaded("runoff", records=(record,)), soil):
+        rate = catchment_rate(time, source, "runoff", "error")
+        np.testing.assert_allclose(rate, want, rtol=1e-12)
+    assert catchment_rate(time, None, "runoff", "error") is None

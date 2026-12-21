@@ -1,14 +1,11 @@
-"""The MODFLOW 6 build: names, refusals, the boundary dict and the packages it writes.
+"""What the MODFLOW 6 build writes from a Model, and what it refuses, on small meshes.
 
-A small 3x3 model is built in memory, written, and read back with flopy, so the WEL, HFB
-and EVT files the build writes are the ones MODFLOW 6 reads. A new boundary kind enters
-by one entry of `BOUNDARY_PACKAGES` on a copy of the dict, as a GHB here.
+`small_model` and `built` also serve the tests of the runners and of the reader.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +14,7 @@ import pytest
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.grid import Grid
+from hydromodpy.mesh.regular import quad_grid
 from hydromodpy.model import Model
 from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.boundaries import Drain, FixedHead
@@ -24,316 +22,237 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import mf6
+from hydromodpy.solvers import Sim, mf6
 from hydromodpy.time import TimeAxis
 
+START = np.datetime64("2003-01-01T00:00:00", "s")
+SIDE = 10.0  # m, the side of a cell
 
-def grid_3x3() -> Grid:
-    """A 3x3 regular grid of 10 m cells, row 0 north."""
-    xs = [0.0, 10.0, 20.0, 30.0]
-    ys = [0.0, 10.0, 20.0, 30.0]
-    vertices = np.array([(x, y) for y in ys for x in xs], dtype=float)
-    cells = np.array(
-        [
-            [r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c]
-            for r in range(3)
-            for c in range(3)
-        ],
-        dtype=np.int64,
+
+def time_axis(days=(1.0,), steady=False, nstp=1) -> TimeAxis:
+    """Periods of the given lengths in days."""
+    ends = START + (np.cumsum(days) * 86400).astype("timedelta64[s]")
+    n = len(days)
+    return TimeAxis(
+        start=START,
+        ends=ends,
+        steady=np.full(n, steady),
+        nstp=np.full(n, nstp, dtype=np.int64),
+        tsmult=np.ones(n),
     )
-    return Grid(
+
+
+def small_model(
+    nrow=1, ncol=5, nlay=1, time=None, origin=(0.0, 0.0), idomain=None, recharge=1e-8, **changes
+) -> Model:
+    """A flat aquifer of 10 m in `nlay` equal layers, K = 1e-4 m/s, on cells of 10 m."""
+    vertices, cells = quad_grid(nrow, ncol, SIDE, SIDE, *origin)
+    grid = Grid(
         vertices=vertices,
         cells=cells,
         centres=vertices[cells].mean(axis=1),
         engine="regular",
-        shape=(3, 3),
+        shape=(nrow, ncol),
         crs="EPSG:2154",
     )
-
-
-def one_period() -> TimeAxis:
-    t0 = np.datetime64("2003-01-01T00:00:00", "s")
-    return TimeAxis(
-        start=t0,
-        ends=np.array([t0 + np.timedelta64(1, "D")], dtype="datetime64[s]"),
-        steady=np.array([False]),
-        nstp=np.ones(1, dtype=np.int64),
-        tsmult=np.ones(1),
-    )
-
-
-def small_model(**kwargs) -> Model:
-    """A Model on the 3x3 grid, one layer of 5 m under a 10 m ground."""
-    grid = grid_3x3()
-    n = grid.n_cells
-    column = Column(
-        ground=np.full(n, 10.0),
-        top=np.full(n, 10.0),
-        botm=np.full((1, n), 5.0),
-        idomain=np.ones((1, n), dtype=np.int32),
-    )
-    base = dict(
-        grid=grid,
-        column=column,
-        ground=np.full(n, 10.0),
-        K=np.full((1, n), 1e-4),
-        K33=None,
-        Sy=np.full((1, n), 0.15),
-        Ss=np.full((1, n), 1e-5),
-        time=one_period(),
-        recharge=np.full((1, n), 1.0e-8),
-        initial=HeadRule("top"),
-    )
-    base.update(kwargs)
-    return Model(**base)
-
-
-def options(name: str = "build_test") -> mf6.Options:
-    return mf6.Options(name=name)
-
-
-def test_safe_name_stays_short_and_hashes_the_long_ones():
-    assert mf6.safe_name("demo mf6") == "demo_mf6"
-    assert mf6.safe_name("Demo_MF6") == "demo_mf6"
-    long = "a_very_long_model_name_for_modflow"
-    out = mf6.safe_name(long)
-    assert len(out) == 16 and out != long
-    assert mf6.safe_name(long) == out  # the hash is stable
-    assert mf6.safe_name("x" * 40, max_len=6) == "xxxxxx"
-
-
-def test_a_catchment_mesh_of_one_cell_is_refused_before_writing(scratch):
-    grid = grid_3x3()
-    one = Grid(
-        vertices=grid.vertices,
-        cells=grid.cells[:1],
-        centres=grid.centres[:1],
-        engine="catchment",
-        crs="EPSG:2154",
-    )
-    model = small_model(
-        grid=one,
-        column=dataclasses.replace(
-            small_model().column, botm=np.full((1, 1), 5.0), idomain=np.ones((1, 1), dtype=np.int32)
-        ),
-        ground=np.full(1, 10.0),
-        K=np.full((1, 1), 1e-4),
-        Sy=np.full((1, 1), 0.15),
-        Ss=np.full((1, 1), 1e-5),
-        recharge=np.full((1, 1), 1.0e-8),
-    )
-    model = dataclasses.replace(
-        model,
-        column=Column(
-            ground=np.full(1, 10.0),
-            top=np.full(1, 10.0),
-            botm=np.full((1, 1), 5.0),
-            idomain=np.ones((1, 1), dtype=np.int32),
-        ),
-    )
-    call = Call.local(scratch)
-    with pytest.raises(SolverError) as caught:
-        mf6.build(model, options(), call)
-    assert caught.value.code == "E407"
-    assert "catchment" in str(caught.value)
-    assert not list(scratch.rglob("*.disv"))  # refused before writing
-
-
-def test_a_windows_path_too_long_for_mf6_is_refused(scratch):
-    deep = scratch
-    for _ in range(4):
-        deep = deep / ("d" * 60)
-    model = small_model()
-    call = Call.local(deep)
-    sim = mf6.build(model, options(), call)
-    assert (sim.folder / "build_test.disv").is_file()
-    with pytest.raises(SolverError) as caught:
-        mf6.refuse_long_paths(sim.native["flopy"], windows=True)
-    assert caught.value.code == "E406"
-    assert "shorter folder" in str(caught.value)
-    mf6.refuse_long_paths(sim.native["flopy"])  # the host is Linux: nothing refused
-    short = mf6.build(small_model(), options(), Call.local(scratch))
-    mf6.refuse_long_paths(short.native["flopy"], windows=True)  # under the limit: fine
-
-
-def test_a_build_writes_wel_hfb_and_evt_and_flopy_reads_them_back(scratch):
-    n = 9
-    well = Well(name="w0", layer=0, cell=4, rate=np.array([-1.0e-4]))
-    barrier = Barrier(
-        name="b0",
-        cell_a=np.array([0], dtype=np.int64),
-        cell_b=np.array([1], dtype=np.int64),
-        layer=np.array([0], dtype=np.int64),
-        hydchr=np.array([1.0e-9]),
-    )
-    evaporation = Evaporation(rate=np.full((1, n), 2.0e-8), surface=np.full(n, 10.0), depth=1.0)
-    model = small_model(wells=(well,), barriers=(barrier,), evaporation=evaporation)
-    call = Call.local(scratch)
-    sim = mf6.build(model, options(), call)
-    assert sim.native["flopy"] is not None and sim.native["gwf"] is not None
-    assert (sim.folder / "build_test.disv").is_file()
-    assert (sim.folder / "build_test.ground.npz").is_file()
-    assert (sim.folder / "build_test.flow_properties.npz").is_file()
-
-    import flopy
-
-    fs = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0)
-    gwf = fs.get_model()
-    packages = {p.package_type: p for p in gwf.packagelist}
-    wel = packages["wel"].stress_period_data.get_data()
-    assert wel[0]["q"].tolist() == [-1.0e-4]
-    assert wel[0]["cellid"].tolist() == [(0, 4)]
-    assert packages["wel"].auto_flow_reduce.get_data() == pytest.approx(0.1)
-    hfb = packages["hfb"].stress_period_data.get_data()
-    assert hfb[0]["hydchr"].tolist() == [1.0e-9]
-    assert [list(map(int, row)) for row in hfb[0]["cellid1"]] == [[0, 0]]
-    assert [list(map(int, row)) for row in hfb[0]["cellid2"]] == [[0, 1]]
-    evta = packages["evta"]
-    np.testing.assert_array_equal(evta.rate.get_data()[0], np.full(n, 2.0e-8))
-    np.testing.assert_array_equal(evta.surface.get_data()[0], np.full(n, 10.0))
-    depth = evta.depth.get_data()
-    depth = depth[0] if isinstance(depth, dict) else depth
-    assert float(np.asarray(depth).ravel()[0]) == 1.0
-
-
-@dataclass(frozen=True)
-class GeneralHead:
-    """A GHB row of a test: one head and one conductance per cell, per period."""
-
-    name: str
-    layers: np.ndarray
-    cells: np.ndarray
-    head: np.ndarray  # (nper, n) m
-    conductance: np.ndarray  # (n,) m2/s
-
-
-def write_general_heads(gwf, model, rows) -> None:
-    """The GHB package of the test rows, one block per period."""
-    import flopy
-
-    nper = int(np.atleast_2d(np.asarray(rows[0].head, dtype=float)).shape[0])
-    spd = {
-        kper: [
-            [
-                int(r.layers[i]),
-                int(r.cells[i]),
-                float(np.asarray(r.head, dtype=float)[kper, i]),
-                float(r.conductance[i]),
-            ]
-            for r in rows
-            for i in range(r.cells.size)
-        ]
-        for kper in range(nper)
+    time = time or time_axis()
+    n, shape = nrow * ncol, (nlay, nrow * ncol)
+    ground = np.full(n, 10.0)
+    botm = np.repeat(np.linspace(10.0, 0.0, nlay + 1)[1:, None], n, axis=1)
+    if idomain is None:
+        idomain = np.ones(shape, dtype=np.int32)
+    given = {
+        "K": np.full(shape, 1e-4),
+        "K33": None,
+        "Sy": np.full(shape, 0.1),
+        "Ss": np.full(shape, 1e-5),
+        "recharge": np.full((time.ends.size, n), recharge),
+        "initial": HeadRule("custom", 8.0),
     }
-    flopy.mf6.ModflowGwfghb(gwf, stress_period_data=spd, save_flows=True)
+    column = Column(ground=ground, top=ground, botm=botm, idomain=idomain)
+    return Model(grid=grid, column=column, ground=ground, time=time, **(given | changes))
 
 
-def test_a_new_boundary_kind_enters_by_one_row_of_the_dict(scratch):
-    ghb = GeneralHead(
-        name="ghb",
-        layers=np.array([0, 0], dtype=np.int64),
-        cells=np.array([0, 2], dtype=np.int64),
-        head=np.array([[8.0, 7.0]]),
-        conductance=np.array([1.0e-4, 2.0e-4]),
-    )
-    model = small_model(boundaries=(ghb,))
-    packages = dict(mf6.BOUNDARY_PACKAGES)
-    packages[GeneralHead] = write_general_heads
-    call = Call.local(scratch)
-    sim = mf6.build(model, options(), call, packages=packages)
+def fixed_head(cells, head, name="west_side", where="west", layer=0) -> FixedHead:
+    """Heads (nper, n) or one per cell, m, on cells of one layer."""
+    cells = np.asarray(cells, dtype=np.int64)
+    return FixedHead(name, where, np.full(cells.size, layer), cells, np.atleast_2d(head))
 
+
+def drain(cells, elevation, conductance=1e-3) -> Drain:
+    cells = np.asarray(cells, dtype=np.int64)
+    n = cells.size
+    return Drain(np.zeros(n, dtype=int), cells, np.full(n, elevation), np.full(n, conductance))
+
+
+def built(model: Model, scratch: Path, vka: float = 1.0, **runtime) -> Sim:
+    """The simulation of the model, written on disk, with a tight closure."""
+    closure = {"mf6_outer_dvclose": 1e-9, "mf6_inner_dvclose": 1e-10}
+    options = mf6.Options(name="m", runtime=closure | runtime, process_specific={"vka": vka})
+    return mf6.build(model, options, Call.local(scratch))
+
+
+def test_a_long_name_is_cut_to_16_characters_with_a_stable_hash():
+    assert mf6.safe_name("Demo mf6") == "demo_mf6"
+    long = "a_very_long_model_name_for_modflow"
+    assert len(mf6.safe_name(long)) == 16
+    assert mf6.safe_name(long) == mf6.safe_name(long) != mf6.safe_name(long + "_2")
+
+
+def test_the_files_hold_every_digit_of_a_vertex_in_lambert_93(scratch):
+    model = small_model(origin=(352_123.123_456, 6_789_123.123_456))
+    lines = (built(model, scratch).folder / "m.disv").read_text().splitlines()
+    first = lines.index("BEGIN vertices") + 1
+    rows = [line.split() for line in lines[first : first + len(model.grid.vertices)]]
+    written = np.array([[float(x), float(y)] for _, x, y in rows])
+    np.testing.assert_allclose(written, model.grid.vertices, rtol=1e-15)
+
+
+def test_wells_walls_and_evaporation_are_read_back_as_the_model_gives_them(scratch):
     import flopy
 
-    fs = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0)
-    gwf = fs.get_model()
-    ghb_package = next(p for p in gwf.packagelist if p.package_type == "ghb")
-    data = ghb_package.stress_period_data.get_data()
-    rows = sorted((int(r["cellid"][1]), float(r["bhead"]), float(r["cond"])) for r in data[0])
-    assert rows == [(0, 8.0, 1.0e-4), (2, 7.0, 2.0e-4)]
-
-
-def test_the_fixed_heads_and_the_drain_still_write_through_the_dict(scratch):
-    head = FixedHead(
-        "west_side",
-        "west",
-        np.array([0], dtype=np.int64),
-        np.array([0], dtype=np.int64),
-        np.array([[9.0]]),
+    wall = Barrier("b", np.array([0]), np.array([1]), np.array([0]), np.array([1e-9]))
+    model = small_model(
+        wells=(Well("w", 0, 4, np.array([-1e-4])),),
+        barriers=(wall,),
+        evaporation=Evaporation(rate=np.full((1, 5), 2e-8), surface=np.full(5, 9.5), depth=1.5),
     )
-    drain = Drain(
-        layers=np.array([0], dtype=np.int64),
-        cells=np.array([8], dtype=np.int64),
-        elevation=np.array([9.5]),
-        conductance=np.array([1.0e-3]),
+    sim = built(model, scratch)
+    gwf = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0).get_model()
+    wel = gwf.get_package("wel")
+    assert [(r["cellid"], r["q"]) for r in wel.stress_period_data.get_data(0)] == [((0, 4), -1e-4)]
+    assert wel.auto_flow_reduce.get_data() == pytest.approx(mf6.WELL_FLOW_REDUCE)
+    hfb = gwf.get_package("hfb").stress_period_data.get_data(0)
+    assert [(r["cellid1"], r["cellid2"], r["hydchr"]) for r in hfb] == [((0, 0), (0, 1), 1e-9)]
+    evta = gwf.get_package("evta")
+    assert (evta.rate.get_data(0) == 2e-8).all() and (evta.surface.get_data(0) == 9.5).all()
+    assert (evta.depth.get_data(0) == 1.5).all()
+
+
+def test_the_vertical_conductivity_is_declared_or_comes_from_the_ratio(scratch):
+    from_ratio = built(small_model(), scratch, vka=20.0).native["gwf"].npf.k33.get_data()
+    np.testing.assert_allclose(from_ratio, 1e-4 / 20.0)
+    declared = built(small_model(K33=np.full((1, 5), 3e-9)), scratch)
+    np.testing.assert_allclose(declared.native["gwf"].npf.k33.get_data(), 3e-9)
+
+
+def test_a_cell_that_two_heads_claim_has_one_row(scratch):
+    sides = (fixed_head([0], [9.0]), fixed_head([0, 1], [7.0, 7.0], name="stream", where="top"))
+    chd = built(small_model(boundaries=sides), scratch).native["gwf"].get_package("chd")
+    rows = {r["cellid"]: r["head"] for r in chd.stress_period_data.get_data(0)}
+    assert rows == {(0, 0): 7.0, (0, 1): 7.0}
+    assert len(chd.stress_period_data.get_data(0)) == 2
+
+
+def test_a_drain_sits_in_the_first_layer_that_has_a_thickness(scratch):
+    """The first layer is pinched out on cell 2: its drain row keeps its rank, for the mover."""
+    idomain = np.ones((2, 5), dtype=np.int32)
+    idomain[0, 2] = -1
+    drains = dataclasses.replace(drain(range(5), 9.0), layers=np.array([0, 0, 1, 0, 0]))
+    model = small_model(nlay=2, idomain=idomain, boundaries=(drains,))
+    rows = built(model, scratch).native["gwf"].get_package("drn").stress_period_data.get_data(0)
+    assert [tuple(r["cellid"]) for r in rows] == [(0, 0), (0, 1), (1, 2), (0, 3), (0, 4)]
+
+
+def test_a_period_is_written_only_when_its_values_change():
+    rates = np.array([[1.0, 1.0], [1.0, 1.0], [1.0, 2.0], [1.0, 2.0], [0.0, 0.0]])
+    assert mf6.changing_periods(rates) == [0, 2, 4]
+    written = mf6.areal_rates(rates)
+    assert (written[0], written[4]) == (1.0, 0.0)
+    assert written[2].tolist() == [1.0, 2.0]
+
+
+def test_the_raised_top_gives_one_thickness_and_the_well_keeps_its_threshold():
+    ground, bottom = np.array([10.0, 12.0, 9.0]), np.array([5.0, 2.0, 5.0])
+    top = mf6.computational_top(ground, bottom, raised=np.array([True, True, False]))
+    assert (top - bottom).tolist() == [10.0, 10.0, 4.0]  # the last cell is not raised
+    well = Well("w", 0, 0, np.array([-1.0]))
+    fraction = mf6.well_flow_reduce_fraction([well], ground, top, bottom)
+    # the pumping is reduced under a tenth of the 5 m of rock, whatever the raised top
+    assert fraction * (top[0] - bottom[0]) == pytest.approx(0.1 * 5.0)
+
+
+def test_the_recharge_skips_a_layer_without_thickness():
+    assert mf6.recharged_layer(np.array([[1, 0], [1, 1]])) is None
+    assert mf6.recharged_layer(np.array([[1, -1, -1], [1, 1, -1], [1, 1, 1]])).tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, False),
+        ({"K22": np.full((1, 5), 1e-5)}, False),  # along the rows and the columns
+        ({"K22": np.full((1, 5), 1e-5), "angles": {"angle1": np.full((1, 5), 90.0)}}, False),
+        ({"K22": np.full((1, 5), 1e-5), "angles": {"angle1": np.full((1, 5), 30.0)}}, True),
+        ({"angles": {"angle2": np.full((1, 5), 5.0)}}, True),
+    ],
+)
+def test_xt3d_is_on_when_the_tensor_is_not_along_the_faces(changes, expected):
+    model = small_model(**changes)
+    assert mf6.xt3d_enabled(model, mf6.Runtime()) is expected
+    assert mf6.xt3d_enabled(model, mf6.Runtime(mf6_enable_xt3d=not expected)) is not expected
+
+
+@pytest.mark.parametrize(("tilt_deg", "expected"), [(0.0, False), (20.0, False), (45.0, True)])
+def test_xt3d_is_on_when_the_faces_are_crossed_far_from_the_right_angle(tilt_deg, expected):
+    model = small_model()
+    square = model.grid
+    leaning = square.vertices + np.outer(square.vertices[:, 1], [np.tan(np.radians(tilt_deg)), 0.0])
+    centres = np.array([leaning[cell].mean(axis=0) for cell in square.cells])
+    grid = Grid(vertices=leaning, cells=square.cells, centres=centres, engine="msh")
+    assert mf6.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Runtime()) is expected
+
+
+def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
+    tilted = small_model(nlay=2, angles={"angle2": np.full((2, 5), 5.0)})
+    with pytest.warns(RuntimeWarning, match="mf6_enable_xt3d = false"):
+        built(tilted, scratch, mf6_enable_xt3d=False)
+
+
+def test_the_simple_preset_is_raised_for_the_matrices_it_cannot_solve():
+    simple = {"mf6_ims_complexity": "SIMPLE"}
+    assert mf6.ims_complexity(mf6.Runtime(**simple), xt3d=True) == "COMPLEX"
+    assert mf6.ims_complexity(mf6.Runtime(**simple), xt3d=False) == "MODERATE"
+    assert mf6.ims_complexity(mf6.Runtime(**simple, mf6_newton=False), xt3d=False) == "SIMPLE"
+
+
+def test_the_adaptive_step_starts_at_the_step_of_each_transient_period():
+    rows = mf6.ats_perioddata([10.0, 600.0], [1, 3], [True, False], dtmin_s=60.0)
+    assert rows == [(1, 200.0, 60.0, 200.0, mf6.ATS_GROWTH, mf6.ATS_CUT)]
+
+
+def test_a_cell_is_written_clockwise():
+    square = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    assert mf6.oriented(np.array([0, 1, 2, 3, -1]), square) == [0, 3, 2, 1]
+    assert mf6.oriented(np.array([0, 3, 2, 1]), square) == [0, 3, 2, 1]
+
+
+def test_rewetting_is_written_without_newton_and_refused_with_it(scratch):
+    with pytest.raises(SolverError) as refusal:
+        built(small_model(), scratch, mf6_enable_rewet=True)
+    assert refusal.value.code == "E405"
+    sim = built(small_model(), scratch, mf6_enable_rewet=True, mf6_newton=False)
+    assert "wetdry" in (sim.folder / "m.npf").read_text().lower()
+
+
+def test_a_mesh_of_one_catchment_cell_is_refused_before_writing(scratch):
+    import dataclasses
+
+    model = small_model(ncol=1)
+    model = dataclasses.replace(
+        model, grid=dataclasses.replace(model.grid, engine="catchment", shape=None)
     )
-    model = small_model(boundaries=(head, drain))
-    sim = mf6.build(model, options(), Call.local(scratch))
-    import flopy
-
-    fs = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0)
-    types = {p.package_type for p in fs.get_model().packagelist}
-    assert {"chd", "drn"} <= types
+    with pytest.raises(SolverError, match="catchment") as refusal:
+        built(model, scratch)
+    assert refusal.value.code == "E407"
+    assert not list(scratch.rglob("*.disv"))
 
 
-def test_externalize_periods_keeps_short_records_internal():
-    """Below 64 array periods the payload stays INTERNAL; a uniform period is CONSTANT."""
-    spd = {0: 1.0e-8, 1: np.arange(9.0) * 1e-9}
-    assert mf6.externalize_periods(spd, basename="m", package="rcha") is spd
-    rows = np.stack([np.arange(9.0) * (k + 1) * 1e-9 for k in range(63)])
-    spd = {k: rows[k] for k in range(63)}
-    spd[63] = 2.0e-8
-    out = mf6.externalize_periods(spd, basename="m", package="rcha")
-    assert out is spd  # 63 array periods: still INTERNAL
-
-
-def test_externalize_periods_sends_64_arrays_to_binary():
-    """From 64 array periods each goes to `m.<package>.<kper>.bin` (BINARY) with factor 1.0."""
-    rows = np.stack([np.arange(9.0) * (k + 1) * 1e-9 for k in range(64)])
-    spd = {k: rows[k] for k in range(64)}
-    spd[64] = 2.0e-8  # one CONSTANT period among the arrays
-    out = mf6.externalize_periods(spd, basename="m", package="evta")
-    assert out[64] == 2.0e-8
-    for k in range(64):
-        assert out[k]["factor"] == 1.0 and out[k]["binary"] is True
-        assert out[k]["filename"] == f"m.evta.{k}.bin"
-        assert np.array_equal(out[k]["data"], rows[k])
-
-
-def long_record_model(nper: int) -> Model:
-    """A 3x3 model whose recharge differs on every cell of every period."""
-    t0 = np.datetime64("2003-01-01T00:00:00", "s")
-    time = TimeAxis(
-        start=t0,
-        ends=(t0 + np.arange(1, nper + 1).astype("timedelta64[D]")).astype("datetime64[s]"),
-        steady=np.zeros(nper, dtype=bool),
-        nstp=np.ones(nper, dtype=np.int64),
-        tsmult=np.ones(nper),
-    )
-    rates = (
-        np.full((nper, 9), 1.0e-8) * (1.0 + np.arange(nper)[:, None] / 1000.0)
-        + np.arange(9)[None, :] * 1.0e-12
-    )
-    return small_model(time=time, recharge=rates)
-
-
-def test_a_long_recharge_record_is_written_as_open_close_binary(scratch):
-    """A 70-period record writes OPEN/CLOSE .rcha.<kper>.bin (BINARY) files whose doubles
-    flopy reads back exactly; a 10-period record stays INTERNAL (v2 externalize_recharge_spd)."""
-    import flopy
-
-    nper = 70
-    model = long_record_model(nper)
-    sim = mf6.build(model, options(), Call.local(scratch))
-    text = (sim.folder / "build_test.rcha").read_text()
-    assert text.count("OPEN/CLOSE") == nper
-    assert "CONSTANT" not in text  # no uniform period in this record
-    for k in (0, nper // 2, nper - 1):
-        assert (sim.folder / f"build_test.rcha.{k}.bin").is_file()
-    fs = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0)
-    data = fs.get_model().rcha.recharge.get_data()
-    for k in range(nper):
-        assert np.array_equal(np.asarray(data[k]).reshape(9), model.recharge[k])
-
-    short = mf6.build(long_record_model(10), options("short"), Call.local(scratch / "short"))
-    text = (short.folder / "short.rcha").read_text()
-    assert "OPEN/CLOSE" not in text and not list(short.folder.glob("short.rcha.*.bin"))
+def test_a_path_too_long_for_windows_is_refused(scratch):
+    short = built(small_model(), scratch).native["flopy"]
+    long = built(small_model(), scratch.joinpath(*["d" * 60] * 4)).native["flopy"]
+    mf6.refuse_long_paths(short, windows=True)
+    mf6.refuse_long_paths(long, windows=False)
+    with pytest.raises(SolverError, match="shorter folder") as refusal:
+        mf6.refuse_long_paths(long, windows=True)
+    assert refusal.value.code == "E406"

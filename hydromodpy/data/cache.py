@@ -1,18 +1,7 @@
 """The data cache of a project: one JSON sidecar next to each fetched file.
 
-A file fetched from a provider or a URL sits in `data/<variable>/`, and `<file>.json`
-beside it says where the bytes came from (source, origin, product, licence), what they
-cover (variable, station, box, period, window asked) and their digest. The sidecar is the
-only record: no database holds a row the disk does not hold. `scan(root)` reads every
-sidecar in one walk and returns an `Index` of rows. Nothing is kept between two calls, so
-two runs never share state, and a search is a filter over a tuple.
-
-Name rules decide what is a row. A sidecar names its variable. Locks, writes in progress,
-hidden names, the `blobs/` and `sites/` folders at the top, the tiles extracted from an
-archive and any JSON that is no sidecar are ignored. A sidecar of `source = "file"`
-describes a user file: it is counted, never a row, never pruned. A station that answered
-nothing is a sidecar marked `empty` and named like the chronicle it would have described.
-One station has one live row per variable and source.
+`scan(root)` reads every sidecar under the data root in one walk and returns an `Index` of
+rows; a sidecar of `source = "file"` describes a user file: counted, never a row.
 """
 
 from __future__ import annotations
@@ -28,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict
 
 from hydromodpy.errors import DataError
 from hydromodpy.io import atomic_write_text, sha256_file
@@ -37,10 +26,8 @@ from .lock import (
     UNDETERMINED_LICENSE,
     USER_FILE_SOURCE,
     LockedInputs,
-    reject_frozen_cache_miss,
-    reject_frozen_empty,
-    reject_frozen_record,
-    reject_frozen_row,
+    key_of,
+    reject_frozen,
 )
 
 SIDECAR_SUFFIX = ".json"
@@ -48,25 +35,17 @@ SIDECAR_DATA_SUFFIXES = frozenset(
     {".asc", ".csv", ".geojson", ".gpkg", ".json", ".nc", ".parquet", ".shp", ".tif", ".tiff"}
 )
 """A file `<name><suffix>.json` is a sidecar when `<suffix>` is one of these."""
-
-FORMER_DATABASE = "cache.duckdb"
-"""The data cache database of a pre-release of 2.0, refused by name."""
-
 IGNORED_DIRECTORIES = {"blobs": True, "sites": True, "extracted_ign": False}
 """Folders the scan never enters. The value says whether it holds only at the top."""
-
 IGNORED_SUFFIXES = (".lock", ".part")
 STALE_S = 1.0
 """A file newer than its sidecar by more than this is hashed again."""
-
 FILE_PREFIX = {"water_quality": "waterquality"}
 """Variables whose chronicle files use another prefix than their name."""
 
-# -- names ---------------------------------------------------------------------------------
-
 
 def bbox_hash(bbox: tuple[float, float, float, float]) -> str:
-    """Short deterministic hash of a box, the one of the v2 file names."""
+    """Short deterministic hash of a box (degrees or m), the part of a file name that says where."""
     text = f"{bbox[0]:.6f}_{bbox[1]:.6f}_{bbox[2]:.6f}_{bbox[3]:.6f}"
     return hashlib.md5(text.encode()).hexdigest()[:8]  # noqa: S324 - a name, not a secret
 
@@ -77,11 +56,7 @@ def file_token(value: str) -> str:
 
 
 def grid_name(
-    variable: str,
-    source: str,
-    bbox: tuple | None,
-    start: datetime | None,
-    end: datetime | None,
+    variable: str, source: str, bbox: tuple | None, start: datetime | None, end: datetime | None
 ) -> str:
     """`<variable>_<source>_<bbox hash>_<start>_<end>.nc`, each part only when known."""
     parts = [variable, source]
@@ -126,16 +101,8 @@ def data_path_for_sidecar(path: Path) -> Path | None:
     return data if data.suffix.lower() in SIDECAR_DATA_SUFFIXES else None
 
 
-# -- the sidecar -----------------------------------------------------------------------------
-
-
 class Sidecar(BaseModel):
-    """Provenance of one fetched file, stored next to it as `<file>.json`.
-
-    `fetched_at` is None for a user file and when the caller gives none. `empty` marks a
-    station that answered nothing: it has no file, so no sha256 and no bytes. Any other
-    sidecar carries the sha256 of its file, except the one of a user file.
-    """
+    """Provenance of one fetched file, stored next to it as `<file>.json`."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -164,20 +131,8 @@ class Sidecar(BaseModel):
     bytes: int | None = None
     fetch_metadata: dict[str, Any] | None = None
 
-    @model_validator(mode="after")
-    def _bytes_or_empty(self) -> Sidecar:
-        if self.empty:
-            if self.sha256 is not None or self.bytes is not None:
-                raise ValueError(
-                    "an empty sidecar describes a station that answered nothing, "
-                    "so it carries no sha256 and no bytes"
-                )
-        elif self.sha256 is None and self.source != USER_FILE_SOURCE:
-            raise ValueError("a sidecar carries the sha256 of its file")
-        return self
 
-
-# Keys dropped when unset. The others stay as null, so the bytes of a sidecar never move.
+# Keys dropped when unset, so the bytes of a sidecar never move.
 _OPTIONAL_KEYS = (
     "variable",
     "unit",
@@ -206,10 +161,18 @@ def write_sidecar(file_path: Path | str, sidecar: Sidecar) -> Path:
             f"the sidecar of {file_path} names no variable. Name the variable of its file",
             code="E202",
         )
-    if not sidecar.empty and sidecar.bytes is None:
+    if sidecar.empty:
+        if sidecar.sha256 is not None or sidecar.bytes is not None:
+            raise DataError(
+                f"the sidecar of {file_path} is empty, so it carries no sha256 and no bytes",
+                code="E202",
+            )
+    elif sidecar.bytes is None:
         raise DataError(
             f"the sidecar of {file_path} carries no bytes. Give the size of its file", code="E202"
         )
+    elif sidecar.sha256 is None and sidecar.source != USER_FILE_SOURCE:
+        raise DataError(f"the sidecar of {file_path} carries no sha256 of its file", code="E202")
     payload = sidecar.model_dump(mode="json")
     for key in _OPTIONAL_KEYS:
         if payload[key] is None:
@@ -226,8 +189,6 @@ def read_sidecar(file_path: Path | str) -> Sidecar:
 
 def _read(sidecar_path: Path) -> Sidecar:
     payload = json.loads(sidecar_path.read_text(encoding="utf-8"))
-    if payload.get("source") == "custom":  # a sidecar of a pre-release names a user file so
-        payload["source"] = USER_FILE_SOURCE
     return Sidecar.model_validate(payload, extra="allow")
 
 
@@ -253,38 +214,10 @@ def _iso(value: datetime | date | str | None) -> str | None:
     return value.isoformat() if isinstance(value, datetime | date) else str(value)
 
 
-# -- rows and the index ------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Row:
-    """One fetched file as its sidecar describes it. For an `empty` row `path` has no file."""
+class Row(Sidecar):
+    """One fetched file: its sidecar, plus the path of the file it describes."""
 
     path: Path
-    variable: str
-    source: str
-    station_id: str | None = None
-    product: str | None = None
-    product_version: str | None = None
-    bbox: tuple[float, float, float, float] | None = None
-    crs: str | None = None
-    date_start: str | None = None
-    date_end: str | None = None
-    asked_window: tuple[str, str] | None = None
-    frequency: str | None = None
-    unit: str | None = None
-    source_unit: str | None = None
-    sha256: str | None = None
-    bytes: int | None = None
-    license: str | None = None
-    fetched_at: datetime | None = None
-    origin: str | None = None
-    etag: str | None = None
-    last_modified: str | None = None
-    state: str | None = None
-    fetch_metadata: dict[str, Any] | None = None
-    empty: bool = False
-    notes: str | None = None
 
     @classmethod
     def of(cls, path: Path, sidecar: Sidecar) -> Row:
@@ -292,8 +225,7 @@ class Row:
             raise DataError(
                 f"the sidecar of {path} names no variable, so it is no row", code="E202"
             )
-        data = {name: getattr(sidecar, name) for name in cls.__dataclass_fields__ if name != "path"}
-        return cls(path=Path(path), **data)
+        return cls(path=Path(path), **sidecar.model_dump())
 
     @property
     def sidecar_path(self) -> Path:
@@ -314,20 +246,11 @@ class Index:
     root: Path
     rows: tuple[Row, ...] = ()
     user_files: tuple[Path, ...] = ()
-    without_variable: tuple[Path, ...] = ()
     orphans: tuple[Path, ...] = ()
-    unreadable: tuple[tuple[Path, str], ...] = ()
 
     def lines(self) -> list[str]:
         """One sentence per sidecar that is no row and is no user file."""
-        out = [
-            f"{p}: written by a pre-release of 2.0 without its variable, so it is no row. "
-            "Its file is fetched again when a run needs it."
-            for p in self.without_variable
-        ]
-        out += [f"{p}: its file is gone, so it is no row." for p in self.orphans]
-        out += [f"{p}: unreadable ({why})." for p, why in self.unreadable]
-        return out
+        return [f"{p}: its file is gone, so it is no row." for p in self.orphans]
 
     def select(
         self, variable: str | None = None, source: str | None = None, station_id: str | None = None
@@ -366,9 +289,11 @@ def _walk(root: Path) -> Iterator[Path]:
             and not (d in IGNORED_DIRECTORIES and (top or not IGNORED_DIRECTORIES[d]))
         )
         for name in sorted(names):
-            if name.startswith(".") or not name.endswith(SIDECAR_SUFFIX):
-                continue
-            if name.endswith(IGNORED_SUFFIXES):
+            if (
+                name.startswith(".")
+                or not name.endswith(SIDECAR_SUFFIX)
+                or name.endswith(IGNORED_SUFFIXES)
+            ):
                 continue
             path = Path(folder) / name
             if data_path_for_sidecar(path) is not None:
@@ -376,46 +301,26 @@ def _walk(root: Path) -> Iterator[Path]:
 
 
 def scan(data_root: Path | str) -> Index:
-    """Read every sidecar under `data_root` and sort them into rows and the rest.
-
-    A folder that still holds the database of a pre-release is refused. A missing folder
-    has no rows.
-    """
+    """Read every sidecar under `data_root` and sort them into rows and the rest."""
     root = Path(data_root).expanduser().resolve()
-    if (root / FORMER_DATABASE).is_file():
-        raise DataError(
-            f"{root / FORMER_DATABASE} is the data cache database of a pre-release of 2.0. "
-            "This version keeps the cache in the sidecar next to each file and does not read it. "
-            "Remove it with `hmp workspace clean --data-cache`. A file it described is fetched "
-            "again when a run needs it",
-            code="E202",
-        )
     if not root.is_dir():
         return Index(root)
     rows: list[Row] = []
     users: list[Path] = []
-    nameless: list[Path] = []
     orphans: list[Path] = []
-    bad: list[tuple[Path, str]] = []
     for path in _walk(root):
         data = data_path_for_sidecar(path)
         try:
             sidecar = _read(path)
-        except Exception as error:  # noqa: BLE001 - any unreadable sidecar is reported, not fatal
-            bad.append((path, str(error).splitlines()[0]))
+        except Exception:  # noqa: BLE001 - an unreadable sidecar is skipped, not fatal
             continue
         if sidecar.source == USER_FILE_SOURCE:
             users.append(data)
         elif not sidecar.empty and not data.is_file():
             orphans.append(path)
-        elif not sidecar.variable:
-            nameless.append(path)
-        else:
+        elif sidecar.variable:
             rows.append(Row.of(data, sidecar))
-    return Index(root, tuple(rows), tuple(users), tuple(nameless), tuple(orphans), tuple(bad))
-
-
-# -- search ------------------------------------------------------------------------------------
+    return Index(root, tuple(rows), tuple(users), tuple(orphans))
 
 
 def contains(outer: tuple | None, inner: tuple) -> bool:
@@ -430,11 +335,7 @@ def contains(outer: tuple | None, inner: tuple) -> bool:
 
 
 def covers(row: Row, start: datetime | None, end: datetime | None) -> bool:
-    """Whether the period of `row` covers `start` to `end`, each side only when given.
-
-    An empty row answers for the window it was asked for, and with no window only a
-    request with no dates.
-    """
+    """Whether the period of `row` covers `start` to `end`, each side only when given."""
     if row.empty:
         window = row.window()
         if window is None:
@@ -456,6 +357,75 @@ def _newest(row: Row) -> tuple[float, float]:
     return fetched, mtime
 
 
+def _check_pinned(locked: LockedInputs | None, index: Index, row: Row) -> None:
+    """A row the lockfile pins with the same bytes and the same emptiness, or a refusal."""
+    if locked is None:
+        return
+    key = key_of(row.variable, row.source, row.station_id)
+    pinned = locked.pinned(row.variable, row.source, row.station_id)
+    for item in pinned:
+        if item.empty != row.empty:
+            reject_frozen(
+                locked,
+                f"found {'an empty answer' if row.empty else 'a file'} for {key}, and "
+                "hydromodpy.lock pins "
+                f"{'the file ' + item.path if row.empty else 'an empty answer'} for it. "
+                "Write the lockfile again with `hmp data lock`",
+            )
+    if row.empty:
+        if not pinned:
+            reject_frozen(
+                locked,
+                f"forbids data cache rows absent from hydromodpy.lock: {key} (an empty answer). "
+                "Pin it with `hmp data lock`",
+            )
+        return
+    match = locked.row(row.variable, row.source, row.station_id, relative(index, row.path))
+    if match is None:
+        reject_frozen(
+            locked,
+            f"forbids data cache rows absent from hydromodpy.lock: {key}. Pin it with `hmp data lock`",
+        )
+    if row.sha256 != match.sha256:
+        reject_frozen(
+            locked,
+            f"detected a SHA-256 mismatch for {key}. Restore the file or write the lockfile again",
+        )
+
+
+def _check_record(
+    locked: LockedInputs | None,
+    variable: str,
+    source: str,
+    station_id: str | None,
+    path: str,
+    sha256: str | None,
+) -> None:
+    """A new row the lockfile pins with the same bytes, or a refusal."""
+    if locked is None:
+        return
+    key = key_of(variable, source, station_id)
+    if sha256 is not None and any(i.empty for i in locked.pinned(variable, source, station_id)):
+        reject_frozen(
+            locked,
+            f"found a file for {key}, and hydromodpy.lock pins an empty answer for it. "
+            "Write the lockfile again with `hmp data lock`",
+        )
+    pinned = locked.row(variable, source, station_id, path)
+    if pinned is None:
+        reject_frozen(
+            locked,
+            "forbids registering a downloaded artefact absent from hydromodpy.lock: "
+            f"{key}. Run once without --frozen, then pin it with `hmp data lock`",
+        )
+    if sha256 != pinned.sha256:
+        reject_frozen(
+            locked,
+            "forbids registering an artefact whose SHA-256 does not match hydromodpy.lock: "
+            f"{key}. Restore the file or write the lockfile again",
+        )
+
+
 def find(
     index: Index,
     variable: str,
@@ -469,13 +439,7 @@ def find(
     end: datetime | date | str | None = None,
     locked: LockedInputs | None = None,
 ) -> Row | None:
-    """The row that holds a superset of what is asked, or None. The newest wins.
-
-    The box of the row contains `bbox` and its period runs from `start` or before to `end`
-    or after. `product` and `product_version` must be equal when given. An empty row answers
-    a search by station only. In a frozen run a miss, a row the lockfile does not pin and a
-    row of other bytes are refused.
-    """
+    """The row that holds a superset of what is asked, or None. The newest wins."""
     if bbox is not None and not (bbox[0] <= bbox[2] and bbox[1] <= bbox[3]):
         return None
     first, last = naive(start), naive(end)
@@ -492,36 +456,19 @@ def find(
         and ((first is None and last is None) or covers(r, first, last))
     ]
     if not candidates:
-        reject_frozen_cache_miss(
+        reject_frozen(
             locked,
-            data_root=index.root,
-            variable=variable,
-            source=source,
-            station_id=station_id,
+            f"forbids cache misses: {key_of(variable, source, station_id)} is absent from the "
+            f"data cache at {index.root}. Run once without --frozen to fill it",
         )
         return None
     row = max(candidates, key=_newest)
-    if row.empty:
-        reject_frozen_empty(locked, variable=variable, source=source, station_id=row.station_id)
-    else:
-        reject_frozen_row(
-            locked,
-            variable=variable,
-            source=source,
-            station_id=row.station_id,
-            path=relative(index, row.path),
-            sha256=row.sha256,
-        )
+    _check_pinned(locked, index, row)
     return row
 
 
 def is_stale(row: Row) -> bool:
-    """Whether the file of `row` no longer holds the bytes its sidecar names.
-
-    A file of another size, or newer than its sidecar by more than a second, is hashed
-    again, and is stale only when the digest differs. A copy by `cp` keeps its rows. A
-    missing file is stale. An empty row never is.
-    """
+    """Whether the file of `row` no longer holds the bytes its sidecar names."""
     if row.empty:
         return False
     try:
@@ -537,9 +484,6 @@ def is_stale(row: Row) -> bool:
     return False
 
 
-# -- writing -----------------------------------------------------------------------------------
-
-
 def _inside(root: Path, path: Path) -> Path:
     resolved = Path(path).resolve()
     if not resolved.is_relative_to(Path(root).resolve()):
@@ -551,28 +495,16 @@ def _inside(root: Path, path: Path) -> Path:
     return resolved
 
 
-def unlink_with_sidecar(file_path: Path) -> None:
-    """Delete a file and its sidecar. The sidecar goes first, so no sidecar outlives its file."""
-    sidecar_path_for(file_path).unlink(missing_ok=True)
-    Path(file_path).unlink(missing_ok=True)
-
-
 def forget(row: Row, *, delete_file: bool = False) -> None:
-    """Remove a row: its sidecar, and its file when `delete_file` is set."""
+    """Remove a row: its sidecar, and its file when `delete_file` is set. The sidecar goes first."""
+    row.sidecar_path.unlink(missing_ok=True)
     if delete_file and not row.empty:
-        unlink_with_sidecar(row.path)
-    else:
-        row.sidecar_path.unlink(missing_ok=True)
+        row.path.unlink(missing_ok=True)
 
 
 @contextmanager
 def chronicle(folder: Path, stem: str) -> Iterator[list[Row]]:
-    """Hold the lock of one station and yield its rows, read again from the disk.
-
-    The lock is `<folder>/.<stem>.lock`. Inside the block the caller deletes the old file,
-    writes the new one and records it, so two processes that fetch one station leave one
-    file and one sidecar. The same thread takes the lock again without blocking.
-    """
+    """Hold the lock of one station and yield its rows, read again from the disk."""
     from filelock import FileLock
 
     folder = Path(folder)
@@ -646,14 +578,7 @@ def record(
     fetched_at: datetime | None = None,
     locked: LockedInputs | None = None,
 ) -> Row:
-    """Write the sidecar of a fetched file already on disk, and return its row.
-
-    The digest and the size are read from the file. A field left unset takes the value of
-    the sidecar already there when it describes the same bytes, so a unit or a declared
-    licence is never erased by a rewrite. `fetched_at` is the instant of the download, None
-    to write none (a fixture that wants byte-identical sidecars). With a `station_id`, the
-    other rows of that station leave with their files: write a station inside `chronicle`.
-    """
+    """Write the sidecar of a fetched file already on disk, and return its row."""
     if source == USER_FILE_SOURCE:
         raise DataError(
             f"{path} is a user file (source 'file'). A user file is read where it lies and "
@@ -665,9 +590,7 @@ def record(
         raise DataError(f"{target} is not a file, so it cannot be recorded", code="E202")
     digest = sha256_file(target)
     rel = PurePosixPath(target.relative_to(Path(root).resolve()).as_posix()).as_posix()
-    reject_frozen_record(
-        locked, variable=variable, source=source, station_id=station_id, path=rel, sha256=digest
-    )
+    _check_record(locked, variable, source, station_id, rel, digest)
     existing = None
     if sidecar_path_for(target).is_file():
         try:
@@ -731,9 +654,7 @@ def record_empty(
     """Write the sidecar of a station that answered nothing. `path` comes from `empty_path_for`."""
     target = _inside(Path(root), Path(path).parent) / Path(path).name
     rel = PurePosixPath(target.relative_to(Path(root).resolve()).as_posix()).as_posix()
-    reject_frozen_record(
-        locked, variable=variable, source=source, station_id=station_id, path=rel, sha256=None
-    )
+    _check_record(locked, variable, source, station_id, rel, None)
     sidecar = Sidecar(
         source=str(source),
         variable=variable,
@@ -757,13 +678,7 @@ def subsume(
     since_ns: int | None = None,
     cited: Callable[[], frozenset[str]] | None = None,
 ) -> int:
-    """Remove the grids that `keep` contains, files included. Returns the count.
-
-    A row leaves when it has no station, is not empty, has the variable and the source of
-    `keep`, and its box and period lie inside those of `keep`. A row whose sidecar was
-    written at or after `since_ns` stays: another process may still read it. A row whose
-    sha256 `cited()` returns stays too, so a sealed run and a frozen run still find it.
-    """
+    """Remove the grids that `keep` contains, files included. Returns the count."""
     if keep.bbox is None:
         return 0
     first, last = naive(keep.date_start), naive(keep.date_end)
@@ -809,6 +724,7 @@ class PruneReport:
 
 
 def _age_of(row: Row) -> datetime:
+    """When a row was fetched, else the mtime of its sidecar or file."""
     if row.fetched_at is not None:
         return naive(row.fetched_at) or datetime.min
     try:

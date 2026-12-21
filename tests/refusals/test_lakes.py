@@ -1,11 +1,12 @@
 """Refusals of [flow.sinks_sources.lakes.<id>], one input per row.
 
-Section rows raise pydantic ValidationError with the v2 message (model/sinks_sources/lake.py,
-flow_barrier.py). Build rows raise ConfigError E101 when the Model is built (builders
-lake_cells.py, lake_bed_regrid.py, lake_bed_abacus.py, lake_column_regrade.py of the v2).
+Section rows raise pydantic ValidationError at load time; build rows raise ConfigError
+E101 (or SolverError E405) when the Model is built.
 """
 
 from __future__ import annotations
+
+import re
 
 import numpy as np
 import pytest
@@ -51,282 +52,260 @@ def column_of(grid: Grid, idomain=None) -> Column:
     )
 
 
-@pytest.mark.parametrize(
-    ("body", "words"),
-    [
-        ({**BASE, "unknown_key": 1}, "Extra inputs are not permitted"),
-        ({"enabled": True, "initial_stage": 10.0}, "bedleak"),
-        ({**BASE, "bedleak": -1e-6}, "bedleak"),
-        ({**BASE, "bedleak_unit": "m"}, "not inverse_time"),
-        ({**BASE, "initial_stage": "high"}, "not a number with an optional unit"),
-        ({**BASE, "occupied_layers": 0}, "occupied_layers"),
-        (
-            {**BASE, "outlets": [{"kind": "SPECIFIED", "lakeout": 0}]},
-            "requires either rate or forcing",
-        ),
-        (
-            {
-                **BASE,
-                "outlets": [
-                    {
-                        "kind": "SPECIFIED",
-                        "rate": 1.0,
-                        "forcing": {"kind": "constant", "value": 1.0},
-                    }
-                ],
+# (section body, message fragment) -- refused at load time by pydantic.
+SECTION_ROWS = [
+    ({**BASE, "unknown_key": 1}, "Extra inputs are not permitted"),
+    ({"enabled": True, "initial_stage": 10.0}, "bedleak"),
+    ({**BASE, "bedleak": -1e-6}, "bedleak"),
+    ({**BASE, "bedleak_unit": "m"}, "not inverse_time"),
+    ({**BASE, "initial_stage": "high"}, "not a number with an optional unit"),
+    ({**BASE, "occupied_layers": 0}, "occupied_layers"),
+    (
+        {**BASE, "outlets": [{"kind": "SPECIFIED", "lakeout": 0}]},
+        "requires either rate or forcing",
+    ),
+    (
+        {
+            **BASE,
+            "outlets": [
+                {"kind": "SPECIFIED", "rate": 1.0, "forcing": {"kind": "constant", "value": 1.0}}
+            ],
+        },
+        "mutually exclusive",
+    ),
+    (
+        {**BASE, "outlets": [{"kind": "WEIR", "invert": 12.0, "lakeout": 0}]},
+        "outlet WEIR takes exactly",
+    ),
+    (
+        {
+            **BASE,
+            "outlets": [
+                {"kind": "MANNING", "invert": 12.0, "width": 2.0, "rough": 0.03, "lakeout": 0}
+            ],
+        },
+        "outlet MANNING takes exactly",
+    ),
+    (
+        {
+            **BASE,
+            "outlets": [
+                {
+                    "kind": "WEIR",
+                    "invert": 12.0,
+                    "width": 2.0,
+                    "lakeout": 1,
+                    "mover": {"lake": 2},
+                }
+            ],
+        },
+        "sets both lakeout and mover",
+    ),
+    (
+        {
+            **BASE,
+            "outlets": [
+                {"kind": "WEIR", "invert": 12.0, "width": 2.0, "mover": {"lake": 1, "reach": 2}}
+            ],
+        },
+        "needs exactly one of lake, reach",
+    ),
+    (
+        {
+            **BASE,
+            "outlets": [
+                {"kind": "WEIR", "invert": 12.0, "width": 2.0, "mover": {"lake": 1, "value": 2.0}}
+            ],
+        },
+        "must be in [0, 1] for a FACTOR",
+    ),
+    (
+        {**BASE, "bed_reconstruction": {"enabled": True, "exposed_band_runoff": True}},
+        "exposed_band_runoff requires dynamic_area",
+    ),
+    (
+        {**BASE, "rainfall": {"kind": "constant", "value": -1.0}},
+        "Lake rainfall = -1 is negative",
+    ),
+    (
+        {
+            **BASE,
+            "withdrawal": {
+                "kind": "seasonal",
+                "by_month": {m: (-2.0 if m == 2 else 1.0) for m in range(1, 13)},
             },
-            "rate and forcing are mutually exclusive",
-        ),
-        (
-            {**BASE, "outlets": [{"kind": "WEIR", "invert": 12.0, "lakeout": 0}]},
-            "outlet WEIR takes exactly",
-        ),
-        (
-            {
-                **BASE,
-                "outlets": [
-                    {"kind": "MANNING", "invert": 12.0, "width": 2.0, "rough": 0.03, "lakeout": 0}
-                ],
+        },
+        "Lake withdrawal = -2 is negative",
+    ),
+    (
+        {**BASE, "rainfall": {"kind": "constant", "value": 1.0, "units": "m3/s"}},
+        "a discharge unit, not velocity",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0]],
+                "depths": [2.0],
+                "hydchr": 1e-12,
             },
-            "outlet MANNING takes exactly",
-        ),
-        (
-            {
-                **BASE,
-                "outlets": [
-                    {
-                        "kind": "WEIR",
-                        "invert": 12.0,
-                        "width": 2.0,
-                        "lakeout": 1,
-                        "mover": {"lake": 2},
-                    }
-                ],
+        },
+        "line needs at least two vertices",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [2.0],
+                "base_elevation": 1.0,
+                "hydchr": 1e-12,
             },
-            "sets both lakeout and mover",
-        ),
-        (
-            {
-                **BASE,
-                "outlets": [
-                    {"kind": "WEIR", "invert": 12.0, "width": 2.0, "mover": {"lake": 1, "reach": 2}}
-                ],
+        },
+        "needs exactly one vertical extent",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "line_path": "wall.csv",
+                "depths": [2.0],
+                "hydchr": 1e-12,
             },
-            "needs exactly one of lake, reach",
-        ),
-        (
-            {
-                **BASE,
-                "outlets": [
-                    {
-                        "kind": "WEIR",
-                        "invert": 12.0,
-                        "width": 2.0,
-                        "mover": {"lake": 1, "value": 2.0},
-                    }
-                ],
+        },
+        "needs exactly one geometry source",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "auto": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [2.0],
+                "hydchr": 1e-12,
             },
-            r"must be in \[0, 1\] for a FACTOR",
-        ),
-        (
-            {**BASE, "bed_reconstruction": {"enabled": True, "exposed_band_runoff": True}},
-            "exposed_band_runoff requires dynamic_area",
-        ),
-        (
-            {**BASE, "rainfall": {"kind": "constant", "value": -1.0}},
-            "Lake rainfall = -1 is negative",
-        ),
-        (
-            {
-                **BASE,
-                "withdrawal": {
-                    "kind": "seasonal",
-                    "by_month": {
-                        1: 1.0,
-                        2: -2.0,
-                        3: 1.0,
-                        4: 1.0,
-                        5: 1.0,
-                        6: 1.0,
-                        7: 1.0,
-                        8: 1.0,
-                        9: 1.0,
-                        10: 1.0,
-                        11: 1.0,
-                        12: 1.0,
-                    },
-                },
+        },
+        "auto derives the trace",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [2.0],
+                "hydchr": 1e-12,
+                "k": 1e-12,
             },
-            "Lake withdrawal = -2 is negative",
-        ),
-        (
-            {**BASE, "rainfall": {"kind": "constant", "value": 1.0, "units": "m3/s"}},
-            "a discharge unit, not velocity",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0]],
-                    "depths": [2.0],
-                    "hydchr": 1e-12,
-                },
+        },
+        "resistance is over-specified",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [2.0],
+                "k": 1e-12,
             },
-            "line needs at least two vertices",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [2.0],
-                    "base_elevation": 1.0,
-                    "hydchr": 1e-12,
-                },
+        },
+        "needs a resistance source",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [-2.0],
+                "hydchr": 1e-12,
             },
-            "needs exactly one vertical extent",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "line_path": "wall.csv",
-                    "depths": [2.0],
-                    "hydchr": 1e-12,
-                },
+        },
+        "depths must be positive",
+    ),
+    (
+        {
+            **BASE,
+            "cutoff_wall": {
+                "enabled": True,
+                "line": [[0.0, 0.0], [1.0, 1.0]],
+                "depths": [2.0],
+                "hydchr": 1e-12,
+                "hydchr_unit": "m/s",
             },
-            "needs exactly one geometry source",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "auto": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [2.0],
-                    "hydchr": 1e-12,
-                },
-            },
-            "auto derives the trace",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [2.0],
-                    "hydchr": 1e-12,
-                    "k": 1e-12,
-                },
-            },
-            "resistance is over-specified",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [2.0],
-                    "k": 1e-12,
-                },
-            },
-            "needs a resistance source",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [-2.0],
-                    "hydchr": 1e-12,
-                },
-            },
-            "depths must be positive",
-        ),
-        (
-            {
-                **BASE,
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": [[0.0, 0.0], [1.0, 1.0]],
-                    "depths": [2.0],
-                    "hydchr": 1e-12,
-                    "hydchr_unit": "m/s",
-                },
-            },
-            "not inverse_time",
-        ),
-    ],
-)
-def test_the_lake_section_refuses(body, words):
-    with pytest.raises(ValidationError, match=words):
+        },
+        "not inverse_time",
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "fragment"), SECTION_ROWS)
+def test_the_lake_section_refuses(body, fragment):
+    with pytest.raises(ValidationError, match=re.escape(fragment)):
         LakeOptions.model_validate(body)
 
 
-@pytest.mark.parametrize(
-    ("call", "words"),
-    [
-        (
-            lambda grid: lake_cells_of_lakes(
-                grid, column_of(grid), {"lac": box(100, 100, 120, 120)}
-            ),
-            "polygon does not intersect any grid cell",
-        ),
-        (
-            lambda grid: apply_lake_mask(column_of(grid), {"lac": [99]}, occupied_layers=1),
-            "cell 99 is outside the grid",
-        ),
-        (
-            lambda grid: apply_lake_mask(column_of(grid), {"lac": [0]}, occupied_layers=0),
-            "occupied_layers must be >= 1",
-        ),
-        (
-            lambda grid: apply_lake_mask(column_of(grid), {"lac": [0]}, occupied_layers=2),
-            "must leave at least one active layer below the lake",
-        ),
-        (
-            lambda grid: apply_lake_mask(
-                column_of(
-                    grid,
-                    np.array(
-                        [[1, 1, 1, 1, 1, 1, 1, 1, 1], [-1, 1, 1, 1, 1, 1, 1, 1, 1]], dtype=np.int32
-                    ),
-                ),
-                {"lac": [0]},
-                occupied_layers=1,
-            ),
-            "no active cell under the lake",
-        ),
-        (
-            lambda grid: lake_cells_of_lakes(
+# (build call, message fragment) -- refused at build time, ConfigError E101.
+BUILD_ROWS = [
+    (
+        lambda grid: lake_cells_of_lakes(grid, column_of(grid), {"lac": box(100, 100, 120, 120)}),
+        "does not intersect any grid cell",
+    ),
+    (
+        lambda grid: apply_lake_mask(column_of(grid), {"lac": [99]}, occupied_layers=1),
+        "cell 99 is outside the grid",
+    ),
+    (
+        lambda grid: apply_lake_mask(column_of(grid), {"lac": [0]}, occupied_layers=0),
+        "occupied_layers must be >= 1",
+    ),
+    (
+        lambda grid: apply_lake_mask(column_of(grid), {"lac": [0]}, occupied_layers=2),
+        "must leave at least one active layer below the lake",
+    ),
+    (
+        lambda grid: apply_lake_mask(
+            column_of(
                 grid,
-                column_of(grid),
-                {"a": box(0, 0, 20, 20), "b": box(0, 0, 20, 20)},
+                np.array([[1] * 9, [-1] + [1] * 8], dtype=np.int32),
             ),
-            "lost every grid cell",
+            {"lac": [0]},
+            occupied_layers=1,
         ),
-        (
-            lambda grid: lake_cells_of_lakes(
-                grid,
-                column_of(grid),
-                {"lac": box(0, 20, 30, 30)},
-                wall_lines={"lac": LineString([(30.0, 20.0), (0.0, 20.0)])},
-            ),
-            "classifies every cell as downstream",
+        "no active cell under the lake",
+    ),
+    (
+        lambda grid: lake_cells_of_lakes(
+            grid,
+            column_of(grid),
+            {"a": box(0, 0, 20, 20), "b": box(0, 0, 20, 20)},
         ),
-    ],
-)
-def test_the_lake_cells_refuse_at_build(call, words):
+        "lost every grid cell",
+    ),
+    (
+        lambda grid: lake_cells_of_lakes(
+            grid,
+            column_of(grid),
+            {"lac": box(0, 20, 30, 30)},
+            wall_lines={"lac": LineString([(30.0, 20.0), (0.0, 20.0)])},
+        ),
+        "classifies every cell as downstream",
+    ),
+]
+
+
+@pytest.mark.parametrize(("call", "fragment"), BUILD_ROWS)
+def test_the_lake_cells_refuse_at_build(call, fragment):
     grid = quads()
-    with pytest.raises(ConfigError, match=words) as caught:
+    with pytest.raises(
+        ConfigError, match=fragment.replace("(", "\\(").replace(")", "\\)")
+    ) as caught:
         call(grid)
     assert caught.value.code == "E101"
 

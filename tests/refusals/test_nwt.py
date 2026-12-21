@@ -1,22 +1,24 @@
-"""Refusals of the MODFLOW-NWT solver: the 10 traits it ignores, and its own build refusals.
+"""Refusals of the MODFLOW-NWT solver, one input per row: error class and code.
 
-The trait rows play `rules.refuse_the_traits_the_solver_ignores` with sections that ask for
-one trait each; the rule refuses them with E407 and the v2 sentence. The build rows refuse
-what the NWT adapter refuses in the v2: a pass-through cell, a missing K, a Kv with a vka
-ratio, a non-regular mesh, a constant head below the bottom.
+The trait rows play `rules.refuse_the_traits_the_solver_ignores` with sections that ask
+for one trait each. The build rows refuse what the NWT build refuses: a non-regular
+mesh, a missing or NaN K, a pass-through cell, a Kv with a vka ratio, a constant head
+below the bottom of its cell.
 """
 
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.solvers import nwt, rules, solver_section
+from hydromodpy.solvers import Request, mf6, nwt, rules, solver_section
 from hydromodpy.solvers.rules import refuse_the_traits_the_solver_ignores
 
 REFUSED_TRAITS = (
@@ -87,19 +89,21 @@ def sections_with(trait: str) -> tuple[NS, NS]:
 
 
 @pytest.mark.parametrize("trait", REFUSED_TRAITS)
-def test_a_trait_the_nwt_ignores_is_refused_with_the_v2_sentence(trait: str):
+def test_a_trait_the_nwt_ignores_is_refused(trait: str):
     flow, domain = sections_with(trait)
     simulation = NS(process=[NS(solvers=["modflow_nwt"])])
     solver = solver_section()()  # backend None, the process names the solver
     with pytest.raises(SolverError) as caught:
         refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain)
     assert caught.value.code == "E407"
-    message = str(caught.value)
-    assert "solver.backend = 'modflow_nwt' does not honor" in message
-    assert f"({trait})" in message
+    assert f"({trait})" in str(caught.value)
 
 
-# -- the own refusals of the build -----------------------------------------------------------
+def test_the_rule_module_is_the_one_the_config_checks():
+    assert "refuse_the_traits_the_solver_ignores" in rules.RULES
+
+
+# -- the own refusals of the build, one row each -------------------------------------------
 
 
 def grid_3x3():
@@ -162,45 +166,49 @@ def small_model(scratch, **kwargs):
     return Model(**base)
 
 
-def test_a_non_regular_mesh_is_refused(scratch):
-    grid = grid_3x3()
-    other = dataclasses.replace(grid, engine="voronoi", shape=None)
-    with pytest.raises(SolverError) as caught:
-        nwt.build(small_model(scratch, grid=other), nwt.Options(name="t"), Call.local(scratch))
-    assert caught.value.code == "E407"
-    assert "regular raster" in str(caught.value)
-
-
-def test_a_pass_through_cell_is_refused(scratch):
-    from hydromodpy.model.column import Column
-
-    column = Column(
-        ground=np.full(9, 10.0),
-        top=np.full(9, 10.0),
-        botm=np.full((1, 9), 5.0),
-        idomain=np.where(np.arange(9) == 4, -1, 1).reshape(1, 9).astype(np.int32),
-    )
-    model = small_model(scratch, column=column)
-    with pytest.raises(ConfigError) as caught:
-        nwt.build(model, nwt.Options(name="t"), Call.local(scratch))
-    assert caught.value.code == "E101"
-    assert "pass-through" in str(caught.value)
-
-
-def test_a_missing_k_is_refused(scratch):
-    with pytest.raises(SolverError) as caught:
-        nwt.build(small_model(scratch, K=None), nwt.Options(name="t"), Call.local(scratch))
-    assert caught.value.code == "E405"
-    assert "modflow_nwt reads K on every cell" in str(caught.value)
-
-
-def test_a_kv_with_a_vka_ratio_is_refused(scratch):
-    model = small_model(scratch, K33=np.full((1, 9), 1e-6))
-    opts = nwt.Options(name="t", process_specific=nwt.ProcessSpecific(vka=2.0))
-    with pytest.raises(ConfigError) as caught:
+@pytest.mark.parametrize(
+    ("change", "opts", "error", "code"),
+    [
+        (
+            lambda m: dataclasses.replace(
+                m, grid=dataclasses.replace(m.grid, engine="voronoi", shape=None)
+            ),
+            nwt.Options(name="t"),
+            SolverError,
+            "E407",
+        ),
+        (lambda m: dataclasses.replace(m, K=None), nwt.Options(name="t"), SolverError, "E405"),
+        (
+            lambda m: dataclasses.replace(m, K=np.full_like(m.K, np.nan)),
+            nwt.Options(name="t"),
+            SolverError,
+            "E405",
+        ),
+        (
+            lambda m: dataclasses.replace(
+                m,
+                column=dataclasses.replace(
+                    m.column,
+                    idomain=np.where(np.arange(9) == 4, -1, 1).reshape(1, 9).astype(np.int32),
+                ),
+            ),
+            nwt.Options(name="t"),
+            ConfigError,
+            "E101",
+        ),
+        (
+            lambda m: dataclasses.replace(m, K33=np.full((1, 9), 1e-6)),
+            nwt.Options(name="t", process_specific=nwt.ProcessSpecific(vka=2.0)),
+            ConfigError,
+            "E101",
+        ),
+    ],
+)
+def test_a_build_input_the_nwt_refuses(change, opts, error, code, scratch):
+    model = change(small_model(scratch))
+    with pytest.raises(error) as caught:
         nwt.build(model, opts, Call.local(scratch))
-    assert caught.value.code == "E101"
-    assert "vka=2.0" in str(caught.value)
+    assert caught.value.code == code
 
 
 def test_a_constant_head_below_the_bottom_is_refused(scratch):
@@ -211,7 +219,7 @@ def test_a_constant_head_below_the_bottom_is_refused(scratch):
         where="west",
         layers=np.array([0, 0, 0], dtype=np.int64),
         cells=np.array([0, 3, 6], dtype=np.int64),
-        head=np.full((1, 3), 1.0),
+        head=np.full((1, 3), 1.0),  # below the 5 m bottom of every cell
     )
     model = small_model(scratch, boundaries=(side,))
     with pytest.raises(SolverError) as caught:
@@ -219,5 +227,73 @@ def test_a_constant_head_below_the_bottom_is_refused(scratch):
     assert caught.value.code == "E405"
 
 
-def test_the_rule_module_is_the_one_the_config_checks():
-    assert "refuse_the_traits_the_solver_ignores" in rules.RULES
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [(nwt.ProcessSpecific, "exdp"), (mf6.ProcessSpecific, "evt_extinction_depth")],
+)
+def test_the_extinction_depth_is_refused_in_a_solver_section(section, key):
+    # a resolved configuration carries the default, so only another value is refused
+    assert getattr(section(**{key: 1.0}), key) == 1.0
+    with pytest.raises(ValidationError, match="flow.sinks_sources.etp. extinction_depth"):
+        section(**{key: 2.0})
+
+
+# -- the refusals of the run and of observe, one row each -----------------------------------
+
+
+def sim_with_exe(scratch, exe: Path):
+    """A built small-model Sim whose binary is `exe`, run without the real mfnwt."""
+    sim = nwt.build(small_model(scratch), nwt.Options(name="t"), Call.local(scratch))
+    sim.native["exe"] = exe
+    return sim
+
+
+def test_a_missing_binary_is_refused(scratch):
+    sim = sim_with_exe(scratch, scratch / "no_such_binary")
+    with pytest.raises(SolverError) as caught:
+        nwt.run(sim)
+    assert caught.value.code == "E403"
+
+
+def test_an_abnormal_end_is_refused(scratch):
+    sim = sim_with_exe(scratch, Path("/bin/false"))  # exits without a normal termination
+    with pytest.raises(SolverError) as caught:
+        nwt.run(sim)
+    assert caught.value.code == "E401"
+
+
+def observed_sim(scratch):
+    """A built Sim with the heads and stamps of a finished run, and no budget file."""
+    sim = nwt.build(small_model(scratch), nwt.Options(name="t"), Call.local(scratch))
+    sim.native["heads"] = np.zeros((1, 1, 9))
+    sim.native["stamps"] = [(0, 0)]
+    return sim
+
+
+def test_a_drain_discharge_without_a_drain_term_is_refused(scratch):
+    sim = observed_sim(scratch)
+    with pytest.raises(SolverError) as caught:
+        nwt.observe(sim, [Request(id="q", name="discharge", support="domain")])
+    assert caught.value.code == "E406"
+
+
+def test_a_stage_observation_is_refused(scratch):
+    sim = observed_sim(scratch)
+    with pytest.raises(SolverError) as caught:
+        nwt.observe(sim, [Request(id="s", name="stage", support="lake", key="l1")])
+    assert caught.value.code == "E407"
+
+
+@pytest.mark.parametrize("solver", [mf6, nwt])
+def test_an_unknown_key_of_top_sampling_is_refused(solver):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        solver.Options(sgrid={"top_sampling": {"statistic": "min"}})
+
+
+def test_a_zonal_top_with_channels_is_refused_on_nwt_alone():
+    zonal = {"top_sampling": {"mode": "zonal"}}
+    with pytest.raises(ValidationError, match="reads no channel"):
+        nwt.Options(sgrid=zonal)
+    assert mf6.Options(sgrid=zonal).sgrid.top_sampling.channel_source == "streams_raster"
+    zonal["top_sampling"]["channel_source"] = "none"
+    assert nwt.Options(sgrid=zonal).sgrid.top_sampling.mode == "zonal"

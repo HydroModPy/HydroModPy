@@ -19,12 +19,18 @@ A solver is a module with eight names and three to five functions:
     def locate(sim, x, y) -> tuple[int, int, int] | None    # optional, (layer, row, col)
     def top_active_layer(sim, row, col) -> int | None       # optional
 
-`solve` takes a name of `SOLVERS` or a module, so a solver written next to a notebook runs
-without being registered. `check(module)` lists what a module lacks of the contract.
+`solve` takes a name of `SOLVERS` or a module, so a solver written next to a notebook
+runs without being registered; it reads the entry points once per call and sets the
+module itself on the Sim it returns, so `read` takes it directly. `check(module)`
+lists what a module lacks of the contract.
 """
 
 from __future__ import annotations
 
+import shutil
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -35,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from hydromodpy.call import Call
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
+from hydromodpy.model.properties import require_positive_storage
 from hydromodpy.registry import with_plugins
 from hydromodpy.store import TABLES
 
@@ -47,15 +54,16 @@ OPTIONAL = ("rerun", "observe", "locate", "top_active_layer")
 class Sim:
     """What every solver returns, one shape for all.
 
-    `native` is the own state of the solver, documented at the top of its module, with no
-    promise from one version to the next. `folder` is where the solver writes its files,
-    moved into the run folder by `runs.record`.
+    `native` is the own state of the solver, documented at the top of its module, with
+    no promise from one version to the next. `folder` is where the solver writes its
+    files, moved into the run folder by `runs.record`. `solver` is the module of the
+    solver once the Sim went through `solve`, its module name before.
     """
 
     model: Model
     options: BaseModel
     call: Call
-    solver: str
+    solver: ModuleType | str
     native: object
     folder: Path | None = None
 
@@ -98,8 +106,82 @@ class ProcessOptions(BaseModel):
     kind: str = "flow"
     solvers: list[str] = Field(
         default_factory=lambda: ["modflow6"],
-        description="Names of SOLVERS, the first one plays the process.",
+        description="Names of SOLVERS; the first plays the process.",
     )
+
+
+def execute(args: list[str], folder: Path, call: Call, limit_s: float | None, label: str) -> str:
+    """Run a solver binary in its folder and return its output.
+
+    The binary runs in its own process group, so a stop of the call, the time limit or
+    Ctrl-C kills it with its children. `FORT_BUFFERED` is set for the child only.
+    """
+    import os
+    import subprocess
+    import time
+
+    from hydromodpy.call import check_stop
+    from hydromodpy.errors import SolverError
+    from hydromodpy.platform import group_options, kill_process_tree
+
+    exe = Path(args[0])
+    if not exe.is_file():
+        raise SolverError(
+            f"the {label} binary {exe} is missing, install it in {exe.parent}", code="E403"
+        )
+    proc = subprocess.Popen(
+        [str(a) for a in args],
+        cwd=folder,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env={**os.environ, "FORT_BUFFERED": "TRUE"},
+        text=True,
+        **group_options(),
+    )
+    started = time.monotonic()
+    try:
+        while True:
+            try:
+                text, _ = proc.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if limit_s is not None and time.monotonic() - started > limit_s:
+                    raise SolverError(
+                        f"{label} ran over {limit_s} s, raise solve_time_limit_s or the seconds of the call",
+                        code="E402",
+                    ) from None
+                check_stop(call)
+    except BaseException:
+        kill_process_tree(proc.pid)
+        proc.communicate()
+        raise
+    if "normal termination" not in text.lower():
+        tail = " ".join(text.strip().splitlines()[-3:])
+        raise SolverError(
+            f"{label} did not end normally ({tail}), read the listing in {folder}", code="E401"
+        )
+    return text
+
+
+EXTINCTION_DEPTH_M = 1.0
+"""The only extinction depth the solver sections take: the one of the Model is what is written."""
+
+DEPTH_REFUSAL = (
+    "the depth where evapotranspiration stops belongs to the model: "
+    "set [flow.sinks_sources.etp] extinction_depth"
+)
+
+
+@contextmanager
+def work_folder(call: Call, name: str) -> Iterator[Path]:
+    """A folder no other run uses, where a build writes; it goes when the build fails."""
+    folder = Path(call.root) / ".hmp" / "work" / uuid.uuid4().hex[:12] / name
+    folder.mkdir(parents=True)
+    try:
+        yield folder
+    except BaseException:
+        shutil.rmtree(folder.parent, ignore_errors=True)
+        raise
 
 
 def known_solvers():
@@ -107,19 +189,17 @@ def known_solvers():
     return with_plugins("solver", SOLVERS)
 
 
-def module_of(name: str | ModuleType) -> ModuleType:
-    """The module of a solver name, or the module itself."""
+def module_of(name: str | ModuleType, known=None) -> ModuleType:
+    """The module of a solver name or module path, or the module itself."""
     if isinstance(name, ModuleType):
         return name
-    known = known_solvers()
-    if name not in known:
-        raise KeyError(f"no solver named {name!r}; the solvers are {sorted(known)}")
-    return known[name]
-
-
-def name_of(module: ModuleType) -> str:
-    """The SOLVERS name of a module, or its module name for a solver outside the registry."""
-    return next((k for k, v in known_solvers().items() if v is module), module.__name__)
+    known = known_solvers() if known is None else known
+    if name in known:
+        return known[name]
+    by_path = {module.__name__: module for module in known.values()}
+    if name in by_path:
+        return by_path[name]
+    raise KeyError(f"no solver named {name!r}; the solvers are {sorted(known)}")
 
 
 def check(module: ModuleType) -> list[str]:
@@ -142,9 +222,12 @@ def check(module: ModuleType) -> list[str]:
     return problems
 
 
-def unsupported(module: ModuleType, needs: set[str]) -> set[str]:
-    """Traits the model needs that the solver does not support."""
-    return set(needs) - set(module.SUPPORTS)
+def check_storage(model: Model) -> None:
+    """Refuse a zero storage in a transient run, on a built Model as on `replace(model, Sy=...)`."""
+    active = np.asarray(model.column.idomain) > 0
+    require_positive_storage(
+        model.Sy, model.Ss, active=active, convertible=active, steady=model.time.steady
+    )
 
 
 def solve(
@@ -158,13 +241,17 @@ def solve(
     build_only: bool = False,
 ) -> Sim:
     """Build and run a solver on a Model. A previous Sim is rerun when only MUTABLE fields moved."""
-    s = module_of(name)
+    known = known_solvers()  # the entry points are read once per call
+    s = module_of(name, known)
+    if "properties" in s.SUPPORTS:
+        check_storage(model)
     sim = None
     if previous is not None and s.MUTABLE and changed(previous.model, model) <= s.MUTABLE:
         sim = s.rerun(previous, model, call)
     if sim is None:
         with call.clock.span("build"):
             sim = s.build(model, options, call, upstream)
+    sim.solver = s
     if build_only:
         return sim
     with call.clock.span("solve"):
@@ -172,16 +259,10 @@ def solve(
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Hand the results of a run to a store, by the module that built it."""
-    module_of(sim.solver if sim.solver in known_solvers() else _module_by_path(sim.solver)).read(
-        sim, store, keep
-    )
-
-
-def _module_by_path(path: str) -> ModuleType:
-    import sys
-
-    return sys.modules[path]
+    """Hand the results of a run to a store, through the module that built it."""
+    solver = sim.solver
+    module = solver if isinstance(solver, ModuleType) else module_of(solver)
+    module.read(sim, store, keep)
 
 
 def solver_section():
@@ -191,18 +272,21 @@ def solver_section():
         "SolverSection",
         __config__=ConfigDict(extra="forbid"),
         backend=(str | None, Field(None, description="Name of SOLVERS that plays the flow.")),
-        sink_fill=(bool, False),
+        sink_fill=(
+            bool,
+            Field(False, description="Keep a zero-conductance drain in each closed depression."),
+        ),
         drain_bed_thickness_m=(
             float,
-            Field(1.0, gt=0, description="Bed thickness of a drain derived from K, in m."),
+            Field(1.0, gt=0, description="Bed thickness a K-derived drain conductance crosses, m."),
         ),
         drain_conductance_floor_m2_s=(
             float,
-            Field(1e-12, ge=0, description="Least drain conductance, in m2/s."),
+            Field(1e-12, ge=0, description="Least drain conductance, m2/s."),
         ),
         drain_band_depth_m=(
             float,
-            Field(0.0, ge=0, description="Depth of the drain band under the ground, in m."),
+            Field(0.0, ge=0, description="Depth of the drain band under the ground, m."),
         ),
         **extra,
     )

@@ -6,9 +6,10 @@ of the file: its function, its direction, the series it reads and the sets it
 belongs to. The names a TOML may write, the sets a trial or a run is scored on, and
 the cost a search minimizes are all read from that row.
 
-References: Nash and Sutcliffe (1970), Gupta et al. (2009), Gustard et al. (1992).
-``pbias`` has the sign of ``bias`` (positive is an overestimation), the opposite of
-Moriasi et al. (2007).
+References: ``nse`` is Nash and Sutcliffe (1970), ``kge`` is the 2009 form of
+Gupta et al. (2009), the baseflow index is the Wallingford filter of Gustard et al.
+(1992). ``pbias`` has the sign of ``bias`` (positive is an overestimation), the
+opposite of Moriasi et al. (2007).
 """
 
 from __future__ import annotations
@@ -51,9 +52,11 @@ def _no_spread(sum_of_squares: float, n: int, observed) -> bool:
 
 
 def nse(sim, obs) -> float:
-    """Nash-Sutcliffe efficiency, ``1 - sum((s - o)^2) / sum((o - mean(o))^2)``.
+    """Nash-Sutcliffe efficiency (Nash and Sutcliffe, 1970).
 
-    NaN when the observations have no spread beyond rounding (``SPREAD_FLOOR``).
+    ``NSE = 1 - sum((sim - obs)^2) / sum((obs - mean(obs))^2)``, so 1 is a perfect
+    simulation and 0 the observed mean. NaN when the observations have no spread beyond
+    rounding (``SPREAD_FLOOR``).
     """
     s, o = align(sim, obs)
     if s.size == 0:
@@ -91,9 +94,10 @@ def clip_negatives(sim, obs) -> tuple[np.ndarray, np.ndarray, int]:
 
 
 def nse_log(sim, obs, *, eps: float | None = None) -> float:
-    """NSE on log-transformed series, negatives clipped to zero first.
+    """``nse`` on the logarithms, ``nse(log(sim + eps), log(obs + eps))``.
 
-    Without ``eps`` the offset is ``log_floor`` of the clipped observations.
+    Negatives are clipped to zero first, so low flows weigh like peaks. Without
+    ``eps`` the offset is ``log_floor`` of the clipped observations.
     """
     s, o = align(sim, obs)
     if s.size == 0:
@@ -105,10 +109,12 @@ def nse_log(sim, obs, *, eps: float | None = None) -> float:
 
 
 def kge(sim, obs) -> dict[str, float]:
-    """Kling-Gupta efficiency, 2009 form, with its parts ``r``, ``alpha`` and ``beta``.
+    """Kling-Gupta efficiency, 2009 form (Gupta et al. 2009), and its parts.
 
-    ``1 - sqrt((r - 1)^2 + (alpha - 1)^2 + (beta - 1)^2)``, ``alpha = std(sim) / std(obs)``,
-    ``beta = sum(sim) / sum(obs)``. NaN with a warning when a division is undefined.
+    ``KGE = 1 - sqrt((r - 1)^2 + (alpha - 1)^2 + (beta - 1)^2)`` with ``r`` the Pearson
+    correlation of the pair, ``alpha = std(sim) / std(obs)`` the variability ratio and
+    ``beta = sum(sim) / sum(obs)`` the bias ratio. NaN with a warning when a division
+    is undefined.
     """
     s, o = align(sim, obs)
     nan = float("nan")
@@ -155,7 +161,7 @@ def kge_beta(sim, obs) -> float:
 
 
 def rmse(sim, obs) -> float:
-    """Root-mean-square error."""
+    """Root-mean-square error, ``RMSE = sqrt(mean((sim - obs)^2))``."""
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -163,7 +169,7 @@ def rmse(sim, obs) -> float:
 
 
 def mae(sim, obs) -> float:
-    """Mean absolute error."""
+    """Mean absolute error, ``MAE = mean(|sim - obs|)``."""
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -171,7 +177,7 @@ def mae(sim, obs) -> float:
 
 
 def bias(sim, obs) -> float:
-    """Mean signed error, ``sim - obs``."""
+    """Mean signed error, ``bias = mean(sim - obs)``, positive when sim overestimates."""
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -179,7 +185,7 @@ def bias(sim, obs) -> float:
 
 
 def pbias(sim, obs) -> float:
-    """Percent bias, ``100 * sum(sim - obs) / sum(obs)``, signed like ``bias``."""
+    """Percent bias, ``PBIAS = 100 * sum(sim - obs) / sum(obs)``, signed like ``bias``."""
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -190,7 +196,7 @@ def pbias(sim, obs) -> float:
 
 
 def correlation(sim, obs) -> float:
-    """Pearson correlation, NaN for fewer than two pairs or a constant series."""
+    """Pearson correlation ``r`` of the pair, NaN for fewer than two pairs or a constant series."""
     s, o = align(sim, obs)
     if s.size < 2:
         return float("nan")
@@ -239,7 +245,7 @@ def _increments(sim, obs, step: int, times=None) -> tuple[np.ndarray, np.ndarray
 
 
 def nse_delta_samples(sim, obs, *, step: int = 1, times=None) -> float:
-    """NSE on the increments of the series rather than on its level.
+    """``nse`` on the increments ``d = x[i + step] - x[i]`` instead of on the level.
 
     A level is an integral and hides compensating flux errors, which its increments
     show. Use it beside a level metric: it is blind to the absolute stage.
@@ -349,11 +355,12 @@ def reservoir(sim, obs, *, sample_days: float | None = None, times_days: Any = N
 
 
 def wallingford(discharge) -> np.ndarray:
-    """Baseflow by the smoothed minima of blocks of 5 days (Gustard et al. 1992).
+    """Baseflow by the smoothed minima of blocks of 5 days, the Wallingford filter.
 
     The minimum of a block is a turning point when 0.9 times it stays below the minima
-    of the blocks on each side. The baseflow is the straight line between turning
-    points, never above the discharge, and NaN outside the first and the last one.
+    of the blocks on each side (Gustard et al. 1992). The baseflow is the straight line
+    between turning points, never above the discharge, and NaN outside the first and
+    the last one.
     """
     q = np.asarray(discharge, dtype=np.float64)
     n_blocks = q.size // 5
@@ -388,8 +395,9 @@ def _pieces(times_days: np.ndarray) -> list[slice]:
 def baseflow_indices(sim, obs, *, times_days=None) -> tuple[float, float]:
     """The baseflow index of ``sim`` and of ``obs`` on the same days, NaN unless daily.
 
-    Both series are filtered on the same days, cut at the gaps, and each index sums only
-    the days where both baselines exist. ``times_days`` unset means consecutive days.
+    The index is ``sum(baseflow) / sum(discharge)`` over the days where both baselines
+    exist. Both series are filtered on the same days, cut at the gaps, and each index
+    sums only those days. ``times_days`` unset means consecutive days.
     """
     s = np.asarray(sim, dtype=np.float64).ravel()
     o = np.asarray(obs, dtype=np.float64).ravel()
@@ -456,7 +464,7 @@ def distance_pairs(values) -> list[tuple[float, float]]:
 
 
 def distance_gap(values, obs=None) -> float:
-    """``sum |D_so - D_os|`` over the bounds, Eq. 1: the cost a root search drives to zero.
+    """``sum |D_so - D_os|`` over the bounds, the cost a root search drives to zero.
 
     It takes no observations: both distances are simulated. With two bounds the pairs
     are already weighted, so the sum is the weighted cost.
@@ -466,7 +474,7 @@ def distance_gap(values, obs=None) -> float:
 
 
 def distance_mean(values, obs=None) -> float:
-    """``sum (D_so + D_os) / 2`` over the bounds, Eq. 2. NaN when a bound has no network.
+    """``sum (D_so + D_os) / 2`` over the bounds. NaN when a bound has no network.
 
     A bound with no simulated network has a negative ``D_so``, which no measured
     distance is. Summed, it would rank the empty network below every real one.
@@ -532,8 +540,8 @@ class Metric:
     """One metric row. ``fn(sim, obs)`` scores a pair.
 
     A ``dated`` metric also takes ``sample_days`` and ``times_days``. A ``network`` metric
-    takes the distances ``(D_so, D_os, ...)`` and no observations. ``run_rank`` places a
-    run metric in the order the v2 lists them.
+    takes the distances ``(D_so, D_os, ...)`` and no observations. ``run_rank`` orders the
+    run metrics of a sealed run, headline first.
     """
 
     fn: Callable[..., float]
@@ -557,7 +565,7 @@ def _metric(fn, best, doc, **options) -> Metric:
 def metric_names(
     subset: Literal["trial", "run", "series", "network", "consecutive"],
 ) -> tuple[str, ...]:
-    """The names of one subset of METRICS, in table order (``run``: v2 order, headline first)."""
+    """The names of one subset of METRICS, in table order (``run``: by ``run_rank``, headline first)."""
     rows = METRICS.items()
     if subset == "run":
         return tuple(sorted((n for n, m in rows if m.run), key=lambda n: METRICS[n].run_rank))
@@ -657,7 +665,7 @@ def score_pair(
     return RunScore(None if math.isnan(raw) else raw, int(s.size), n_clipped)
 
 
-# Row order is the v2 table order, which is also the order of the trial metrics.
+# Row order is the table order of the registry, headline metrics first.
 # fmt: off
 METRICS: dict[str, Metric] = {
     "rmse": _metric(rmse, "min", "Root-mean-square error; penalizes large misfits most.",

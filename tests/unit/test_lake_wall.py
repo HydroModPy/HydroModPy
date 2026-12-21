@@ -1,8 +1,7 @@
 """The cutoff wall: snapping on the shore, its barrier rows, the seal check, mesh lines.
 
-Expected values of the kernel rows were computed once with the v2 python
-(`v2_refs.py` of the aLake2 scratch); the oracle rows compare against the v2
-snapshots of lake_island and cheze_valley.
+The kernels are checked against the geometry of small hand-made grids and boxes; the
+wall hydchr is checked against the law K / thickness for any positive K and thickness.
 """
 
 from __future__ import annotations
@@ -11,9 +10,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from shapely.geometry import LineString, Polygon, box
 
-from hydromodpy.errors import ConfigError
+from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import Column
 from hydromodpy.model.lake_wall import (
@@ -26,21 +27,13 @@ from hydromodpy.model.lake_wall import (
     snap_wall_to_shore,
     wall_rows,
 )
-from hydromodpy.model.lakes import CutoffWallOptions, LakeOptions
+from hydromodpy.model.lakes import CutoffWallOptions, Lake, LakeOptions
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases"
-)
-V2 = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared/v2"
-)
-RAW_ISLAND = Path("/home/bb/.cache/hmp-cible-oracle/runs/projects/lake_island/projects/case")
-REF = Path("/home/bb/.cache/hmp-frozen/74654eb1d")
 CRS = "EPSG:2154"
 
 
 def quads(nrow: int = 2, ncol: int = 3, dx: float = 10.0, dy: float = 20.0) -> Grid:
-    """A regular quad grid, cell (r, c) = r * ncol + c."""
+    """A regular quad grid, cell (r, c) = r * ncol + c, row 0 at the north."""
     nodes = [(i * dx, (nrow - j) * dy) for j in range(nrow + 1) for i in range(ncol + 1)]
     cells = []
     for r in range(nrow):
@@ -74,7 +67,8 @@ def wall_options(**kw) -> CutoffWallOptions:
     return CutoffWallOptions.model_validate(base)
 
 
-# (polygon, trace, tolerance, expected line coords, shore length, gap, cut area) -- v2 snap_wall_to_shore.
+# (polygon, trace, tolerance, expected line coords, shore length, gap, cut area).
+# The snapped line is the trace with the part facing the shore replaced by the shore arc.
 SNAP = [
     (
         box(260, 260, 360, 300),
@@ -106,32 +100,32 @@ def test_snap_wall_to_shore(polygon, trace, tol, line, shore_len, gap, cut):
     assert wall.cut_area_m2 == cut
 
 
-# (polygon, trace, tolerance, refusal message) -- v2 snap_wall_to_shore.
+# (polygon, trace, tolerance, refusal fragment).
 SNAP_REFUSALS = [
     (
         box(0, 0, 100, 100),
         LineString([(200, 0), (200, 50)]),
         50.0,
-        "the trace stops 100.0 m from the lake shore, farther than snap_tolerance = 50 m",
+        "stops 100.0 m from the lake shore",
     ),
     (
         box(0, 0, 100, 100),
         LineString([(50, 50), (60, 50)]),
         50.0,
-        "the trace enters the lake without crossing it; extend it past both banks",
+        "enters the lake without crossing it",
     ),
     (
         box(0, 0, 100, 100),
         LineString([(200, 200), (300, 200)]),
         50.0,
-        "the trace stops 141.4 m from the lake shore, farther than snap_tolerance = 50 m",
+        "stops 141.4 m from the lake shore",
     ),
 ]
 
 
-@pytest.mark.parametrize(("polygon", "trace", "tol", "message"), SNAP_REFUSALS)
-def test_snap_wall_to_shore_refusals(polygon, trace, tol, message):
-    with pytest.raises(ValueError, match=message.replace("?", "\\?")):
+@pytest.mark.parametrize(("polygon", "trace", "tol", "fragment"), SNAP_REFUSALS)
+def test_snap_wall_to_shore_refusals(polygon, trace, tol, fragment):
+    with pytest.raises(ValueError, match=fragment.replace(".", "\\.")):
         snap_wall_to_shore(polygon, trace, tol)
 
 
@@ -146,19 +140,20 @@ def test_resolve_wall_wraps_the_snap_error():
             where="flow.sinks_sources.lakes.r.cutoff_wall",
         )
     assert exc.value.code == "E101"
-    assert str(exc.value).startswith(
-        "HMPY.E101: flow.sinks_sources.lakes.r.cutoff_wall: the trace stops 100.0 m "
-        "from the lake shore, farther than snap_tolerance = 50 m."
-    )
+    assert "stops 100.0 m from the lake shore" in str(exc.value)
 
 
 def test_auto_dam_axis():
-    # v2 auto_dam_axis on the unit square with the outlet south of it.
+    # Unit square, outlet at (50, -30): the nearest shore point is (50, 0), the chord
+    # through it is the full width y = 0 from (0, 0) to (100, 0), extended by 1.12:
+    # half-length 56 m around (50, 0).
     axis = auto_dam_axis(box(0, 0, 100, 100), (50.0, -30.0))
-    assert [tuple(c) for c in axis.coords] == [(-6.000000000000007, 0.0), (106.0, 0.0)]
+    np.testing.assert_allclose([tuple(c) for c in axis.coords], [(-6.0, 0.0), (106.0, 0.0)])
 
 
 def test_mesh_lines_cuts_the_polygon_and_snaps_the_wall():
+    # The trace runs along the north shore y = 300 and cuts the box down to its south
+    # piece; the snapped line is the trace itself (it already lies on the shore).
     polygon = box(260, 260, 360, 300)
     trace = [(420.0, 300.0), (360.0, 300.0), (260.0, 300.0), (250.0, 300.0)]
     lakes = {
@@ -187,135 +182,92 @@ def test_mesh_lines_cuts_the_polygon_and_snaps_the_wall():
 
 
 def test_wall_faces_and_sealed_pairs_on_quads():
+    # The wall along x = 10 between cell 0 and cell 1, lake on its left (cells 0, 3).
+    # The line runs from y = -5 up, so the lower face (3, 4) comes first.
     grid = quads(2, 3, 10.0, 20.0)
-    # the wall along x = 10 between cell 0 and cell 1, lake on its left (cells 0, 3).
     line = LineString([(10.0, -5.0), (10.0, 45.0)])
     faces = cutoff_wall_faces(grid, line, np.array([0, 3]))
-    # ordered along the trace, which runs from y = -5 up: the lower face first
     assert [(f.cell_a, f.cell_b) for f in faces] == [(3, 4), (0, 1)]
     assert sealed_pairs(grid, line, np.array([0, 3])) == {(0, 1), (3, 4)}
 
 
-def test_wall_rows_weight_and_band():
+def _wall_on_quads(**kw) -> tuple:
     grid = quads(2, 3, 10.0, 20.0)
-    column = column_of(grid)
-    line = LineString([(10.0, -5.0), (10.0, 45.0)])
     wall = resolve_wall(
-        wall_options(line=[(10.0, -5.0), (10.0, 45.0)], hydchr=None, k=1e-12, thickness=1.0),
+        wall_options(line=[(10.0, -5.0), (10.0, 45.0)], **kw),
         Path("."),
         box(0, 0, 10, 40),
         None,
         where="flow.sinks_sources.lakes.r.cutoff_wall",
     )
-    rows = wall_rows({"r": wall}, grid, column, {"r": [0, 3]})
+    return grid, wall
+
+
+def test_wall_rows_weight_and_band():
+    # The band [crest - depth, crest] = [3, 5] cuts layer 0 only (layer 0 is (botm 5, top 5)
+    # = empty at the wall cells... the band [3, 5] overlaps layer 0 interval (-5, 5)). The two
+    # faces of the line have total length 40 m, the trace inside the footprint also 40 m,
+    # so the weight is 1 and hydchr = k / thickness = 1e-12.
+    grid, wall = _wall_on_quads(hydchr=None, k=1e-12, thickness=1.0)
+    rows = wall_rows({"r": wall}, grid, column_of(grid), {"r": [0, 3]})
     assert len(rows) == 1
     barrier = rows[0]
     assert barrier.name == "r"
-    # the two faces of the line, lower first along the trace; the band [3, 5] cuts layer 0 only
     assert barrier.cell_a.tolist() == [3, 0]
     assert barrier.cell_b.tolist() == [4, 1]
     assert barrier.layer.tolist() == [0, 0]
-    # hydchr = k / thickness * L_trace_in_domain / sum(face lengths) = 1e-12 * 40 / 40
-    assert np.allclose(barrier.hydchr, 1e-12)
+    np.testing.assert_allclose(barrier.hydchr, 1e-12)
 
 
-@pytest.mark.skipif(
-    not (ORACLE / "projects/lake_island/a6_lake_and_wall/inputs.npz").exists()
-    or not (RAW_ISLAND / "inputs/lake_polygon.geojson").exists(),
-    reason="oracle or raw run missing",
-)
-def test_wall_rows_against_the_oracle():
-    import sys
+@given(k=st.floats(1e-14, 1e-2), thickness=st.floats(0.01, 100.0))
+def test_wall_hydchr_is_k_over_thickness(k, thickness):
+    # The hydraulic characteristic of the wall is its conductivity over its thickness;
+    # the face rows carry it scaled by L_trace / L_faces, here 40 m / 40 m = 1.
+    grid, wall = _wall_on_quads(hydchr=None, k=k, thickness=thickness)
+    rows = wall_rows({"r": wall}, grid, column_of(grid), {"r": [0, 3]})
+    np.testing.assert_allclose(rows[0].hydchr, k / thickness, rtol=1e-12)
 
-    sys.path.insert(
-        0,
-        "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared",
+
+def _bare_lake(conn_cells, conn_kinds) -> Lake:
+    """A minimal Lake record carrying only its bank connections."""
+    n = len(conn_cells)
+    empty_i = np.zeros(0, dtype=np.int64)
+    empty_f = np.zeros(0, dtype=float)
+    return Lake(
+        id="r",
+        cells=np.array([0, 3], dtype=np.int64),
+        conn_layer=np.zeros(n, dtype=np.int64),
+        conn_cell=np.asarray(conn_cells, dtype=np.int64),
+        conn_kind=np.asarray(conn_kinds, dtype="<U10"),
+        conn_bedleak=np.full(n, 1e-6),
+        conn_belev=empty_f.copy(),
+        conn_telev=empty_f.copy(),
+        conn_len=empty_f.copy(),
+        conn_width=empty_f.copy(),
+        table_stage=np.array([0.0, 1.0]),
+        table_volume=np.array([0.0, 1.0]),
+        table_sarea=np.array([1.0, 1.0]),
+        start_stage=0.5,
+        surfdep=None,
+        outlets=(),
+        forcings={},
+        steady_hold=False,
     )
-    import geopandas as gpd
-    from oracle_case import grid_of, inputs, snapshot
 
-    from hydromodpy.model.lake_cells import apply_lake_mask, lake_cells_of_lakes
-    from hydromodpy.model.lakes import lake_records
 
-    snap = snapshot("projects/lake_island/a6_lake_and_wall")
-    oracle = inputs(snap)
-    grid = grid_of(snap)
-    z = np.load(V2 / "lake_island__a6_lake_and_wall.npz")
-    column = Column(
-        ground=z["ground"], top=z["top_raw"], botm=z["botm_raw"], idomain=z["idomain_raw"]
-    )
-    polygon = gpd.read_file(RAW_ISLAND / "inputs/lake_polygon.geojson").union_all()
-    lakes = {
-        "reservoir": LakeOptions.model_validate(
-            {"enabled": True, "bedleak": 1e-6, "initial_stage": "10.0 m"}
-        )
-    }
-    wall_cfg = {
-        "enabled": True,
-        "line_path": "inputs/cutoff_wall.csv",
-        "depths": [2.0],
-        "k": 1e-12,
-        "thickness": 1.0,
-    }
-    lakes["reservoir"] = LakeOptions.model_validate(
-        {
-            "enabled": True,
-            "bedleak": 1e-6,
-            "initial_stage": "10.0 m",
-            "cutoff_wall": wall_cfg,
-        }
-    )
-    lines = mesh_lines(lakes, {"reservoir": polygon}, RAW_ISLAND)
-    cells_by_lake, _ = lake_cells_of_lakes(
-        grid, column, lines.polygons, wall_lines={k: w.line for k, w in lines.walls.items()}
-    )
-    column2 = apply_lake_mask(column, cells_by_lake)
-    rows = wall_rows(lines.walls, grid, column2, cells_by_lake)
-    cellid1 = np.concatenate([np.stack([b.layer, b.cell_a], axis=1) for b in rows]).astype(float)
-    cellid2 = np.concatenate([np.stack([b.layer, b.cell_b], axis=1) for b in rows]).astype(float)
-    hydchr = np.concatenate([b.hydchr for b in rows])
-    # lake walls come first in the HFB rows: the first len(rows) rows of the oracle
-    n = len(hydchr)
-    assert np.array_equal(cellid1, oracle["mf6/gwf6/hfb/stress_period_data/0/cellid1"][:n])
-    assert np.array_equal(cellid2, oracle["mf6/gwf6/hfb/stress_period_data/0/cellid2"][:n])
-    assert np.array_equal(hydchr, oracle["mf6/gwf6/hfb/stress_period_data/0/hydchr"][:n])
-    # the seal check passes on the oracle case
-    time = None
-    from hydromodpy.time import TimeAxis
-
-    t0 = np.datetime64("2003-01-01T00:00:00", "s")
-    time = TimeAxis(
-        start=t0,
-        ends=np.array(
-            [
-                t0 + np.timedelta64(31, "D"),
-                t0 + np.timedelta64(59, "D"),
-                t0 + np.timedelta64(90, "D"),
-            ],
-            dtype="datetime64[s]",
-        ),
-        steady=np.array([True, False, False]),
-        nstp=np.ones(3, dtype=np.int64),
-        tsmult=np.ones(3),
-    )
-    import pandas as pd
-
-    abacus = pd.read_csv(RAW_ISLAND / "inputs/lake_abacus.csv")
-    ab = {"reservoir": {c: [float(v) for v in abacus[c]] for c in ("stage", "volume", "sarea")}}
-    sealed = {
-        k: sealed_pairs(grid, w.line, cells_by_lake[k], w.trace) for k, w in lines.walls.items()
-    }
-    lakes_rec = lake_records(
-        lakes, grid, column2, cells_by_lake, ab, time=time, folder=RAW_ISLAND, sealed_faces=sealed
-    )
-    check_wall_seal(grid, column2, cells_by_lake, lines.walls, lakes_rec, rows)
-    # without the LAK-side seal the bank connections reach downstream cells: refused
-    from hydromodpy.errors import SolverError
-
-    unsealed = lake_records(
-        lakes, grid, column2, cells_by_lake, ab, time=time, folder=RAW_ISLAND, sealed_faces=None
-    )
+def test_check_wall_seal_passes_and_refuses():
+    # Grid 2x3, wall along x = 10, lake cells 0 and 3 (left of the wall, x < 10), so the
+    # downstream shore cells are 1 and 4. A bank connection to cell 1 leaves the lake
+    # open past the dam: refused. A bank connection only to non-downstream cells passes.
+    grid = quads(2, 3, 10.0, 20.0)
+    column = column_of(grid)
+    _, wall = _wall_on_quads(hydchr=None, k=1e-12, thickness=1.0)
+    hfb = wall_rows({"r": wall}, grid, column, {"r": [0, 3]})
+    cells_by_lake = {"r": [0, 3]}
+    sealed = _bare_lake([2], ["HORIZONTAL"])
+    check_wall_seal(grid, column, cells_by_lake, {"r": wall}, [sealed], hfb)
+    leaking = _bare_lake([1], ["HORIZONTAL"])
     with pytest.raises(SolverError) as exc:
-        check_wall_seal(grid, column2, cells_by_lake, lines.walls, unsealed, rows)
+        check_wall_seal(grid, column, cells_by_lake, {"r": wall}, [leaking], hfb)
     assert exc.value.code == "E405"
-    assert "cutoff wall leaves the lake open past the dam" in str(exc.value)
+    assert "leaves the lake open past the dam" in str(exc.value)

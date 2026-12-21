@@ -1,9 +1,9 @@
 """The digital elevation model of a site, read from a raster or built from a formula.
 
-A `Site` holds the DEM as a float64 array with row 0 at the north, its transform and CRS,
-the outline of the domain and the outlet when there is one. A synthetic site is a
-rectangle whose elevation follows a closed formula (flat, linear, radial island), which is
-how the demo and the analytical cases are built.
+Elevations in m on a north-up grid, row 0 at the north, the affine transform in
+rasterio order (a, b, c, d, e, f). A synthetic site is a rectangle whose
+elevation is an analytical form: a flat plane, a plane rising to the west, or a
+circular island above a sea floor.
 """
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hydromodpy.units import Length
 
+DEM_NODATA = -9999.0
+"""No-data value of a DEM raster that declares none, in m."""
+
 
 class SyntheticGrid(BaseModel):
     """[geographic.synthetic.grid] the raster of a synthetic site."""
@@ -29,7 +32,7 @@ class SyntheticGrid(BaseModel):
     xmin: float = Field(0.0, description="West edge, in m.")
     ymin: float = Field(0.0, description="South edge, in m.")
     crs: str = Field("EPSG:2154", description="Projected CRS of the site.")
-    nodata: float = Field(-9999.0, description="No-data value of the raster.")
+    nodata: float = Field(DEM_NODATA, description="No-data value of the raster.")
 
     @model_validator(mode="after")
     def _square_cells(self) -> SyntheticGrid:
@@ -91,12 +94,7 @@ class SyntheticSite(BaseModel):
 
 @dataclass(frozen=True)
 class Raster:
-    """One band of a raster in memory: values, affine transform, CRS and no-data value.
-
-    `values` keeps the dtype of the file or of the tool that wrote it (float64 DEM,
-    int16 D8 pointer, float32 accumulation). Row 0 is at the north. `transform` is the
-    rasterio order (a, b, c, d, e, f): x = a * col + c, y = e * row + f.
-    """
+    """One band of a raster in memory: values, affine transform, CRS and no-data."""
 
     values: np.ndarray
     transform: tuple[float, float, float, float, float, float]
@@ -120,7 +118,7 @@ class Raster:
 
 @dataclass(frozen=True)
 class Site:
-    """The DEM of a site and its outline. Arrays in metres, row 0 at the north."""
+    """The DEM of a site and its outline, in metres, row 0 at the north."""
 
     dem: np.ndarray  # (rows, columns) float64
     xmin: float
@@ -133,19 +131,17 @@ class Site:
     outlet: tuple[float, float] | None = None  # the snapped outlet
     name: str = "site"
     synthetic: bool = False
-    # What the terrain engine built on the whole DEM (None for a synthetic site):
-    # the conditioned DEM, the D8 pointer (int16) and the accumulation (float32).
+    # the whole DEM the terrain engine routed and what it built on that grid (None for a
+    # synthetic site): the ground, the conditioned DEM, the D8 pointer (int16) and the
+    # accumulation (float32). `dem` is the window of the domain in it.
+    routed: Raster | None = None
     conditioned: Raster | None = None
     pointer: Raster | None = None
     accumulation: Raster | None = None
-    # Named polygons of the domain, as the v2 names its shapefiles: watershed,
-    # watershed_buff, watershed_box, watershed_box_buff.
-    polygons: dict[str, object] = field(default_factory=dict)
-    # Rasters clipped to the domain, as the v2 names its files: watershed_dem,
-    # watershed_fill, watershed_direc, watershed_box_buff_dem, river_streams, ...
-    rasters: dict[str, Raster] = field(default_factory=dict)
+    polygons: dict[str, object] = field(default_factory=dict)  # watershed, box, buffers, contour
+    rasters: dict[str, Raster] = field(default_factory=dict)  # the clipped rasters of the domain
     network: object | None = None  # GeoDataFrame of the stream network drawn from the DEM
-    metadata: dict[str, str] = field(default_factory=dict)  # the v2 geographic metadata
+    metadata: dict[str, str] = field(default_factory=dict)  # the geographic step record
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -162,8 +158,18 @@ class Site:
         return (self.xmin, self.ymax - rows * self.dy, self.xmin + cols * self.dx, self.ymax)
 
 
+def window_of(raster: Raster, site: Site) -> np.ndarray:
+    """The pixels of `raster` under the DEM of `site`, a window of the same grid."""
+    row = round((raster.transform[5] - site.ymax) / site.dy)
+    col = round((site.xmin - raster.transform[2]) / site.dx)
+    rows, cols = site.shape
+    return raster.values[row : row + rows, col : col + cols]
+
+
 def topography(options: SyntheticSite) -> np.ndarray:
-    """Elevation of each raster cell of a synthetic site, float64, row 0 at the north."""
+    """Elevation of each cell of a synthetic site, float64, row 0 at the north: the flat
+    base, the plane rising to the west, or the cone of the island (crest at the centre,
+    shoreline at `island_radius`, sea floor outside)."""
     g, t = options.grid, options.topography
     nrow, ncol = g.ny, g.nx
     if t.kind == "flat":
@@ -206,12 +212,14 @@ def synthetic_site(options: SyntheticSite, crs: str | None = None) -> Site:
 
 
 def read_dem(path: Path) -> tuple[np.ndarray, tuple, str, float]:
-    """A single-band DEM raster: (float64 values with NaN on no-data, transform, CRS, nodata)."""
+    """A single-band DEM raster as (float64 values with NaN on no-data, transform, CRS,
+    nodata). Refused when the CRS is not projected in metres or the grid is not
+    north-up."""
     import rasterio
 
     with rasterio.open(path) as src:
         values = src.read(1).astype(np.float64)
-        nodata = src.nodata if src.nodata is not None else -9999.0
+        nodata = src.nodata if src.nodata is not None else DEM_NODATA
         values[values == nodata] = np.nan
         if src.crs is None or not src.crs.is_projected:
             raise ValueError(f"{path}: the DEM needs a projected CRS in metres, got {src.crs}")
@@ -220,39 +228,6 @@ def read_dem(path: Path) -> tuple[np.ndarray, tuple, str, float]:
                 f"{path}: the DEM must have its north at the top (negative y pixel size)"
             )
         return values, tuple(src.transform)[:6], src.crs.to_string(), float(nodata)
-
-
-def write_dem(
-    path: Path, site: Site, values: np.ndarray | None = None, dtype: str = "float32"
-) -> Path:
-    """Write the DEM of a site (or another array on its raster) as a GeoTIFF."""
-    import rasterio
-    from rasterio.transform import Affine
-
-    data = site.dem if values is None else values
-    data = np.where(np.isfinite(data), data, site.nodata).astype(dtype)
-    profile = {
-        "driver": "GTiff",
-        "height": data.shape[0],
-        "width": data.shape[1],
-        "count": 1,
-        "dtype": dtype,
-        "crs": site.crs,
-        "transform": Affine(*site.transform),
-        "nodata": site.nodata,
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(path, "w", **profile) as dst:
-        dst.write(data, 1)
-    return path
-
-
-def pixel_centres(site: Site) -> tuple[np.ndarray, np.ndarray]:
-    """x of each column centre and y of each row centre."""
-    rows, cols = site.dem.shape
-    x = site.xmin + (np.arange(cols) + 0.5) * site.dx
-    y = site.ymax - (np.arange(rows) + 0.5) * site.dy
-    return x, y
 
 
 def read_raster(path: Path) -> Raster:

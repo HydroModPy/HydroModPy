@@ -3,14 +3,12 @@
 The non-orthogonality of a connection is the angle between the line of the two cell
 centres and the normal of the face they share. The two-point flux of a finite-volume flow
 solver is exact at 0 degrees on an isotropic medium, and a multi-point correction fixes
-the error that grows with the angle. `nonorthogonality_summary` measures it on any grid,
-so a solver can decide whether the correction is worth its cost. Reference: Provost,
-Langevin and Hughes (2017), USGS TM 6-A56.
+the error that grows with the angle. Reference: Provost, Langevin and Hughes (2017),
+USGS TM 6-A56.
 """
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,8 +42,9 @@ DEGENERATE_FACE_M = 1.0e-6
 """A face shorter than this length [m] is degenerate."""
 
 RELATIVE_FACE_TOLERANCE = 1.0e-3
-"""Share of the median face length used as the default face length threshold and
-as the distance within which a family face covers its source line."""
+"""Default `min_face_length_m` of the angle measures, and the distance within which a
+family face counts as covering its source line: a thousandth of the median face length,
+under which a face is a sliver of the vertex merge rather than a connection."""
 
 MIXED_CELL_TRAVERSAL = 1.0e-6
 """A face line crosses a cell when its length inside the cell exceeds this share of
@@ -55,11 +54,7 @@ NONORTHOGONALITY_LIMIT_DEG = 30.0
 """Angle [deg] above which a face counts in ``nonorthogonality_deg["share_gt_30"]``."""
 
 STRAIGHT_CORNER_DEG = 0.1
-"""A corner within this angle [deg] of 180 is straight, not reflex.
-
-The 1 mm merge of the Voronoi vertices bends a straight run of faces by about
-0.02 deg next to a 5 m face; stored meshes measured put straight corners within
-1e-6 deg of 180."""
+"""A corner within this angle [deg] of 180 is straight, not reflex."""
 
 MIN_ANGLE_WARNING_DEG = 20.0
 """A triangle with a corner under this angle [deg] is counted in the build warning."""
@@ -70,25 +65,19 @@ BISECTION_OFFSET_WARNING = 0.25
 ORTHOGONAL_P95_DEG = 1.0
 """A mesh whose 95th percentile of non-orthogonality is under this angle is orthogonal."""
 
-SHAPE_KEYS = ("bisection_offset", "min_angle_deg", "max_angle_deg", "n_concave_cells")
-"""The QA entries :func:`cell_shape_qa` measures, added after the first cache schema."""
-
 
 @dataclass(frozen=True)
 class MeshQA:
     """Geometric quality and engine statements of one planar cell mesh.
 
-    Lengths in meters, areas in square meters, angles in degrees. Quantile
-    dictionaries are keyed ``p5``, ``p50`` ... ``min``, ``max``.
-    ``bisection_offset`` holds the quantiles over the measured faces and
-    ``n_cells_gt_0_25``, the cells with a face above
-    :data:`BISECTION_OFFSET_WARNING`. ``min_angle_deg`` and ``max_angle_deg``
-    hold the quantiles over the cells of their smallest and largest corner;
-    ``min_angle_deg["n_triangles_lt_20"]`` counts the triangles with a corner
-    under :data:`MIN_ANGLE_WARNING_DEG`. ``n_concave_cells`` counts the cells
-    with a corner beyond 180 degrees plus :data:`STRAIGHT_CORNER_DEG`.
-    ``size_fidelity`` is the cell side over the size asked for at its centre
-    (``p5``, ``p50``, ``p95``); it is empty when no target size was given.
+    Lengths in meters, areas in square meters, angles in degrees. Quantile dictionaries
+    are keyed ``p5``, ``p50`` ... ``min``, ``max``. ``bisection_offset`` holds the
+    quantiles over the measured faces and ``n_cells_gt_0_25`` the cells above
+    :data:`BISECTION_OFFSET_WARNING`. ``min_angle_deg["n_triangles_lt_20"]`` counts the
+    triangles with a corner under :data:`MIN_ANGLE_WARNING_DEG`. ``n_concave_cells``
+    counts the cells with a corner beyond 180 degrees plus :data:`STRAIGHT_CORNER_DEG`.
+    ``size_fidelity`` is the cell side over the size asked for at its centre, empty when
+    no target size was given.
     """
 
     n_cells: int
@@ -121,12 +110,6 @@ class MeshQA:
                 f"got {sorted(self.declarations)}"
             )
 
-    def as_dict(self) -> dict[str, Any]:
-        """Return a JSON-ready dictionary."""
-        out = dataclasses.asdict(self)
-        out["notes"] = list(self.notes)
-        return out
-
 
 def _stats(values: np.ndarray, keys: Sequence[str]) -> dict[str, float]:
     """Return the named percentiles (``pNN``), ``min`` and ``max`` of ``values``."""
@@ -152,10 +135,9 @@ def _n_duplicate_corners(padded: np.ndarray) -> int:
 
 
 def edge_size_ratio(geo: Geometry) -> np.ndarray:
-    """Return, per mesh edge, the larger over the smaller side of its two cells.
+    """Per edge, the larger over the smaller side (square root of the area) of its cells.
 
-    The side of a cell is the square root of its area. The value is ``NaN`` on a
-    boundary edge, which has one cell only.
+    ``NaN`` on a boundary edge, which has one cell only.
     """
     size = np.sqrt(geo.areas)
     interior = geo.edge_cells[:, 1] >= 0
@@ -170,10 +152,9 @@ def edge_size_ratio(geo: Geometry) -> np.ndarray:
 def edge_nonorthogonality(
     centres: np.ndarray, vertices: np.ndarray, geo: Geometry, keep: np.ndarray
 ) -> np.ndarray:
-    """Return, per mesh edge, the angle [deg] between the centre-to-centre vector and the normal.
+    """Per kept edge, the angle [deg] between the centre-to-centre vector and the face normal.
 
-    ``keep`` selects the edges measured, interior edges with two cells. The value
-    is ``NaN`` on every other edge and where the two centres coincide.
+    ``NaN`` on every other edge and where the two centres coincide.
     """
     cells = geo.edge_cells[keep]
     nodes = geo.edge_nodes[keep]
@@ -189,7 +170,7 @@ def edge_nonorthogonality(
     return angles
 
 
-def vertex_mean(grid: Grid) -> np.ndarray:
+def _vertex_mean(grid: Grid) -> np.ndarray:
     """(n_cells, 2): the mean of the corners of each cell."""
     rows = geometry(grid).padded
     xy = np.asarray(grid.vertices, dtype=float)[:, :2]
@@ -198,29 +179,22 @@ def vertex_mean(grid: Grid) -> np.ndarray:
     return total / held.sum(axis=1)[:, None]
 
 
-def connection_nonorthogonality_deg(grid: Grid, *, centres: np.ndarray | None = None) -> np.ndarray:
-    """The non-orthogonality angle [deg] of every interior connection of a grid.
-
-    `centres` are the (n_cells, 2) cell centres, the vertex mean of each cell when None.
-    A face of zero length and two cells on one centre are not measured.
-    """
-    if grid.n_cells == 0:
-        return np.empty(0, dtype=float)
-    geo = geometry(grid)
-    vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
-    if centres is None:
-        centres = vertex_mean(grid)
-    keep = (geo.edge_cells[:, 1] >= 0) & (geo.edge_length > 0.0)
-    angles = edge_nonorthogonality(centres, vertices, geo, keep)
-    return angles[~np.isnan(angles)]
-
-
 def nonorthogonality_summary(grid: Grid, *, centres: np.ndarray | None = None) -> dict[str, float]:
     """Count, median, p95, p99, max and share above 30 deg of the connection angles.
 
+    `centres` are the (n_cells, 2) cell centres, the vertex mean of each cell when None.
     Every entry is zero on a grid without a measured connection.
     """
-    angles = connection_nonorthogonality_deg(grid, centres=centres)
+    if grid.n_cells == 0:
+        angles = np.empty(0, dtype=float)
+    else:
+        geo = geometry(grid)
+        vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
+        if centres is None:
+            centres = _vertex_mean(grid)
+        keep = (geo.edge_cells[:, 1] >= 0) & (geo.edge_length > 0.0)
+        angles = edge_nonorthogonality(centres, vertices, geo, keep)
+        angles = angles[~np.isnan(angles)]
     if angles.size == 0:
         return {"n": 0.0, "median": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "frac_gt_30": 0.0}
     return {
@@ -236,14 +210,11 @@ def nonorthogonality_summary(grid: Grid, *, centres: np.ndarray | None = None) -
 def edge_bisection_offset(
     centres: np.ndarray, vertices: np.ndarray, geo: Geometry, keep: np.ndarray
 ) -> np.ndarray:
-    """Return, per mesh edge, how far from the face middle the centre-to-centre line crosses it.
+    """Per kept edge, how far from the face middle the centre-to-centre line crosses it.
 
-    The distance runs along the face, from its middle to the point where the line
-    through the two cell centres meets the line of the face, over the face length.
-    It is 0 when the line bisects the face and 0.5 when it passes through a face
-    end. ``keep`` selects the edges measured, interior edges with two cells. The
-    value is ``NaN`` on every other edge and where the line of the centres is
-    parallel to the face.
+    The distance runs along the face, from its middle to the crossing point, over the face
+    length: 0 when the line bisects the face, 0.5 when it passes through a face end.
+    ``NaN`` where the line of the centres is parallel to the face.
     """
     cells = geo.edge_cells[keep]
     nodes = geo.edge_nodes[keep]
@@ -268,11 +239,11 @@ def edge_bisection_offset(
     return offsets
 
 
-def cell_corner_angles(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
-    """Return the interior angle [deg] at each corner of each cell, in the padded layout.
+def _cell_corner_angles(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
+    """The interior angle [deg] at each corner of each cell, in the padded layout.
 
-    The angle at a reflex corner exceeds 180. ``NaN`` on the padding, at a corner
-    next to a zero-length edge and in a cell of zero area.
+    The angle at a reflex corner exceeds 180. ``NaN`` on the padding, at a corner next to
+    a zero-length edge and in a cell of zero area.
     """
     padded = np.asarray(padded, dtype=np.int64)
     count = (padded >= 0).sum(axis=1)
@@ -302,12 +273,8 @@ def cell_corner_angles(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
 
 
 def cell_angle_range(padded: np.ndarray, vertices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return the smallest and the largest interior angle [deg] of each cell.
-
-    Both are ``NaN`` for a cell without a measured corner (see
-    :func:`cell_corner_angles`).
-    """
-    angles = cell_corner_angles(padded, vertices)
+    """The smallest and the largest interior angle [deg] of each cell."""
+    angles = _cell_corner_angles(padded, vertices)
     measured = ~np.isnan(angles)
     smallest = np.where(measured, angles, np.inf).min(axis=1)
     largest = np.where(measured, angles, -np.inf).max(axis=1)
@@ -318,10 +285,7 @@ def cell_angle_range(padded: np.ndarray, vertices: np.ndarray) -> tuple[np.ndarr
 
 
 def cell_edge_max(geo: Geometry, per_edge: np.ndarray) -> np.ndarray:
-    """Return the largest value of ``per_edge`` over the interior edges of each cell.
-
-    ``NaN`` for a cell with no valid edge.
-    """
+    """The largest value of ``per_edge`` over the interior edges of each cell."""
     valid = ~np.isnan(per_edge) & (geo.edge_cells[:, 1] >= 0)
     cells = geo.edge_cells[valid]
     values = per_edge[valid]
@@ -332,18 +296,13 @@ def cell_edge_max(geo: Geometry, per_edge: np.ndarray) -> np.ndarray:
     return largest
 
 
-def cell_shape_qa(
+def _cell_shape_qa(
     centres: np.ndarray,
     vertices: np.ndarray,
     geo: Geometry,
     min_face_length_m: float,
 ) -> dict[str, Any]:
-    """Measure the :data:`SHAPE_KEYS` entries of the QA.
-
-    The bisection offset is measured on the interior faces longer than
-    ``min_face_length_m``, the angles on every cell. The product store calls it
-    to complete an entry stored before these entries existed.
-    """
+    """The shape entries of the QA: bisection offsets and corner angles."""
     interior = geo.edge_cells[:, 1] >= 0
     offsets = edge_bisection_offset(
         centres, vertices, geo, interior & (geo.edge_length > min_face_length_m)
@@ -383,8 +342,7 @@ def quality_warnings(qa: MeshQA) -> tuple[str, ...]:
             f"{MIN_ANGLE_WARNING_DEG:g} degrees (smallest {qa.min_angle_deg['min']:.1f})."
         )
     # On an orthogonal mesh the two-point flux stays consistent wherever the line of
-    # the centres crosses the face, so the offset alone is no reason to warn. On the
-    # generated Voronoi it crosses half the cells or more.
+    # the centres crosses the face, so the offset alone is no reason to warn.
     skewed = int(qa.bisection_offset["n_cells_gt_0_25"])
     orthogonal = qa.nonorthogonality_deg.get("p95", float("inf")) < ORTHOGONAL_P95_DEG
     if skewed and not orthogonal:
@@ -445,13 +403,14 @@ def _chain_qa(
     return out
 
 
-def mixed_cells(source, geo: Geometry, vertices: np.ndarray, tolerance_m: float) -> np.ndarray:
+def mixed_cells(
+    source: object, geo: Geometry, vertices: np.ndarray, tolerance_m: float
+) -> np.ndarray:
     """Ids of the cells whose interior the lines of `source` cross.
 
     Each cell is shrunk by `tolerance_m` first, so a line that follows a cell edge within
     the tolerance (a conformal face) is not a crossing. A cell is crossed when the length of
-    `source` inside it exceeds `MIXED_CELL_TRAVERSAL` of its side. The cells measured are
-    those whose bounding box meets `source`. A degenerate or invalid cell is never crossed.
+    `source` inside it exceeds `MIXED_CELL_TRAVERSAL` of its side.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -503,7 +462,7 @@ def _face_family_qa(
 
 def quality(
     grid: Grid,
-    domain=None,
+    domain: object | None = None,
     *,
     declarations: Mapping[str, bool] | None = None,
     lines: Mapping[str, Sequence] | None = None,
@@ -514,10 +473,8 @@ def quality(
     """Measure the quality of a grid.
 
     `domain` is the shapely polygon the grid must cover, for the area check. `declarations`
-    default to the table of the engine. `lines` maps a family name to its source lines: a
-    face family with lines gets its covered length share, its Hausdorff distance and
-    `mixed_cells`, a cell family the largest distance of its cells to them.
-    Non-orthogonality and bisection offset count the interior faces longer than
+    default to the table of the engine. `lines` maps a family name to its source lines. Non-
+    orthogonality and bisection offset count the interior faces longer than
     `min_face_length_m` (default 1e-3 of the median face length). `target_size` is the size
     [m] asked for at each cell centre, it gives `size_fidelity`. The notes of the grid are
     the notes of the report, and the median distance of the side cells to their side is
@@ -589,7 +546,7 @@ def quality(
         neighbour_ratio=neighbour,
         center_offset=_stats(offset, ("p50", "p95", "max")),
         nonorthogonality_deg=nonorthogonality,
-        **cell_shape_qa(centres, vertices, geo, threshold),
+        **_cell_shape_qa(centres, vertices, geo, threshold),
         min_face_length_m=threshold,
         n_degenerate_faces=int(np.count_nonzero(geo.edge_length < DEGENERATE_FACE_M)),
         n_duplicate_vertices_in_cells=_n_duplicate_corners(geo.padded),

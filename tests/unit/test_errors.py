@@ -1,4 +1,4 @@
-"""Errors: the 80 codes of the v2, their category, their exit code and their message."""
+"""Errors: the 80 registered codes, their category, their exit code and their message."""
 
 from __future__ import annotations
 
@@ -24,94 +24,92 @@ from hydromodpy.errors import (
     step_error,
 )
 
-# (code, target category, exit code). The exit code is the v2 one: `cli/exit_codes.py`
-# EXIT_CODE_OF of the category of the class that carried the code. E000 is the base class
-# of the v2, the 79 others are the codes of `core/exceptions.py` and `results/errors.py`.
-V2_CODES = [
-    ("E000", "HmpError", 1),  # HydroModPyError
-    ("E001", "UsageError", 2),  # CommandUsageError
-    ("E002", "NotFoundError", 10),  # NothingThereError
-    ("E003", "HmpError", 1),  # OldNameError
-    ("E100", "ConfigError", 14),  # ConfigError
-    ("E101", "ConfigError", 14),  # ConfigValidationError
-    ("E102", "ConfigError", 14),  # ConfigMissingError
-    ("E103", "ConfigError", 14),  # ImplicitInferenceError
-    ("E104", "ConfigError", 14),  # SchemaVersionTooNewError
-    ("E105", "ConfigError", 14),  # UnitAliasConflict
-    ("E106", "ConfigError", 14),  # FrozenConfigError
-    ("E107", "ConfigError", 14),  # BoundsError
-    ("E108", "ConfigError", 14),  # CredentialsError
-    ("E200", "DataError", 16),  # DataError
-    ("E201", "DataError", 16),  # DataContractViolation
-    ("E202", "DataError", 16),  # DataCacheError
-    ("E203", "DataError", 16),  # CacheCorruptionError
-    ("E204", "DataError", 16),  # DataSourceError
-    ("E205", "DataError", 16),  # NetworkError
-    ("E206", "DataError", 16),  # MissingForcingError
-    ("E207", "DataError", 16),  # DataRequestError
-    ("E208", "DataError", 16),  # DataCapabilityError
-    ("E209", "DataError", 16),  # DataProductError
-    ("E210", "DataError", 16),  # FrozenDataError
-    ("E211", "NotFoundError", 10),  # JobInputNotFoundError
-    ("E300", "MeshError", 1),  # MeshError
-    ("E301", "MeshError", 1),  # MeshGenerationError
-    ("E302", "MeshError", 1),  # IncompatibleMeshError
-    ("E303", "MeshError", 1),  # MeshRequestError
-    ("E400", "SolverError", 15),  # SolverError
-    ("E401", "SolverError", 15),  # SolverDivergedError
-    ("E402", "SolverError", 15),  # SolverTimeoutError
-    ("E403", "SolverError", 15),  # SolverBinaryError
-    ("E404", "SolverError", 15),  # SolverMassBalanceError
-    ("E405", "SolverError", 15),  # SolverInputError
-    ("E406", "SolverError", 15),  # SolverEnvironmentError
-    ("E407", "SolverError", 15),  # IncompatibleCapabilitiesError
-    ("E408", "SolverError", 15),  # ObservableNotAvailableError
-    ("E500", "PipelineError", 1),  # PipelineError
-    ("E501", "PipelineError", 1),  # StepError
-    ("E502", "PipelineError", 1),  # CheckpointError
-    ("E503", "PipelineError", 1),  # LedgerError
-    ("E504", "PipelineError", 1),  # ResumeError
-    ("E505", "PipelineError", 1),  # ExtractError
-    ("E506", "PipelineError", 1),  # ExportError
-    ("E507", "PipelineError", 1),  # WorkspaceLockedError
-    ("E508", "PipelineError", 1),  # JournalError
-    ("E509", "PipelineError", 1),  # ResumeIntegrityError
-    ("E510", "PipelineError", 1),  # WorkflowDAGCycleError
-    ("E511", "PipelineError", 23),  # FailedCasesError
-    ("E600", "CalibrationError", 21),  # CalibrationError
-    ("E601", "CalibrationError", 21),  # ObjectiveError
-    ("E602", "CalibrationError", 21),  # OptimizerError
-    ("E603", "CalibrationError", 21),  # UncertaintyNotAvailableError
-    ("E700", "DisplayError", 1),  # DisplayError
-    ("E701", "DisplayError", 1),  # FigureNotFoundError
-    ("E702", "DisplayError", 1),  # BackendError
-    ("E800", "StoreError", 1),  # StorageError
-    ("E801", "StoreError", 1),  # CatalogError
-    ("E802", "StoreError", 1),  # ZarrStoreError
-    ("E803", "StoreError", 13),  # ReadOnlyError
-    ("E804", "StoreError", 12),  # WriteConflictError
-    ("E805", "StoreError", 17),  # CrossProjectsError
-    ("E806", "StoreError", 18),  # BackupFailedError
-    ("E807", "StoreError", 19),  # MigrationFailedError
-    ("E808", "StoreError", 22),  # CatalogUnreadableError
-    ("E809", "StoreError", 12),  # ImportConflictError
-    ("E821", "StoreError", 1),  # FieldNotFoundError
-    ("E822", "StoreError", 1),  # RunNotFoundError
-    ("E823", "NotFoundError", 10),  # ProjectNotFoundError
-    ("E824", "StoreError", 11),  # SchemaVersionMismatchError
-    ("E825", "NotFoundError", 10),  # RunNotSealedError
-    ("E900", "ResultsError", 1),  # ResultsError
-    ("E901", "ResultsError", 1),  # UnknownFieldError
-    ("E1000", "TerrainError", 15),  # TerrainError
-    ("E1001", "TerrainError", 15),  # TerrainCapabilityError
-    ("E1002", "TerrainError", 15),  # TerrainProductError
-    ("E1003", "TerrainError", 15),  # TerrainRequestError
-    ("E1004", "TerrainError", 15),  # EmptyCatchmentError
-    ("E1100", "UsageError", 2),  # JobUsageError
+# (code, category, exit code): the registry contract, one row per code.
+CODE_ROWS = [
+    ("E000", "HmpError", 1),
+    ("E001", "UsageError", 2),
+    ("E002", "NotFoundError", 10),
+    ("E003", "HmpError", 1),
+    ("E100", "ConfigError", 14),
+    ("E101", "ConfigError", 14),
+    ("E102", "ConfigError", 14),
+    ("E103", "ConfigError", 14),
+    ("E104", "ConfigError", 14),
+    ("E105", "ConfigError", 14),
+    ("E106", "ConfigError", 14),
+    ("E107", "ConfigError", 14),
+    ("E108", "ConfigError", 14),
+    ("E200", "DataError", 16),
+    ("E201", "DataError", 16),
+    ("E202", "DataError", 16),
+    ("E203", "DataError", 16),
+    ("E204", "DataError", 16),
+    ("E205", "DataError", 16),
+    ("E206", "DataError", 16),
+    ("E207", "DataError", 16),
+    ("E208", "DataError", 16),
+    ("E209", "DataError", 16),
+    ("E210", "DataError", 16),
+    ("E211", "NotFoundError", 10),
+    ("E300", "MeshError", 1),
+    ("E301", "MeshError", 1),
+    ("E302", "MeshError", 1),
+    ("E303", "MeshError", 1),
+    ("E400", "SolverError", 15),
+    ("E401", "SolverError", 15),
+    ("E402", "SolverError", 15),
+    ("E403", "SolverError", 15),
+    ("E404", "SolverError", 15),
+    ("E405", "SolverError", 15),
+    ("E406", "SolverError", 15),
+    ("E407", "SolverError", 15),
+    ("E408", "SolverError", 15),
+    ("E500", "PipelineError", 1),
+    ("E501", "PipelineError", 1),
+    ("E502", "PipelineError", 1),
+    ("E503", "PipelineError", 1),
+    ("E504", "PipelineError", 1),
+    ("E505", "PipelineError", 1),
+    ("E506", "PipelineError", 1),
+    ("E507", "PipelineError", 1),
+    ("E508", "PipelineError", 1),
+    ("E509", "PipelineError", 1),
+    ("E510", "PipelineError", 1),
+    ("E511", "PipelineError", 23),
+    ("E600", "CalibrationError", 21),
+    ("E601", "CalibrationError", 21),
+    ("E602", "CalibrationError", 21),
+    ("E603", "CalibrationError", 21),
+    ("E700", "DisplayError", 1),
+    ("E701", "DisplayError", 1),
+    ("E702", "DisplayError", 1),
+    ("E800", "StoreError", 1),
+    ("E801", "StoreError", 1),
+    ("E802", "StoreError", 1),
+    ("E803", "StoreError", 13),
+    ("E804", "StoreError", 12),
+    ("E805", "StoreError", 17),
+    ("E806", "StoreError", 18),
+    ("E807", "StoreError", 19),
+    ("E808", "StoreError", 22),
+    ("E809", "StoreError", 12),
+    ("E821", "StoreError", 1),
+    ("E822", "StoreError", 1),
+    ("E823", "NotFoundError", 10),
+    ("E824", "StoreError", 11),
+    ("E825", "NotFoundError", 10),
+    ("E900", "ResultsError", 1),
+    ("E901", "ResultsError", 1),
+    ("E1000", "TerrainError", 15),
+    ("E1001", "TerrainError", 15),
+    ("E1002", "TerrainError", 15),
+    ("E1003", "TerrainError", 15),
+    ("E1004", "TerrainError", 15),
+    ("E1100", "UsageError", 2),
 ]
 
-# `cli/exit_codes.py` of the v2: EXIT_OK ... EXIT_SIGINT.
-V2_EXIT_CODES = {
+# The exit codes of the command line, one per failure kind.
+EXIT_ROWS = {
     "ok": 0,
     "generic": 1,
     "usage": 2,
@@ -133,12 +131,12 @@ V2_EXIT_CODES = {
 }
 
 
-def test_the_codes_are_the_80_of_the_v2():
-    assert len(V2_CODES) == 80
-    assert set(CODES) == {row[0] for row in V2_CODES}
+def test_the_codes_are_the_80_registered():
+    assert len(CODE_ROWS) == 80
+    assert set(CODES) == {row[0] for row in CODE_ROWS}
 
 
-@pytest.mark.parametrize(("code", "category", "exit_code"), V2_CODES)
+@pytest.mark.parametrize(("code", "category", "exit_code"), CODE_ROWS)
 def test_a_code_has_its_category_its_exit_code_and_its_line(code, category, exit_code):
     klass = getattr(errors, category)
     error = klass("the thing is wrong", code=code)
@@ -151,8 +149,8 @@ def test_a_code_has_its_category_its_exit_code_and_its_line(code, category, exit
     assert error_code(error) == f"HMPY.{code}"
 
 
-def test_the_exit_codes_are_the_v2_ones():
-    assert EXIT_CODES == V2_EXIT_CODES
+def test_the_exit_codes_are_the_registered_ones():
+    assert EXIT_CODES == EXIT_ROWS
 
 
 @pytest.mark.parametrize(
@@ -200,7 +198,7 @@ def test_a_code_of_another_category_or_unknown_is_refused(klass, code):
     [
         (KeyboardInterrupt(), 130),
         (Interrupted("stop"), 130),
-        (FileNotFoundError("a"), 10),  # outside our classes, `exit_code_for` of the v2
+        (FileNotFoundError("a"), 10),  # outside our classes, a plain missing file
         (FileExistsError("a"), 12),
         (ValueError("a"), 1),
         (RuntimeError("a"), 1),

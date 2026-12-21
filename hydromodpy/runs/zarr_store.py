@@ -1,9 +1,13 @@
-"""The store of a run folder: fields in `fields.zarr`, final state, Parquet tables.
+"""The store of a run folder: fields in `fields.zarr`, the final state, the Parquet tables.
 
-It meets the `Store` port of `store.py`. Time-varying float fields are float32 in the
-compact precision, chunked by about 1 MiB, compressed by Blosc zstd with bit shuffle.
-Axis arrays (`time`, `face`, `layer`) are written once. A table merges its new rows over
-the rows on disk, last one wins on the key.
+It meets the `Store` port of `store.py`. `fields.zarr` follows CF-1.11 and UGRID-1.0:
+the `face` and `layer` axes are written once at the root, every field of `FIELDS` at its
+registered path, and the mesh, terrain and model add their arrays beside them through
+`write_array`. Time-varying float fields are float32 in the compact precision, rounded to
+16 kept mantissa bits. The relative rounding error is at most 2**-17 (7.6e-6), so a head
+of 100 m is held within 1 mm. They are chunked by about 1 MiB and compressed by Blosc zstd
+with bit shuffle. `final_state/` holds the last head as float64, so a restart reads it
+exactly. A table merges its new rows over the rows on disk, last one wins on the key.
 """
 
 from __future__ import annotations
@@ -66,7 +70,7 @@ def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
 
 
 def blosc():
-    """The codec of a time-varying field."""
+    """The codec of a time-varying field: Blosc zstd, bit shuffle, no fixed block size."""
     from zarr.codecs import BloscCodec
 
     return BloscCodec(cname="zstd", clevel=5, shuffle="bitshuffle", blocksize=0)
@@ -86,6 +90,8 @@ class FolderStore:
     n_time: int | None = None
 
     def root(self):
+        """The root group of fields.zarr, created with its CF conventions and its `face`
+        and `layer` axes when the file does not exist yet."""
         import zarr
 
         path = self.folder / "fields.zarr"
@@ -112,6 +118,7 @@ class FolderStore:
         return group
 
     def write_time(self, ends_epoch_s: np.ndarray) -> None:
+        """Write the `time` axis: the end of each period, in seconds since the epoch."""
         values = np.asarray(ends_epoch_s, dtype=np.int64)
         group = self.root()
         if "time" in group:
@@ -125,6 +132,12 @@ class FolderStore:
         self.n_time = int(values.size)
 
     def write_field(self, name: str, values: np.ndarray, start: int = 0) -> None:
+        """Write a field of `FIELDS` at its registered path.
+
+        A time-varying field is rounded to the store precision and written from the
+        `start` period on; a static field is written whole, with its sentinels masked.
+        The time axis is written first.
+        """
         check_field(name)
         f = FIELDS[name]
         group = self.root()
@@ -202,6 +215,7 @@ class FolderStore:
         array.attrs.update(attrs or {})
 
     def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
+        """Write one array of `final_state/` as float64, so a restart reads it exactly."""
         import zarr
 
         path = self.folder / "final_state"
@@ -215,6 +229,11 @@ class FolderStore:
             array[...] = data
 
     def write_table(self, name: str, frame) -> None:
+        """Write one table of `TABLES` as `tables.parquet/<name>.parquet`.
+
+        The declared defaults fill the empty cells of the frame, the new rows merge over
+        the rows on disk and the last one wins on the primary key.
+        """
         import pandas as pd
 
         frame = frame.copy()

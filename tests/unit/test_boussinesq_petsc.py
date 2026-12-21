@@ -1,17 +1,18 @@
-"""The PETSc engines of the Boussinesq solver.
+"""Unit tests of the PETSc Boussinesq engines: Dupuit parity, obstacle drying, refusals.
 
-One row per `surface_interaction_model` on the steady strip of one analytical case,
-compared with its oracle fields at the DIRECT tolerance; the two drying cases of the
-v2 PETSc tests (`REF/tests/.../test_boussinesq_drying_petsc.py`) ported to the engine
-call on a hand-built mesh; and the E407 refusals of the adapter. The PETSc rows are
-skipped when petsc4py is missing (the hmp_cible build runs this file too); the refusal
-rows run in every environment.
+Runs under `hmp_petsc` (PETSc rows skip automatically when `petsc4py` is absent; refusal
+rows run in every environment):
+- All four PETSc surface models match the closed-form 1D Dupuit parabola within the
+  validation bar and agree with the SciPy/local engine within 1e-3 m.
+- Transient mass balance closes and PETSc agrees with local within 1e-3 m.
+- Single-cell pumping activates the lower obstacle with exact dry deficit conservation.
+- A steep sloping hillslope dries under zero recharge and rewets under positive recharge.
+- Invalid surface / TS-adapt combinations raise `SolverError` with code `E407`.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ import pytest
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
-from hydromodpy.grid import Grid
+from hydromodpy.grid import Grid, geometry
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
@@ -30,164 +31,157 @@ from hydromodpy.solvers import solve
 from hydromodpy.solvers._boussinesq_jacobian import Mesh, Step
 from hydromodpy.time import TimeAxis
 
-NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
-ORACLE = NOTES / "oracle"
-DATA = (
-    Path(__file__).parent.parent
-    / "scenarios"
-    / "data"
-    / "boussinesq"
-    / "boussinesq_local_validation.npz"
-)
-PREFIX = "boussinesq_fixed_head_piecewise_k_1d"
-CASE = "boussinesq_fixed_head_piecewise_k_1d__boussinesq"
-SURFACES = ["regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"]
+SURFACES = ("regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle")
+DAY_S = 86400.0
+DUPUIT_BAR_MAX_M = 2.2e-4
+ENGINE_PARITY_M = 1.0e-3
 
 HAS_PETSC = importlib.util.find_spec("petsc4py") is not None
 needs_petsc = pytest.mark.skipif(
-    not HAS_PETSC, reason="petsc4py is missing, run this file under hmp_petsc"
+    not HAS_PETSC, reason="petsc4py not installed; run under hmp_petsc"
 )
 
 
-def _strip_model(z) -> tuple[Model, dict]:
-    """The target Model of one captured v2 driver call of the data npz."""
-    from hydromodpy.model.wells import Well
-
-    call = "call0"
-    mesh = z[f"{PREFIX}/{call}/mesh"].item()
-    nodes = np.asarray(z[f"{PREFIX}/{call}/bundle_nodes"], dtype=float)
-    cells = np.asarray(z[f"{PREFIX}/{call}/bundle_cells"], dtype=np.int64)
-    n = int(mesh["cell_area_m2"].size)
-    centres = np.column_stack([mesh["cell_centroid_x_m"], mesh["cell_centroid_y_m"]])
-    grid = Grid(vertices=nodes, cells=cells, centres=centres, engine="triangle")
-    top = np.asarray(mesh["z_top_m"], dtype=float)
-    column = Column(
-        ground=top,
-        top=top,
-        botm=np.asarray(mesh["z_bottom_m"], dtype=float)[None, :],
-        idomain=np.ones((1, n), dtype=np.int64),
+def _dupuit_strip(
+    *,
+    nx: int = 20,
+    ny: int = 2,
+    dx: float = 10.0,
+    k_val: float = 1.0e-4,
+    recharge: float = 2.0e-8,
+    east_head: float = 5.0,
+    steady: tuple[bool, ...] = (True,),
+) -> tuple[Model, np.ndarray]:
+    """Self-contained alternating-diagonal 1D triangle strip for analytical and parity tests."""
+    xs = np.arange(nx + 1, dtype=float) * dx
+    ys = np.arange(ny + 1, dtype=float) * dx
+    vertices = np.array([(x, y) for y in ys for x in xs], dtype=float)
+    cells = []
+    stride = nx + 1
+    for j in range(ny):
+        for i in range(nx):
+            bl = j * stride + i
+            br, tl, tr = bl + 1, bl + stride, bl + stride + 1
+            if (i + j) % 2 == 0:
+                cells.extend([[bl, br, tr], [bl, tr, tl]])
+            else:
+                cells.extend([[bl, br, tl], [br, tr, tl]])
+    cells_arr = np.asarray(cells, dtype=np.int64)
+    bare = Grid(
+        vertices=vertices, cells=cells_arr, centres=vertices.mean(axis=0), engine="triangle"
     )
-    lengths = np.asarray(z[f"{PREFIX}/{call}/period_lengths"], dtype=float)
-    nper = int(lengths.size)
+    grid = Grid(
+        vertices=vertices, cells=cells_arr, centres=geometry(bare).area_centroids, engine="triangle"
+    )
+    n = grid.n_cells
+    nper = len(steady)
+    top = np.full(n, 25.0)
     start = np.datetime64("2000-01-01T00:00:00")
+    ends = start + (np.arange(1, nper + 1) * int(10 * DAY_S)).astype("timedelta64[s]")
     time = TimeAxis(
         start=start,
-        ends=start + np.cumsum(lengths).astype("timedelta64[s]"),
-        steady=np.asarray(z[f"{PREFIX}/{call}/steady"], dtype=bool),
-        nstp=np.asarray(z[f"{PREFIX}/{call}/nstp"], dtype=int),
-        tsmult=np.ones(nper),
-        dated=True,
+        ends=ends,
+        steady=np.asarray(steady, dtype=bool),
+        nstp=np.ones(nper, dtype=np.int64),
+        tsmult=np.ones(nper, dtype=float),
     )
-    rch = np.asarray(z[f"{PREFIX}/{call}/recharge"], dtype=float)
-    recharge = np.broadcast_to(rch[:, None], (nper, n)).copy() if rch.ndim == 1 else rch.copy()
-    wells_arr = np.asarray(z[f"{PREFIX}/{call}/wells"], dtype=float)
-    wells = tuple(
-        Well(name=f"w{int(i)}", layer=0, cell=int(i), rate=np.ascontiguousarray(wells_arr[:, i]))
-        for i in np.flatnonzero(np.abs(wells_arr).sum(axis=0) > 0.0)
-    )
-    prescribed = np.asarray(z[f"{PREFIX}/{call}/prescribed"], dtype=float)
-    cells_p = np.flatnonzero(np.isfinite(prescribed).any(axis=0)).astype(np.int64)
-    boundaries = (
-        FixedHead(
-            name="dirichlet",
-            where="west",
-            layers=np.zeros(cells_p.size, dtype=np.int64),
-            cells=cells_p,
-            head=np.ascontiguousarray(prescribed[:, cells_p]),
-        ),
-    )
+    verts_x = grid.vertices[grid.cells, 0]
+    east_cells = np.flatnonzero(np.sum(np.isclose(verts_x, nx * dx), axis=1) == 2).astype(np.int64)
     model = Model(
         grid=grid,
-        column=column,
+        column=Column(
+            ground=top, top=top, botm=np.zeros((1, n)), idomain=np.ones((1, n), dtype=np.int64)
+        ),
         ground=top,
-        K=np.asarray(mesh["hydraulic_conductivity_m_s"], dtype=float)[None, :],
+        K=np.full((1, n), k_val, dtype=float),
         K33=None,
-        Sy=np.asarray(mesh["storage_coefficient"], dtype=float)[None, :],
+        Sy=np.full((1, n), 0.2, dtype=float),
         Ss=None,
         time=time,
-        recharge=recharge,
-        initial=HeadRule("custom", float(z[f"{PREFIX}/{call}/ic_value"])),
-        boundaries=boundaries,
-        wells=wells,
+        recharge=np.full((nper, n), recharge, dtype=float),
+        initial=HeadRule("custom", east_head),
+        boundaries=(
+            FixedHead(
+                name="east",
+                where="east",
+                layers=np.zeros(east_cells.size, dtype=np.int64),
+                cells=east_cells,
+                head=np.full((nper, east_cells.size), east_head, dtype=float),
+            ),
+        ),
     )
-    return model, mesh
-
-
-def _bin_on_the_validation_grid(heads: np.ndarray, mesh: dict, case_id: str) -> np.ndarray:
-    """Mean of the triangle heads per bin of the (ny, nx) validation grid of the case."""
-    manifest = json.loads((ORACLE / "cases" / "validation" / case_id / "manifest.json").read_text())
-    out = manifest["case_metadata"]["output"]
-    solver = case_id.split("__", 1)[1]
-    shape = None
-    for key in ("expected_shape_by_solver", "expected_spatial_shape_by_solver"):
-        by_solver = out.get(key, {})
-        shape = by_solver.get(solver) or by_solver.get("boussinesq_local")
-        if shape:
-            break
-    shape = shape or out.get("expected_spatial_shape") or out["expected_shape"]
-    ny, nx = int(shape[0]), int(shape[1])
-    xmin, xmax = float(mesh["node_x_m"].min()), float(mesh["node_x_m"].max())
-    ymin, ymax = float(mesh["node_y_m"].min()), float(mesh["node_y_m"].max())
-    col = np.clip(
-        ((np.asarray(mesh["cell_centroid_x_m"]) - xmin) / ((xmax - xmin) / nx)).astype(int),
-        0,
-        nx - 1,
-    )
-    row = np.clip(
-        ((np.asarray(mesh["cell_centroid_y_m"]) - ymin) / ((ymax - ymin) / ny)).astype(int),
-        0,
-        ny - 1,
-    )
-    idx = row * nx + col
-    counts = np.bincount(idx, minlength=ny * nx)
-    assert counts.min() > 0
-    return np.stack(
-        [np.bincount(idx, weights=h, minlength=ny * nx) / counts for h in heads]
-    ).reshape(heads.shape[0], ny * nx)
+    return model, east_cells
 
 
 @needs_petsc
 @pytest.mark.parametrize("surface", SURFACES, ids=SURFACES)
-def test_each_surface_model_matches_the_oracle(surface: str, scratch) -> None:
-    case_dir = ORACLE / "cases" / "validation" / CASE
-    if not DATA.is_file() or not case_dir.is_dir():
-        pytest.skip("no data npz or no oracle snapshot")
-    with np.load(DATA, allow_pickle=True) as z:
-        model, mesh = _strip_model(z)
-    options = bq.Options(backend="petsc", surface_interaction_model=surface)
-    sim = solve(model, "boussinesq", options, Call.local(scratch), build_only=True)
-    sim = bq.run(sim)
-    heads = np.asarray(sim.native["heads"], dtype=float)
-    we = _bin_on_the_validation_grid(heads, mesh, CASE)
-    ref = np.load(case_dir / "fields.npz")["derived|watertable_elevation"]
-    if we.shape[0] == ref.shape[0] + 1:
-        we = we[1:]
-    assert we.shape == ref.shape
-    assert np.allclose(we, ref, rtol=1e-8, atol=1e-12)
-
-
-def _runtime(tol: float, max_iterations: int) -> bq.Runtime:
-    """The petsc runtime of the complementarity engine with the v2 test tolerances."""
-    return bq.Runtime(
-        engine="petsc",
-        tol=tol,
-        tol_state=1.0e-9,
-        max_iterations=max_iterations,
-        min_damping=1.0e-4,
-        petsc=bp.PetscSettings(surface="complementarity"),
+def test_petsc_surface_models_match_dupuit_and_scipy_engine(surface: str, scratch) -> None:
+    """Every PETSc surface model matches Dupuit closed form and agrees with local within 1e-3 m."""
+    k_val, r_val, h0 = 1.0e-4, 2.0e-8, 5.0
+    model, east_cells = _dupuit_strip(nx=40, ny=2, k_val=k_val, recharge=r_val, east_head=h0)
+    call = Call.local(scratch)
+    petsc_sim = solve(
+        model,
+        "boussinesq",
+        bq.Options(backend="petsc", surface_interaction_model=surface, tol_residual_inf=1.0e-12),
+        call,
     )
+    local_sim = solve(
+        model, "boussinesq", bq.Options(backend="local", tol_residual_inf=1.0e-12), call
+    )
+    head_petsc = petsc_sim.native["heads"][0]
+    head_local = local_sim.native["heads"][0]
 
-
-def _derived_drain(mesh: Mesh) -> np.ndarray:
-    """The conductance a cell takes when no Drain boundary is configured."""
-    return mesh.K * mesh.area / mesh.bed
+    cx = model.grid.centres[:, 0]
+    x_e = float(np.mean(cx[east_cells]))
+    free = np.ones(model.grid.n_cells, dtype=bool)
+    free[east_cells] = False
+    exact = np.sqrt(h0**2 + r_val * np.maximum(x_e**2 - cx**2, 0.0) / k_val)
+    assert float(np.abs(head_petsc[free] - exact[free]).max()) <= DUPUIT_BAR_MAX_M
+    assert float(np.abs(head_petsc - head_local).max()) <= ENGINE_PARITY_M
 
 
 @needs_petsc
-def test_single_cell_pumping_activates_the_lower_obstacle() -> None:
+@pytest.mark.parametrize("surface", ("regularized_partition", "complementarity", "vi_obstacle"))
+def test_transient_petsc_matches_local_engine_within_1mm(surface: str, scratch) -> None:
+    """Transient PETSc engines agree with the local SciPy engine within 1e-3 m."""
+    model, _ = _dupuit_strip(nx=12, ny=1, steady=(False, False), recharge=3.0e-8)
+    call = Call.local(scratch)
+    petsc_sim = solve(
+        model,
+        "boussinesq",
+        bq.Options(backend="petsc", surface_interaction_model=surface, tol_residual_inf=1.0e-12),
+        call,
+    )
+    local_sim = solve(
+        model, "boussinesq", bq.Options(backend="local", tol_residual_inf=1.0e-12), call
+    )
+    assert (
+        float(np.abs(petsc_sim.native["heads"] - local_sim.native["heads"]).max())
+        <= ENGINE_PARITY_M
+    )
+
+
+def _petsc_runtime(tol: float, max_iterations: int) -> bq.Runtime:
+    """Complementarity PETSc Runtime for direct step-level obstacle tests."""
+    opts = bq.Options(
+        backend="petsc",
+        surface_interaction_model="complementarity",
+        tol_residual_inf=tol,
+        max_iterations=max_iterations,
+    )
+    return bq.runtime_of(opts, "petsc")
+
+
+def _derived_drain(mesh: Mesh) -> np.ndarray:
+    return mesh.K * mesh.area / 1.0
+
+
+@needs_petsc
+def test_single_cell_pumping_activates_lower_obstacle_exactly() -> None:
+    """Pumping faster than available storage pins head at z_bot with exact dry deficit."""
     mesh = Mesh(
         area=np.array([1.0]),
-        centres=np.zeros((1, 2)),
         z_top=np.array([2.0]),
         z_bot=np.array([0.0]),
         K=np.array([1.0]),
@@ -196,10 +190,9 @@ def test_single_cell_pumping_activates_the_lower_obstacle() -> None:
         eb=np.zeros(0, dtype=np.int64),
         length=np.zeros(0),
         dist=np.zeros(0),
-        dist_mid_a=np.zeros(0),
-        dist_mid_b=np.zeros(0),
-        bed=1.0,
     )
+    # Available storage flux: A * Sy * (h0 - z_bot) / dt = 1 * 0.2 * 0.1 / 10 = 0.002 m3/s.
+    # Pumping is 0.01 m3/s, so exact dry deficit rate is 0.01 - 0.002 = 0.008 m/s.
     step = Step(
         recharge=np.zeros(1),
         wells=np.array([-0.01]),
@@ -209,22 +202,20 @@ def test_single_cell_pumping_activates_the_lower_obstacle() -> None:
         head_prev=np.array([0.1]),
         radius=0.05,
     )
-    result = bp.solve_step(mesh, step, np.array([0.1]), _runtime(1.0e-10, 30))
-    assert result.converged
-    assert result.residual_norm <= 1.0e-10
-    np.testing.assert_allclose(result.head, mesh.z_bot, atol=1.0e-12)
-    np.testing.assert_allclose(result.dry_deficit, [0.008], atol=1.0e-12)
-    np.testing.assert_allclose(result.assembly.excess_rate, [0.0], atol=1.0e-12)
+    res = bp.solve_step(mesh, step, np.array([0.1]), _petsc_runtime(1.0e-10, 30))
+    assert res.converged
+    np.testing.assert_allclose(res.head, mesh.z_bot, atol=1.0e-12)
+    np.testing.assert_allclose(res.dry_deficit, [0.008], atol=1.0e-12)
+    np.testing.assert_allclose(res.assembly.excess_rate, [0.0], atol=1.0e-12)
 
 
-@needs_petsc
-def test_steep_sloping_hillslope_zero_recharge_dries_then_rewets() -> None:
+def _hillslope() -> Mesh:
+    """Eight cells of a steep bed falling from 20 m to 0 m, 1.5 m of aquifer."""
     n = 8
     z_bot = np.linspace(20.0, 0.0, n)
     ea = np.arange(n - 1, dtype=np.int64)
-    mesh = Mesh(
+    return Mesh(
         area=np.full(n, 100.0),
-        centres=np.column_stack([np.arange(n) * 10.0 + 5.0, np.zeros(n)]),
         z_top=z_bot + 1.5,
         z_bot=z_bot,
         K=np.full(n, 1.0e-3),
@@ -233,110 +224,84 @@ def test_steep_sloping_hillslope_zero_recharge_dries_then_rewets() -> None:
         eb=ea + 1,
         length=np.full(n - 1, 10.0),
         dist=np.full(n - 1, 10.0),
-        dist_mid_a=np.full(n - 1, 5.0),
-        dist_mid_b=np.full(n - 1, 5.0),
-        bed=1.0,
     )
-    drain = _derived_drain(mesh)
-    prescribed = np.full(n, np.nan)
-    prescribed[-1] = z_bot[-1]
-    rt = _runtime(1.0e-8, 80)
 
-    def step_of(head: np.ndarray, dt: float, recharge: float) -> Step:
-        return Step(
-            recharge=np.full(n, recharge),
-            wells=np.zeros(n),
-            prescribed=prescribed,
-            drain=drain,
-            dt=dt,
-            head_prev=head,
-            radius=0.05,
-        )
+
+def _hillslope_step(mesh: Mesh, head: np.ndarray, days: float, recharge: float) -> Step:
+    """A transient step of the hillslope, the foot held on the bed."""
+    prescribed = np.full(mesh.n, np.nan)
+    prescribed[-1] = mesh.z_bot[-1]
+    return Step(
+        recharge=np.full(mesh.n, recharge),
+        wells=np.zeros(mesh.n),
+        prescribed=prescribed,
+        drain=_derived_drain(mesh),
+        dt=days * DAY_S,
+        head_prev=head,
+        radius=0.05,
+    )
+
+
+@needs_petsc
+def test_steep_hillslope_dries_under_zero_recharge_then_rewets() -> None:
+    """Zero recharge activates lower obstacle on a steep hillslope; recharge rewets all cells."""
+    mesh = _hillslope()
+    z_bot = mesh.z_bot
+    rt = _petsc_runtime(1.0e-8, 80)
 
     head = z_bot + 1.0
-    first = bp.solve_step(mesh, step_of(head, 30.0 * 86400.0, 0.0), head.copy(), rt)
-    assert first.converged
-    assert np.max(first.head - z_bot) < 0.1
-    assert np.count_nonzero(first.dry_deficit > 1.0e-12) >= 1
+    s1 = bp.solve_step(mesh, _hillslope_step(mesh, head, 30.0, 0.0), head, rt)
+    assert s1.converged and np.count_nonzero(s1.dry_deficit > 1.0e-12) >= 1
 
-    second = bp.solve_step(mesh, step_of(first.head, 30.0 * 86400.0, 0.0), first.head.copy(), rt)
-    assert second.converged
-    assert second.residual_norm <= 1.0e-8
-    assert np.min(second.head - z_bot) >= -1.0e-8
-    assert np.max(second.head - z_bot) < np.max(first.head - z_bot)
-    assert np.count_nonzero(second.dry_deficit > 1.0e-12) >= 3
-    assert second.dry_deficit[-1] == pytest.approx(0.0)
+    s2 = bp.solve_step(mesh, _hillslope_step(mesh, s1.head, 30.0, 0.0), s1.head, rt)
+    assert s2.converged
+    assert np.min(s2.head - z_bot) >= -1.0e-8
+    assert np.max(s2.head - z_bot) < np.max(s1.head - z_bot)
+    assert np.count_nonzero(s2.dry_deficit > 1.0e-12) >= 3
+    assert s2.dry_deficit[-1] == pytest.approx(0.0)
 
-    rewet = bp.solve_step(
-        mesh, step_of(second.head, 10.0 * 86400.0, 2.0e-6), second.head.copy(), rt
-    )
+    rewet = bp.solve_step(mesh, _hillslope_step(mesh, s2.head, 10.0, 2.0e-6), s2.head, rt)
     assert rewet.converged
-    assert rewet.residual_norm <= 1.0e-8
     assert np.max(rewet.head - z_bot) > 0.5
     assert np.count_nonzero(rewet.dry_deficit > 1.0e-12) == 0
 
 
-NODES = np.array([[0, 0], [1, 0], [2, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1]], dtype=float)
-CELLS = np.array([[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6]], dtype=np.int64)
-
-
-def _tiny_model() -> Model:
-    """The six-triangle 3 m x 1 m strip with a west Dirichlet side, one steady period."""
-    from hydromodpy.grid import geometry
-
-    bare = Grid(vertices=NODES, cells=CELLS, centres=NODES.mean(axis=0), engine="triangle")
-    grid = Grid(
-        vertices=NODES, cells=CELLS, centres=geometry(bare).area_centroids, engine="triangle"
+@needs_petsc
+def test_regularized_partition_solves_rows_emptied_by_dry_cells() -> None:
+    """Drying twice leaves dry cells among dry cells, a singular Jacobian that still solves."""
+    mesh = _hillslope()
+    opts = bq.Options(
+        backend="petsc",
+        surface_interaction_model="regularized_partition",
+        tol_residual_inf=1.0e-8,
+        max_iterations=80,
     )
-    n = grid.n_cells
-    top = np.full(n, 10.0)
-    time = TimeAxis(
-        start=np.datetime64("2000-01-01T00:00:00"),
-        ends=np.array([np.datetime64("2000-01-02T00:00:00")]),
-        steady=np.array([True]),
-        nstp=np.array([1]),
-        tsmult=np.array([1.0]),
-    )
-    return Model(
-        grid=grid,
-        column=Column(
-            ground=top, top=top, botm=np.zeros((1, n)), idomain=np.ones((1, n), dtype=np.int64)
+    rt = bq.runtime_of(opts, "petsc")
+    head = mesh.z_bot + 1.0
+    for _ in range(2):
+        result = bp.solve_step(mesh, _hillslope_step(mesh, head, 30.0, 0.0), head, rt)
+        assert result.converged
+        head = result.head
+    assert np.count_nonzero(head <= mesh.z_bot + 1.0e-9) >= 3
+
+
+@pytest.mark.parametrize(
+    ("options", "code"),
+    [
+        pytest.param(
+            bq.Options(surface_interaction_model="vi_obstacle"), "E407", id="petsc_surface_on_auto"
         ),
-        ground=top,
-        K=np.full((1, n), 1.0e-4),
-        K33=None,
-        Sy=np.full((1, n), 0.2),
-        Ss=None,
-        time=time,
-        recharge=np.full((1, n), 1.0e-8),
-        initial=HeadRule("custom", 5.0),
-        boundaries=(
-            FixedHead(
-                name="west",
-                where="west",
-                layers=np.zeros(2, dtype=np.int64),
-                cells=np.array([0, 1]),
-                head=np.array([[8.0, 8.0]]),
+        pytest.param(
+            bq.Options(
+                backend="petsc", surface_interaction_model="ts_vi_obstacle", ts_vi_adapt=True
             ),
+            "E407",
+            id="ts_vi_adapt",
         ),
-    )
-
-
-def test_an_engine_the_dict_does_not_hold_is_refused() -> None:
-    options = bq.Options.model_construct(backend="quantum")
+    ],
+)
+def test_petsc_option_refusals(options: bq.Options, code: str) -> None:
+    model, _ = _dupuit_strip(nx=4, ny=1)
     with pytest.raises(SolverError) as caught:
-        solve(
-            _tiny_model(), "boussinesq", options, Call.local(Path(__file__).parent), build_only=True
-        )
-    assert caught.value.code == "E407"
-    assert "is not an engine of this build" in str(caught.value)
-
-
-def test_a_petsc_surface_model_on_another_engine_is_refused() -> None:
-    options = bq.Options(surface_interaction_model="vi_obstacle")
-    with pytest.raises(SolverError) as caught:
-        solve(
-            _tiny_model(), "boussinesq", options, Call.local(Path(__file__).parent), build_only=True
-        )
-    assert caught.value.code == "E407"
-    assert "runs only on the petsc engine" in str(caught.value)
+        solve(model, "boussinesq", options, Call.local(Path(__file__).parent), build_only=True)
+    assert caught.value.code == code

@@ -93,7 +93,10 @@ def test_a_reservoir_refuses_a_record_that_starts_after_the_run(scratch):
 
 def test_a_failed_solve_keeps_its_files_in_the_run_folder(scratch):
     path = project(scratch, "dupuit_fixed_head_1d.toml")
-    sets = ('solver.modflow6.runtime.mf6_executable_name="no_such_mf6"',)
+    sets = (
+        'solver.modflow6.runtime.mf6_executable_name="no_such_mf6"',
+        'solver.modflow6.runtime.mf6_runner="subprocess"',
+    )
     with pytest.raises(SolverError) as caught:
         run_file(path, sets=sets)
     assert caught.value.code == "E403"

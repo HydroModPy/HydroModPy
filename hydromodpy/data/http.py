@@ -1,15 +1,7 @@
 """The network client of the data sources: guarded URLs, retries, paging, pinned downloads.
 
-Every remote byte a source reads passes here. One `requests.Session` is opened per public
-call and closed at its end, so there is no global session and two runs share nothing. The
-session never trusts the environment (no proxy, no netrc, no CA override): the bounds of
-the `Call` are the only policy.
-
-The host of each hop of a redirect is checked against `call.bounds`, a private address is
-refused unless its host is named in the bounds, a plain `http` URL is refused unless a
-sha256 is pinned, and a download stops at the byte ceiling of the bounds. A refusal of the
-bounds is E107, a transport failure E205, a refusal of the remote service E204 and a pinned
-digest that does not match E203.
+One `requests.Session` per public call, never trusting the environment; each redirect hop
+is checked against `call.bounds`.
 """
 
 from __future__ import annotations
@@ -110,12 +102,7 @@ def guard_url(
     resolve_dns: bool = True,
     check_signatures: bool = True,
 ) -> None:
-    """Check a URL: https (http only with a pinned sha256), no credentials, no signature.
-
-    A target a server chose in a redirect is checked with `check_signatures=False`: release
-    assets carry a signed query on their target and stay public. The host and address
-    guards hold at every hop.
-    """
+    """Check a URL: https (http only with a pinned sha256), no credentials, no signature."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ("https", "http"):
@@ -143,27 +130,19 @@ def guard_url(
     guard_host(call, parts.hostname or "", what=f"fetch guard for {url}", resolve_dns=resolve_dns)
 
 
-def _retry_after(value: str) -> float | None:
-    text = value.strip()
-    if not text:
-        return None
-    try:
-        seconds = float(text)
-        if seconds >= 0:
-            return seconds
-    except ValueError:
-        pass
-    try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
-        return None
-    return None if when is None else max(0.0, when.timestamp() - time.time())
-
-
 def _delay(attempt: int, retry_after: str | None, backoff: float) -> float:
-    if retry_after is not None:
-        seconds = _retry_after(retry_after)
-        if seconds is not None:
+    """The wait before the next try: the one the server asked, else an exponential backoff."""
+    if retry_after:
+        text = retry_after.strip()
+        try:
+            seconds = float(text)
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(text)
+            except (TypeError, ValueError):
+                when = None
+            seconds = None if when is None else max(0.0, when.timestamp() - time.time())
+        if seconds is not None and seconds >= 0:
             return min(seconds, BACKOFF_CAP_S)
     base = min(BACKOFF_CAP_S, backoff * 2**attempt)
     return base + random.SystemRandom().uniform(0, base * 0.25)
@@ -178,7 +157,7 @@ def _session() -> Any:
 
 
 def _once(session: Any, call: Call, method: str, url: str, kw: dict, backoff: float, retries: int):
-    """One request with the retries and the backoff of the v2."""
+    """One request with its retries and its backoff."""
     import requests
 
     for attempt in range(retries + 1):
@@ -373,12 +352,7 @@ def resolve(call: Call, url: str, *, pinned: bool = False, backoff: float = BACK
 
 
 def download(
-    call: Call,
-    url: str,
-    path: Path | str,
-    sha256: str | None = None,
-    *,
-    backoff: float = BACKOFF_S,
+    call: Call, url: str, path: Path | str, sha256: str | None = None, *, backoff: float = BACKOFF_S
 ) -> Fetched:
     """Download a URL to `path`: atomic, under the byte ceiling, and checked against `sha256`."""
     target = Path(path)

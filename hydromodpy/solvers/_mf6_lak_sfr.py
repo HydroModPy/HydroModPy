@@ -1,18 +1,21 @@
-"""The LAK, SFR and MVR packages of a MODFLOW 6 GWF model, written as the v2 writes them.
+"""The LAK, SFR and MVR packages of a MODFLOW 6 GWF model, written from the `Model`.
 
-`add_packages` is called from `mf6.build` after the plain GWF packages: it adds the LAK
-package (one per `Model.lakes`, with its `laktab` table and its OBS6 file), the SFR
-package (one per `Model.rivers`, with its OBS6 file) and the MVR package built from
-`Model.transfers`. Every number is already in the `Model`; this module only shapes the
-records, names the files and sets the flags (`pname`, `mover`, `maxmvr`, `maxpackages`).
-The solver options arbitrate the inline versus TS6 lake and stream forcings
-(`ProcessSpecific.lak_forcing_mode` / `ts6_min_periods`), and a prior or solved start
-carries its lake stages into the LAK `strt` (`apply_lake_stages` rewrites them on a
-built package, as the v2 does between spin-up cycles).
+`add_packages` adds the LAK package (one per `Model.lakes`, with its laktab table and its
+OBS6 file), the SFR package (one per `Model.rivers`, with its OBS6 file) and the MVR
+package built from `Model.transfers`, together with the TS6 files of the transient
+forcings. Every number is already in SI in the `Model`; this module shapes the records and
+names the files. The solver options arbitrate inline versus TS6 forcings, and a prior or
+solved start carries its lake stages into the LAK `strt`.
 
-v2: solver/modflow6/builders/lake.py, _lake_outlets.py, lake_outflow.py, lake_obs.py,
-mvr.py, sfr.py, _sfr_period.py, support/time_series.py, and the package calls of
-build.py (LAK before SFR, MVR last).
+Per lake and time step LAK solves the water balance
+dV/dt = rainfall + runoff + inflow + gwf_in - evaporation - withdrawal - gwf_out - outflow,
+with V(stage) the laktab curve. The GWF exchange of a connection is q = C (head - stage),
+where the conductance C is the lake bed in series with the aquifer,
+C = 1 / (1 / (bedleak A) + 1 / C_aq). A VERTICAL connection crosses half a cell,
+C_aq = K33 A / (half the cell thickness). A HORIZONTAL one crosses the length connlen,
+C_aq = K connwidth * wet thickness / connlen. SFR routes the outflow of each reach downstream with the
+Manning-Strickler law; MVR moves a rule-based share of an available flow. Reference: the
+MODFLOW 6 input-output guide, packages GWF-LAK, GWF-SFR, GWF-MVR, TS6 and OBS6.
 """
 
 from __future__ import annotations
@@ -31,22 +34,22 @@ from hydromodpy.model.streams import forcing_targets
 from hydromodpy.time import TimeAxis, lengths
 
 LAK_STAGE_SUFFIX = ".lak.stage"
-"""The end of the binary file MODFLOW 6 writes the stage of each lake in, at every time step."""
+"""Suffix of the binary file MODFLOW 6 writes the stage of each lake into, per step."""
 
 DEFAULT_SURFDEP = 0.1
-"""Small depression depth that smooths the dry/wet behaviour of a lake, m."""
+"""Default lake depression depth smoothing the wet/dry transition, m."""
 
 MAX_TS6_NAME_LEN = 16
-"""HMP keeps TS6 series names within the MF6 16-char identifier convention."""
+"""TS6 series names stay within the MF6 16-character identifier convention."""
 
 MAX_LAKE_TAG_LEN = 24
-"""Keeps the longest composed LAK obs name within MF6's 40-char LENOBSNAME."""
+"""Longest lake tag, so the composed LAK obs names stay within MF6's 40-char LENOBSNAME."""
 
 KIND_PACKAGE = {"lake": "LAK", "reach": "SFR", "drain": "DRN"}
 """The MVR package name of each transfer kind."""
 
 LAKE_FORCINGS = ("rainfall", "evaporation", "runoff", "inflow", "withdrawal")
-"""The LAK period keywords, rates first (m/s), then volumetric (m3/s), v2 order."""
+"""The LAK period keywords: surface rates first (m/s), then volumetric (m3/s)."""
 
 LAKE_SCALAR_OBSTYPES = (
     ("stage", "stage"),
@@ -73,7 +76,7 @@ SFR_SCALAR_OBSTYPES = (
 """The per-reach scalar SFR observation types, mapped to their series name."""
 
 SFR_FORCINGS = ("inflow", "runoff", "rainfall", "evaporation")
-"""The SFR period keywords in the v2 emission order."""
+"""The SFR period keywords."""
 
 _TS6_KEYWORD_TAGS = {"inflow": "in", "runoff": "ro", "rainfall": "rain", "evaporation": "evap"}
 
@@ -87,22 +90,28 @@ def safe_lake_tag(lake_id: str) -> str:
     return f"{safe[: MAX_LAKE_TAG_LEN - 7]}_{digest}"
 
 
-def band_runoff(
-    surface: np.ndarray, stage: float, cells: np.ndarray, areas: np.ndarray, recharge: float
-) -> float:
-    """Runoff rate [m3/s] the emerged band of one lake sheds to the pool at one step.
+def lake_bands(model: Model) -> list[dict]:
+    """The lakes with exposed-band runoff, as `_mf6_library.steps` reads them."""
+    bands = []
+    for index, lake in enumerate(model.lakes):
+        if lake.band_runoff_rate is None:
+            continue
+        bed = model.lake_bed[lake.id]
+        cells = sorted(bed.bed_by_cell)
+        base = lake.forcings.get("runoff", np.zeros(lake.band_runoff_rate.size))
+        bands.append(
+            {
+                "lake": index,
+                "bed": [float(bed.bed_by_cell[c]) for c in cells],
+                "area": [float(bed.area_by_cell[c]) for c in cells],
+                "rate": lake.band_runoff_rate.tolist(),
+                "base": base.tolist(),
+            }
+        )
+    return bands
 
-    `surface` is the surface elevation of every cell (the bed of a band cell of an
-    emerged lake, which the caller reads as the head of the top layer there): a band
-    cell is emerged when its surface stands at or above the lake `stage` (v2
-    `exposed_band_area`). `cells` and `areas` are the band cells and their plan
-    areas, `recharge` the recharge rate of the step [m/s]. The emerged area sheds
-    `recharge * area` to the pool. Pure, called at each step by the libmf6 runner.
-    """
-    cells = np.asarray(cells, dtype=np.int64)
-    band_cells = np.asarray(surface, dtype=float)[cells]
-    band = np.asarray(areas, dtype=float)[cells][band_cells >= float(stage)]
-    return float(recharge) * float(band.sum())
+
+# --- TS6 time series -------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -116,51 +125,39 @@ class Ts6Series:
     sfac: float | None = None
 
 
-def _validate_ts6_names(series: Sequence[Ts6Series]) -> None:
-    names = [s.name for s in series]
-    if len(set(names)) != len(names):
-        raise SolverError(f"TS6 series names must be unique; got {names}.", code="E405")
-    for name in names:
-        if not name:
-            raise SolverError("TS6 series name must be non-empty.", code="E405")
-        if len(name) > MAX_TS6_NAME_LEN:
-            raise SolverError(
-                f"TS6 series name '{name}' exceeds the {MAX_TS6_NAME_LEN}-char TS6 name "
-                "convention.",
-                code="E405",
-            )
-
-
-def _validate_ts6_times(times: tuple[float, ...]) -> None:
-    if not times:
-        raise SolverError("TS6 series must declare at least one time.", code="E405")
-    for earlier, later in zip(times, times[1:], strict=False):
-        if later <= earlier:
-            raise SolverError(
-                f"TS6 times must be strictly increasing; got {earlier} then {later}.",
-                code="E405",
-            )
+def _refuse_ts6(message: str) -> None:
+    raise SolverError(f"TS6 {message}", code="E405")
 
 
 def build_ts6_table(series: Sequence[Ts6Series]) -> tuple[list, list, list]:
-    """Pack series that share one time axis into FloPy TS6 records (v2 build_ts6_table)."""
+    """Pack series that share one time axis into FloPy TS6 records.
+
+    Returns the `timeseries` rows (one per time, the time then one column per series),
+    the name record and the interpolation-method record.
+    """
     if not series:
-        raise SolverError("build_ts6_table requires at least one series.", code="E405")
-    _validate_ts6_names(series)
+        _refuse_ts6("needs at least one series.")
     reference = series[0].times
-    _validate_ts6_times(reference)
+    if not reference:
+        _refuse_ts6("series must declare at least one time.")
+    for earlier, later in zip(reference, reference[1:], strict=False):
+        if later <= earlier:
+            _refuse_ts6(f"times must be strictly increasing; got {earlier} then {later}.")
+    names = [s.name for s in series]
+    if len(set(names)) != len(names):
+        _refuse_ts6(f"series names must be unique; got {names}.")
     for s in series:
+        if not s.name:
+            _refuse_ts6("series name must be non-empty.")
+        if len(s.name) > MAX_TS6_NAME_LEN:
+            _refuse_ts6(f"series name '{s.name}' exceeds the {MAX_TS6_NAME_LEN}-char convention.")
         if s.times != reference:
-            raise SolverError(
-                "All TS6 series in one file must share the same time axis; "
-                f"'{s.name}' differs from '{series[0].name}'.",
-                code="E405",
+            _refuse_ts6(
+                f"all series in one file must share one time axis; "
+                f"'{s.name}' differs from '{series[0].name}'."
             )
         if len(s.values) != len(reference):
-            raise SolverError(
-                f"TS6 series '{s.name}' has {len(s.values)} values for {len(reference)} times.",
-                code="E405",
-            )
+            _refuse_ts6(f"series '{s.name}' has {len(s.values)} values for {len(reference)} times.")
     timeseries = [
         [float(reference[i]), *(float(s.values[i]) for s in series)] for i in range(len(reference))
     ]
@@ -173,8 +170,8 @@ def attach_time_series(package, series: Sequence[Ts6Series], *, filename: str) -
     ts = getattr(package, "ts", None)
     if ts is None:
         raise SolverError(
-            f"{type(package).__name__} has no '.ts' child package; it does not "
-            "support TS6 time series.",
+            f"{type(package).__name__} has no '.ts' child package; it does not support TS6 "
+            "time series.",
             code="E405",
         )
     sfacrecord = (
@@ -192,10 +189,8 @@ def attach_time_series(package, series: Sequence[Ts6Series], *, filename: str) -
 
 
 def _use_ts6(nper: int, mode: str, ts6_min_periods: int) -> bool:
-    """Whether a non-constant forcing goes to an external TS6 file (v2 resolve_use_ts6)."""
-    if nper <= 1:
-        return False
-    if mode == "inline":
+    """Whether a non-constant forcing goes to an external TS6 file."""
+    if nper <= 1 or mode == "inline":
         return False
     if mode == "ts6":
         return True
@@ -212,29 +207,13 @@ def _ts6_times_and_values(time: TimeAxis, values: np.ndarray) -> tuple[tuple, tu
     return times, vals
 
 
-def _emit_forcing_rows(
-    rows: dict[int, list],
-    ts_series: list[Ts6Series],
-    *,
-    number: int,
-    keyword: str,
-    values: np.ndarray,
-    time: TimeAxis,
-    series_name: str,
-    mode: str,
-    ts6_min_periods: int,
+# --- LAK and SFR stress-period rows ------------------------------------------------
+
+
+def _changed_rows(
+    rows: dict[int, list], number: int, keyword: str, values: np.ndarray, nper: int
 ) -> None:
-    """One LAK period row per stress period where the value changes, or a TS6 name."""
-    values = np.asarray(values, dtype=float).ravel()
-    nper = int(time.ends.size)
-    if values.size <= 1 or bool(np.all(values == values[0])):
-        rows.setdefault(0, []).append([int(number), keyword, float(values[0])])
-        return
-    if _use_ts6(nper, mode, ts6_min_periods):
-        rows.setdefault(0, []).append([int(number), keyword, series_name])
-        times, vals = _ts6_times_and_values(time, values[:nper])
-        ts_series.append(Ts6Series(name=series_name, times=times, values=vals))
-        return
+    """One row in each period where the value differs from the previous period."""
     previous = None
     for kper in range(min(values.size, nper)):
         value = float(values[kper])
@@ -246,11 +225,16 @@ def _emit_forcing_rows(
 def _lak_period_rows(
     model: Model, lakes: Sequence, outlets: Sequence, *, mode: str, ts6_min_periods: int
 ) -> tuple[dict[int, list], list[Ts6Series]]:
-    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet rates."""
+    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet rates.
+
+    One lake forcing is constant (a single row in period 0), a TS6 series name in period 0,
+    or one row per period where its value changes.
+    """
     time = model.time
     steady = np.asarray(time.steady, dtype=bool)
     rows: dict[int, list] = {}
     ts_series: list[Ts6Series] = []
+    nper = int(time.ends.size)
     for index, lake in enumerate(lakes):
         if lake.steady_hold and steady.size and bool(steady[0]):
             rows.setdefault(0, []).append([index, "status", "CONSTANT"])
@@ -261,17 +245,18 @@ def _lak_period_rows(
             values = lake.forcings.get(keyword)
             if values is None:
                 continue
-            _emit_forcing_rows(
-                rows,
-                ts_series,
-                number=index,
-                keyword=keyword,
-                values=values,
-                time=time,
-                series_name=f"lak{index}_{keyword}"[:MAX_TS6_NAME_LEN],
-                mode=mode,
-                ts6_min_periods=ts6_min_periods,
-            )
+            if keyword == "runoff" and lake.band_runoff_rate is not None:
+                continue  # set at each step (`lake_bands`); a TS6 series would overwrite it
+            values = np.asarray(values, dtype=float).ravel()
+            name = f"lak{index}_{keyword}"[:MAX_TS6_NAME_LEN]
+            if values.size <= 1 or bool(np.all(values == values[0])):
+                rows.setdefault(0, []).append([index, keyword, float(values[0])])
+            elif _use_ts6(nper, mode, ts6_min_periods):
+                rows.setdefault(0, []).append([index, keyword, name])
+                times, vals = _ts6_times_and_values(time, values[:nper])
+                ts_series.append(Ts6Series(name=name, times=times, values=vals))
+            else:
+                _changed_rows(rows, index, keyword, values, nper)
     for outlet in outlets:
         if str(outlet.kind).upper() != "SPECIFIED":
             continue
@@ -279,9 +264,8 @@ def _lak_period_rows(
             rows.setdefault(0, []).append([int(outlet.index), "rate", float(outlet.rate)])
         elif outlet.forcing is not None:
             raise SolverError(
-                f"flow.sinks_sources.lakes outlet {int(outlet.index)} is SPECIFIED with a "
-                "transient forcing, which is not built in this version; give it a constant "
-                "rate.",
+                f"lakes outlet {int(outlet.index)} is SPECIFIED with a transient forcing; give "
+                "it a constant rate.",
                 code="E405",
             )
     return rows, ts_series
@@ -325,48 +309,257 @@ def sfr_period_rows(
                     ts_series.append(Ts6Series(name=name, times=times, values=vals))
             continue
         for reach in targets.tolist():
-            previous = None
-            for kper in range(min(values.shape[0], nper)):
-                value = float(values[kper, reach])
-                if previous is None or value != previous:
-                    rows.setdefault(kper, []).append([int(reach), keyword, value])
-                    previous = value
+            _changed_rows(rows, reach, keyword, values[:, reach], nper)
     return rows, ts_series
 
 
-def _lak_obs_spec(lakes: Sequence, outlets: Sequence, *, has_mover: bool, obs_file: str):
-    """The LAK OBS6 continuous spec: per-lake scalars, per-connection and per-outlet rows."""
-    obslist: list[tuple] = []
-    for index, lake in enumerate(lakes):
-        tag = safe_lake_tag(lake.id)
-        for obstype, quantity in LAKE_SCALAR_OBSTYPES:
-            obslist.append((f"{tag}_{quantity}", obstype, (index,)))
-        if has_mover:
-            obslist.append((f"{tag}_from_mvr", "from-mvr", (index,)))
-        for iconn in range(int(lake.conn_layer.size)):
-            obslist.append((f"{tag}_lak_{iconn}", "lak", (index,), (iconn,)))
-    for outlet in outlets:
-        tag = safe_lake_tag(lakes[outlet.lake].id)
-        number = int(outlet.index)
-        obslist.append((f"{tag}_outlet_{number}", "outlet", (number,)))
-        obslist.append((f"{tag}_ext_outflow_{number}", "ext-outflow", (number,)))
-        if has_mover:
-            obslist.append((f"{tag}_to_mvr_{number}", "to-mvr", (number,)))
-    return {(obs_file, "binary"): obslist}
+def sfr_diversion_rows(net) -> tuple[list[list], dict[int, int], dict[int, list]]:
+    """The DIVERSIONS rows, the number of diversions of each reach and the PERIOD rows.
+
+    MF6 numbers the diversions of one reach from 0 (idv) and keeps a flow until a later
+    period changes it.
+    """
+    if net.diversion_source is None:
+        return [], {}, {}
+    declared: list[list] = []
+    count: dict[int, int] = {}
+    rows: dict[int, list] = {}
+    columns = zip(
+        net.diversion_source.tolist(),
+        net.diversion_target.tolist(),
+        net.diversion_rule.tolist(),
+        net.diversion_flow.T.tolist(),
+        strict=True,
+    )
+    for source, target, rule, flow in columns:
+        idv = count.get(source, 0)
+        count[source] = idv + 1
+        declared.append([source, idv, target, rule])
+        for kper, value in enumerate(flow):
+            if kper == 0 or value != flow[kper - 1]:
+                rows.setdefault(kper, []).append([source, "diversion", idv, value])
+    return declared, count, rows
 
 
-def _sfr_obs_spec(net, *, has_mover: bool, obs_file: str):
-    """The SFR OBS6 continuous spec: per-reach scalars, gw exchange, mover series."""
-    obslist: list[tuple] = []
+# --- the packages -----------------------------------------------------------------
+
+
+def _lak_packagedata(lakes: Sequence, stages: dict[str, float]) -> list[list]:
+    """PACKAGEDATA: `[ifno, strt, nlakeconn, boundname]`, the starting stage in m."""
+    return [
+        [i, float(stages.get(lake.id, lake.start_stage)), int(lake.conn_layer.size), str(lake.id)]
+        for i, lake in enumerate(lakes)
+    ]
+
+
+def _lak_connectiondata(lakes: Sequence) -> list[list]:
+    """CONNECTIONDATA: `[ifno, iconn, cellid, claktype, bedleak, belev, telev, connlen,
+    connwidth]`, bedleak in 1/s and lengths in m."""
+    rows = []
+    for i, lake in enumerate(lakes):
+        conns = zip(
+            lake.conn_layer,
+            lake.conn_cell,
+            lake.conn_kind,
+            lake.conn_bedleak,
+            lake.conn_belev,
+            lake.conn_telev,
+            lake.conn_len,
+            lake.conn_width,
+            strict=True,
+        )
+        for iconn, (layer, cell, kind, leak, belev, telev, clen, cwid) in enumerate(conns):
+            cellid = (int(layer), int(cell))
+            values = (float(leak), float(belev), float(telev), float(clen), float(cwid))
+            rows.append([i, iconn, cellid, str(kind), *values])
+    return rows
+
+
+def _lak_table(lake) -> list[tuple[float, float, float]]:
+    """The laktab rows of one lake: stage [m], volume [m3], surface area [m2]."""
+    columns = zip(lake.table_stage, lake.table_volume, lake.table_sarea, strict=True)
+    return [(float(stage), float(volume), float(area)) for stage, volume, area in columns]
+
+
+def _lak_outlet_rows(outlets: Sequence) -> list[list]:
+    """OUTLETS: `[outletno, lakein, lakeout, couttype, invert, width, rough, slope]`."""
+    return [
+        [
+            int(o.index),
+            int(o.lake),
+            int(o.receiver),
+            str(o.kind).strip().upper(),
+            float(o.invert),
+            float(o.width),
+            float(o.rough),
+            float(o.slope),
+        ]
+        for o in outlets
+    ]
+
+
+def _add_lak(
+    gwf, model: Model, name: str, transfers: Sequence, *, mode: str, ts6_min_periods: int
+) -> dict:
+    """The LAK package, its laktab tables, its OBS6 file and its TS6 file.
+
+    Returns what the reader of the run needs to name the observations.
+    """
+    import flopy
+
+    lakes = list(model.lakes)
+    outlets = [outlet for lake in lakes for outlet in lake.outlets]
+    has_mover = any(t.from_kind == "lake" or t.to_kind == "lake" for t in transfers)
+    # SURFDEP is one value for the whole package, so the deepest asked depression wins.
+    surfdep = max(
+        (float(lake.surfdep) for lake in lakes if lake.surfdep is not None),
+        default=DEFAULT_SURFDEP,
+    )
+    tables = {f"{name}.{safe_lake_tag(lake.id)}.laktab": _lak_table(lake) for lake in lakes}
+    outlet_rows = _lak_outlet_rows(outlets)
+    perioddata, ts_series = _lak_period_rows(
+        model, lakes, outlets, mode=mode, ts6_min_periods=ts6_min_periods
+    )
+    args = {
+        "nlakes": len(lakes),
+        "noutlets": len(outlet_rows),
+        "ntables": len(tables),
+        "packagedata": _lak_packagedata(lakes, _start_stages(model)),
+        "connectiondata": _lak_connectiondata(lakes),
+        "tables": [[index, filename] for index, filename in enumerate(tables)],
+        "boundnames": True,
+        "surfdep": surfdep,
+        "time_conversion": 1.0,
+        "length_conversion": 1.0,
+        "print_stage": True,
+        "print_flows": True,
+        "save_flows": True,
+        "stage_filerecord": f"{name}{LAK_STAGE_SUFFIX}",
+        "budget_filerecord": f"{name}.lak.cbc",
+        "budgetcsv_filerecord": f"{name}.lak.budget.csv",
+    }
+    if outlet_rows:
+        args["outlets"] = outlet_rows
+    if perioddata:
+        args["perioddata"] = perioddata
+    if has_mover:
+        args["mover"] = True
+    lak = flopy.mf6.ModflowGwflak(gwf, pname="LAK", **args)
+    if ts_series:
+        attach_time_series(lak, ts_series, filename=f"{name}.lak.ts")
+    for filename, table in tables.items():
+        flopy.mf6.ModflowUtllaktab(
+            gwf, nrow=len(table), ncol=3, table=table, filename=filename, parent_file=lak
+        )
+    obs_file = f"{name}.lak.obs.bin"
+    obslist, entries = _lak_obs(lakes, outlets, has_mover=has_mover)
+    lak.obs.initialize(
+        filename=f"{name}.lak.obs",
+        digits=10,
+        print_input=False,
+        continuous={(obs_file, "binary"): obslist},
+    )
+    walls = {str(lake.id): faces for lake in lakes if (faces := _cutoff_wall_faces(model, lake))}
+    return {"obs_file": obs_file, "entries": entries, "cutoff_walls": walls}
+
+
+def _add_sfr(
+    gwf, model: Model, name: str, transfers: Sequence, *, mode: str, ts6_min_periods: int
+) -> dict | None:
+    """The SFR package, its OBS6 file and its TS6 file, None without a network.
+
+    Returns what the reader of the run needs: the observations and the reach geometry.
+    """
+    import flopy
+
+    rivers = list(model.rivers)
+    if not rivers:
+        return None
+    net = rivers[0]
+    has_mover = any(t.from_kind == "reach" or t.to_kind == "reach" for t in transfers)
+    route_drainage = any(t.from_kind == "drain" for t in transfers)
+    diversions, diversion_count, diversion_rows = sfr_diversion_rows(net)
+    packagedata = []
+    connectiondata = []
     for ifno in range(net.n):
-        for obstype, quantity in SFR_SCALAR_OBSTYPES:
-            obslist.append((f"r{ifno}_{quantity}", obstype, (ifno,)))
-        if int(net.layer[ifno]) >= 0:
-            obslist.append((f"r{ifno}_gw_exchange", "sfr", (ifno,)))
-        if has_mover:
-            obslist.append((f"r{ifno}_to_mvr", "to-mvr", (ifno,)))
-            obslist.append((f"r{ifno}_from_mvr", "from-mvr", (ifno,)))
-    return {(obs_file, "binary"): obslist}
+        layer, cell = int(net.layer[ifno]), int(net.cell[ifno])
+        upstream = net.up_val[net.up_ptr[ifno] : net.up_ptr[ifno + 1]]
+        downstream = net.down_val[net.down_ptr[ifno] : net.down_ptr[ifno + 1]]
+        packagedata.append(
+            [
+                ifno,
+                (layer, cell) if layer >= 0 else (-1, -1),
+                float(net.rlen[ifno]),
+                float(net.rwid[ifno]),
+                float(net.rgrd[ifno]),
+                float(net.rtp[ifno]),
+                float(net.rbth[ifno]),
+                float(net.rhk[ifno]),
+                float(net.man[ifno]),
+                int(upstream.size + downstream.size),
+                float(net.ustrf[ifno]),
+                diversion_count.get(ifno, 0),
+            ]
+        )
+        connectiondata.append([ifno, *(int(u) for u in upstream), *(-int(d) for d in downstream)])
+    perioddata, ts_series = sfr_period_rows(
+        net, model.time, mode=mode, ts6_min_periods=ts6_min_periods
+    )
+    for kper, rows in diversion_rows.items():
+        perioddata.setdefault(kper, []).extend(rows)
+    args = {
+        "nreaches": net.n,
+        "packagedata": packagedata,
+        "connectiondata": connectiondata,
+        "time_conversion": 1.0,
+        "length_conversion": 1.0,
+        "save_flows": True,
+        "print_flows": False,
+        "budget_filerecord": f"{name}.sfr.cbc",
+    }
+    # One Picard sweep routes reaches that are numbered downstream. This does not hold when
+    # MVR sends drain water into the reaches: the mover inflow then changes once per outer
+    # iteration, creeps and fails to converge, so the MODFLOW 6 default stays.
+    if net.downstream_increasing and not route_drainage:
+        args["maximum_picard_iterations"] = 1
+    if diversions:
+        args["diversions"] = diversions
+    if perioddata:
+        args["perioddata"] = perioddata
+    if has_mover:
+        args["mover"] = True
+    sfr = flopy.mf6.ModflowGwfsfr(gwf, pname="SFR", **args)
+    if ts_series:
+        attach_time_series(sfr, ts_series, filename=f"{name}.sfr.ts")
+    obs_file = f"{name}.sfr.obs.bin"
+    obslist, entries = _sfr_obs(net, has_mover=has_mover)
+    sfr.obs.initialize(
+        filename=f"{name}.sfr.obs",
+        digits=10,
+        print_input=False,
+        continuous={(obs_file, "binary"): obslist},
+    )
+    lengths_keys = ("rlen", "rwid", "rgrd", "rtp", "rbth", "rhk", "manning", "ustrf")
+    lengths_arrays = (net.rlen, net.rwid, net.rgrd, net.rtp, net.rbth, net.rhk, net.man, net.ustrf)
+    reaches = []
+    for ifno in range(net.n):
+        connected = int(net.layer[ifno]) >= 0
+        reaches.append(
+            {
+                "ifno": ifno,
+                "layer": int(net.layer[ifno]) if connected else None,
+                "cell2d": int(net.cell[ifno]) if connected else None,
+                "strahler": int(net.strahler[ifno]),
+                "downstream": [int(d) for d in net.downstream_of(ifno)],
+                **{k: float(a[ifno]) for k, a in zip(lengths_keys, lengths_arrays, strict=True)},
+            }
+        )
+    return {
+        "obs_file": obs_file,
+        "network_id": str(net.name),
+        "entries": entries,
+        "reaches": reaches,
+    }
 
 
 def _mvr_rows(transfers: Sequence) -> list[list]:
@@ -384,13 +577,95 @@ def _mvr_rows(transfers: Sequence) -> list[list]:
     ]
 
 
+def _add_mvr(gwf, rows: Sequence) -> None:
+    """The MVR package, built last: it names packages that must already exist."""
+    import flopy
+
+    packages = sorted({(str(row[0]),) for row in rows} | {(str(row[2]),) for row in rows})
+    flopy.mf6.ModflowGwfmvr(
+        gwf,
+        pname="MVR",
+        maxmvr=len(rows),
+        maxpackages=len(packages),
+        packages=packages,
+        perioddata={0: list(rows)},
+    )
+
+
+# --- observations ----------------------------------------------------------------
+
+
+def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):
+    """The LAK OBS6 records and the entry that names each one: per-lake scalars, per-connection
+    and per-outlet rows."""
+    obslist: list[tuple] = []
+    entries: list[dict] = []
+    for index, lake in enumerate(lakes):
+        tag = safe_lake_tag(lake.id)
+        lake_id = str(lake.id)
+        for obstype, quantity in LAKE_SCALAR_OBSTYPES:
+            name = f"{tag}_{quantity}"
+            obslist.append((name, obstype, (index,)))
+            entries.append({"obsname": name, "lake_id": lake_id, "quantity": quantity})
+        if has_mover:
+            name = f"{tag}_from_mvr"
+            obslist.append((name, "from-mvr", (index,)))
+            entries.append({"obsname": name, "lake_id": lake_id, "quantity": "from_mvr"})
+        for iconn in range(int(lake.conn_layer.size)):
+            name = f"{tag}_lak_{iconn}"
+            obslist.append((name, "lak", (index,), (iconn,)))
+            entries.append(
+                {
+                    "obsname": name,
+                    "lake_id": lake_id,
+                    "quantity": "lak_connection",
+                    "under_dam": str(lake.conn_kind[iconn]).strip().upper() == "VERTICAL",
+                }
+            )
+    for outlet in outlets:
+        lake_id = str(lakes[int(outlet.lake)].id)
+        tag = safe_lake_tag(lake_id)
+        number = int(outlet.index)
+        for obstype, quantity in (("outlet", "outlet"), ("ext-outflow", "ext_outflow")):
+            name = f"{tag}_{quantity}_{number}"
+            obslist.append((name, obstype, (number,)))
+            entries.append({"obsname": name, "lake_id": lake_id, "quantity": quantity})
+        if has_mover:
+            name = f"{tag}_to_mvr_{number}"
+            obslist.append((name, "to-mvr", (number,)))
+            entries.append({"obsname": name, "lake_id": lake_id, "quantity": "to_mvr"})
+    return obslist, entries
+
+
+def _sfr_obs(net, *, has_mover: bool):
+    """The SFR OBS6 records and the entry that names each one: per-reach scalars, gw exchange,
+    mover."""
+    obslist: list[tuple] = []
+    entries: list[dict] = []
+    for ifno in range(net.n):
+        head = {"network_id": str(net.name), "reach": ifno}
+        for obstype, quantity in SFR_SCALAR_OBSTYPES:
+            name = f"r{ifno}_{quantity}"
+            obslist.append((name, obstype, (ifno,)))
+            entries.append({"obsname": name, **head, "quantity": quantity})
+        if int(net.layer[ifno]) >= 0:
+            name = f"r{ifno}_gw_exchange"
+            obslist.append((name, "sfr", (ifno,)))
+            entries.append({"obsname": name, **head, "quantity": "gw_exchange"})
+        if has_mover:
+            for obstype, quantity in (("to-mvr", "to_mvr"), ("from-mvr", "from_mvr")):
+                name = f"r{ifno}_{quantity}"
+                obslist.append((name, obstype, (ifno,)))
+                entries.append({"obsname": name, **head, "quantity": quantity})
+    return obslist, entries
+
+
 def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
-    """The faces of one lake's cutoff wall, lake side first (v2 lake_obs.py
-    cutoff_wall_flow_faces): the faces of the wall line, which the barrier named after the
-    lake bars in wall order, then the shore faces the line seals, the lake-shore faces
-    whose outside cell carries no LAK connection. The Model keeps no wall line, so the
-    list order is the wall order of the line faces, then the shore faces, not the v2
-    station order along the line."""
+    """The faces of one lake's cutoff wall, lake side first: the faces of the wall line,
+    which the barrier named after the lake bars, then the shore faces the line seals, the
+    lake-shore faces whose outside cell carries no LAK connection. The Model keeps no
+    wall line, so the list order is the wall order of the line faces, then the shore faces.
+    """
     lake_cells = {int(c) for c in lake.cells}
     faces: list[list[int]] = []
     seen: set[tuple[int, int]] = set()
@@ -426,397 +701,59 @@ def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
     return faces
 
 
-def lak_meta(
-    model: Model, name: str, lakes: Sequence, outlets: Sequence, *, has_mover: bool
-) -> dict:
-    """The `{name}.lak.meta.json` payload the reader re-keys the LAK obs file with (v2
-    builders/lake_obs.py build_lake_obs_spec): one entry per obs name, and the cutoff-wall
-    faces read with the GWF budget."""
-    entries: list[dict] = []
-    for lake in lakes:
-        tag = safe_lake_tag(lake.id)
-        for _obstype, quantity in LAKE_SCALAR_OBSTYPES:
-            entries.append(
-                {"obsname": f"{tag}_{quantity}", "lake_id": str(lake.id), "quantity": quantity}
-            )
-        if has_mover:
-            entries.append(
-                {"obsname": f"{tag}_from_mvr", "lake_id": str(lake.id), "quantity": "from_mvr"}
-            )
-        for iconn in range(int(lake.conn_layer.size)):
-            entries.append(
-                {
-                    "obsname": f"{tag}_lak_{iconn}",
-                    "lake_id": str(lake.id),
-                    "quantity": "lak_connection",
-                    "iconn": iconn,
-                    "under_dam": str(lake.conn_kind[iconn]).strip().upper() == "VERTICAL",
-                }
-            )
-    for outlet in outlets:
-        lake_id = str(lakes[int(outlet.lake)].id)
-        tag = safe_lake_tag(lake_id)
-        number = int(outlet.index)
-        entries.append(
-            {"obsname": f"{tag}_outlet_{number}", "lake_id": lake_id, "quantity": "outlet"}
-        )
-        entries.append(
-            {
-                "obsname": f"{tag}_ext_outflow_{number}",
-                "lake_id": lake_id,
-                "quantity": "ext_outflow",
-            }
-        )
-        if has_mover:
-            entries.append(
-                {"obsname": f"{tag}_to_mvr_{number}", "lake_id": lake_id, "quantity": "to_mvr"}
-            )
-    walls = {}
-    for lake in lakes:
-        faces = _cutoff_wall_faces(model, lake)
-        if faces:
-            walls[str(lake.id)] = faces
-    return {
-        "obs_file": f"{name}.lak.obs.bin",
-        "budgetcsv": f"{name}.lak.budget.csv",
-        "budget_bin": f"{name}.lak.cbc",
-        "entries": entries,
-        "cutoff_walls": walls,
-        "gwf_budget_bin": f"{name}.cbc",
-    }
-
-
-def sfr_meta(net, name: str, *, has_mover: bool) -> dict:
-    """The `{name}.sfr.meta.json` payload: one entry per obs name, and the reach geometry
-    the `sfr_reaches` table reads (v2 builders/_sfr_period.py build_sfr_obs_spec + the
-    reach_geometry of builders/sfr.py)."""
-    entries: list[dict] = []
-    for ifno in range(net.n):
-        for _obstype, quantity in SFR_SCALAR_OBSTYPES:
-            entries.append(
-                {
-                    "obsname": f"r{ifno}_{quantity}",
-                    "network_id": str(net.name),
-                    "reach": ifno,
-                    "quantity": quantity,
-                }
-            )
-        if int(net.layer[ifno]) >= 0:
-            entries.append(
-                {
-                    "obsname": f"r{ifno}_gw_exchange",
-                    "network_id": str(net.name),
-                    "reach": ifno,
-                    "quantity": "gw_exchange",
-                }
-            )
-        if has_mover:
-            entries.append(
-                {
-                    "obsname": f"r{ifno}_to_mvr",
-                    "network_id": str(net.name),
-                    "reach": ifno,
-                    "quantity": "to_mvr",
-                }
-            )
-            entries.append(
-                {
-                    "obsname": f"r{ifno}_from_mvr",
-                    "network_id": str(net.name),
-                    "reach": ifno,
-                    "quantity": "from_mvr",
-                }
-            )
-    reaches = [
-        {
-            "ifno": ifno,
-            "layer": int(net.layer[ifno]) if int(net.layer[ifno]) >= 0 else None,
-            "cell2d": int(net.cell[ifno]) if int(net.layer[ifno]) >= 0 else None,
-            "rlen": float(net.rlen[ifno]),
-            "rwid": float(net.rwid[ifno]),
-            "rgrd": float(net.rgrd[ifno]),
-            "rtp": float(net.rtp[ifno]),
-            "rbth": float(net.rbth[ifno]),
-            "rhk": float(net.rhk[ifno]),
-            "manning": float(net.man[ifno]),
-            "strahler": int(net.strahler[ifno]),
-            "ustrf": float(net.ustrf[ifno]),
-            "downstream": [int(d) for d in net.downstream_of(ifno)],
-        }
-        for ifno in range(net.n)
-    ]
-    return {
-        "obs_file": f"{name}.sfr.obs.bin",
-        "network_id": str(net.name),
-        "reach_count": int(net.n),
-        "entries": entries,
-        "reaches": reaches,
-    }
+# --- start stages ------------------------------------------------------------------
 
 
 def _start_stages(model: Model) -> dict[str, float]:
-    """The lake stages a prior or solved state carries, by lake id (v2 build_lak_package_args)."""
-    initial = getattr(model, "initial", None)
+    """The lake stages a prior or solved state carries, by lake id."""
+    initial = model.initial
     if isinstance(initial, PriorState | SolvedState):
         return dict(initial.lake_stages or {})
     return {}
 
 
 def apply_lake_stages(lak, stages: dict[str, float]) -> None:
-    """Set the starting stage of each lake in a built LAK package, all digits kept.
+    """Set the starting stage of each lake of a built LAK package.
 
-    `stages` maps a lake id to its stage in metres; a lake absent from it keeps its
-    stage. The package names its lakes by boundname, which is the lake id.
+    `stages` maps a lake id to its stage in metres; a lake absent from it keeps its stage.
+    The package names its lakes by boundname, which is the lake id.
     """
-    import numpy as np
-
-    current = lak.packagedata.get_data()
-    names = list(current.dtype.names)
-    kinds = [(name, "O" if name == "strt" else current.dtype[name]) for name in names]
-    rows = [list(row) for row in current]
-    strt, boundname = names.index("strt"), names.index("boundname")
-    for row in rows:
-        lake_id = str(row[boundname])
+    packagedata = lak.packagedata.get_data()
+    for row in packagedata:
+        lake_id = str(row["boundname"])
         if lake_id in stages:
-            row[strt] = repr(float(stages[lake_id]))
-    lak.packagedata.set_data(np.rec.fromrecords([tuple(row) for row in rows], dtype=kinds))
+            row["strt"] = float(stages[lake_id])
+    lak.packagedata.set_data(packagedata)
 
 
-def _add_lak(
-    gwf, model: Model, name: str, transfers: Sequence, *, mode: str, ts6_min_periods: int
-) -> dict:
-    """The LAK package, its laktab tables, its OBS6 file and its TS6 files."""
-    import flopy
-
-    lakes = list(model.lakes)
-    outlets = [outlet for lake in lakes for outlet in lake.outlets]
-    has_mover = any(t.from_kind == "lake" or t.to_kind == "lake" for t in transfers)
-    surfdep = max(
-        (float(lake.surfdep) for lake in lakes if lake.surfdep is not None),
-        default=DEFAULT_SURFDEP,
-    )
-    stages = _start_stages(model)
-    packagedata = [
-        [
-            index,
-            float(stages.get(lake.id, lake.start_stage)),
-            int(lake.conn_layer.size),
-            str(lake.id),
-        ]
-        for index, lake in enumerate(lakes)
-    ]
-    connectiondata = [
-        [
-            index,
-            iconn,
-            (int(lake.conn_layer[iconn]), int(lake.conn_cell[iconn])),
-            str(lake.conn_kind[iconn]),
-            float(lake.conn_bedleak[iconn]),
-            float(lake.conn_belev[iconn]),
-            float(lake.conn_telev[iconn]),
-            float(lake.conn_len[iconn]),
-            float(lake.conn_width[iconn]),
-        ]
-        for index, lake in enumerate(lakes)
-        for iconn in range(int(lake.conn_layer.size))
-    ]
-    tables = []
-    laktab_specs = []
-    for index, lake in enumerate(lakes):
-        filename = f"{name}.{safe_lake_tag(lake.id)}.laktab"
-        tables.append([index, filename])
-        laktab_specs.append(
-            {
-                "table": [
-                    (float(s), float(v), float(a))
-                    for s, v, a in zip(
-                        lake.table_stage, lake.table_volume, lake.table_sarea, strict=True
-                    )
-                ],
-                "filename": filename,
-            }
-        )
-    outlet_rows = [
-        [
-            int(o.index),
-            int(o.lake),
-            int(o.receiver),
-            str(o.kind).strip().upper(),
-            float(o.invert),
-            float(o.width),
-            float(o.rough),
-            float(o.slope),
-        ]
-        for o in outlets
-    ]
-    perioddata, ts_series = _lak_period_rows(
-        model, lakes, outlets, mode=mode, ts6_min_periods=ts6_min_periods
-    )
-    args = {
-        "nlakes": len(lakes),
-        "noutlets": len(outlet_rows),
-        "ntables": len(tables),
-        "packagedata": packagedata,
-        "connectiondata": connectiondata,
-        "tables": tables,
-        "boundnames": True,
-        "surfdep": surfdep,
-        "time_conversion": 1.0,
-        "length_conversion": 1.0,
-        "print_stage": True,
-        "print_flows": True,
-        "save_flows": True,
-        "stage_filerecord": f"{name}{LAK_STAGE_SUFFIX}",
-        "budget_filerecord": f"{name}.lak.cbc",
-        "budgetcsv_filerecord": f"{name}.lak.budget.csv",
-    }
-    if outlet_rows:
-        args["outlets"] = outlet_rows
-    if perioddata:
-        args["perioddata"] = perioddata
-    if has_mover:
-        args["mover"] = True
-    lak = flopy.mf6.ModflowGwflak(gwf, pname="LAK", **args)
-    if ts_series:
-        attach_time_series(lak, ts_series, filename=f"{name}.lak.ts")
-    for spec in laktab_specs:
-        flopy.mf6.ModflowUtllaktab(
-            gwf,
-            nrow=len(spec["table"]),
-            ncol=3,
-            table=spec["table"],
-            filename=spec["filename"],
-            parent_file=lak,
-        )
-    obs_file = f"{name}.lak.obs.bin"
-    lak.obs.initialize(
-        filename=f"{name}.lak.obs",
-        digits=10,
-        print_input=False,
-        continuous=_lak_obs_spec(lakes, outlets, has_mover=has_mover, obs_file=obs_file),
-    )
-    return {
-        "laktab": {lake.id: f"{name}.{safe_lake_tag(lake.id)}.laktab" for lake in lakes},
-        "obs": f"{name}.lak.obs",
-        "meta": lak_meta(model, name, lakes, outlets, has_mover=has_mover),
-    }
-
-
-def _add_sfr(
-    gwf, model: Model, name: str, transfers: Sequence, *, mode: str, ts6_min_periods: int
-) -> dict | None:
-    """The SFR package, its OBS6 file and its TS6 files, or None without a network."""
-    import flopy
-
-    rivers = list(model.rivers)
-    if not rivers:
-        return None
-    net = rivers[0]
-    has_mover = any(t.from_kind == "reach" or t.to_kind == "reach" for t in transfers)
-    route_drainage = any(t.from_kind == "drain" for t in transfers)
-    packagedata = []
-    connectiondata = []
-    for ifno in range(net.n):
-        layer, cell = int(net.layer[ifno]), int(net.cell[ifno])
-        cellid = (layer, cell) if layer >= 0 else (-1, -1)
-        upstream = net.up_val[net.up_ptr[ifno] : net.up_ptr[ifno + 1]]
-        downstream = net.down_val[net.down_ptr[ifno] : net.down_ptr[ifno + 1]]
-        packagedata.append(
-            [
-                ifno,
-                cellid,
-                float(net.rlen[ifno]),
-                float(net.rwid[ifno]),
-                float(net.rgrd[ifno]),
-                float(net.rtp[ifno]),
-                float(net.rbth[ifno]),
-                float(net.rhk[ifno]),
-                float(net.man[ifno]),
-                int(upstream.size + downstream.size),
-                float(net.ustrf[ifno]),
-                0,
-            ]
-        )
-        connectiondata.append([ifno, *(int(u) for u in upstream), *(-int(d) for d in downstream)])
-    perioddata, ts_series = sfr_period_rows(
-        net, model.time, mode=mode, ts6_min_periods=ts6_min_periods
-    )
-    args = {
-        "nreaches": net.n,
-        "packagedata": packagedata,
-        "connectiondata": connectiondata,
-        "time_conversion": 1.0,
-        "length_conversion": 1.0,
-        "save_flows": True,
-        "print_flows": False,
-        "budget_filerecord": f"{name}.sfr.cbc",
-    }
-    if net.downstream_increasing and not route_drainage:
-        args["maximum_picard_iterations"] = 1
-    if perioddata:
-        args["perioddata"] = perioddata
-    if has_mover:
-        args["mover"] = True
-    sfr = flopy.mf6.ModflowGwfsfr(gwf, pname="SFR", **args)
-    if ts_series:
-        attach_time_series(sfr, ts_series, filename=f"{name}.sfr.ts")
-    obs_file = f"{name}.sfr.obs.bin"
-    sfr.obs.initialize(
-        filename=f"{name}.sfr.obs",
-        digits=10,
-        print_input=False,
-        continuous=_sfr_obs_spec(net, has_mover=has_mover, obs_file=obs_file),
-    )
-    return {"obs": f"{name}.sfr.obs", "meta": sfr_meta(net, name, has_mover=has_mover)}
-
-
-def _add_mvr(gwf, rows: Sequence) -> None:
-    """The MVR package, built last: it names packages that must already exist."""
-    import flopy
-
-    packages = sorted({(str(row[0]),) for row in rows} | {(str(row[2]),) for row in rows})
-    flopy.mf6.ModflowGwfmvr(
-        gwf,
-        pname="MVR",
-        maxmvr=len(rows),
-        maxpackages=len(packages),
-        packages=packages,
-        perioddata={0: list(rows)},
-    )
+# --- the entry point -----------------------------------------------------------------
 
 
 def add_packages(gwf, model: Model, name: str, options) -> dict:
-    """Add LAK (with its laktab tables and observations), SFR (with observations) and MVR to a
-    flopy GWF model, as the v2 writes them. `options` is the solver Options, whose
-    [solver.modflow6.process_specific] section arbitrates inline versus TS6 forcings.
-    Return what the run and the reader need later:
-    {"lakes": [lake ids in LAK order], "reaches": n, "obs": {kind: file name},
-    "meta": {sidecar file name: payload}, ...}; `mf6.write_sidecars` writes the meta
-    payloads beside the solver files."""
+    """Add LAK, SFR and MVR to a flopy GWF model.
+
+    Returns `{"meta": {"<name>.<lak|sfr>.meta.json": record}}`, one record per LAK and SFR
+    package, under the key the reader of the run asks for to name the observations. `options.process_specific` arbitrates
+    inline versus TS6 forcings.
+    """
     if len(model.rivers) > 1:
         raise SolverError(
-            "flow.sinks_sources.sfr declares several networks; one SFR network per "
-            "model is supported (merge the networks or split the model).",
+            "sfr declares several networks; one SFR network per model is supported "
+            "(merge the networks or split the model).",
             code="E405",
         )
     ps = options.process_specific
     mode = str(ps.lak_forcing_mode)
     ts6_min_periods = int(ps.ts6_min_periods)
     transfers = list(model.transfers)
-    rows = _mvr_rows(transfers)
-    out: dict = {"lakes": [lake.id for lake in model.lakes], "reaches": 0, "obs": {}, "meta": {}}
+    meta = {}
     if model.lakes:
-        lak = _add_lak(gwf, model, name, transfers, mode=mode, ts6_min_periods=ts6_min_periods)
-        out["obs"]["lak"] = lak["obs"]
-        out["laktab"] = lak["laktab"]
-        out["meta"][f"{name}.lak.meta.json"] = lak["meta"]
+        meta[f"{name}.lak.meta.json"] = _add_lak(
+            gwf, model, name, transfers, mode=mode, ts6_min_periods=ts6_min_periods
+        )
     sfr = _add_sfr(gwf, model, name, transfers, mode=mode, ts6_min_periods=ts6_min_periods)
     if sfr is not None:
-        out["reaches"] = int(model.rivers[0].n)
-        out["obs"]["sfr"] = sfr["obs"]
-        out["meta"][f"{name}.sfr.meta.json"] = sfr["meta"]
-    if rows:
-        _add_mvr(gwf, rows)
-        out["mvr"] = len(rows)
-        out["mover_packages"] = sorted({row[0] for row in rows} | {row[2] for row in rows})
-    return out
+        meta[f"{name}.sfr.meta.json"] = sfr
+    if transfers:
+        _add_mvr(gwf, _mvr_rows(transfers))
+    return {"meta": meta}

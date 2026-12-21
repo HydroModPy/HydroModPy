@@ -1,8 +1,8 @@
 """The TOML schema of a project: one section per options class, nothing defined here.
 
-`ProjectConfig` gathers the options classes of the library under the keys of the v2, so a
-v2 project file loads unchanged. A section a later lot owns (`display`, `observation`,
-`transport`, `workflow`, `export`) is kept as given and not read yet.
+`ProjectConfig` gathers the options classes of the library under the section keys of
+the project file. A section the run does not read yet (`display`, `observation`,
+`transport`, `workflow`, `export`) is kept as given.
 """
 
 from __future__ import annotations
@@ -45,7 +45,10 @@ def data_class() -> type[BaseModel]:
         types=(list[str], Field(default_factory=list, description="Kinds of data the run loads.")),
         inference_mode=(
             Literal["warn", "strict"],
-            Field("warn", description="What a data type the run needs but does not list does."),
+            Field(
+                "warn",
+                description="A data type the run needs but does not declare: warn and go on, or refuse.",
+            ),
         ),
         volume_closure=(VolumeClosureOptions | None, Field(None)),
         **sections,
@@ -70,12 +73,12 @@ class SimulationOptions(BaseModel):
 @cache
 def project_class() -> type[BaseModel]:
     """The class of a whole project file. Built once, since [solver] reads SOLVERS."""
-    raw = (dict, Field(default_factory=dict, description="Read by a later lot."))
+    raw = (dict, Field(default_factory=dict, description="Kept as given, not read yet."))
     return create_model(
         "ProjectConfig",
         __config__=ConfigDict(extra="forbid"),
         __doc__="A whole project file.",
-        export=(list, Field(default_factory=list, description="Read by a later lot.")),
+        export=(list, Field(default_factory=list, description="Kept as given, not read yet.")),
         workflow=raw,
         site=(SiteOptions, Field(default_factory=SiteOptions)),
         geographic=(GeographicOptions, Field(description="The site of the model.")),

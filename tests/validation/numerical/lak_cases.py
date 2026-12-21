@@ -1,31 +1,15 @@
-"""Case builders for the ported v2 numerical LAK / SFR / MVR validation tests.
+"""Case builders for the numerical LAK / SFR / MVR validation tests.
 
-v2 origin (REF = ~/.cache/hmp-frozen/74654eb1d):
-`validation_cases/numerical/steady/lak_merritt_konikow_p01/` (geometry.py, runtime_lak.py,
-reference.py, tolerances.toml), `validation_cases/numerical/transient/lak_pleasant_transient/`
-(geometry.py, runtime_lak.py, grid_equivalence.py, cross_grid.py, tolerances*.toml),
-`validation_cases/numerical/transient/sfr_lak_mvr/case.py` and `validation_cases/shared/lake_inputs.py`.
-
-Each case assembles the target `Model` by hand (hydromodpy.model, hydromodpy.grid,
-hydromodpy.time) exactly as the v2 case assembled its own inputs, then solves it with
-`hydromodpy.solvers.solve(model, "modflow6", options, call)`. The pure flopy reference of the
-Merritt case is test code, ported as the v2 wrote it (feet/days DIS + get_lak_connections).
-
-The oracle part harvests the target workspace with NOTES/oracle/harvest.py and compares it
-with the v2 snapshot: integer arrays bit for bit, float arrays at the 9 significant digits the
-v2 hand-built sims wrote (flopy default precision), and the saved heads within 1e-9 relative.
-Package labels are normalized across `-`/`_` suffixes, so `lak-1` of the pure flopy p02
-snapshot and `lak` of the target are the same key. `compare_with_snapshot(gap_keys=...)`
-exempts the keys of a known, asserted gap (the p02 LAK connections) from the equality check.
-Floats are compared at 5e-9 abs/rel, not bit for bit: the snapshots went through flopy's
-default 8-decimal text format, so a snapshot float carries up to 5e-9 of rounding.
+Each case assembles the `Model` by hand (hydromodpy.model, hydromodpy.grid, hydromodpy.time)
+in SI and solves it with `hydromodpy.solvers.solve(model, "modflow6", options, call)`. The
+Merritt case also builds a reference in plain flopy (feet and days, DIS and
+`get_lak_connections`). The published cases are the MODFLOW 6 examples ex-gwf-lak-p01 and
+ex-gwf-lak-p02 (Merritt and Konikow, 2000, USGS WRIR 00-4167).
 """
 
 from __future__ import annotations
 
 import csv
-import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,29 +29,18 @@ from hydromodpy.model.transfers import Transfer
 from hydromodpy.solvers import mf6, solve
 from hydromodpy.time import TimeAxis
 
-REF = Path("/home/bb/.cache/hmp-frozen/74654eb1d")
-"""The frozen v2, read only: case data files (abacus csv, lake maps) are read from here."""
-
-NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
-ORACLE = NOTES / "oracle"
-ORACLE_CASES = ORACLE / "cases" / "projects"
+DATA_ROOT = Path(__file__).parents[3] / "validation_cases/numerical/transient"
+"""Folder of the case data files: the Plainfield abacus and the two p02 lake maps."""
 
 FEET_TO_M = 0.3048
 SECONDS_PER_DAY = 86400.0
 CFD_TO_M3_PER_S = FEET_TO_M**3 / SECONDS_PER_DAY  # one ft3/day in m3/s
 
-ORACLE_PACKAGES = ("lak", "mvr", "sfr", "dis", "disv", "npf", "chd", "evta")
-"""Snapshot packages compared against the target workspace (label without its `-N`/`_N` suffix)."""
-
-HEADS_RTOL = 1e-9
-"""Relative tolerance of the saved heads against the snapshot outputs."""
-
-
 # --- mesh, column, lake, heads -------------------------------------------------
 
 
 def quad_grid(delr: np.ndarray, delc: np.ndarray) -> Grid:
-    """A structured quad grid, row 0 north, flat cell ids row-major (v2 `_variable_spacing_planar_mesh`)."""
+    """A structured quad grid, row 0 north, flat cell ids row-major."""
     nrow, ncol = int(delc.size), int(delr.size)
     x_edges = np.concatenate([[0.0], np.cumsum(np.asarray(delr, dtype=float))])
     y_edges = np.concatenate([[0.0], np.cumsum(np.asarray(delc, dtype=float)[::-1])])[::-1]
@@ -117,7 +90,7 @@ def lake_record(
     occupied_by_cell: dict[int, int] | None = None,
     outlets: tuple = (),
 ) -> Lake:
-    """One `Lake` record: the home-grown connections (`lake_connections`), the abacus table."""
+    """One `Lake` record from `lake_connections` and the abacus table."""
     conn = lake_connections(
         grid,
         column,
@@ -160,12 +133,9 @@ def side_heads(
     *,
     only_above_botm: list[float] | None = None,
 ) -> FixedHead:
-    """The left/right constant heads in the v2 row order: per layer, per row, left then right
-    (the v2 Merritt and Pleasant cases interleave the two sides row by row).
-
-    With `only_above_botm` (the layer bottoms), a side is skipped on the layers whose bottom
-    sits above its head, as the v2 Pleasant case does (MF6 rejects a CHD below the cell bottom).
-    """
+    """The left/right constant heads, per layer per row, left then right. With
+    `only_above_botm` (the layer bottoms) a side is skipped where its head sits below the
+    cell bottom: MF6 rejects such a CHD."""
     layers: list[int] = []
     cells: list[int] = []
     heads: list[float] = []
@@ -193,7 +163,7 @@ def side_heads(
 def time_axis(
     perlen_s: list[float], nstp: list[int], tsmult: list[float], steady: list[bool]
 ) -> TimeAxis:
-    """An undated axis of the given periods (seconds)."""
+    """An undated axis of the given periods, in seconds."""
     t0 = np.datetime64("1970-01-01T00:00:00", "s")
     ends = [t0]
     for length in perlen_s:
@@ -209,14 +179,14 @@ def time_axis(
 
 
 def solve_case(model: Model, name: str, root: Path, **runtime_kw) -> object:
-    """Solve the model with the target modflow6 solver in `root`, return the Sim."""
+    """Solve the model with the modflow6 solver in `root`."""
     options = mf6.Options(name=name, runtime=mf6.Runtime(**runtime_kw))
     call = Call.local(root)
     return solve(model, "modflow6", options, call)
 
 
 def base_runtime(**kw) -> dict:
-    """The IMS settings the v2 hand-built sims used, as modflow6 Runtime keywords."""
+    """The IMS settings of the hand-built sims, as modflow6 Runtime keywords."""
     base = dict(
         ims_print_option="SUMMARY",
         mf6_ims_complexity="MODERATE",
@@ -233,11 +203,11 @@ def base_runtime(**kw) -> dict:
     return base
 
 
-# --- run readers (v2 comparison.py / runtime_lak.py ports) ----------------------
+# --- run readers ----------------------------------------------------------------
 
 
 def stage_per_period(sim, n_periods: int) -> tuple[float, ...]:
-    """The lake stage at the end of every stress period (v2 `_stage_per_period`)."""
+    """The lake stage at the end of every stress period."""
     stage_obj = sim.native["gwf"].lak.output.stage()
     last_by_period: dict[int, tuple[int, int]] = {}
     for kstp, kper in stage_obj.get_kstpkper():
@@ -248,8 +218,14 @@ def stage_per_period(sim, n_periods: int) -> tuple[float, ...]:
     )
 
 
+def _budget_csv_column(path: Path, column: str) -> list[float]:
+    """One column of a LAK budget CSV, one value per saved time step."""
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return [float(row[column]) for row in csv.DictReader(fh)]
+
+
 def read_lake_budget_csv(path: Path) -> tuple[float, float, float]:
-    """`(GWF_IN, GWF_OUT, PERCENT_DIFFERENCE)` of the last row of a LAK budget CSV (v2 reference.py)."""
+    """`(GWF_IN, GWF_OUT, PERCENT_DIFFERENCE)` of the last row of a LAK budget CSV."""
     with path.open("r", encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
     if not rows:
@@ -259,27 +235,24 @@ def read_lake_budget_csv(path: Path) -> tuple[float, float, float]:
 
 
 def budget_percent_per_period(path: Path, n_periods: int) -> tuple[float, ...]:
-    """The LAK percent discrepancy at the end of every period (v2 `_budget_percent_per_period`)."""
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        percents = [float(r["PERCENT_DIFFERENCE"]) for r in csv.DictReader(fh)]
-    return _last_value_per_period(percents, n_periods)
+    """The LAK percent discrepancy at the end of every period."""
+    return _last_value_per_period(_budget_csv_column(path, "PERCENT_DIFFERENCE"), n_periods)
 
 
 def exchange_flux_per_period(path: Path, n_periods: int) -> tuple[float, ...]:
-    """The net lake-aquifer GWF exchange per period (v2 `_exchange_flux_per_period`)."""
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        net = [float(r["GWF_IN"]) - float(r["GWF_OUT"]) for r in csv.DictReader(fh)]
-    return _last_value_per_period(net, n_periods)
+    """The net lake-aquifer GWF exchange per period, GWF_IN minus GWF_OUT."""
+    inflow = _budget_csv_column(path, "GWF_IN")
+    outflow = _budget_csv_column(path, "GWF_OUT")
+    return _last_value_per_period([i - o for i, o in zip(inflow, outflow, strict=True)], n_periods)
 
 
 def max_budget_percent(path: Path) -> float:
-    """Worst absolute LAK percent discrepancy across all steps (v2 `_max_budget_percent`)."""
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        return max(abs(float(r["PERCENT_DIFFERENCE"])) for r in csv.DictReader(fh))
+    """Worst absolute LAK percent discrepancy across all steps."""
+    return max(abs(v) for v in _budget_csv_column(path, "PERCENT_DIFFERENCE"))
 
 
 def _last_value_per_period(values: list[float], n_periods: int) -> tuple[float, ...]:
-    """Split an equally periodic per-step series into per-period last values (v2)."""
+    """Split an equally periodic per-step series into per-period last values."""
     total = len(values)
     transient = n_periods - 1
     if transient <= 0:
@@ -294,119 +267,12 @@ def _last_value_per_period(values: list[float], n_periods: int) -> tuple[float, 
     return tuple(out)
 
 
-# --- the oracle comparison ------------------------------------------------------
-
-
-def _norm_key(key: str) -> str:
-    """Normalize a harvested key: `|` separators, package label without its `-N`/`_N` suffix."""
-    parts = key.replace("/", "|").split("|")
-    if len(parts) > 2:
-        parts[2] = re.sub(r"[-_]\d+$", "", parts[2])
-    return "|".join(parts)
-
-
-def _same_at_snapshot_precision(a: np.ndarray, b: np.ndarray) -> bool:
-    """Equality at the precision the v2 hand-built sims wrote (flopy default format).
-
-    The v2 wrote fixed 8 decimals for most list data and 9 significant digits in E format
-    for the large ones, so a snapshot value carries an error of up to 5e-9 absolute or
-    5e-9 relative; integers are compared bit for bit.
-    """
-    if a.dtype.kind in "biuM":
-        return bool(np.array_equal(a, b))
-    if a.shape != b.shape:
-        return False
-    if a.size == 0:
-        return True
-    if np.array_equal(a, b, equal_nan=True):
-        return True
-    return bool(
-        np.allclose(
-            np.asarray(a, dtype=float),
-            np.asarray(b, dtype=float),
-            rtol=5e-9,
-            atol=5e-9,
-            equal_nan=True,
-        )
-    )
-
-
-def compare_with_snapshot(
-    snapshot_dir: Path,
-    sim_folder: Path,
-    heads: np.ndarray,
-    *,
-    scale: float = 1.0,
-    heads_shape: tuple[int, ...] | None = None,
-    convert=None,
-    heads_rtol: float = HEADS_RTOL,
-    gap_keys: set[str] | None = None,
-) -> list[str]:
-    """Compare the target workspace with a v2 snapshot; return the list of problems.
-
-    Every snapshot key of the LAK, MVR, SFR, DIS/DISV, NPF, CHD and EVTA packages is
-    compared (integers bit for bit, floats at the snapshot's write precision); the saved
-    heads are compared within `heads_rtol` relative after reshaping and scaling (`scale`
-    converts the target SI value to the snapshot's unit). `convert(key, array)` may
-    rewrite a snapshot array before the comparison (unit or cellid conversion), or return
-    None to skip the key. Normalized keys listed in `gap_keys` must exist on both sides but
-    are not compared: they belong to a gap the caller asserts separately, with its cause
-    (the p02 LAK connections, 45 per lake on the target against 57 on the pure flopy
-    snapshot). Missing snapshot: no problems (skipped).
-    """
-    inputs = snapshot_dir / "inputs.npz"
-    outputs = snapshot_dir / "outputs.npz"
-    if not inputs.is_file():
-        return []
-    sys.path.insert(0, str(ORACLE))
-    import harvest
-
-    snapshot = np.load(inputs)
-    target_arrays, _, _ = harvest.solver_inputs(sim_folder)
-    target = {_norm_key(k): v for k, v in target_arrays.items()}
-    problems: list[str] = []
-    for key in sorted(snapshot.files):
-        parts = key.split("|")
-        if len(parts) < 3 or parts[0] != "mf6" or parts[2].endswith("_obs"):
-            continue
-        if re.split(r"[-_]", parts[2])[0] not in ORACLE_PACKAGES:
-            continue
-        ref = snapshot[key]
-        if convert is not None:
-            ref = convert(key, ref)
-            if ref is None:
-                continue
-        normed = _norm_key(key)
-        if normed not in target:
-            problems.append(f"missing key {key}")
-            continue
-        if gap_keys is not None and normed in gap_keys:
-            continue
-        if not _same_at_snapshot_precision(np.asarray(ref), target[normed]):
-            problems.append(f"different key {key}")
-    if outputs.is_file() and "hds|head" in np.load(outputs):
-        ref = np.load(outputs)["hds|head"]
-        got = np.asarray(heads, dtype=float) * scale
-        if heads_shape is not None:
-            ref = ref.reshape(ref.shape[0], *heads_shape)
-            got = got.reshape(got.shape[0], *heads_shape)
-        if ref.shape != got.shape:
-            problems.append(f"heads shape {ref.shape} vs {got.shape}")
-        else:
-            wet = np.abs(ref) < 1e29  # heads of dry cells carry the 1e30 sentinel
-            rel = np.abs(ref - got) / np.maximum(np.abs(ref), 1e-300)
-            worst = float(np.nanmax(rel[wet])) if wet.any() else 0.0
-            if worst > heads_rtol:
-                problems.append(f"heads max relative difference {worst:.3g}")
-    return problems
-
-
 # --- Merritt & Konikow p01 (steady LAK, ex-gwf-lak-p01) -------------------------
 
 
 @dataclass(frozen=True)
 class MerrittP01:
-    """The p01 case numbers, in SI (v2 geometry.py / metadata.toml, feet/days converted)."""
+    """The p01 case numbers, in the feet and days of the published example."""
 
     nlay: int
     nrow: int
@@ -445,7 +311,7 @@ class MerrittP01:
         return self.bed_ft * FEET_TO_M
 
     def abacus_rows_m(self) -> list[tuple[float, float, float]]:
-        """The vertical-walled abacus in SI: area constant, volume linear above the bed (v2)."""
+        """The vertical-walled abacus in SI: area constant, volume linear above the bed."""
         r0, r1 = self.lake_rows
         c0, c1 = self.lake_cols
         area_ft2 = float(
@@ -460,27 +326,7 @@ MERRITT_P01 = MerrittP01(
     nlay=5,
     nrow=17,
     ncol=17,
-    delr_ft=np.array(
-        [
-            250.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            500.0,
-            500.0,
-            500.0,
-            500.0,
-            500.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            250.0,
-        ]
-    ),
+    delr_ft=np.array([250.0] + [1000.0] * 5 + [500.0] * 5 + [1000.0] * 5 + [250.0]),
     top_ft=500.0,
     botm_ft=(107.0, 97.0, 87.0, 77.0, 67.0),
     lake_rows=(6, 11),
@@ -510,11 +356,11 @@ MERRITT_TOLERANCES = {
     "exchange": {"lake_gwf_exchange_rel_err": 0.05},
     "budget": {"budget_percent_discrepancy": 1.0},
 }
-"""v2 lak_merritt_konikow_p01/tolerances.toml, kept verbatim."""
+"""The case tolerances."""
 
 
 def merritt_model(case: MerrittP01 = MERRITT_P01) -> Model:
-    """The target Model of the p01 HMP side, in SI (v2 runtime_lak.py `_hmp_model` + flopy build)."""
+    """The Model of p01, in SI."""
     grid = quad_grid(case.delr_ft * FEET_TO_M, case.delr_ft * FEET_TO_M)
     n = grid.n_cells
     nlay = case.nlay
@@ -560,7 +406,7 @@ def merritt_model(case: MerrittP01 = MERRITT_P01) -> Model:
 
 
 def merritt_reference_simulation(workspace: Path, case: MerrittP01 = MERRITT_P01):
-    """The pure flopy upstream reference (feet/days DIS + `get_lak_connections`), v2 reference.py."""
+    """The plain flopy reference of p01, feet and days, DIS and `get_lak_connections`."""
     import flopy
 
     from hydromodpy.platform import bin_dir, binary_name
@@ -669,7 +515,7 @@ def merritt_reference_simulation(workspace: Path, case: MerrittP01 = MERRITT_P01
 
 @dataclass(frozen=True)
 class Pleasant:
-    """The transient multi-layer LAK case, in SI (v2 geometry.py / metadata.toml)."""
+    """The transient multi-layer LAK case, in SI."""
 
     nlay: int = 4
     nrow: int = 15
@@ -743,7 +589,7 @@ PLEASANT_TOLERANCES = {
     "stage": {"period_stage_abs_error_m": 0.05, "min_stage_swing_m": 0.1},
     "budget": {"budget_percent_discrepancy": 1.0},
 }
-"""v2 lak_pleasant_transient/tolerances.toml, kept verbatim."""
+"""The case tolerances."""
 
 GRID_EQUIVALENCE_TOLERANCES = {
     "triangle": {
@@ -759,15 +605,12 @@ GRID_EQUIVALENCE_TOLERANCES = {
         "mesh": {"min_irregular_lake_cells": 100},
     },
 }
-"""v2 tolerances_grid_equivalence{,_voronoi}.toml, kept verbatim."""
+"""The grid-equivalence tolerances, triangle and voronoi legs."""
 
 
 def pleasant_abacus() -> list[tuple[float, float, float]]:
-    """The Plainfield stage/volume/area table, thinned every 10 rows (v2 geometry.py)."""
-    path = (
-        REF
-        / "validation_cases/numerical/transient/lak_pleasant_transient/data/stage_area_volume.csv"
-    )
+    """The Plainfield stage/volume/area table, thinned every 10 rows."""
+    path = DATA_ROOT / "lak_pleasant_transient/data/stage_area_volume.csv"
     with path.open("r", encoding="utf-8", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["name"] == "Plainfield"]
     rows.sort(key=lambda r: float(r["stage"]))
@@ -783,7 +626,7 @@ def pleasant_model(
     name: str = "lakplsnt",
     lake_cells: list[int] | None = None,
 ) -> Model:
-    """The target Model of the transient case on `grid` (the quad grid by default)."""
+    """The Model of the transient case on `grid` (the quad grid by default)."""
     if grid is None:
         grid = quad_grid(np.full(case.ncol, case.cell_m), np.full(case.nrow, case.cell_m))
     if lake_cells is None:
@@ -839,7 +682,7 @@ def pleasant_model(
 
 
 def _irregular_chd(case: Pleasant, grid: Grid, column: Column) -> FixedHead:
-    """Constant heads on the left/right edges of an unstructured grid (v2 `_irregular_chd`)."""
+    """Constant heads on the left/right edges of an unstructured grid."""
     domain = case.ncol * case.cell_m
     margin = case.cell_m * 0.6
     centres = np.asarray(grid.centres, dtype=float)
@@ -868,11 +711,11 @@ def _irregular_chd(case: Pleasant, grid: Grid, column: Column) -> FixedHead:
     )
 
 
-# --- grid equivalence (triangle / voronoi legs, v2 grid_equivalence.py, cross_grid.py)
+# --- grid equivalence, triangle and voronoi meshes
 
 
 def lake_polygon(case: Pleasant):
-    """The lake footprint polygon in mesh coordinates (v2 `_lake_polygon`)."""
+    """The lake footprint polygon in mesh coordinates."""
     from shapely.geometry import Polygon
 
     cell = case.cell_m
@@ -884,13 +727,13 @@ def lake_polygon(case: Pleasant):
 
 
 def irregular_lake_cells(grid: Grid, case: Pleasant) -> list[int]:
-    """The lake cells on an unstructured mesh: every cell the polygon overlaps (v2 `resolve_lake_cells`)."""
+    """The lake cells on an unstructured mesh: every cell the polygon overlaps."""
     cells, _ = polygon_overlap(grid, lake_polygon(case))
     return [int(c) for c in cells]
 
 
 def triangle_grid(case: Pleasant) -> Grid:
-    """The jittered Delaunay triangle mesh of the v2 leg (v2 `_triangular_solver_mesh`, seed 42)."""
+    """The jittered Delaunay triangle mesh of the grid-equivalence leg, seed 42."""
     from scipy.spatial import Delaunay, cKDTree
 
     domain = case.ncol * case.cell_m
@@ -945,7 +788,7 @@ def triangle_grid(case: Pleasant) -> Grid:
 
 
 def voronoi_grid(case: Pleasant) -> Grid:
-    """The mirrored-seed Voronoi mesh of the v2 leg (v2 cross_grid.py `_voronoi_solver_mesh`, seed 7)."""
+    """The mirrored-seed Voronoi mesh of the grid-equivalence leg, seed 7."""
     from shapely.geometry import box
 
     from hydromodpy.mesh.voronoi import cell_topology, voronoi_cells, voronoi_envelope
@@ -1017,7 +860,7 @@ def voronoi_grid(case: Pleasant) -> Grid:
 def _mirror_across_lake_lines(
     seeds: np.ndarray, bounds: tuple[float, float, float, float]
 ) -> np.ndarray:
-    """Seeds plus their images across the four lake boundary lines (v2 `_mirror_across_lake_lines`)."""
+    """Seeds plus their images across the four lake boundary lines."""
     x0, y0, x1, y1 = bounds
     out = [seeds]
     for line, axis in ((x0, 0), (x1, 0), (y0, 1), (y1, 1)):
@@ -1036,7 +879,7 @@ def _mirror_across_lake_lines(
 
 
 def _dedupe_points(points: np.ndarray, radius: float) -> np.ndarray:
-    """Drop points closer than `radius` (v2 `_dedupe_points`)."""
+    """Drop points closer than `radius`."""
     from scipy.spatial import cKDTree
 
     keep = np.ones(len(points), dtype=bool)
@@ -1074,32 +917,12 @@ P02 = dict(
     perlen_day=1500.0,
     nstp=200,
     tsmult=1.005,
-    delr_ft=np.array(
-        [
-            250.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            500.0,
-            500.0,
-            500.0,
-            500.0,
-            500.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            1000.0,
-            250.0,
-        ]
-    ),
+    delr_ft=np.array([250.0] + [1000.0] * 5 + [500.0] * 5 + [1000.0] * 5 + [250.0]),
     delc_ft=np.array(
         [250.0] + [1000.0] * 5 + [500.0] * 5 + [1000.0] * 5 + [500.0] * 5 + [1000.0] * 5 + [250.0]
     ),
 )
-"""The p02 example numbers in feet/days (v2 sfr_lak_mvr/case.py, copied verbatim)."""
+"""The p02 example numbers in feet/days."""
 
 P02_LAK_OUTLETS = [
     # (outlet index, lake, invert_ft, width_ft, rough, slope)
@@ -1131,7 +954,7 @@ P02_SFR_PAKDATA = [
     [20, 22, 14, 1000, 5, 0.00094582, 103.99014, 0.5, 0.5, 0.050000001, 2, 1, 0],
     [21, 22, 15, 1000, 5, 0.00094582, 103.04431, 0.5, 0.5, 0.050000001, 1, 1, 0],
 ]
-"""v2 `_SFR_PAKDATA` as [ifno, row, col, rlen, rwid, rgrd, rtp, rbth, rhk, man, nconn, ustrf, ndv], feet."""
+"""The 22 published reaches as [ifno, row, col, rlen, rwid, rgrd, rtp, rbth, rhk, man, nconn, ustrf, ndv], feet."""
 
 P02_SFR_CONN = [
     [0, -1],
@@ -1157,10 +980,10 @@ P02_SFR_CONN = [
     [20, 19, -21],
     [21, 20],
 ]
-"""v2 `_SFR_CONN`: upstream ids positive, downstream negative (v2 writes them back negated)."""
+"""The reach connections: upstream ids positive, downstream negative."""
 
 P02_SFR_INFLOW_FT3_DAY = 691200.0
-"""v2 `_SFR_SPD` inflow of reach 0, ft3/day."""
+"""The inflow of reach 0, ft3/day."""
 
 PUBLISHED_MVR_SPD = [
     ["SFR-1", 7, "LAK-1", 0, "FACTOR", 1.0],
@@ -1168,7 +991,7 @@ PUBLISHED_MVR_SPD = [
     ["SFR-1", 13, "LAK-1", 1, "FACTOR", 1.0],
     ["LAK-1", 1, "SFR-1", 14, "FACTOR", 0.5],
 ]
-"""The published MVR period block (v2 case.py `_PUBLISHED_MVR_SPD`); the target names its packages SFR/LAK."""
+"""The published MVR period block; the solver names its packages SFR and LAK."""
 
 P02_TRANSFERS = [
     Transfer("reach", 7, "lake", 0, "FACTOR", 1.0),
@@ -1176,7 +999,7 @@ P02_TRANSFERS = [
     Transfer("reach", 13, "lake", 1, "FACTOR", 1.0),
     Transfer("lake", 1, "reach", 14, "FACTOR", 0.5),
 ]
-"""The four published transfers as target `Transfer` rows (0-based ids)."""
+"""The four published transfers as `Transfer` rows (0-based ids)."""
 
 P02_TOLERANCES = {
     "published": {"lake1_final_stage_ft": 116.98, "lake2_final_stage_ft": 111.93},
@@ -1184,19 +1007,19 @@ P02_TOLERANCES = {
     "mvr": {"min_transfer_cfd": 1000.0},
     "budget": {"budget_percent_discrepancy": 1.0},
 }
-"""v2 sfr_lak_mvr/tolerances.toml, kept verbatim."""
+"""The case tolerances."""
 
 
 def p02_lake_maps() -> tuple[np.ndarray, np.ndarray]:
-    """The two lake maps of layers 0 and 1, 0-based lake numbers, -1 outside (v2 `_lake_map`)."""
-    data = REF / "validation_cases/numerical/transient/sfr_lak_mvr/data"
+    """The two lake maps of layers 0 and 1, 0-based lake numbers, -1 outside."""
+    data = DATA_ROOT / "sfr_lak_mvr/data"
     a = np.loadtxt(data / "lakes-01.txt", dtype=int)
     b = np.loadtxt(data / "lakes-02.txt", dtype=int)
     return a - 1, b - 1
 
 
 def p02_lake_cells_and_beds(lake_no: int) -> tuple[list[int], dict[int, int]]:
-    """The cells of one p02 lake and its per-cell occupied-layer count (v2 lake maps)."""
+    """The cells of one p02 lake and its per-cell occupied-layer count."""
     a, b = p02_lake_maps()
     nrow, ncol = P02["nrow"], P02["ncol"]
     cells = [i * ncol + j for i in range(nrow) for j in range(ncol) if a[i, j] == lake_no]
@@ -1212,12 +1035,11 @@ def p02_lake_cells_and_beds(lake_no: int) -> tuple[list[int], dict[int, int]]:
 def p02_lake_table(
     lake_no: int, top_m: float, botm_m: list[float]
 ) -> list[tuple[float, float, float]]:
-    """The stage/volume/area table MF6 derives itself when LAK has no tables (v2 p02).
+    """The stage/volume/area table MF6 would derive itself when LAK has no tables.
 
     Volume = sum over the lake columns of cell area x (min(stage, top) - bed), sarea = the
     same sum of areas above the bed; sampled every 0.05 ft with the bed and top kinks as
-    rows, so the linear interpolation of the table is exact. Verified against the v2 run:
-    the stages come out identical to the no-table LAK (116.9837114 / 111.9329417 ft).
+    rows, so the linear interpolation of the table is exact.
     """
     cells, occ = p02_lake_cells_and_beds(lake_no)
     ncol = P02["ncol"]
@@ -1242,7 +1064,7 @@ def p02_lake_table(
 
 
 def p02_model() -> Model:
-    """The target Model of ex-gwf-lak-p02, in SI (v2 sfr_lak_mvr/case.py)."""
+    """The Model of ex-gwf-lak-p02, in SI."""
     from hydromodpy.model.lakes import Outlet
     from hydromodpy.model.recharge import Evaporation
 
@@ -1296,7 +1118,7 @@ def p02_model() -> Model:
         for lake_no, lake_id in enumerate(lake_ids)
     )
 
-    # SFR: the 22 published reaches (v2 _SFR_PAKDATA / _SFR_CONN / _SFR_SPD), SI.
+    # SFR: the 22 published reaches in SI.
     nreach = len(P02_SFR_PAKDATA)
     cell = np.array([row * ncol + col for _, row, col, *_ in P02_SFR_PAKDATA], dtype=np.int64)
     up_ptr = np.zeros(nreach + 1, dtype=np.int64)
@@ -1336,7 +1158,7 @@ def p02_model() -> Model:
         inflow=inflow,
     )
 
-    # CHD: per layer, all left rows then all right rows (v2 chd_spd order).
+    # CHD: per layer, all left rows then all right rows.
     layers: list[int] = []
     cells: list[int] = []
     heads: list[float] = []
@@ -1392,16 +1214,9 @@ def p02_model() -> Model:
 
 
 def p02_runtime() -> dict:
-    """The p02 IMS settings (v2 case.py): 500/100 outer/inner, rclose 1e-6.
-
-    The v2 closed the outer and inner loops at 1e-9; on the target's DISV path that does
-    not converge (failure at time step 54, also with COMPLEX, backtracking or
-    under-relaxation variants), so the port closes at 1e-8, which converges and gives the
-    published stages to 2e-4 ft. The cause of the 1e-9 non-convergence is unproven: a
-    one-off probe with flopy-like same-layer lake connections built in test code (57
-    connections per lake, as in the snapshot) still failed at 1e-9, so the connection gap
-    is not the cause.
-    """
+    """The p02 IMS settings: 500/100 outer/inner, rclose 1e-6, loops closed at 1e-8 m. Closing
+    at 1e-9 m, as the published example does, fails at time step 54 on this DISV model, also
+    with COMPLEX, backtracking or under-relaxation."""
     return base_runtime(
         mf6_outer_dvclose=1.0e-8,
         mf6_inner_dvclose=1.0e-8,

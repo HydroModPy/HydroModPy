@@ -4,10 +4,8 @@ A refusal is `raise ConfigError("unknown key x", code="E104")`. The category say
 has to act, the code says what is wrong, and `CODES` lists every code with its meaning.
 A code that is not in `CODES`, or that belongs to another category, is refused. The
 message of an error is one line, `HMPY.E104: unknown key x`. The command line reads
-`exit_code_for` and `error_code`.
-
-The v2 had 135 classes for 79 codes. A caller that needs one precise case reads
-`err.code`, it does not catch a class.
+`exit_code_for` and `error_code`. A caller that needs one precise case reads `err.code`,
+it does not catch a class.
 """
 
 from __future__ import annotations

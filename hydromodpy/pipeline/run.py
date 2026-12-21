@@ -1,7 +1,25 @@
-"""The steps of a run, as plain functions: site, mesh, data, Model, solve, record.
+"""The steps of a run, as plain functions, in the order a simulation runs them.
 
 `run(config, root)` does the whole chain on a ProjectConfig. Each step is a function a
-script may call alone, with the section it reads.
+script may call alone, with the section it reads. The steps, and what each one leaves
+behind (all SI inside: metres, seconds, m/s, m3/s):
+
+1. `site_of` builds the site from `[geographic]` and `[data.dem]`: the terrain engine
+   conditions the DEM and delineates the domain, the river network is traced on it;
+   its products are kept in `.hmp/terrain/` of the project.
+2. `data_of` loads the variables of `[data]`, once, in the cache of the data root.
+3. `ground_of` applies the DEM corrections of `[geographic.crossings]` and
+   `[geographic.bed_regularization]`; `write_reports` writes what they did as
+   `dem_ground_crossings.json` and `dem_ground_bed.json` in the run folder.
+4. `structures_of` gathers the lines the mesh follows, `mesh_of` builds the grid;
+   `write_mesh` writes it as `mesh/mesh.npz` in the run folder.
+5. `model_of` builds the Model on that grid and the loaded data;
+   `write_recharge_reports` writes the soil budget, the recharge estimates and the volume
+   closure as JSON documents in the run folder.
+6. `solve` writes the solver files in a work folder of `.hmp/work/` and the solver runs
+   them; `record` writes the results as `fields.zarr`, `tables.parquet/`,
+   `final_state/` and the `solver/` copy of the work folder, then `seal` writes
+   `manifest.json` and closes `outcome.json`.
 """
 
 from __future__ import annotations
@@ -9,6 +27,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -23,9 +42,11 @@ from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
 from hydromodpy.model import DrainRule, Model, build
 from hydromodpy.model.column import ConstantThickness, modflow_column
 from hydromodpy.model.initial import restart_heads
-from hydromodpy.model.properties import KINDS
-from hydromodpy.pipeline.data import DataStep, data_of
+from hydromodpy.model.properties import CATCHMENT, KINDS
+from hydromodpy.pipeline.data import DataStep, NamedRaster, data_of
+from hydromodpy.pipeline.estimates import write_recharge_reports
 from hydromodpy.pipeline.fields import write_fields
+from hydromodpy.pipeline.ground import Ground, ground_of, write_reports
 from hydromodpy.pipeline.mesh import mesh_of, structures_of
 from hydromodpy.pipeline.site import site_of
 from hydromodpy.pipeline.spinup import prior_state_of
@@ -40,14 +61,16 @@ from hydromodpy.runs.record import (
 )
 from hydromodpy.runs.zarr_store import FolderStore
 from hydromodpy.solvers import Sim, known_solvers, module_of, read, solve
+from hydromodpy.solvers.rules import flow_solver
 from hydromodpy.terrain.delineate import geographic_tables
-from hydromodpy.terrain.dem import Raster, Site
+from hydromodpy.terrain.dem import Raster, Site, window_of
+from hydromodpy.terrain.site import GeographicOptions
 from hydromodpy.terrain.streams import network_table, table_name
 from hydromodpy.time import TimeAxis, axis_of
 from hydromodpy.units import SI_SPELLING
 
-CATCHMENT = "catchment"
-"""Zone of the parameters declared for the whole catchment."""
+SAME_BOUNDS_M = 1e-9
+"""Two rasters of the same shape and CRS are on one grid when their edges agree within this."""
 
 
 @dataclass(frozen=True)
@@ -76,9 +99,9 @@ def time_of(config) -> TimeAxis:
 def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
     """The values of `raster` on the DEM grid of `site`, NaN where it has no data.
 
-    The v2 rule (`Surface.reprojected_onto`, catchment/surface.py of the v2): a raster
-    already on the grid is copied as it is, another one is warped, by `average` when it is
-    finer than the DEM in the same CRS, else `bilinear`.
+    A raster already on the DEM grid is used as it is. A finer raster in the same CRS is
+    averaged onto the DEM cells, because each DEM cell covers several source pixels; any
+    other raster is warped bilinearly.
     """
     from rasterio.enums import Resampling
     from rasterio.transform import from_bounds
@@ -96,7 +119,7 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
     if (
         (nrows, ncols) == (drows, dcols)
         and same_crs
-        and all(abs(src_bounds[i] - dst_bounds[i]) <= 1e-9 for i in range(4))
+        and all(abs(src_bounds[i] - dst_bounds[i]) <= SAME_BOUNDS_M for i in range(4))
     ):
         return values
     finer = same_crs and (
@@ -123,9 +146,9 @@ def _domain_surfaces(
 ) -> tuple[np.ndarray | None, dict[str, np.ndarray] | None]:
     """The substratum and layer base rasters the data step loaded, on the DEM grid of the site.
 
-    The substratum is passed only when the depth model reads one, as the v2
-    `read_substratum_source` (model/domain/build.py) does. Each layer base keeps the
-    `name` its `[[data.layer_base.sources]]` entry declared.
+    The substratum is passed only when the depth model reads one (`raster_substratum` or
+    `raster_thickness`). Each layer base keeps the `name` its `[[data.layer_base.sources]]`
+    entry declared, so the column can tell the layers apart.
     """
     substratum = None
     if config.domain.depth_model.kind in ("raster_substratum", "raster_thickness"):
@@ -137,7 +160,7 @@ def _domain_surfaces(
     if item is not None and item.rasters:
         bases = {}
         for raster in item.rasters:
-            name = getattr(raster, "name", None)
+            name = raster.name if isinstance(raster, NamedRaster) else None
             if not name:
                 raise ConfigError(
                     "[data.layer_base] loaded a raster with no name: give each "
@@ -150,13 +173,13 @@ def _domain_surfaces(
 
 def solver_of(config) -> tuple[str, BaseModel]:
     """The name of the flow solver and its options, the model name filled from [simulation]."""
-    process = config.simulation.process[0]
-    name = config.solver.backend or process.solvers[0]
+    name = flow_solver(config.simulation, config.solver)
     if name not in known_solvers():
         raise ConfigError(
             f"no solver named {name!r}, pick one of {sorted(known_solvers())}", code="E101"
         )
-    options = getattr(config.solver, name, None)
+    # the [solver] section holds one optional subsection per solver, named after it
+    options = getattr(config.solver, name)
     if options is None:
         try:
             options = module_of(name).Options.model_validate({})
@@ -170,6 +193,27 @@ def solver_of(config) -> tuple[str, BaseModel]:
     return name, options
 
 
+def _vka_of(options: BaseModel) -> float:
+    """The vertical anisotropy ratio K33/K of the solver options, 1 when they carry none.
+
+    Only a solver that writes a vertical conductivity has a `process_specific` section to
+    read the ratio from.
+    """
+    if "process_specific" in type(options).model_fields:
+        return options.process_specific.vka
+    return 1.0
+
+
+def model_site_of(site: Site, ground: Ground) -> Site:
+    """The site the Model reads: on the regularized bed when the bed was fitted, so the
+    model top and the stream bed never rise downstream. The routing, the catchment and
+    the stored rasters keep the notched ground."""
+    if ground.bed is None:
+        return site
+    dem = np.where(np.isfinite(site.dem), window_of(ground.bed, site), np.nan)
+    return dataclasses.replace(site, dem=dem, routed=ground.bed)
+
+
 def model_of(
     config, call: Call, site: Site, grid: Grid, solver: str, options: BaseModel, step: DataStep
 ) -> Model:
@@ -179,8 +223,8 @@ def model_of(
         s.drain_bed_thickness_m, s.drain_conductance_floor_m2_s, s.drain_band_depth_m, s.sink_fill
     )
     column = module_of(solver).COLUMN or modflow_column
-    # Only the solvers that write a vertical conductivity carry the ratio K / K33.
-    process = getattr(options, "process_specific", None)
+    if "sgrid" in type(options).model_fields:
+        column = partial(column, top_sampling=options.sgrid.top_sampling)
     # The data step loaded everything once, for a dated run and an undated one alike.
     loaded = dict(step.loaded)
     substratum, layer_bases = _domain_surfaces(config, loaded, site)
@@ -199,7 +243,7 @@ def model_of(
         site,
         column,
         drain_rule=rule,
-        vka=process.vka if process is not None else 1.0,
+        vka=_vka_of(options),
         loaded=loaded,
         folder=call.root,
         prior=prior,
@@ -211,7 +255,7 @@ def model_of(
         layer_bases=layer_bases,
     )
     if prior is not None:
-        # a prior head that does not fit the cells of this run is refused here, with the v2 wording
+        # a restart head field that does not fit the cells of this run is refused here
         restart_heads(
             prior.head,
             top=np.asarray(model.column.top, dtype=float),
@@ -221,20 +265,43 @@ def model_of(
 
 
 def parameters(model: Model, config) -> pd.DataFrame:
-    """The declared parameters of the run, one row each, in SI."""
-    rows = [(name, value, SI_SPELLING[KINDS[name]]) for name, (value, _) in model.params.items()]
-    if isinstance(config.domain.depth_model, ConstantThickness):
-        rows.append(
-            ("thickness", float(config.domain.depth_model.thickness), SI_SPELLING["length"])
+    """The declared parameters of the run in SI, one row per zone of each property."""
+    declared = config.flow.param
+    rows = [
+        # a storage the user left out takes its uniform default, so it has no section
+        (
+            name,
+            zone,
+            value,
+            SI_SPELLING[KINDS[name]],
+            declared[name].field.kind if name in declared else "homogeneous",
         )
-    frame = pd.DataFrame(rows, columns=["param_name", "value", "unit"])
-    return frame.assign(
-        zone_id=CATCHMENT,
-        parameterization="homogeneous",
+        for name, zones in model.params.items()
+        for zone, value in zones.items()
+    ]
+    if isinstance(config.domain.depth_model, ConstantThickness):
+        thickness = float(config.domain.depth_model.thickness)
+        rows.append(("thickness", CATCHMENT, thickness, SI_SPELLING["length"], "homogeneous"))
+    names = ["param_name", "zone_id", "value", "unit", "parameterization"]
+    return pd.DataFrame(rows, columns=names).assign(
         valid_from=pd.Timestamp(datetime.now(UTC)),
         origin="declared",
         calibrated=False,
     )
+
+
+def write_run_tables(
+    run: RunFolder, site: Site, geographic: GeographicOptions, grid: Grid, ground: Ground
+) -> None:
+    """Write the static products of the run into its folder: the ground reports, the mesh
+    bundle, and the geographic tables (catchment, network) as GeoParquet."""
+    write_reports(run.path, ground)
+    write_mesh(run, grid)
+    layers = geographic_tables(site, geographic.terrain_engine)
+    generated = network_table(site)
+    if generated is not None:
+        layers[table_name("generated")] = generated
+    write_layers(run, layers)
 
 
 def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: str) -> Sim:
@@ -251,7 +318,7 @@ def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: s
         defaults={"metrics": {"station_id": f"{process.id}::{solver}"}},
     )
     # The generic writer runs first, so a solver that rewrites a field from its own files
-    # (the NWT DIS carries E15.6 values) has the last word on it.
+    # (a text grid file carries fewer digits than the model) has the last word on it.
     write_fields(store, site, model.grid, model)
     read(sim, store)
     store.write_table("parameters", parameters(model, config))
@@ -266,25 +333,23 @@ def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: s
 def run(
     config, root: Path | str, call: Call | None = None, config_text: str | None = None, on_step=None
 ) -> Result:
-    """Run a project: build the site, the mesh and the Model, solve, write the run folder."""
+    """Run a project: site, data, ground, structures, mesh, model, solve, record."""
     call = call or Call.local(root)
     solver, options = solver_of(config)
     site = site_of(config.geographic, config.data, call)
     step = data_of(config, site, call)
+    ground = ground_of(config, call, site, step.loaded)
+    site = ground.site
     structures = structures_of(
         config.mesh, config.flow, config.domain, step.loaded, site, Path(call.root)
     )
     grid = mesh_of(config.mesh, config.geographic, site, call, structures)
-    model = model_of(config, call, site, grid, solver, options, step)
+    model = model_of(config, call, model_site_of(site, ground), grid, solver, options, step)
     folder = open_run(call.root, config.simulation.name, config_text)
     work = None
     try:
-        write_mesh(folder, grid)
-        layers = geographic_tables(site, config.geographic.terrain_engine)
-        generated = network_table(site)
-        if generated is not None:
-            layers[table_name("generated")] = generated
-        write_layers(folder, layers)
+        write_run_tables(folder, site, config.geographic, grid, ground)
+        write_recharge_reports(folder.path, config, site, step, model.time)
         built = solve(model, solver, options, call, build_only=True)
         work = built.folder
         with call.clock.span("solve"):
@@ -293,8 +358,9 @@ def run(
         work = None
         seal(folder)
     except BaseException as error:
-        # a failed run keeps the files of its solver, the listing says why it failed
-        keep_solver(folder, work, keep=True)
+        if work is not None:
+            # a failed run keeps the files of its solver, the listing says why it failed
+            keep_solver(folder, work, keep=True)
         fail(folder, error)
         raise
     return Result(folder=folder.path, sim_id=folder.sim_id, model=model, sim=sim)

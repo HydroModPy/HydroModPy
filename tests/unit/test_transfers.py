@@ -1,10 +1,12 @@
 """Transfers: drainage routing on the descent, stream-to-lake snapping, outlet rows, checks.
 
-Expected rows come from the v2 (`build_drainage_mover_records`, `build_sfr_mover_records` of
-the frozen tree, run once on the same 4 x 4 inputs).
+On a 4 x 4 quad grid whose descent runs east: the drain cells walk the receivers to the first
+reach or lake cell they meet.
 """
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,6 +15,7 @@ from hydromodpy.errors import ConfigError
 from hydromodpy.model.transfers import (
     Transfer,
     check_transfers,
+    dam_foot_reach,
     drainage_transfers,
     outlet_transfers,
     sfr_to_lake_transfers,
@@ -43,7 +46,7 @@ def _rows(transfers):
 def test_drainage_cells_follow_the_descent_to_the_first_reach():
     # Drain rows for cells 0, 1, 4, 8, 5, 6 (row order = source id). Cells 0, 1 and 8 walk
     # to the outlet without meeting a reach and keep a plain drain; 4 and 5 meet reach 0,
-    # 6 meets reach 1. v2: [(2, 'SFR', 0), (4, 'SFR', 0), (5, 'SFR', 1)].
+    # 6 meets reach 1.
     drn_cells = np.array([0, 1, 4, 8, 5, 6], dtype=np.int64)
     rows = drainage_transfers(
         drn_cells,
@@ -64,7 +67,7 @@ def test_drainage_cells_follow_the_descent_to_the_first_reach():
 
 def test_a_diagonal_descent_step_ends_on_the_lower_flanking_reach():
     # Cell 0 steps diagonally to cell 5 (not a reach); cells 1 and 4 flank the step and both
-    # are reaches, the lower one on the mesh top (cell 1, top 90) wins. v2: [(0, 'SFR', 10)].
+    # are reaches, the lower one on the mesh top (cell 1, top 90) wins.
     receiver = RECEIVER.copy()
     receiver[0] = 5
     top = TOP.copy()
@@ -111,7 +114,7 @@ def _sfr_to_lake(outlet_xy, keepout, snap=1.5):
 def test_terminal_and_snapped_bare_outlets_feed_the_lake():
     # Reach 0 is terminal to lake 1; bare reach 1 sits 1.0 m from the shore (within the 1.5 m
     # snap) and snaps to the nearest lake cell; bare reach 2 sits 2.0 m away and stays out.
-    # v2 order: bare snapped outlets first, then the terminals.
+    # Order: the bare snapped outlets first, then the terminals.
     rows = _sfr_to_lake((0.5, -1000.0), keepout=1000.0)
     assert _rows(rows) == [
         ("reach", 1, "lake", 0, "FACTOR", 1.0),
@@ -160,6 +163,27 @@ def test_a_bad_rule_or_value_is_refused():
         outlet_transfers([(0, "reach", 1, "FACTOR", -1.0)])
 
 
+def test_several_bare_outlets_without_a_terminal_flag_are_refused():
+    # the one outlet rule of the network: two dead ends and no terminal flag cannot pick
+    # the feeding reach for outflow_to_lake
+    with pytest.raises(ConfigError, match="outlets"):
+        sfr_to_lake_transfers(
+            reach_cell=np.array([5, 6], dtype=np.int64),
+            terminal=np.array([False, False]),
+            terminal_lake=np.array([-1, -1], dtype=np.int64),
+            has_downstream=np.array([False, False]),
+            centroids=CENTRES,
+            lake_cells_by_number={0: [10]},
+            outlet_xy=None,
+            outflow_to_lake=1,
+            rule="FACTOR",
+            value=1.0,
+            feeder_snap_m=300.0,
+            keepout_m=1000.0,
+            location="flow.sinks_sources.sfr.net0",
+        )
+
+
 def test_check_transfers_refuses_a_receiver_outside_the_model():
     ok = [Transfer("drain", 0, "reach", 3), Transfer("reach", 1, "lake", 0)]
     check_transfers(ok, n_reaches=4, n_lakes=1)
@@ -167,3 +191,30 @@ def test_check_transfers_refuses_a_receiver_outside_the_model():
         check_transfers([Transfer("drain", 0, "reach", 4)], n_reaches=4, n_lakes=1)
     with pytest.raises(ConfigError, match="names no lake"):
         check_transfers([Transfer("reach", 0, "lake", 1)], n_reaches=4, n_lakes=1)
+
+
+def chain_of_reaches(cells, terminal_lake):
+    """Reaches in one line, each feeding the next; the last one ends in `terminal_lake`."""
+    n = len(cells)
+    return SimpleNamespace(
+        cell=np.array(cells),
+        terminal=np.arange(n) == n - 1,
+        terminal_lake=np.where(np.arange(n) == n - 1, terminal_lake, -1),
+        downstream_of=lambda i: np.array([i + 1] if i + 1 < n else [], dtype=np.int64),
+    )
+
+
+def test_the_spillway_water_goes_to_the_reach_on_the_dam_foot():
+    below_the_dam = chain_of_reaches([5, 6, 7], terminal_lake=-1)
+    assert dam_foot_reach("dam", 1, 6, [below_the_dam]) == 1
+    # a second reservoir downstream may take the water, the lake itself may not
+    into_lake_2 = chain_of_reaches([5, 6, 7], terminal_lake=2)
+    assert dam_foot_reach("dam", 1, 6, [into_lake_2]) == 1
+    with pytest.raises(ConfigError, match="flows back to the lake"):
+        dam_foot_reach("dam", 2, 6, [into_lake_2])
+
+
+@pytest.mark.parametrize("foot", [9, None])
+def test_a_dam_foot_without_a_reach_is_refused(foot):
+    with pytest.raises(ConfigError, match="finds no reach on the dam foot"):
+        dam_foot_reach("dam", 1, foot, [chain_of_reaches([5, 6, 7], terminal_lake=-1)])

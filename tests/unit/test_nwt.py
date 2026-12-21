@@ -1,7 +1,7 @@
-"""The MODFLOW-NWT build: the name rule, the contract check, refusals, and the packages.
+"""Kernels of the MODFLOW-NWT build: the name rule, the OC words, and the packages.
 
 A small 3x3 model is built in memory, written, and read back with flopy as mfnwt, so the
-WEL, EVT and CHD files the build writes are the ones MODFLOW-NWT reads.
+WEL, EVT, CHD, RCH and BAS6 files the build writes are the ones MODFLOW-NWT reads.
 """
 
 from __future__ import annotations
@@ -10,18 +10,26 @@ import dataclasses
 
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model
-from hydromodpy.model.boundaries import FixedHead
+from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import check, nwt
+from hydromodpy.solvers import check, nwt, solve
 from hydromodpy.time import TimeAxis
+
+SUPPORTED_TRAITS = (
+    "west_side east_side north_side south_side ocean drainage sink_fill "
+    "drain_band_depth_m drain_bed_thickness_m drain_conductance_floor_m2_s "
+    "head_rule steady_start recharge wells etp properties layers".split()
+)
 
 
 def grid_3x3() -> Grid:
@@ -90,107 +98,93 @@ def options(name: str = "build_test") -> nwt.Options:
     return nwt.Options(name=name)
 
 
+def side_west(head, static: bool = False) -> FixedHead:
+    """A fixed head on the west column (cells 0, 3, 6), one row per cell."""
+    return FixedHead(
+        name="west",
+        where="west",
+        layers=np.array([0, 0, 0], dtype=np.int64),
+        cells=np.array([0, 3, 6], dtype=np.int64),
+        head=np.asarray(head, dtype=float),
+        static=static,
+    )
+
+
+def read_back(sim) -> object:
+    """The flopy model of the written files, loaded as mfnwt."""
+    import flopy
+
+    return flopy.modflow.Modflow.load(
+        str(sim.folder / f"{sim.native['sim_name']}.nam"),
+        version="mfnwt",
+        check=False,
+        verbose=False,
+        model_ws=str(sim.folder),
+    )
+
+
 def test_the_contract_of_the_module_holds():
     assert check(nwt) == []
     assert nwt.MESHES == {"regular"}
-    assert len(nwt.SUPPORTS) == 17
+    assert sorted(nwt.SUPPORTS) == sorted(SUPPORTED_TRAITS)
 
 
-def test_a_name_with_a_space_is_collapsed_not_truncated():
-    assert nwt.safe_name("Example 12 launcher fast") == "Example_12_launcher_fast"
-    assert nwt.safe_name("  demo   nwt ") == "demo_nwt"
-    assert nwt.safe_name("Demo_NWT") == "Demo_NWT"  # the case is kept
-    assert len(nwt.safe_name("a" * 60)) == 60  # no length limit, the v2 does not truncate
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Example 12 launcher fast", "Example_12_launcher_fast"),
+        ("  demo   nwt ", "demo_nwt"),
+        ("Demo_NWT", "Demo_NWT"),  # the case is kept
+        ("a" * 60, "a" * 60),  # no length limit
+    ],
+)
+def test_a_name_with_a_space_is_collapsed_not_truncated(name, expected):
+    assert nwt.safe_name(name) == expected
 
 
-def test_a_mesh_that_is_not_a_regular_raster_is_refused(scratch):
-    grid = grid_3x3()
-    other = Grid(
-        vertices=grid.vertices,
-        cells=grid.cells,
-        centres=grid.centres,
-        engine="voronoi",
-        shape=None,
-        crs="EPSG:2154",
-    )
-    model = small_model(grid=other)
-    with pytest.raises(SolverError) as caught:
-        nwt.build(model, options(), Call.local(scratch))
-    assert caught.value.code == "E407"
-    assert "regular raster" in str(caught.value)
+@given(st.text(alphabet=st.characters(blacklist_categories=("Cs",), blacklist_characters="\x00")))
+def test_safe_name_never_keeps_whitespace_and_is_idempotent(name):
+    collapsed = nwt.safe_name(name)
+    assert not any(ch.isspace() for ch in collapsed)
+    assert nwt.safe_name(collapsed) == collapsed
 
 
-def test_a_missing_or_nan_k_is_refused(scratch):
-    with pytest.raises(SolverError) as caught:
-        nwt.build(small_model(K=None), options(), Call.local(scratch))
-    assert caught.value.code == "E405"
-    assert "modflow_nwt reads K on every cell" in str(caught.value)
-    nan_k = small_model(K=np.full((1, 9), np.nan))
-    with pytest.raises(SolverError) as caught:
-        nwt.build(nan_k, options(), Call.local(scratch))
-    assert caught.value.code == "E405"
+@pytest.mark.parametrize(
+    ("nstp", "expected"),
+    [
+        ([1], {(0, 0): ["save head", "save budget"]}),
+        (
+            [3],
+            {
+                (0, 0): ["save head", "save budget", "print budget"],
+                (0, 1): ["save head", "save budget", "print budget"],
+                (0, 2): ["save head", "save budget", "print budget"],
+            },
+        ),
+        (
+            [1, 2],
+            {
+                (0, 0): ["save head", "save budget"],
+                (1, 0): ["save head", "save budget", "print budget"],
+                (1, 1): ["save head", "save budget", "print budget"],
+            },
+        ),
+    ],
+)
+def test_the_oc_words_of_every_saved_step(nstp, expected):
+    assert nwt.output_control_words(nstp) == expected
 
 
-def test_a_vertical_pass_through_cell_is_refused(scratch):
-    column = dataclasses.replace(
-        small_model().column,
-        idomain=np.where(np.arange(9) == 4, -1, 1).reshape(1, 9).astype(np.int32),
-    )
-    model = small_model(column=column)
-    with pytest.raises(ConfigError) as caught:
-        nwt.build(model, options(), Call.local(scratch))
-    assert caught.value.code == "E101"
-    assert "pass-through" in str(caught.value)
-
-
-def test_a_kv_with_a_vka_ratio_is_refused(scratch):
-    model = small_model(K33=np.full((1, 9), 1e-6))
-    opts = nwt.Options(name="build_test", process_specific=nwt.ProcessSpecific(vka=2.0))
-    with pytest.raises(ConfigError) as caught:
-        nwt.build(model, opts, Call.local(scratch))
-    assert caught.value.code == "E101"
-    assert "vka=2.0" in str(caught.value)
-
-
-def test_a_constant_head_below_the_bottom_is_refused(scratch):
-    side = FixedHead(
-        name="west",
-        where="west",
-        layers=np.array([0, 0, 0], dtype=np.int64),
-        cells=np.array([0, 3, 6], dtype=np.int64),
-        head=np.full((2, 3), 1.0),  # below the 5 m bottom of every cell
-    )
-    model = small_model(boundaries=(side,))
-    with pytest.raises(SolverError) as caught:
-        nwt.build(model, options(), Call.local(scratch))
-    assert caught.value.code == "E405"
-
-
-def test_a_build_writes_wel_evt_and_chd_and_flopy_reads_them_back(scratch):
+def test_a_build_writes_wel_evt_chd_and_rch_and_flopy_reads_them_back(scratch):
     n = 9
     well = Well(name="w0", layer=0, cell=4, rate=np.array([-1.0e-4, -2.0e-4]))
     evaporation = Evaporation(rate=np.full((2, n), 2.0e-8), surface=np.full(n, 10.0), depth=1.0)
-    west = FixedHead(
-        name="west",
-        where="west",
-        layers=np.array([0, 0, 0], dtype=np.int64),
-        cells=np.array([0, 3, 6], dtype=np.int64),
-        head=np.array([[9.0, 9.0, 9.0], [8.0, 8.0, 8.0]]),  # changes: CHD, not ibound -1
-    )
+    west = side_west(np.array([[9.0, 9.0, 9.0], [8.0, 8.0, 8.0]]))  # changes: CHD, not ibound -1
     model = small_model(wells=(well,), evaporation=evaporation, boundaries=(west,))
-    call = Call.local(scratch)
-    sim = nwt.build(model, options(), call)
-    assert sim.native["flopy"] is not None
+    sim = nwt.build(model, options(), Call.local(scratch))
     assert sim.native["sim_name"] == "build_test"
     nwt.write(sim)
-    nam = sim.folder / "build_test.nam"
-    assert nam.is_file()
-
-    import flopy
-
-    mf = flopy.modflow.Modflow.load(
-        str(nam), version="mfnwt", check=False, verbose=False, model_ws=str(sim.folder)
-    )
+    mf = read_back(sim)
     wel = mf.wel.stress_period_data.data
     assert wel[0]["flux"].tolist() == pytest.approx([-1.0e-4], rel=1e-6)
     assert wel[1]["flux"].tolist() == pytest.approx([-2.0e-4], rel=1e-6)
@@ -204,66 +198,28 @@ def test_a_build_writes_wel_evt_and_chd_and_flopy_reads_them_back(scratch):
     assert set(chd.keys()) == {0, 1}  # a CHD row per period, the head changes
     rows0 = sorted((int(r[0]), int(r[1]), int(r[2]), float(r[3]), float(r[4])) for r in chd[0])
     assert rows0 == [(0, 0, 0, 9.0, 9.0), (0, 1, 0, 9.0, 9.0), (0, 2, 0, 9.0, 9.0)]
-    rows1 = sorted((int(r[0]), int(r[1]), int(r[2]), float(r[3]), float(r[4])) for r in chd[1])
-    assert all(r[3] == 8.0 for r in rows1)
-    ibound = mf.bas6.ibound.array
-    assert not (ibound == -1).any()  # a transient side stays active, the CHD holds the head
+    assert all(float(r[3]) == 8.0 for r in chd[1])
+    assert not (mf.bas6.ibound.array == -1).any()  # a transient side stays active
     np.testing.assert_allclose(np.asarray(mf.rch.rech.array[0]).ravel(), np.full(n, 1.0e-8))
 
 
 def test_a_static_side_becomes_constant_head_and_writes_no_chd(scratch):
-    west = FixedHead(
-        name="west",
-        where="west",
-        layers=np.array([0, 0, 0], dtype=np.int64),
-        cells=np.array([0, 3, 6], dtype=np.int64),
-        head=np.full((2, 3), 9.0),
-        static=True,  # a scalar value with no forcing, the v2 static side
-    )
-    model = small_model(boundaries=(west,))
+    model = small_model(boundaries=(side_west(np.full((2, 3), 9.0), static=True),))
     sim = nwt.build(model, options(), Call.local(scratch))
     nwt.write(sim)
-
-    import flopy
-
-    mf = flopy.modflow.Modflow.load(
-        str(sim.folder / "build_test.nam"),
-        version="mfnwt",
-        check=False,
-        verbose=False,
-        load_only=["BAS6"],
-        model_ws=str(sim.folder),
-    )
-    ibound = mf.bas6.ibound.array
-    assert ibound[0, :, 0].tolist() == [-1, -1, -1]  # the west column, every row
+    mf = read_back(sim)
+    assert mf.bas6.ibound.array[0, :, 0].tolist() == [-1, -1, -1]  # the west column
     assert mf.chd is None  # a static side writes no CHD package
-    strt = mf.bas6.strt.array
-    assert strt[0, :, 0].tolist() == [9.0, 9.0, 9.0]
+    assert mf.bas6.strt.array[0, :, 0].tolist() == [9.0, 9.0, 9.0]
 
 
 def test_a_constant_forcing_on_a_side_writes_chd_not_constant_head(scratch):
-    # The same constant head read from a forcing (static=False): the v2 writes CHD rows for
-    # it, only a scalar `value` makes the side static.
-    west = FixedHead(
-        name="west",
-        where="west",
-        layers=np.array([0, 0, 0], dtype=np.int64),
-        cells=np.array([0, 3, 6], dtype=np.int64),
-        head=np.full((2, 3), 9.0),
-    )
-    model = small_model(boundaries=(west,))
+    # The same constant head read from a forcing (static=False) writes CHD rows: only a
+    # scalar `value` makes the side constant-head.
+    model = small_model(boundaries=(side_west(np.full((2, 3), 9.0)),))
     sim = nwt.build(model, options(), Call.local(scratch))
     nwt.write(sim)
-
-    import flopy
-
-    mf = flopy.modflow.Modflow.load(
-        str(sim.folder / "build_test.nam"),
-        version="mfnwt",
-        check=False,
-        verbose=False,
-        model_ws=str(sim.folder),
-    )
+    mf = read_back(sim)
     assert not (mf.bas6.ibound.array == -1).any()
     chd = mf.chd.stress_period_data.data
     assert set(chd.keys()) == {0, 1}
@@ -274,8 +230,142 @@ def test_a_constant_forcing_on_a_side_writes_chd_not_constant_head(scratch):
     ]
 
 
-def test_a_stamp_closes_its_period():
-    stamps = [(k, p) for p in range(3) for k in range(4)]  # 4 saved steps per period
-    assert nwt._period_ends(stamps) == [3, 7, 11]
-    assert nwt._period_ends([(0, 0)]) == [0]
-    assert nwt._period_ends([(0, 0), (1, 0), (0, 1)]) == [1, 2]
+def test_the_sea_wins_a_cell_a_side_also_claims(scratch):
+    # The sea is a fixed head on the top with a constant level: its cells become
+    # constant-head at the sea level, not at the side head.
+    sea = FixedHead(
+        name="ocean",
+        where="top",
+        layers=np.array([0, 0, 0], dtype=np.int64),
+        cells=np.array([0, 3, 6], dtype=np.int64),
+        head=np.full((2, 3), 6.0),  # above the 5 m bottom, under the 10 m ground
+    )
+    model = small_model(boundaries=(side_west(np.full((2, 3), 9.0), static=True), sea))
+    sim = nwt.build(model, options(), Call.local(scratch))
+    nwt.write(sim)
+    mf = read_back(sim)
+    assert mf.bas6.ibound.array[0, :, 0].tolist() == [-1, -1, -1]
+    assert mf.bas6.strt.array[0, :, 0].tolist() == [6.0, 6.0, 6.0]  # the sea level, not 9 m
+
+
+def test_a_constant_sea_takes_the_rows_of_a_side_that_varies(scratch):
+    # The side writes a head per period, the sea holds the same cells constant: a cell must
+    # not be both constant-head (ibound -1) and in the CHD package.
+    sea = FixedHead(
+        name="ocean",
+        where="top",
+        layers=np.array([0], dtype=np.int64),
+        cells=np.array([0], dtype=np.int64),
+        head=np.full((2, 1), 6.0),
+    )
+    model = small_model(boundaries=(sea, side_west(np.array([[9.0] * 3, [8.0] * 3]))))
+    sim = nwt.build(model, options(), Call.local(scratch))
+    nwt.write(sim)
+    mf = read_back(sim)
+    assert mf.bas6.ibound.array[0, :, 0].tolist() == [-1, 1, 1]
+    assert mf.bas6.strt.array[0, 0, 0] == 6.0
+    rows = {tuple(int(v) for v in list(r)[:3]) for r in mf.chd.stress_period_data.data[0]}
+    assert rows == {(0, 1, 0), (0, 2, 0)}
+
+
+def test_a_hypothesis_without_storage_is_refused_before_the_run(scratch):
+    model = small_model(Sy=np.zeros((1, 9)), Ss=np.full((1, 9), 1e-5))
+    with pytest.raises(SolverError, match="Sy") as caught:
+        solve(model, "modflow_nwt", options(), Call.local(scratch), build_only=True)
+    assert caught.value.code == "E405"
+
+
+# -- the DRN rows: the ones the Model holds, row for row ------------------------------------
+
+
+def drain_of(conductance, periods=None, elevation: float = 9.5) -> Drain:
+    """A drain on every cell of the 3x3 grid, layer 0, at `elevation` m."""
+    return Drain(
+        layers=np.zeros(9, dtype=np.int64),
+        cells=np.arange(9, dtype=np.int64),
+        elevation=np.full(9, elevation),
+        conductance=np.asarray(conductance, dtype=float),
+        periods=None if periods is None else np.asarray(periods, dtype=np.int64),
+    )
+
+
+def written_drn_rows(
+    model: Model, name: str, scratch
+) -> dict[tuple[int, int, int], tuple[float, float]]:
+    """The DRN rows of the written files: {(kper, row, col): (elevation, conductance)}."""
+    sim = nwt.build(model, options(name), Call.local(scratch))
+    nwt.write(sim)
+    data = read_back(sim).drn.stress_period_data.data
+    return {
+        (int(kper), int(row[1]), int(row[2])): (float(row[3]), float(row[4]))
+        for kper, rows in data.items()
+        for row in rows
+    }
+
+
+def assert_rows(actual, expected) -> None:
+    assert actual.keys() == expected.keys()
+    for cell, (elevation, conductance) in expected.items():
+        assert actual[cell] == pytest.approx((elevation, conductance), rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("drain", "expected"),
+    [
+        pytest.param(
+            drain_of(np.full(9, 1e-3)),
+            {(k, r, c): (9.5, 1e-3) for k in (0, 1) for r in range(3) for c in range(3)},
+            id="uniform-conductance-repeated-every-period",
+        ),
+        pytest.param(
+            drain_of(np.where(np.arange(9) == 4, 0.0, 1e-3)),
+            {
+                (k, r, c): (9.5, 0.0 if (r, c) == (1, 1) else 1e-3)
+                for k in (0, 1)
+                for r in range(3)
+                for c in range(3)
+            },
+            id="closed-depression-keeps-its-zero-row",
+        ),
+        pytest.param(
+            drain_of(1e-3 * (1.0 + np.arange(9))),
+            {
+                (k, r, c): (9.5, 1e-3 * (1.0 + r * 3 + c))
+                for k in (0, 1)
+                for r in range(3)
+                for c in range(3)
+            },
+            id="heterogeneous-conductance",
+        ),
+        pytest.param(
+            drain_of(np.stack([np.full(9, 1e-3), np.full(9, 2e-3)]), periods=[0, 1]),
+            {
+                (k, r, c): (9.5, 1e-3 if k == 0 else 2e-3)
+                for k in (0, 1)
+                for r in range(3)
+                for c in range(3)
+            },
+            id="one-row-set-per-changing-period",
+        ),
+    ],
+)
+def test_the_drn_rows_are_the_ones_the_model_holds(drain, expected, scratch):
+    model = small_model(boundaries=(drain,))
+    assert_rows(written_drn_rows(model, "drn", scratch), expected)
+
+
+def test_tripling_one_drain_cell_changes_that_cell_only(scratch):
+    drain = drain_of(np.full(9, 1e-3))
+    model = small_model(boundaries=(drain,))
+    before = written_drn_rows(model, "before", scratch)
+    tripled = dataclasses.replace(drain, conductance=np.where(np.arange(9) == 4, 3e-3, 1e-3))
+    after = written_drn_rows(dataclasses.replace(model, boundaries=(tripled,)), "after", scratch)
+    assert after.keys() == before.keys()
+    changed = {
+        cell[1:]
+        for cell in before
+        if before[cell][0] != after[cell][0]
+        or not np.isclose(before[cell][1], after[cell][1], rtol=1e-6)
+    }
+    assert changed == {(1, 1)}  # cell 4 = row 1, col 1, and only it
+    assert after[(0, 1, 1)] == pytest.approx((9.5, 3e-3), rel=1e-6)

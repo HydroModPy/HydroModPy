@@ -64,7 +64,7 @@ def test_a_reader_sees_the_old_file_or_the_new_one_never_half_of_one(scratch):
 @pytest.mark.parametrize(
     ("obj", "text", "digest"),
     [
-        # `core/io/canonical_json.py` `dumps` and `sha256_value` of the v2.
+        # Each row is a canonical text and its SHA-256, computed by hand with sha256sum.
         (
             {"b": 1, "a": [3, 2, {"z": None, "y": True}]},
             '{"a":[3,2,{"y":true,"z":null}],"b":1}',
@@ -100,7 +100,7 @@ def test_canonical_json_and_value_digest(obj, text, digest):
 
 
 def test_canonical_json_with_indent():
-    # `dumps(..., indent=2)` of the v2.
+    # The same document, written with indent=2.
     assert (
         io.canonical_json({"b": 1, "a": [1]}, indent=2) == '{\n  "a": [\n    1\n  ],\n  "b": 1\n}'
     )

@@ -1,4 +1,4 @@
-"""Rules that read [mesh] beside [flow] or [geographic], one input per row (v2 cross_checks)."""
+"""Rules that read [mesh] beside [flow] or [geographic], one input per row."""
 
 from __future__ import annotations
 

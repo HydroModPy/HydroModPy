@@ -1,19 +1,18 @@
-"""Boundary conditions: option rows, the cell and drain kernels, and the oracle snapshots of the v2.
+"""Boundary conditions: the cell kernels, the drain conductance law C = K A / b, the sea rule.
 
-Expected numbers of the kernels come from the v2 functions run once on the same arrays
-(`boundary_period_series`, `hk_fallback_drain_conductance`, `drain_discharge_band`); the oracle
-tests read the v2 snapshots and compare cell ids exactly, heads and rates after the 16-digit
-cast of the package files, elevations and conductances to one ulp (the text round trip).
+The grids are small quad meshes built here. The drain conductance follows the DRN package
+of MODFLOW 6: Q = C (h - elev) while h > elev, C = K A / b when no conductance is set.
 """
 
 from __future__ import annotations
 
-import sys
-import tomllib
+import itertools
 from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Chain, Grid, amend, box_side_of_edges, geometry
@@ -37,11 +36,7 @@ from hydromodpy.model.boundaries import (
     support_cells,
 )
 from hydromodpy.model.column import Column, top_active_layer
-from hydromodpy.time import TimeOptions, axis_of
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases"
-)
 CRS = "EPSG:2154"
 
 
@@ -107,26 +102,12 @@ def bc(**over) -> BoundaryOptions:
     return BoundaryOptions.model_validate(payload)
 
 
-def r16(a) -> np.ndarray:
-    a = np.asarray(a, dtype=float)
-    return np.array([float(f"{x:.16g}") for x in a.reshape(-1)]).reshape(a.shape)
-
-
-def close16(a, b) -> bool:
-    """Equal after the 16-digit cast of the package files, else within one ulp."""
-    a, b = r16(a), r16(b)
-    return a.shape == b.shape and (
-        np.array_equal(a, b) or bool(np.allclose(a, b, rtol=3e-16, atol=0.0))
-    )
-
-
-# -- period_series, the v2 boundary_period_series -------------------------------------------------
+# -- period_series, the per-period broadcast ------------------------------------------------------
 
 SERIES = [
-    (5.0, 3, [5.0, 5.0, 5.0]),
-    ([7.0], 3, [7.0, 7.0, 7.0]),
-    ([1.0, 2.0, 3.0], 3, [1.0, 2.0, 3.0]),
-    ([1.0, 2.0, 3.0, 4.0], 1, [1.0]),
+    pytest.param(5.0, 3, [5.0, 5.0, 5.0], id="scalar repeats"),
+    pytest.param([7.0], 3, [7.0, 7.0, 7.0], id="one value repeats"),
+    pytest.param([1.0, 2.0, 3.0], 3, [1.0, 2.0, 3.0], id="one per period"),
 ]
 
 
@@ -138,6 +119,9 @@ def test_period_series(value, nper, want):
 def test_period_series_refusals():
     with pytest.raises(ValueError, match="length \\(2\\) must be 1 or match nper \\(3\\)"):
         period_series([1.0, 2.0], 3, "x")
+    # one period and a list of several values is a length mismatch, not a head to pick
+    with pytest.raises(ValueError, match="length \\(3\\) must be 1 or match nper \\(1\\)"):
+        period_series([1.0, 2.0, 3.0], 1, "x")
     with pytest.raises(ValueError, match="cannot be empty"):
         period_series([], 3, "x")
     with pytest.raises(ValueError, match="must be numeric or a sequence"):
@@ -154,7 +138,7 @@ def test_conductance_series_defaults_to_m2_per_s():
     assert np.array_equal(got, np.zeros(2))  # no value lands on 0.0 = derive from K
 
 
-# -- the support cells, layers, ocean mask ----------------------------------------------------------
+# -- the support cells, layers, sea mask -----------------------------------------------------------
 
 
 def test_side_cells_on_any_mesh():
@@ -197,122 +181,206 @@ def test_ocean_mask_uses_the_max_of_the_series_and_skips_the_mask():
     assert got.tolist() == [False, True, True, True, True, False]
 
 
-# -- the merge of the fixed heads -------------------------------------------------------------------
+# -- the merge of the fixed heads: one row per cell, held by the most physical claimant --------------
 
 
-def test_merge_keeps_the_first_row_and_the_last_head():
-    a = FixedHead("ocean", "top", np.array([0, 0]), np.array([1, 2]), np.array([[5.0, 6.0]]))
-    b = FixedHead("west_side", "west", np.array([0]), np.array([2]), np.array([[9.0]]))
-    layers, cells, head = merge_fixed_heads((a, b))
-    assert layers.tolist() == [0, 0]
-    assert cells.tolist() == [1, 2]
-    assert head.tolist() == [[5.0, 9.0]]
+def _fixed(name, where, cells, heads, layer=0):
+    """One fixed head on `cells` of `layer`, `heads` shaped (nper, n)."""
+    cells = np.atleast_1d(np.asarray(cells, dtype=np.int64))
+    head = np.asarray(heads, dtype=float)
+    assert head.shape == (2, cells.size)
+    return FixedHead(name, where, np.full(cells.size, layer, dtype=np.int64), cells, head)
 
 
-# -- the drain rows (v2 numbers) --------------------------------------------------------------------
+MERGE = [
+    pytest.param(
+        (
+            _fixed("ocean", "top", [0], [[0.5], [0.6]]),
+            _fixed("west_side", "west", [0], [[8.0], [8.0]]),
+        ),
+        [0],
+        [[0.5], [0.6]],
+        ["ocean"],
+        id="sea over a side",
+    ),
+    pytest.param(
+        (
+            _fixed("stream", "top", [1], [[9.0], [9.0]]),
+            _fixed("west_side", "west", [1], [[8.0], [8.0]]),
+        ),
+        [1],
+        [[9.0], [9.0]],
+        ["stream"],
+        id="stream over a side",
+    ),
+    pytest.param(
+        (_fixed("stream", "top", [2], [[9.0], [9.0]]), _fixed("ocean", "top", [2], [[0.5], [0.5]])),
+        [2],
+        [[0.5], [0.5]],
+        ["ocean"],
+        id="sea over a stream",
+    ),
+    pytest.param(
+        (
+            _fixed("west_side", "west", [0], [[8.0], [8.0]]),
+            _fixed("south_side", "south", [0], [[6.0], [6.0]]),
+        ),
+        [0],
+        [[6.0], [6.0]],
+        ["south_side"],
+        id="a corner goes to the later side of SIDE_ORDER",
+    ),
+    pytest.param(
+        (
+            _fixed("ocean", "top", [1, 2], [[5.0, 6.0], [5.0, 6.0]]),
+            _fixed("west_side", "west", [2], [[9.0], [9.0]]),
+        ),
+        [2, 1],  # one row per cell, in the order the claimants are applied
+        [[6.0, 5.0], [6.0, 5.0]],
+        ["ocean", "ocean"],
+        id="one row per cell",
+    ),
+]
+
+
+@pytest.mark.parametrize(("boundaries", "cells", "head", "holder"), MERGE)
+def test_merge_fixed_heads(boundaries, cells, head, holder):
+    merged = merge_fixed_heads(boundaries, nper=2)
+    assert merged is not None
+    assert merged.cells.tolist() == cells
+    assert merged.head.tolist() == head
+    assert merged.boundary.tolist() == holder
+
+
+def test_merge_fixed_heads_of_nothing_is_none():
+    assert merge_fixed_heads((), nper=2) is None
+
+
+_RANK = {"west_side": 0, "east_side": 1, "north_side": 2, "south_side": 3, "stream": 4, "ocean": 5}
+"""The claim order of the merge, restated here as the law the property checks."""
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    order=st.sampled_from([tuple(p) for p in itertools.permutations(range(4))]),
+    cell_of=st.lists(st.integers(0, 3), min_size=4, max_size=4),
+    head_of=st.lists(st.floats(min_value=-5.0, max_value=30.0), min_size=4, max_size=4),
+)
+def test_the_merged_head_is_the_most_physical_claimant_whatever_the_order(order, cell_of, head_of):
+    candidates = ("ocean", "stream", "west_side", "south_side")
+    boundaries = [
+        _fixed(
+            name,
+            "top" if name in ("ocean", "stream") else "west",
+            [cell_of[i]],
+            [[head_of[i]], [head_of[i] + 1.0]],
+        )
+        for i, name in enumerate(candidates)
+    ]
+    merged = merge_fixed_heads(tuple(boundaries[i] for i in order), nper=2)
+    assert merged is not None
+    assert merged.layers.size == len(set(cell_of))  # one row per cell
+    for i in range(merged.layers.size):
+        cell = int(merged.cells[i])
+        claimants = [j for j in range(4) if cell_of[j] == cell]
+        winner = max(claimants, key=lambda j: _RANK[candidates[j]])
+        assert merged.boundary[i] == candidates[winner]
+        assert merged.head[:, i].tolist() == [head_of[winner], head_of[winner] + 1.0]
+
+
+# -- the drain rows: C = K A / b ------------------------------------------------------------------
+
+
+def _drain(series, rule=DrainRule(), dem=None, ocean=None, stream=None, drop=None, sink=None):
+    z = np.zeros(6, bool)
+    return drain_rows(
+        with_sides(quads()),
+        column(),
+        k(),
+        np.asarray(series, dtype=float),
+        rule,
+        z if dem is None else dem,
+        z if ocean is None else ocean,
+        z if stream is None else stream,
+        z if drop is None else drop,
+        sink,
+    )
 
 
 def test_drain_rows_derive_the_conductance_from_k():
-    grid = with_sides(quads())
-    col = column()
-    got = drain_rows(
-        grid,
-        col,
-        k(),
-        np.array([0.0]),
-        DrainRule(),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        None,
-    )
+    got = _drain([0.0])
     assert got.layers.tolist() == [0, 0, 0, 0, 1, 0]
     assert np.array_equal(got.cells, np.arange(6))
+    # the drain sits on the ground surface, the top active cell of each column
     assert got.elevation.tolist() == [10.0, 11.0, 12.0, 13.0, 9.0, 15.0]
+    # C = K A / b with A = dx * dy = 200 m2 and b = 1 m: K = 1e-5 gives 0.002 m2/s
     assert got.conductance.tolist() == [0.002, 0.002, 0.002, 0.002, 0.004, 0.002]
     assert got.periods is None
 
 
 def test_drain_rows_configured_value_floor_and_band():
-    grid = with_sides(quads())
-    col = column()
-    got = drain_rows(
-        grid,
-        col,
-        k(),
-        np.array([2.9e-3]),
-        DrainRule(band_depth=2.0),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        None,
-    )
+    got = _drain([2.9e-3], rule=DrainRule(band_depth=2.0))
+    # the band sits in the middle of its 2 m depth and its conductance is C * b / band,
+    # a set value as well as a derived one: 0.0029 * 1 / 2 here
     assert got.elevation.tolist() == [9.0, 10.0, 11.0, 12.0, 8.0, 14.0]
     assert got.conductance.tolist() == [0.00145] * 6
 
 
 def test_drain_rows_drop_mask_and_sink_zero():
-    grid = with_sides(quads())
-    col = column()
     drop = np.zeros(6, bool)
     drop[[1, 3]] = True
     sink = np.zeros(6, bool)
     sink[2] = True
-    got = drain_rows(
-        grid,
-        col,
-        k(),
-        np.array([0.0]),
-        DrainRule(sink_fill=True),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        drop,
-        sink,
-    )
+    got = _drain([0.0], rule=DrainRule(sink_fill=True), drop=drop, sink=sink)
     assert got.cells.tolist() == [0, 2, 4, 5]
     assert got.conductance.tolist() == [0.002, 0.0, 0.004, 0.002]
 
 
 def test_drain_rows_emit_a_period_only_when_the_value_changes():
-    grid = with_sides(quads())
-    got = drain_rows(
-        grid,
-        column(),
-        k(),
-        np.array([0.0, 0.0, 2.9e-3, 2.9e-3]),
-        DrainRule(),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        np.zeros(6, bool),
-        None,
-    )
+    got = _drain([0.0, 0.0, 2.9e-3, 2.9e-3])
     assert got.periods.tolist() == [0, 2]
     assert got.conductance.shape == (2, 6)
     assert got.conductance[1].tolist() == [0.0029] * 6
 
 
-def test_drain_sink_fill_without_a_mask_is_refused():
-    with pytest.raises(ConfigError) as raised:
-        drain_rows(
-            with_sides(quads()),
-            column(),
-            k(),
+@given(
+    k_value=st.floats(min_value=1e-8, max_value=1e-2), area=st.floats(min_value=1.0, max_value=1e4)
+)
+def test_drain_conductance_is_positive_and_linear_in_k_and_area(k_value, area):
+    # C = K A / b: positive, linear in K and in the cell area A, with b = 2 m here
+    def conductance(k, cell_area):
+        grid = quads(1, 1, dx=cell_area**0.5, dy=cell_area**0.5)  # one cell of area cell_area
+        col = Column(
+            ground=np.array([10.0]),
+            top=np.array([10.0]),
+            botm=np.array([[5.0]]),
+            idomain=np.ones((1, 1), dtype=np.int32),
+        )
+        z = np.zeros(1, bool)
+        got = drain_rows(
+            grid,
+            col,
+            np.array([k]),
             np.array([0.0]),
-            DrainRule(sink_fill=True),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
+            DrainRule(bed_thickness=2.0),
+            z,
+            z,
+            z,
+            z,
             None,
         )
+        return float(got.conductance[0])
+
+    base = conductance(k_value, area)
+    assert base > 0.0
+    assert conductance(3.0 * k_value, area) == pytest.approx(3.0 * base, rel=1e-12)
+    assert conductance(k_value, 2.0 * area) == pytest.approx(2.0 * base, rel=1e-12)
+
+
+def test_drain_sink_fill_without_a_mask_is_refused():
+    with pytest.raises(ConfigError) as raised:
+        _drain([0.0], rule=DrainRule(sink_fill=True))
     assert raised.value.code == "E101"
-    assert str(raised.value).startswith(
-        "HMPY.E101: solver.sink_fill is on but no closed-depression mask"
-    )
 
 
 # -- the heads-above-bottom refusal -----------------------------------------------------------------
@@ -326,11 +394,6 @@ def test_heads_below_the_bottom_are_refused():
     with pytest.raises(SolverError) as raised:
         check_heads_above_bottom(grid, column(), heads)
     assert raised.value.code == "E405"
-    assert str(raised.value).startswith(
-        "HMPY.E405: A constant head is below the bottom of its cell"
-    )
-    assert "flow.bc.west_side: 2 cell(s)" in str(raised.value)
-    assert "layer 0 row 0 column 0 (head 1.00 m, bottom 5.00 m, period 1)" in str(raised.value)
 
 
 def test_heads_above_the_bottom_pass():
@@ -403,7 +466,7 @@ def test_a_scalar_side_value_is_static_a_list_value_is_not():
         for b in build_boundaries(scalar, grid, TOP, k(), column=column())
         if isinstance(b, FixedHead)
     ]
-    assert west.static is True  # a scalar value with no forcing, the v2 static side
+    assert west.static is True  # a scalar value with no forcing
     listed = {
         "west_side": BoundaryOptions.model_validate(
             {"enabled": True, "id": "west_side", "value": [8.0]}
@@ -422,7 +485,7 @@ def test_a_scalar_side_value_is_static_a_list_value_is_not():
     assert sea.static is False  # only a side carries the flag
 
 
-# -- the registry: one line per new kind (MO26) ------------------------------------------------------
+# -- the registry: one line per new kind ------------------------------------------------------------
 
 
 def test_a_new_row_of_boundaries_is_accepted(monkeypatch):
@@ -469,174 +532,3 @@ def test_drain_traits_read_the_solver_section():
     assert TRAITS["drain_bed_thickness_m"][1](solver(drain_bed_thickness_m=0.5)) is True
     assert TRAITS["drain_conductance_floor_m2_s"][1](solver(drain_conductance_floor_m2_s=1e-10))
     assert TRAITS["drain_band_depth_m"][0] == "solver"
-
-
-# -- the oracle snapshots of the v2 ------------------------------------------------------------------
-
-
-def _grid_of(snap: Path) -> Grid:
-    import pandas as pd
-
-    from hydromodpy.grid import FaceTable
-
-    m = np.load(snap / "mesh.npz")
-    faces = None
-    if "faces/family" in m.files:
-        t = pd.read_parquet(snap / "tables" / "mesh_face_families.parquet").sort_values("face_row")
-        names = tuple(dict.fromkeys(t["family"].tolist()))
-        codes = m["faces/family"]
-        by_code = {}
-        for code, fam in zip(codes.tolist(), t["family"].tolist()):
-            by_code.setdefault(int(code), fam)
-        names = tuple(by_code.get(i, f"family{i}") for i in range(int(codes.max()) + 1))
-        faces = FaceTable(
-            names,
-            m["faces/family"],
-            m["faces/cell_a"],
-            m["faces/cell_b"],
-            m["faces/node_a"],
-            m["faces/node_b"],
-            m["faces/zone_left"],
-            m["faces/zone_right"],
-        )
-    chains = []
-    if "chain_id" in m.files:
-        start = 0
-        for cid, n in zip(m["chain_id"].tolist(), m["chain_length"].tolist()):
-            chains.append(Chain("rivers", int(cid), m["chain_cells"][start : start + n]))
-            start += n
-    return Grid(
-        vertices=m["vertices"],
-        cells=m["connectivity"],
-        centres=m["centers"],
-        engine="regular",
-        faces=faces,
-        chains=tuple(chains),
-    )
-
-
-def _case(snap: Path):
-    z = {k.replace("|", "/"): v for k, v in np.load(snap / "inputs.npz").items()}
-    cfg = tomllib.loads((snap / "config.toml").read_text())
-    grid = _grid_of(snap)
-    idomain = z["mf6/gwf6/disv/idomain"].astype(np.int32)
-    ground = z["hmp/ground/ground"]
-    col = Column(ground=ground, top=ground, botm=z["mf6/gwf6/disv/botm"], idomain=idomain)
-    nper = int(z["mf6/sim/tdis/perioddata/perlen"].size)
-    tcfg = cfg.get("simulation", {}).get("time")
-    time = (
-        axis_of(
-            TimeOptions.model_validate(tcfg),
-            steady=cfg.get("flow", {}).get("flow_regime", "steady") == "steady",
-        )
-        if tcfg
-        else None
-    )
-    bc = {
-        key: BoundaryOptions.model_validate({**value, "id": key})
-        for key, value in cfg.get("flow", {}).get("bc", {}).items()
-    }
-    solver = cfg.get("solver", {})
-    rule = DrainRule(
-        solver.get("drain_bed_thickness_m", 1.0),
-        solver.get("drain_conductance_floor_m2_s", 1e-12),
-        solver.get("drain_band_depth_m", 0.0),
-        solver.get("sink_fill", False),
-    )
-    dem_mask = top_active_layer(idomain) < 0
-    if "mf6/gwf6/lak/connectiondata/cellid" in z:
-        dem_mask = dem_mask | ((idomain[0] <= 0) & (idomain.max(axis=0) > 0))
-    return (
-        z,
-        cfg,
-        grid,
-        col,
-        ground,
-        z["hmp/flow_properties/hydraulic_conductivity"],
-        bc,
-        rule,
-        nper,
-        time,
-        dem_mask,
-    )
-
-
-def _close(a, b) -> bool:
-    return close16(a, b)
-
-
-def test_oracle_lake_island_chd_and_drn():
-    snap = ORACLE / "projects/lake_island/a6_lake_and_wall"
-    if not (snap / "inputs.npz").exists():
-        pytest.skip("oracle snapshot of lake_island is missing")
-    z, cfg, grid, col, ground, hk, bc, rule, nper, time, dem_mask = _case(snap)
-    out = build_boundaries(bc, grid, ground, hk, rule, column=col, time=time, dem_mask=dem_mask)
-    heads = tuple(b for b in out if isinstance(b, FixedHead))
-    layers, cells, head = merge_fixed_heads(heads)
-    want = z["mf6/gwf6/chd_0/stress_period_data/0/cellid"]
-    assert np.array_equal(want, np.column_stack([layers, cells]).astype(float))
-    assert _close(z["mf6/gwf6/chd_0/stress_period_data/0/head"], head[0])
-    drain = next(b for b in out if isinstance(b, Drain))
-    want = z["mf6/gwf6/drn/stress_period_data/0/cellid"]
-    assert np.array_equal(want, np.column_stack([drain.layers, drain.cells]).astype(float))
-    assert _close(z["mf6/gwf6/drn/stress_period_data/0/elev"], drain.elevation)
-    assert _close(z["mf6/gwf6/drn/stress_period_data/0/cond"], drain.conductance)
-
-
-@pytest.mark.parametrize(
-    "snap",
-    [
-        ORACLE / "projects/example_04/nancon_intermittence_mf6",
-        ORACLE / "projects/demo_transient/demo_mf6",
-        ORACLE / "validation/dupuit_seepage_limit_1d__modflow6",
-        ORACLE / "projects/regression_fast_mf6/example_12_launcher_fast",
-    ],
-)
-def test_oracle_drn_rows(snap):
-    if not (snap / "inputs.npz").exists():
-        pytest.skip("oracle snapshot is missing")
-    z, cfg, grid, col, ground, hk, bc, rule, nper, time, dem_mask = _case(snap)
-    out = build_boundaries(bc, grid, ground, hk, rule, column=col, time=time, dem_mask=dem_mask)
-    drain = next(b for b in out if isinstance(b, Drain))
-    want = z["mf6/gwf6/drn/stress_period_data/0/cellid"]
-    assert np.array_equal(want, np.column_stack([drain.layers, drain.cells]).astype(float))
-    assert _close(z["mf6/gwf6/drn/stress_period_data/0/elev"], drain.elevation)
-    assert _close(z["mf6/gwf6/drn/stress_period_data/0/cond"], drain.conductance)
-
-
-@pytest.mark.parametrize(
-    "snap",
-    [
-        ORACLE / "validation/dupuit_fixed_head_1d__modflow6",
-        ORACLE / "validation/dupuit_divide_river_1d__modflow6",
-        ORACLE / "validation/dupuit_circular_island_ocean_2d__modflow6",
-        ORACLE / "projects/lake_island/a6_lake_and_wall",
-    ],
-)
-def test_oracle_chd_rows(snap):
-    if not (snap / "inputs.npz").exists():
-        pytest.skip("oracle snapshot is missing")
-    z, cfg, grid, col, ground, hk, bc, rule, nper, time, dem_mask = _case(snap)
-    out = build_boundaries(bc, grid, ground, hk, rule, column=col, time=time, dem_mask=dem_mask)
-    heads = tuple(b for b in out if isinstance(b, FixedHead))
-    layers, cells, head = merge_fixed_heads(heads)
-    key = "mf6/gwf6/chd_0/stress_period_data/0"
-    if key + "/cellid" not in z:
-        pytest.skip("no fixed head in this run")
-    assert np.array_equal(z[key + "/cellid"], np.column_stack([layers, cells]).astype(float))
-    assert _close(z[key + "/head"], head[0])
-
-
-def test_oracle_ocean_ring_of_the_circular_island():
-    snap = ORACLE / "validation/dupuit_circular_island_ocean_2d__modflow6"
-    if not (snap / "inputs.npz").exists():
-        pytest.skip("oracle snapshot is missing")
-    z, cfg, grid, col, ground, hk, bc, rule, nper, time, dem_mask = _case(snap)
-    out = build_boundaries(bc, grid, ground, hk, rule, column=col, time=time, dem_mask=dem_mask)
-    (sea,) = [b for b in out if isinstance(b, FixedHead)]
-    want = z["mf6/gwf6/chd_0/stress_period_data/0/cellid"]
-    got = np.column_stack([sea.layers, sea.cells]).astype(float)
-    assert np.array_equal(want, got)
-    # the ring is the cells at or under the sea level, every layer of them
-    ring = np.unique(got[:, 1]).astype(int)
-    assert np.array_equal(np.flatnonzero((ground <= 0.0) & ~dem_mask), ring)

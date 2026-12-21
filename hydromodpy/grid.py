@@ -1,8 +1,20 @@
 """A two-dimensional grid of cells, structured or not: what every mesh engine returns.
 
-A `Grid` holds the nodes, the cells as rows of node indices, the cell centres and areas,
-and the faces between cells. A structured grid also keeps its (rows, columns) shape, row
-0 at the north. Every array is in metres, in the projected CRS of the site.
+A `Grid` holds the vertices, the cells as rows of vertex indices, the cell centres, and
+the faces between cells. A structured grid also keeps its (rows, columns) shape, row 0
+at the north. Every coordinate is in metres, in the projected CRS of the site.
+
+The signed area and the centroid of a cell come from the shoelace (Gauss) formula on
+its vertex ring p_i = (x_i, y_i), with p_{n} = p_{0}:
+
+    A = 1/2 * sum_i (x_i * y_{i+1} - x_{i+1} * y_i)   (signed: negative on a clockwise ring)
+    C = 1/(6 A) * sum_i (p_i + p_{i+1}) * (x_i * y_{i+1} - x_{i+1} * y_i)
+
+The cell area is |A|; the centroid formula divides by the signed A, so a clockwise ring
+gives the same centroid as an anticlockwise one.
+
+A face is an edge shared by two cells; `geometry(grid)` tables the edges, the faces and
+the cell adjacency of the grid.
 """
 
 from __future__ import annotations
@@ -22,14 +34,19 @@ VERTEX_MERGE_M = 1.0e-3
 BOX_SIDES = ("west", "east", "south", "north")
 """The sides of the vertex box, in the order a boundary edge on two sides takes them."""
 
+SIDE_TOLERANCE_REL = 1.0e-8
+"""Share of the larger span of the vertex box within which an edge midpoint lies on a side."""
+
+SIDE_TOLERANCE_ABS_M = 1.0e-9
+"""Smallest distance [m] at which an edge midpoint still lies on a side of the box."""
+
 
 @dataclass(frozen=True)
 class FaceTable:
-    """Faces of the mesh that follow a line family (rivers, lakes, barriers, sides...).
+    """Faces of the mesh that follow a line family, oriented along its line.
 
-    One row per face, oriented along its line: `cell_a` lies left of the line and
-    `cell_b` right of it, -1 on the domain boundary. `family` indexes `names`, and the
-    zones index `Grid.zone_names`, -1 when unknown. Dtypes are the ones the v2 stores.
+    `cell_a` lies left of the line and `cell_b` right of it, -1 on the domain boundary.
+    `family` indexes `names`, the zones index `Grid.zone_names`, -1 when unknown.
     """
 
     names: tuple[str, ...]
@@ -54,17 +71,24 @@ class Chain:
 
 @dataclass(frozen=True)
 class Grid:
-    """Cells of a mesh. `cells` rows list node indices, -1 padded after the last node.
+    """The cells of a mesh, in the projected CRS of the site, all lengths in metres.
 
-    `cells` keeps the dtype the v2 stores: int64 for triangles and quadrilaterals, int32
-    padded with -1 for polygons. `faces` and `chains` carry the line families the engine
-    followed, `cell_zone` the zone of each cell. `seed` is the seed of a generated mesh.
+    `vertices` is (n_nodes, 2) float64 of x, y. `cells` is (n_cells, max_nodes) of vertex
+    indices into `vertices`, -1 padded after the last corner of the cell. `centres` is
+    (n_cells, 2) float64, the cell centre as the engine defines it (`center_kind`):
+    `cell_center` of a structured grid, `vertex_mean` of a triangulation, `generator` of
+    a Voronoi cell, `interior_point` of the catchment. `engine` names the engine that
+    built the grid, `shape` its (rows, columns) when structured, row 0 at the north.
+    `families` maps a family name to its cell indices. `faces` and `chains` carry the
+    line families the engine followed, `cell_zone` the zone of each cell as an index into
+    `zone_names` (-1 unknown). `seed` is the seed of a generated mesh, `notes` its
+    statements.
     """
 
     vertices: np.ndarray  # (n_nodes, 2) float64, x and y in metres
-    cells: np.ndarray  # (n_cells, max_nodes) integer node indices, -1 after the last node
+    cells: np.ndarray  # (n_cells, max_nodes) vertex indices, -1 after the last corner
     centres: np.ndarray  # (n_cells, 2) float64
-    engine: str  # the mesh engine that built it, "regular", "catchment", ...
+    engine: str  # the mesh engine that built it, "regular", "triangle", "catchment", ...
     shape: tuple[int, int] | None = None  # (rows, columns) of a structured grid, row 0 north
     crs: str | None = None  # the projected CRS, "EPSG:2154"
     center_kind: str = "cell_center"  # cell_center, generator, vertex_mean, interior_point
@@ -78,31 +102,21 @@ class Grid:
 
     @property
     def n_cells(self) -> int:
+        """The number of cells."""
         return int(self.cells.shape[0])
 
     @property
     def area(self) -> np.ndarray:
-        """Cell areas in m2, by the shoelace formula."""
-        return polygon_areas(self.vertices, self.cells)
+        """Cell areas in m2, |A| of the shoelace formula on each vertex ring."""
+        xy = np.asarray(self.vertices, dtype=np.float64)[:, :2]
+        rows = np.asarray(self.cells, dtype=np.int64)
+        return _areas_and_centroids(xy, rows, _next_corner(rows))[0]
 
     @property
     def face_cells(self) -> np.ndarray:
-        """(n_interior_faces, 2): the two cells of each face shared by two cells, smaller id first."""
+        """(n_faces, 2): the two cells of each face shared by two cells, smaller id first."""
         geo = geometry(self)
         return geo.edge_cells[geo.edge_cells[:, 1] >= 0]
-
-    @property
-    def face_length(self) -> np.ndarray:
-        """Length of each interior face, in the order of `face_cells`."""
-        geo = geometry(self)
-        return geo.edge_length[geo.edge_cells[:, 1] >= 0]
-
-    @property
-    def face_distance(self) -> np.ndarray:
-        """Distance between the two centres of each interior face."""
-        cells = self.face_cells
-        d = self.centres[cells[:, 1]] - self.centres[cells[:, 0]]
-        return np.hypot(*d.T)
 
     def family(self, name: str) -> np.ndarray:
         """Cell indices of a named family: its chain cells and both sides of its faces."""
@@ -117,11 +131,10 @@ class Grid:
 
 @dataclass(frozen=True)
 class Geometry:
-    """Areas, area centroids, edge table and CSR adjacency of a grid, from `geometry(grid)`.
+    """Areas, centroids, edge table and CSR adjacency of a grid, from `geometry(grid)`.
 
-    `edge_nodes` rows hold `node_a < node_b` and are sorted by that pair. `edge_cells` rows
-    hold `cell_a < cell_b` on an interior edge and `(cell, -1)` on the domain boundary. The
-    adjacency is the CSR graph of the interior edges, neighbours sorted ascending.
+    `edge_nodes` rows hold `node_a < node_b` and are sorted by that pair. `edge_cells`
+    rows hold `cell_a < cell_b` on an interior edge and `(cell, -1)` on the boundary.
     """
 
     padded: np.ndarray  # (n_cells, k) int32, node indices, -1 after the last node
@@ -141,10 +154,10 @@ class Geometry:
 
 
 def geometry(grid: Grid) -> Geometry:
-    """Padded rows, areas, area centroids, edges and adjacency of a grid, derived once.
+    """Padded rows, areas, centroids, edges and adjacency of a grid, kept on the grid.
 
-    Raises E300 when an edge is shared by more than two cells or a cell uses one edge twice.
-    The result is kept on the grid, so a second call is free.
+    Raises E300 when an edge is shared by more than two cells or a cell uses one edge
+    twice. The result is kept on the grid, so a second call is free.
     """
     kept = grid.__dict__.get("_geometry")
     if kept is not None:
@@ -184,13 +197,15 @@ def _next_corner(padded: np.ndarray) -> np.ndarray:
     return np.where(cols + 1 < lengths[:, None], cols + 1, 0)
 
 
-def _corner_crosses(
+def _ring_terms(
     vertices: np.ndarray, padded: np.ndarray, next_col: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """First corner, each corner and the next one relative to it, and their cross product.
+    """The first corner of each cell, its corners and their next ones, and the shoelace
+    cross products x_i * y_{i+1} - x_{i+1} * y_i.
 
-    Coordinates are taken relative to the first corner of each cell: in Lambert-93 the raw
-    cross products reach 1e12 m2 and lose the last digits.
+    Corners are taken relative to the first corner of their cell: at Lambert-93
+    magnitudes the raw cross products reach 1e12 m2 and lose their last digits, and the
+    sum of the relative cross products is the same as the raw one.
     """
     valid = padded >= 0
     rows = np.arange(padded.shape[0])[:, None]
@@ -202,20 +217,14 @@ def _corner_crosses(
     return origin, p, q, cross
 
 
-def polygon_areas(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
-    """Area of each cell polygon (shoelace), whatever its orientation."""
-    rows = np.asarray(cells, dtype=np.int64)
-    if rows.ndim != 2 or rows.shape[1] == 0:
-        return np.zeros(len(rows))
-    xy = np.asarray(vertices, dtype=np.float64)[:, :2]
-    cross = _corner_crosses(xy, rows, _next_corner(rows))[3]
-    return 0.5 * np.abs(cross.sum(axis=1))
-
-
 def _areas_and_centroids(
     vertices: np.ndarray, padded: np.ndarray, next_col: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    origin, p, q, cross = _corner_crosses(vertices, padded, next_col)
+    """Per cell, the area |A| in m2 and the centroid C of its vertex ring, with the signed
+    A = 1/2 * sum_i cross_i and C = sum_i (p_i + p_{i+1}) * cross_i / (6 A)."""
+    if padded.ndim != 2 or padded.shape[1] == 0:
+        return np.zeros(len(padded)), np.zeros((len(padded), 2))
+    origin, p, q, cross = _ring_terms(vertices, padded, next_col)
     signed_double = cross.sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
         cx = ((p[..., 0] + q[..., 0]) * cross).sum(axis=1) / (3.0 * signed_double)
@@ -285,12 +294,6 @@ def amend(grid: Grid, **changes) -> Grid:
     return new
 
 
-def faces(grid: Grid) -> tuple[np.ndarray, np.ndarray]:
-    """Every face of the grid: (cells (nf, 2), -1 outside; nodes (nf, 2)), sorted by node pair."""
-    geo = geometry(grid)
-    return geo.edge_cells, geo.edge_nodes
-
-
 def edge_ids(grid: Grid, node_a: np.ndarray, node_b: np.ndarray) -> np.ndarray:
     """Id of the edge joining each pair of nodes, -1 where none does, either node order."""
     geo = geometry(grid)
@@ -340,13 +343,14 @@ def neighbours(grid: Grid, cell: int) -> np.ndarray:
 def box_side_of_edges(vertices: np.ndarray, node_a: np.ndarray, node_b: np.ndarray) -> np.ndarray:
     """Per edge, the index in `BOX_SIDES` of the side of the vertex box it lies on, else -1.
 
-    An edge lies on a side when its midpoint is within 1e-8 of the larger span of the box
-    (1e-9 m at least) from that side's line. An edge on two sides, at a corner, takes the
-    first in `BOX_SIDES`. The caller picks the boundary edges.
+    An edge lies on a side when its midpoint is within `SIDE_TOLERANCE_REL` of the larger
+    span of the box (`SIDE_TOLERANCE_ABS_M` at least) from that side's line. An edge on
+    two sides, at a corner, takes the first in `BOX_SIDES`. The caller picks the boundary
+    edges.
     """
     xy = np.asarray(vertices, dtype=np.float64)[:, :2]
     low, high = xy.min(axis=0), xy.max(axis=0)
-    tolerance = max(1.0e-9, 1.0e-8 * max(*(high - low), 1.0))
+    tolerance = max(SIDE_TOLERANCE_ABS_M, SIDE_TOLERANCE_REL * max(*(high - low), 1.0))
     middle = 0.5 * (xy[np.asarray(node_a)] + xy[np.asarray(node_b)])
     sides = np.full(middle.shape[0], -1, dtype=np.int64)
     for index, (axis, value) in enumerate(((0, low[0]), (0, high[0]), (1, low[1]), (1, high[1]))):
@@ -450,10 +454,3 @@ def _locate_structured(grid: Grid, pts: np.ndarray) -> np.ndarray:
     out = np.full(len(pts), -1, dtype=np.int64)
     out[inside] = row[inside].astype(np.int64) * ncol + col[inside].astype(np.int64)
     return out
-
-
-def cells_in(grid: Grid, polygon) -> np.ndarray:
-    """Indices of the cells whose centre lies inside a shapely polygon."""
-    from shapely import contains_xy
-
-    return np.flatnonzero(contains_xy(polygon, grid.centres[:, 0], grid.centres[:, 1]))

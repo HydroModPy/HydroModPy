@@ -1,8 +1,10 @@
-"""Cells of a grid: sides, rivers, points, rasters, polygons, lines, barriers and regions.
+"""Cells of a grid: sides, rivers, labels, rasters, polygons, lines, barriers, regions.
 
 Every consumer reads the cells that carry a side, a stream or a named family through these
 functions, whatever the mesh engine. A cell is a row of `Grid.cells`, a family comes from
-the face table and the chains of the grid.
+the face table and the chains of the grid. A vector layer (a watershed, a lake, a
+geology polygon) reaches the cells through `vector_cell_mask`, `watershed_cell_mask` or
+`cell_area_fraction`, by touch, by centre or by shared area.
 
 A head fixed on a side is applied to the cells `side_cells` names. They are not at the
 same distance from the side on every engine: half a cell on a regular grid, a third of a
@@ -26,21 +28,24 @@ from hydromodpy.grid import (
     edge_between,
     edge_ids,
     geometry,
-    locate,
 )
-from hydromodpy.mesh.plan import BARRIERS, RIVERS
+from hydromodpy.mesh.inputs import BARRIERS, RIVERS
 
 SIDE_IDS = ("west_side", "east_side", "south_side", "north_side")
 """Side ids, as the flow configuration names them."""
 
 _RIVER_LABELS = frozenset({"stream", "river"})
+"""The support labels that mean the river cells."""
+
 _CENTRE_TOLERANCE_REL = 1.0e-6
+"""Share of the cell size within which a centre lies on a box side."""
+
 _CENTRE_TOLERANCE_ABS_M = 1.0e-9
+"""Smallest distance [m] at which a centre still lies on a box side."""
 
 ON_LINE_SHARE = 0.5
 """A family face lies on a barrier line when its midpoint is within this share of its
-length from the line: the faces along a lake shore follow the resampled ring, a chord of
-the shore the line was laid on."""
+length from the line: the faces along a lake shore follow the resampled ring."""
 
 ON_CENTRE_SHARE = 1.0e-9
 """A cell centre lies on a barrier line when it is closer than this share of the median
@@ -53,6 +58,10 @@ _TIE_TOLERANCE_M = 1.0e-6
 """Distance under which a crossing point counts as lying on a cell edge. A crossing found
 in floating point lands a few ulps off the edge it should sit on, about 1e-9 m at
 Lambert-93 magnitudes."""
+
+ZONAL_LOWERED_TOL_M = 1.0e-6
+"""A zonal top this far below the centre sample counts as lowered: a real incision,
+not the float noise of the zonal mean."""
 
 _PERCENTILE = {"p10": 10.0, "p25": 25.0}
 _STATS = ("mean", "median", "min", "max", "p10", "p25")
@@ -72,13 +81,12 @@ def face_rows(grid: Grid, family: str) -> np.ndarray:
 
 
 def side_cells(grid: Grid, side: str) -> np.ndarray:
-    """Sorted ids of the cells that carry one outer side.
+    """Sorted ids of the cells that carry one outer side (`west_side`, ...).
 
-    `side` is `west_side`, `east_side`, `south_side` or `north_side`. The cells are those
-    with a face in the family `boundary:<side>`. On a mesh centred on its generators a fixed
-    head belongs on the boundary, so the side takes the cells whose centre lies on it, within
-    1e-6 of the cell size, and falls back to the cells with a face on the side, with a
-    warning, when no centre lies there.
+    The cells are those with a face in the family `boundary:<side>`. On a mesh centred on
+    its generators a fixed head belongs on the boundary, so the side takes the cells whose
+    centre lies on it, within 1e-6 of the cell size, and falls back to the cells with a
+    face on the side, with a warning, when no centre lies there.
     """
     if side not in SIDE_IDS:
         raise MeshError(f"unsupported side id {side!r}, use one of {SIDE_IDS}", code="E303")
@@ -111,11 +119,7 @@ def _cells_centred_on_side(grid: Grid, side: str) -> np.ndarray:
 
 
 def stream_cells(grid: Grid) -> np.ndarray:
-    """Sorted ids of the river cells.
-
-    An engine that cuts the river into faces gives the cells on both sides of every `rivers`
-    face. An engine that rasterizes it gives the cells of its `rivers` chains.
-    """
+    """Sorted ids of the river cells: both sides of every `rivers` face, else its chains."""
     rows = face_rows(grid, RIVERS)
     if rows.any():
         cells = np.concatenate([grid.faces.cell_a[rows], grid.faces.cell_b[rows]])
@@ -127,7 +131,7 @@ def stream_cells(grid: Grid) -> np.ndarray:
 def label_cells(grid: Grid, label: str) -> np.ndarray:
     """Sorted ids of the cells one support label selects, empty when it matches nothing.
 
-    `stream` and `river` give the river cells, a side id gives the cells of that side, and
+    `stream` and `river` give the river cells, a side id the cells of that side, and
     `boundary:<name>` every cell with a face in that boundary family.
     """
     text = str(label).strip()
@@ -141,11 +145,7 @@ def label_cells(grid: Grid, label: str) -> np.ndarray:
 
 
 def side_center_offset_m(grid: Grid) -> np.ndarray:
-    """Distance [m] from the centre of each side cell to its side.
-
-    One value per pair of a side and a cell that carries it, on the four sides of the vertex
-    box. Empty when no side family exists.
-    """
+    """Distance [m] from the centre of each side cell to its side, on the four box sides."""
     distances = []
     for side in SIDE_IDS:
         cells = side_cells(grid, side)
@@ -157,60 +157,8 @@ def side_center_offset_m(grid: Grid) -> np.ndarray:
 
 
 def annotate_side_cells(grid: Grid, statement: str) -> Grid:
-    """The grid with the engine's side statement added to its notes.
-
-    `statement` says which cells carry a side head on this engine. `quality` reads the
-    median side-centre distance from the grid itself.
-    """
+    """The grid with the engine's side statement added to its notes."""
     return amend(grid, notes=(*grid.notes, statement))
-
-
-# Points.
-
-
-def locate_nearest(grid: Grid, xy) -> np.ndarray:
-    """The cell holding each point, or the cell with the nearest centre outside the grid."""
-    from scipy.spatial import cKDTree
-
-    points = np.atleast_2d(np.asarray(xy, dtype=float))
-    cells = locate(grid, points)
-    lost = cells == -1
-    if lost.any():
-        cells[lost] = cKDTree(grid.centres).query(points[lost])[1]
-    return cells
-
-
-def locate_near(grid: Grid, xy) -> np.ndarray:
-    """The cell of each point, or of the nearest centre within one cell size.
-
-    A point outside takes the nearest cell only when its distance to that cell is at most
-    the cell size, the square root of the cell area. Farther out it gets -1 and a warning
-    names the point, because a gauge that far from the mesh is a coordinate error.
-    """
-    import shapely
-    from scipy.spatial import cKDTree
-
-    points = np.atleast_2d(np.asarray(xy, dtype=float))
-    cells = locate(grid, points)
-    lost = np.flatnonzero(cells == -1)
-    if lost.size == 0:
-        return cells
-    nearest = np.asarray(cKDTree(grid.centres).query(points[lost])[1], dtype=np.int64)
-    geo = geometry(grid)
-    polygons = cell_polygons(grid.vertices, geo.padded[nearest])
-    distance = shapely.distance(polygons, shapely.points(points[lost]))
-    size = np.sqrt(geo.areas[nearest])
-    near = distance <= size
-    cells[lost[near]] = nearest[near]
-    for index in np.flatnonzero(~near).tolist():
-        x, y = points[lost[index]]
-        warnings.warn(
-            f"point ({x:.2f}, {y:.2f}) lies {distance[index]:.1f} m outside the mesh, farther "
-            f"than the size {size[index]:.1f} m of the nearest cell {int(nearest[index])}, "
-            "so it is not located on any cell",
-            stacklevel=2,
-        )
-    return cells
 
 
 # Raster on cells.
@@ -231,8 +179,8 @@ class ZonalTop:
 def rasterize_cell_ids(grid: Grid, *, transform, out_shape: tuple[int, int]) -> np.ndarray:
     """Burn each cell polygon id into a raster (fill -1, int32).
 
-    A pixel belongs to the cell whose polygon contains its centre. Triangles, quads and
-    polygons are all read from `cells`. `transform` is the rasterio order (a, b, c, d, e, f).
+    A pixel belongs to the cell whose polygon contains its centre. `transform` is the
+    rasterio order (a, b, c, d, e, f).
     """
     from rasterio import Affine
     from rasterio.features import rasterize
@@ -251,34 +199,7 @@ def rasterize_cell_ids(grid: Grid, *, transform, out_shape: tuple[int, int]) -> 
     )
 
 
-def regular_grid_cell_ids(
-    *,
-    dem_transform,
-    dem_shape: tuple[int, int],
-    grid_bounds: tuple[float, float, float, float],
-    grid_shape: tuple[int, int],
-) -> np.ndarray:
-    """Cell id of every DEM pixel on a regular grid (-1 outside it).
-
-    The structured twin of `rasterize_cell_ids`. A pixel belongs to the cell whose box
-    contains its centre and the id is `row * ncols + col`, row 0 north. `grid_bounds` is
-    (xmin, xmax, ymin, ymax) and `grid_shape` is (nrows, ncols).
-    """
-    xmin, xmax, ymin, ymax = (float(v) for v in grid_bounds)
-    nrows, ncols = (int(v) for v in grid_shape)
-    dem_rows, dem_cols = (int(v) for v in dem_shape)
-    a, c, e, f = (float(dem_transform[i]) for i in (0, 2, 4, 5))
-    xs = c + (np.arange(dem_cols) + 0.5) * a
-    ys = f + (np.arange(dem_rows) + 0.5) * e
-    col = np.floor((xs - xmin) / ((xmax - xmin) / ncols)).astype(np.int64)
-    row = np.floor((ymax - ys) / ((ymax - ymin) / nrows)).astype(np.int64)
-    col_ok = (col >= 0) & (col < ncols)
-    row_ok = (row >= 0) & (row < nrows)
-    labels = row[:, None] * ncols + col[None, :]
-    return np.where(row_ok[:, None] & col_ok[None, :], labels, -1).astype(np.int32)
-
-
-def grouped_reduce(labels: np.ndarray, values: np.ndarray, *, n_cells: int, stat: str):
+def _grouped_reduce(labels: np.ndarray, values: np.ndarray, *, n_cells: int, stat: str):
     """Per-cell statistic over the pixels whose label is the cell id (NaN if empty).
 
     Only pixels with a finite value and `0 <= label < n_cells` contribute.
@@ -335,14 +256,13 @@ def zonal_top(
     """Zonal per-cell top from the DEM, thalweg-preserving on channel cells.
 
     A single bilinear sample at the cell centre aliases an incised channel, since the centre
-    often lands on a bank. This reduces every DEM pixel whose centre falls inside a cell, with
-    a thalweg-preserving statistic (`channel_stat`) on a cell that holds a channel pixel and an
-    area statistic (`hillslope_stat`) on the others. `centroid_top` is the single-sample
-    projection, kept for cells finer than `min_pixels` pixels, for cells the raster does not
-    cover and as the reference of the spike guard on hillslope cells. `active` (one flag per
-    cell) leaves the other cells on `centroid_top` and out of every count. `min_thickness_m`
-    keeps a lowered top above `bottom`. Pixels come from `labels`, or from `grid` burned on the
-    DEM grid.
+    often lands on a bank. This reduces every DEM pixel whose centre falls inside a cell,
+    with `channel_stat` on a cell that holds a channel pixel and `hillslope_stat` on the
+    others. `centroid_top` is the single-sample projection, kept for cells finer than
+    `min_pixels` pixels, for cells the raster does not cover and as the reference of the
+    spike guard on hillslope cells. `active` leaves the other cells on `centroid_top`.
+    `min_thickness_m` keeps a lowered top above `bottom`. Pixels come from `labels`, or
+    from `grid` burned on the DEM grid.
     """
     dem = np.asarray(dem, dtype=float)
     centroid_top = np.asarray(centroid_top, dtype=float).reshape(-1)
@@ -362,13 +282,13 @@ def zonal_top(
     labels = np.where(in_live & live[np.clip(labels, 0, n_cells - 1)], labels, -1)
     lab_all = np.where(finite, labels, -1)
     counts = _pixel_counts(lab_all, n_cells)
-    hill_val = grouped_reduce(lab_all, dem, n_cells=n_cells, stat=hillslope_stat)
+    hill_val = _grouped_reduce(lab_all, dem, n_cells=n_cells, stat=hillslope_stat)
 
     if channel_mask is not None:
         chan = np.asarray(channel_mask, dtype=bool)
         lab_chan = np.where(finite & chan, labels, -1)
         ch_counts = _pixel_counts(lab_chan, n_cells)
-        ch_val = grouped_reduce(lab_chan, dem, n_cells=n_cells, stat=channel_stat)
+        ch_val = _grouped_reduce(lab_chan, dem, n_cells=n_cells, stat=channel_stat)
         is_channel = (ch_counts >= 1) & live
     else:
         ch_counts = np.zeros(n_cells, dtype=int)
@@ -400,7 +320,7 @@ def zonal_top(
         top = np.where(clamp, floor, top)
 
     delta = top - centroid_top
-    lowered = used_zonal & (delta < -1e-6)
+    lowered = used_zonal & (delta < -ZONAL_LOWERED_TOL_M)
     info = {
         "n_cells": float(int(live.sum())),
         "n_zonal": float(int(used_zonal.sum())),
@@ -456,12 +376,9 @@ def vector_cell_mask(
 ) -> np.ndarray:
     """Boolean per-cell mask of the cells one vector layer reaches.
 
-    `rule="touch"` keeps every cell the geometry intersects, the rule a linework needs: on a
-    Voronoi mesh the centroid rule drops about half the cells of a line one cell wide.
-    `rule="centroid"` keeps the cells whose centre the geometry contains, the rule an areal
-    layer needs, because touch inclusion adds a ring of cells that lie mostly outside.
-    `distance_m` widens the touch test to every cell within that distance, as a `dwithin`
-    predicate and not as a buffer. It is refused with the centroid rule. `polygons` is
+    `rule="touch"` keeps every cell the geometry intersects; `rule="centroid"` keeps the
+    cells whose centre the geometry contains. `distance_m` widens the touch test to every
+    cell within that distance, and is refused with the centroid rule. `polygons` is
     `cell_polygons(grid.vertices, grid.cells)` when the caller already holds it.
     """
     from shapely.strtree import STRtree
@@ -498,11 +415,14 @@ def vector_cell_mask(
     return mask
 
 
-def watershed_cell_mask(grid: Grid, watershed) -> np.ndarray:
-    """Cells whose centroid the delineated watershed (a GeoDataFrame) covers."""
-    return vector_cell_mask(
-        grid, list(watershed.geometry), geometry_crs=watershed.crs, rule="centroid"
-    )
+def watershed_cell_mask(grid: Grid, watershed, *, geometry_crs) -> np.ndarray:
+    """Boolean per-cell mask of the cells whose centre the watershed polygon covers.
+
+    The catchment series of a run and the discharge of its calibration trial are summed
+    over these cells, so a run and its trial read one support. `watershed` is the polygon
+    (or polygons) of the delineated catchment, in `geometry_crs`.
+    """
+    return vector_cell_mask(grid, watershed, geometry_crs=geometry_crs, rule="centroid")
 
 
 def cell_area_fraction(
@@ -511,8 +431,7 @@ def cell_area_fraction(
     """Share of each cell's area inside an areal layer, in [0, 1].
 
     A cell the layer contains gets 1, a cell it misses gets 0, and a cell its outline
-    crosses gets the area of the intersection over the area of the cell. It is the
-    area-weighted overlay that maps a polygon layer onto cells. A degenerate cell gets 0.
+    crosses gets the area of the intersection over the area of the cell.
     """
     import shapely
 
@@ -548,12 +467,7 @@ def cell_area_fraction(
 
 @dataclass(frozen=True)
 class LineCrossingMask:
-    """The cells a linework crosses, and how many line parts needed the fallback.
-
-    `n_fallback_parts` counts the parts that crossed no centre-to-centre segment and got the
-    cell holding their midpoint. `n_outside_parts` counts the parts that touch no usable cell
-    polygon, which are left out of the mask.
-    """
+    """The cells a linework crosses, and how many line parts needed the fallback."""
 
     mask: np.ndarray
     n_fallback_parts: int
@@ -593,18 +507,11 @@ def line_crossing_cell_mask(
 ) -> LineCrossingMask:
     """Mask of the cells holding a point where a line crosses the face graph.
 
-    The face graph joins the centres of every two cells that share an edge. A cell belongs to
-    the line when it contains a point where the line crosses one of those segments. On a
-    regular grid the segments are the cell medians, which is the thin line a raster line
-    tool draws. The result is thin, neither Bresenham nor all-touched, so a mapped network is
-    not drawn thicker than the one-cell-wide chain of the simulated one. A boundary cell also
-    joins its centre to the midpoint of each unshared edge.
-
-    Ties are conservative: a crossing on an edge marks both cells, a crossing on a node every
-    cell around it. A line part that crosses no segment marks the cell holding its midpoint.
-    When that midpoint lies off the mesh the part keeps the cell it enters nearest to the
-    midpoint. A part that enters no usable cell is counted in `n_outside_parts` and marks
-    nothing. `active` is applied last.
+    The face graph joins the centres of every two cells that share an edge; a boundary
+    cell also joins its centre to the midpoint of each unshared edge. The result is thin,
+    neither Bresenham nor all-touched. Ties are conservative: a crossing on an edge marks
+    both cells. A line part that crosses no segment marks the cell holding its midpoint,
+    and a part that enters no usable cell marks nothing. `active` is applied last.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -730,8 +637,7 @@ class BarrierFace:
     """One mesh face crossed by a barrier line.
 
     `cell_a < cell_b` are the two cells sharing the face, `s` is the normalised position
-    [0, 1] of the crossing along the line (to interpolate a per-vertex depth) and `length` the
-    face length [m] (to weight the face conductance).
+    [0, 1] of the crossing along the line and `length` the face length [m].
     """
 
     cell_a: int
@@ -771,11 +677,10 @@ def barrier_faces_from_line(grid: Grid, line, *, exact_faces: bool) -> list[Barr
 def barrier_edges(grid: Grid, line, *, exact_faces: bool) -> np.ndarray:
     """Interior edge ids a barrier line bars, sorted.
 
-    `exact_faces` says the engine cuts the mesh along its lines (triangle, voronoi). Then they
-    are the faces of the `barriers` family that lie on `line` (`ON_LINE_SHARE`), plus the faces
-    `line` crosses where no family face covers it: a stretch the engine could not follow,
-    within one face length of its ends, or a mesh without the family. On a staircase engine
-    they are the faces `line` crosses.
+    `exact_faces` says the engine cuts the mesh along its lines (triangle, voronoi). Then
+    they are the faces of the `barriers` family that lie on `line`, plus the faces `line`
+    crosses where no family face covers it. On a staircase engine they are the faces `line`
+    crosses.
     """
     import shapely
 
@@ -853,10 +758,9 @@ def _uncovered(grid: Grid, line, edges: np.ndarray) -> list[tuple[float, float]]
 def crossed_edges(grid: Grid, line) -> np.ndarray:
     """Interior edge ids whose centre-to-centre segment `line` crosses, in edge order.
 
-    On a grid these faces are the staircase that separates the cells on either side of the
-    line. A line through cell centres lies along their segments or touches them at an end and
-    crosses none there, so it would bar nothing. It is then tested `SIDE_SHIFT_SHARE` of a
-    link to its left, which bars the faces on that side of the centres.
+    A line through cell centres lies along their segments and crosses none there, so it
+    would bar nothing. It is then tested `SIDE_SHIFT_SHARE` of a link to its left, which
+    bars the faces on that side of the centres.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -883,9 +787,9 @@ def crossed_edges(grid: Grid, line) -> np.ndarray:
 def components_without(geo: Geometry, cut_a: np.ndarray, cut_b: np.ndarray) -> np.ndarray:
     """Connected components of the cells once the faces `cut_a | cut_b` are cut.
 
-    The cut goes by cell pair: two cells that share several edges are split when their pair
-    is cut, whatever edge the pair came from. Labels number the regions in the order of their
-    first cell.
+    The cut goes by cell pair: two cells that share several edges are split when their
+    pair is cut, whatever edge the pair came from. Labels number the regions in the order
+    of their first cell.
     """
     n_cells = geo.n_cells
     interior = geo.edge_cells[:, 1] >= 0

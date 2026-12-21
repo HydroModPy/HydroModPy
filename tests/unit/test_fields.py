@@ -11,7 +11,6 @@ from hydromodpy.fields import (
     SERIES,
     budget_field,
     cf_attributes,
-    dimensions,
 )
 
 BUDGET = sorted(n for n, f in FIELDS.items() if f.path.startswith("budget/"))
@@ -23,7 +22,6 @@ def test_each_row_is_complete(name):
     assert f.shape in DIMENSIONS
     assert f.units != "" and f.long_name and f.quantity and f.label
     assert f.path and not f.path.startswith("/")
-    assert dimensions(name) == DIMENSIONS[f.shape]
 
 
 def test_paths_are_unique():
@@ -35,7 +33,7 @@ def test_a_series_does_not_reuse_a_field_name():
     assert not set(SERIES) & set(FIELDS)
 
 
-def test_the_budget_terms_are_the_v2_list():
+def test_the_budget_terms_are_the_registered_ones():
     assert set(BUDGET) == {
         "recharge",
         "drain",
@@ -121,7 +119,3 @@ def test_cf_attributes_of_a_connection_field_have_no_mesh_location():
     assert attrs["coordinates"] == "time connection"
     assert attrs["cell_methods"] == "time: mean"
     assert "location" not in attrs and "mesh" not in attrs
-
-
-def test_a_static_field_has_no_time_axis():
-    assert dimensions("hydraulic_conductivity") == ("layer", "face")

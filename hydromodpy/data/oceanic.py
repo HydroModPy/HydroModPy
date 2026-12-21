@@ -1,13 +1,13 @@
-"""Sea level for the ocean boundary: a constant, chronicles of the user, or a SHOM tide gauge.
+"""Sea level for the ocean boundary: a constant, chronicles of the user, or a SHOM gauge.
 
-A constant is one value over every day of the run. A file entry is a folder of chronicles
-read by `stations.read_chronicles`. A SHOM entry names its gauges with `station_ids`, or
-searches the gauge nearest to the centre of the mask. A named gauge wins over the mask
-a project run fills in. The hourly series of a gauge is kept in the data folder as
-`sealevel_shom_<id>_<start>_<end>_H.csv`, and a run that finds it asks no gauge list.
+A constant is one value over every day of the run. A file entry is a folder of
+chronicles read by `chronicles.read_chronicles`. A SHOM entry names its gauges with
+`station_ids`, or searches the gauge nearest to the centre of the mask. The hourly
+series of a gauge is kept in the data folder as `sealevel_shom_<id>_<start>_<end>_H.csv`.
 
-v2: data/variables/oceanic/ (config, constant, apis/shom). Not ported: the `.nc` and `.tif`
-sea level grids of a file entry, which no oracle case reads.
+The sea level is an optional boundary: a file source whose stations all lie outside
+the watershed mask warns and answers empty, and the model step refuses later if an
+ocean boundary needs a level it cannot get.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from hydromodpy.errors import DataError
 from . import http
 from .chronicles import naive_utc, read_chronicles
 from .hydrography import box_in
-from .lock import locked_of, reject_frozen_download
+from .lock import key_of, locked_of, reject_frozen
 from .source import (
     INTERNAL_UNIT,
     FileOptions,
@@ -36,6 +36,7 @@ from .source import (
     Window,
     source,
 )
+from .stations import haversine_km
 
 API_BASE = "https://services.data.shom.fr/maregraphie"
 CHUNK_DAYS = 31
@@ -61,15 +62,17 @@ class OceanicShom(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     source: Literal["shom"] = "shom"
-    station_ids: list[StationName] | None = Field(None, description="SHOM ids of the gauges.")
+    station_ids: list[StationName] | None = Field(
+        None, description="Gauge ids. Unset: the nearest to the mask centre."
+    )
     mask_path: Path | None = Field(
-        None, description="Mask whose centre is the point the nearest gauge is searched from."
+        None, description="Mask whose centre the nearest gauge is searched from."
     )
     fallback_search_radius_km: float | None = Field(
-        None, gt=0.0, description="Largest distance in km to the nearest gauge. Unset: no limit."
+        None, gt=0.0, description="Search radius in km. Unset: no limit."
     )
     require_observations: bool = Field(True, description="Refuse a gauge that answers nothing.")
-    force_refresh: bool = Field(False, description="Download again instead of reading the file.")
+    force_refresh: bool = Field(False, description="Download again.")
 
 
 class OceanicData(Window):
@@ -105,7 +108,14 @@ def oceanic_constant(spec: OceanicConstant, request: Request, call: Call) -> Loa
 
 @source("oceanic", "file", kind="points")
 def oceanic_file(spec: OceanicFile, request: Request, call: Call) -> Loaded:
-    return read_chronicles(spec, request, call, variable="oceanic", unit=INTERNAL_UNIT["oceanic"])
+    """The chronicles of the folder, in metres.
+
+    The sea level is an optional boundary: a gauge lies on the coast, so an empty
+    result inside the basin warns and answers empty instead of refusing.
+    """
+    return read_chronicles(
+        spec, request, call, variable="oceanic", unit=INTERNAL_UNIT["oceanic"], refuse_empty=False
+    )
 
 
 # -- SHOM -----------------------------------------------------------------------------------
@@ -128,18 +138,20 @@ def _gauge_by_id(gauges, station_id: str) -> str:
 
 
 def _find_nearest(gauges, *, lat: float, lon: float, radius_km: float | None) -> str:
-    """The gauge nearest to a WGS84 point, by distance in degrees as the v2 does."""
+    """The gauge nearest to a WGS84 point, by great-circle distance (haversine)."""
     gauges = gauges.copy()
-    gauges["_dist"] = np.sqrt((gauges["longitude"] - lon) ** 2 + (gauges["latitude"] - lat) ** 2)
+    gauges["_dist_km"] = [
+        haversine_km(lon, lat, float(row.longitude), float(row.latitude))
+        for row in gauges.itertuples()
+    ]
     if radius_km is not None:
-        gauges = gauges[gauges["_dist"] <= radius_km / 111.0]
+        gauges = gauges[gauges["_dist_km"] <= radius_km]
         if gauges.empty:
             raise DataError(
-                f"no SHOM tide gauge found within {radius_km} km of ({lat}, {lon}). "
-                "Raise fallback_search_radius_km",
+                f"no SHOM tide gauge within {radius_km} km of ({lat}, {lon}). Raise fallback_search_radius_km",
                 code="E204",
             )
-    return str(gauges.loc[gauges["_dist"].idxmin()]["shom_id"])
+    return str(gauges.loc[gauges["_dist_km"].idxmin()]["shom_id"])
 
 
 def _download(call: Call, gauge: str, start: datetime, end: datetime):
@@ -183,12 +195,9 @@ def _one_gauge(
         return not spec.force_refresh and path_of(gauge_id).is_file()
 
     if gauge is None or not cached(gauge):
-        reject_frozen_download(
+        reject_frozen(
             locked_of(call),
-            variable="oceanic",
-            source="shom",
-            station_id=gauge,
-            detail="is not in the data cache",
+            f"forbids a download: {key_of('oceanic', 'shom', gauge)} is not in the data cache",
         )
         gauges = _gauges(call)
         if gauge is not None:
@@ -224,7 +233,9 @@ def _one_gauge(
     return record, target
 
 
-@source("oceanic", "shom", hosts=lambda spec: (), kind="files", period="required")
+@source(
+    "oceanic", "shom", hosts=lambda spec: (), kind="files", period="required", license="etalab-2.0"
+)
 def oceanic_shom(spec: OceanicShom, request: Request, call: Call) -> Loaded:
     """Named gauges, else the gauge nearest to the centre of the mask, in WGS84."""
     point = None

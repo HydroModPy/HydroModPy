@@ -1,8 +1,8 @@
 """Rules that read several sections at once, about the solver of the run.
 
-The first rule refuses a project that asks its flow solver for a trait the solver does not
-honor: the trait would be dropped without a word. The traits are the dict `TRAITS` the
-model gathers, each a section path and a test on that section.
+The first rule refuses a project that asks its flow solver for a trait the solver does
+not honor: the trait would be dropped without a word. The traits are the dict `TRAITS`
+the model gathers, each a section path and a test on that section.
 """
 
 from __future__ import annotations
@@ -37,11 +37,10 @@ def traits_of(flow, domain, solver) -> list[str]:
 
 
 def refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain) -> str | None:
-    """Refuse (E407) a trait the flow solver would ignore without a word (v2 wording)."""
+    """Refuse (E407) a trait the flow solver would ignore without a word."""
     from hydromodpy.solvers import known_solvers
 
     known = known_solvers()
-
     name = flow_solver(simulation, solver)
     if name not in known:
         return None
@@ -73,7 +72,6 @@ def solver_reads_the_mesh(simulation, solver, mesh) -> str | None:
     from hydromodpy.solvers import known_solvers
 
     known = known_solvers()
-
     name = flow_solver(simulation, solver)
     if name in known and mesh.engine not in known[name].MESHES:
         return f"{name} cannot read a {mesh.engine} mesh, it reads {sorted(known[name].MESHES)}"

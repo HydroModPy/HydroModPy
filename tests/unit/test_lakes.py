@@ -1,22 +1,21 @@
-"""Lake catchments on the D8 grid, against HydroModPy 2 on the Cheze valley pointer."""
+"""Lake catchments on the D8 grid: the laws of the shares, on a synthetic east grid.
+
+The grid is 6 x 6 cells of 10 m, every cell drains east (D8 code 2), the last column is a
+pit. A cell belongs to the first lake its D8 path meets, so the shares are disjoint, a lake
+downstream of another takes only the ground between the two, and the shares sum to the part
+of the basin that drains to a lake.
+"""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
 from shapely.geometry import box
 
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.terrain.lakes import lake_catchments
+from hydromodpy.terrain.lakes import burn, lake_catchments
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle"
-    "/cases/projects/cheze_valley/cheze_valley/products.npz"
-)
-LAKE_FILE = Path("/home/bb/.cache/hmp-frozen/74654eb1d/tests/data/sfr_cheze/lake_geometry.gpkg")
-WATERSHED = [box(300000, 6700000, 302500, 6702000)]
+CELL = 100.0  # m2, a 10 m cell
 
 
 def east_grid() -> Raster:
@@ -25,43 +24,58 @@ def east_grid() -> Raster:
     return Raster(pointer, (10.0, 0.0, 0.0, 0.0, -10.0, 60.0), "EPSG:2154", -32768.0)
 
 
-# (lake polygons, watershed, areas in m2)
-SYNTHETIC = [
-    ({"a": box(30, 20, 50, 40)}, [], {"a": 1000.0}),
-    ({"a": box(30, 20, 50, 40), "b": box(0, 0, 60, 10)}, [], {"a": 1000.0, "b": 600.0}),
-    # The second lake is upstream of the first: the first keeps the ground before it.
-    ({"a": box(40, 20, 60, 40), "b": box(10, 20, 20, 40)}, [], {"a": 800.0, "b": 400.0}),
-    ({"a": box(30, 20, 50, 40)}, [box(0, 0, 24, 60)], {"a": 400.0}),
-    # Smaller than a cell: the cell it touches counts.
-    ({"a": box(32, 22, 35, 25)}, [], {"a": 400.0}),
+# (lakes, watershed, expected areas in m2), counted by hand on the east grid
+CASES = [
+    # rows 2-3, cols 0-2 drain into the lake (cols 3-4, not counted): 6 cells
+    ({"a": box(30, 20, 50, 40)}, [], {"a": 6 * CELL}),
+    # the second lake covers its whole row, no ground drains to it
+    ({"a": box(30, 20, 50, 40), "b": box(0, 0, 60, 10)}, [], {"a": 6 * CELL, "b": 0.0}),
+    # b is upstream of a: b keeps the ground before it, a only the ground between the two
+    ({"a": box(40, 20, 60, 40), "b": box(10, 20, 20, 40)}, [], {"a": 4 * CELL, "b": 2 * CELL}),
+    # the watershed keeps only cols 0-1, so the lake counts 4 cells
+    ({"a": box(30, 20, 50, 40)}, [box(0, 0, 24, 60)], {"a": 4 * CELL}),
+    # smaller than a cell: the cell it touches is the lake, with 3 upstream cells
+    ({"a": box(32, 22, 35, 25)}, [], {"a": 3 * CELL}),
+    # off the grid: no D8 path ends there
     ({"a": box(500, 500, 510, 510)}, [], {"a": 0.0}),
 ]
 
 
-@pytest.mark.parametrize(("lakes", "watershed", "expected"), SYNTHETIC)
-def test_synthetic_east_grid(lakes, watershed, expected):
+@pytest.mark.parametrize(("lakes", "watershed", "expected"), CASES)
+def test_lake_catchments_on_the_east_grid(lakes, watershed, expected):
     assert lake_catchments(east_grid(), lakes, watershed) == expected
+
+
+def test_shares_are_disjoint_and_bounded_by_the_basin():
+    lakes = {"a": box(40, 20, 60, 40), "b": box(10, 20, 20, 40), "c": box(0, 50, 60, 60)}
+    areas = lake_catchments(east_grid(), lakes)
+    assert set(areas) == {"a", "b", "c"}
+    assert areas["c"] == 0.0  # the lake covers the whole top row
+    # the shares never overlap: with the 12 lake cells, the sum stays inside the basin
+    assert sum(areas.values()) <= (36 - 12) * CELL
 
 
 def test_no_lake_gives_no_area():
     assert lake_catchments(east_grid(), {}) == {}
 
 
-@pytest.mark.skipif(
-    not (ORACLE.exists() and LAKE_FILE.exists()), reason="oracle or lake file missing"
-)
-def test_cheze_valley_against_v2():
-    import geopandas as gpd
+def test_a_lake_downstream_takes_only_the_ground_between():
+    upstream = lake_catchments(east_grid(), {"b": box(10, 20, 20, 40)})
+    both = lake_catchments(east_grid(), {"a": box(40, 20, 60, 40), "b": box(10, 20, 20, 40)})
+    # adding the downstream lake does not grow the upstream share
+    assert both["b"] == upstream["b"]
+    # and the downstream lake holds the ground between the two
+    assert both["a"] == 4 * CELL
 
-    products = np.load(ORACLE)
-    pointer = Raster(
-        products["terrain|dem_direc|values"],
-        tuple(products["terrain|dem_direc|transform"]),
-        "EPSG:2154",
-        -32768.0,
-    )
-    lake = gpd.read_file(LAKE_FILE).to_crs(2154).geometry.iloc[0]
-    # Values given by lake_contributing_areas_m2 of the v2 on the same pointer.
-    assert lake_catchments(pointer, {"a": lake}) == {"a": 4740000.0}
-    both = {"a": lake, "b": box(300400, 6701500, 300600, 6701700)}
-    assert lake_catchments(pointer, both, WATERSHED) == {"a": 3801250.0, "b": 170000.0}
+
+def test_burn_marks_the_touched_cells():
+    from affine import Affine
+
+    grid = east_grid()
+    transform = Affine(*grid.transform)
+    marked = burn([(box(30, 20, 50, 40), 1)], grid.shape, transform)
+    assert marked.sum() == 4  # cols 3-4, rows 2-3
+    # a footprint that holds no cell centre marks nothing until all_touched is set
+    small = box(31, 21, 32, 22)
+    assert burn([(small, 1)], grid.shape, transform).sum() == 0
+    assert burn([(small, 1)], grid.shape, transform, all_touched=True).sum() == 1

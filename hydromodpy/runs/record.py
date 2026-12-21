@@ -113,11 +113,11 @@ def open_run(root: Path, name: str, config_text: str | None = None) -> RunFolder
 
 
 FACE_COLUMNS = ("family", "cell_a", "cell_b", "node_a", "node_b", "zone_left", "zone_right")
-"""Columns of the face table in mesh.npz, as the v2 bundle names them."""
+"""Columns of the face rows in mesh.npz: the two cells and two nodes of each face, and the zones on its sides."""
 
 
 def write_mesh(run: RunFolder, grid: Grid) -> Path:
-    """mesh/mesh.npz: the arrays of the grid, its river chains and face rows, as the v2 bundle."""
+    """mesh/mesh.npz: the grid arrays (vertices, cells, centres), the river chains and the face rows."""
     folder = run.path / "mesh"
     folder.mkdir(exist_ok=True)
     chains = grid.chains

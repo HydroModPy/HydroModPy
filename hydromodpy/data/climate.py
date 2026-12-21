@@ -3,14 +3,12 @@
 Nine variables share one reader: precipitation, etp, temperature, humidity, radiation,
 wind, soil_moisture, recharge and runoff. Each has a source `sim2` (the GeoSAS EDR
 cube), `file` (a folder of station chronicles, one chronicle, a NetCDF or a GeoTIFF) and
-`url` (a download through the generic url source). Precipitation, etp, recharge and runoff
-add `explore2`, a local DRIAS NetCDF read with no network. The synthetic recharge lives in
-`recharge.py`.
+`url`. Precipitation, etp, recharge and runoff add `explore2`, a local DRIAS NetCDF.
+The synthetic recharge lives in `recharge.py`.
 
-A function reads `(spec, request, call)` and returns a `Loaded`. Gridded series are
-`xarray` Datasets in the internal unit of the variable, with `crs` in the attributes of the
-Dataset. Station series are `Record`s in the internal unit. The `SOURCES` dict at the end
-holds one line per (variable, source), the section classes are in `SECTIONS`.
+A source reads `(spec, request, call)` and returns a `Loaded`: gridded series are
+xarray Datasets in the internal unit with `crs` in the attributes, station series are
+`Record`s in the internal unit.
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
@@ -47,31 +46,26 @@ SIM2_URL = "https://api.geosas.fr/edr/collections/safran-isba/cube"
 SIM2_TIMEOUT_S = 120.0
 EXPLORE2_NATIVE_CRS = "EPSG:27572"
 EXPLORE2_CELL_M = 8000.0
-J_CM2_TO_MJ_M2 = 0.01
-"""1 J/cm2 = 1e4 J/m2 = 0.01 MJ/m2."""
+J_CM2_TO_MJ_M2 = 0.01  # 1 J/cm2 = 1e4 J/m2 = 0.01 MJ/m2
+HOURS_PER_DAY = 24.0
+MONTHLY_STEP_DAYS = 2.0  # a median step of at least two days is a monthly file, not a daily one
 
 
 # -- the SIM2 products ----------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
 class Member:
     """One Dataset of a SIM2 product: its name, the EDR parameters it sums, a scale."""
 
-    __slots__ = ("parameters", "scale", "variable")
-
-    def __init__(self, variable: str, parameters: tuple[str, ...], scale: float = 1.0) -> None:
-        self.variable = variable
-        self.parameters = parameters
-        self.scale = scale
-
-
-def _single(variable: str, parameter: str) -> dict[str, Member]:
-    return {"": Member(variable, (parameter,))}
+    variable: str
+    parameters: tuple[str, ...]
+    scale: float = 1.0
 
 
 PRODUCTS: dict[str, dict[str, Member]] = {
-    "etp": _single("etp", "ETP_Q"),
-    "humidity": _single("humidity", "HU_Q"),
+    "etp": {"": Member("etp", ("ETP_Q",))},
+    "humidity": {"": Member("humidity", ("HU_Q",))},
     "precipitation": {
         "liquid": Member("precipitation_liquid", ("PRELIQ_Q",)),
         "solid": Member("precipitation_solid", ("PRENEI_Q",)),
@@ -81,11 +75,11 @@ PRODUCTS: dict[str, dict[str, Member]] = {
         "atmospheric": Member("radiation_atmospheric", ("DLI_Q",), J_CM2_TO_MJ_M2),
         "visible": Member("radiation_visible", ("SSI_Q",), J_CM2_TO_MJ_M2),
     },
-    "recharge": _single("recharge", "DRAINC_Q"),
-    "runoff": _single("runoff", "RUNC_Q"),
-    "soil_moisture": _single("soil_moisture_index", "SWI_Q"),
-    "temperature": _single("temperature", "T_Q"),
-    "wind": _single("wind", "FF_Q"),
+    "recharge": {"": Member("recharge", ("DRAINC_Q",))},
+    "runoff": {"": Member("runoff", ("RUNC_Q",))},
+    "soil_moisture": {"": Member("soil_moisture_index", ("SWI_Q",))},
+    "temperature": {"": Member("temperature", ("T_Q",))},
+    "wind": {"": Member("wind", ("FF_Q",))},
 }
 """The nine SIM2 variables: each key of a product is a `components` value."""
 
@@ -97,12 +91,10 @@ EXPLORE2_VARIABLES = ("precipitation", "etp", "recharge", "runoff")
 
 
 class Series(FileOptions):
-    """What the four sources of a climate variable share, the v2 keys."""
+    """What the four sources of a climate variable share."""
 
     components: list[str] | None = Field(
-        None,
-        description="Parts of a SIM2 product: liquid, solid, total (precipitation), "
-        "atmospheric, visible (radiation). Unset: total, or both radiation parts.",
+        None, description="Parts of a SIM2 product. Unset: the default."
     )
     crs: str | None = Field(None, description="CRS of a NetCDF that declares none.")
     nodata: float | int | str | None = Field(
@@ -119,8 +111,7 @@ class FileSeries(Series):
     def _has_path(self) -> FileSeries:
         if self.path is None:
             raise ValueError(
-                "file source needs 'path' (a folder with its location file and chronicles, "
-                "one .csv chronicle, a .nc or a .tif)"
+                "file source needs 'path' (a folder with its location file and chronicles, one .csv, a .nc or a .tif)"
             )
         return self
 
@@ -161,10 +152,7 @@ ClimateSeries = Annotated[
 
 
 class Section(Window):
-    """`[data.<variable>]`: a window and the sources that fill the variable.
-
-    An empty `sources` is a section nobody wrote: the variable is not loaded.
-    """
+    """`[data.<variable>]`: a window and the sources that fill the variable."""
 
     variable: ClassVar[str] = ""
     sources: list[ClimateSeries] = Field(
@@ -178,8 +166,7 @@ class Section(Window):
                 continue
             if entry.source == "explore2" and self.variable not in EXPLORE2_VARIABLES:
                 raise ValueError(
-                    f"explore2 source does not serve [data.{self.variable}]: "
-                    f"it serves {', '.join(EXPLORE2_VARIABLES)}"
+                    f"explore2 source does not serve [data.{self.variable}]: it serves {', '.join(EXPLORE2_VARIABLES)}"
                 )
             parts = PRODUCTS.get(self.variable, {})
             if entry.components is None:
@@ -189,8 +176,7 @@ class Section(Window):
             unknown = sorted(set(entry.components) - set(parts))
             if unknown or not entry.components:
                 raise ValueError(
-                    f"[data.{self.variable}] components {unknown or entry.components} "
-                    f"unknown, write some of {sorted(parts)}"
+                    f"[data.{self.variable}] components {unknown or entry.components} unknown, write some of {sorted(parts)}"
                 )
         return self
 
@@ -236,17 +222,14 @@ class EtpData(Section):
 
     variable: ClassVar[str] = "etp"
     formula: str | None = Field(
-        None,
-        description="Compute the etp from the daily temperature instead of loading it. "
-        "The name is checked by the model layer.",
+        None, description="Compute the etp from the daily temperature instead of loading it."
     )
 
     @model_validator(mode="after")
     def _sources_xor_formula(self) -> EtpData:
         if self.sources and self.formula is not None:
             raise ValueError(
-                "[data.etp] takes its etp from sources or computes it with a formula: "
-                "write [[data.etp.sources]], or formula = 'oudin', one of the two"
+                "[data.etp] takes its etp from sources or computes it with a formula: write [[data.etp.sources]], or formula = 'oudin', one of the two"
             )
         return self
 
@@ -271,14 +254,13 @@ class ClosureWindow(BaseModel):
     def _ordered(self) -> ClosureWindow:
         if self.end < self.start:
             raise ValueError(
-                f"[data.volume_closure] window ends on {self.end}, before it starts on "
-                f"{self.start}: swap the two dates"
+                f"[data.volume_closure] window ends on {self.end}, before it starts on {self.start}: swap the two dates"
             )
         return self
 
 
 class VolumeClosureOptions(BaseModel):
-    """[data.volume_closure] one factor F on the recharge and the runoff. The closure is lot 3."""
+    """[data.volume_closure] one factor F on the recharge and the runoff."""
 
     model_config = ConfigDict(extra="forbid")
     factor: Literal["gauge"] | Annotated[float, Field(gt=0.0, allow_inf_nan=False)] = Field(
@@ -293,9 +275,7 @@ class VolumeClosureOptions(BaseModel):
     def _factor_is_written(cls, data: object) -> object:
         if isinstance(data, dict) and "factor" not in data:
             raise ValueError(
-                '[data.volume_closure] turns on only with factor written: factor = "gauge" '
-                "computes F against the gauge, factor = <number> applies F written by hand. "
-                "Remove the section to keep the forcing as it is"
+                '[data.volume_closure] turns on only with factor written: factor = "gauge" computes F against the gauge, factor = <number> applies F written by hand. Remove the section to keep the forcing as it is'
             )
         return data
 
@@ -303,8 +283,7 @@ class VolumeClosureOptions(BaseModel):
     def _one_form(self) -> VolumeClosureOptions:
         if self.factor != "gauge" and self.window is not None:
             raise ValueError(
-                '[data.volume_closure] window is read only when factor = "gauge": a written '
-                'factor reads no window. Remove window, or write factor = "gauge"'
+                '[data.volume_closure] window is read only when factor = "gauge": a written factor reads no window. Remove window, or write factor = "gauge"'
             )
         return self
 
@@ -317,8 +296,7 @@ def _in_lambert(variable: str, name: str, request: Request) -> tuple[float, floa
     crs = (request.crs or SIM2_CRS).upper().replace(" ", "")
     if crs != SIM2_CRS or request.bbox is None:
         raise DataError(
-            f"[data.{variable}] {name} is asked in {SIM2_CRS} and the request carries a box in "
-            f"{request.crs}. Convert the extent to {SIM2_CRS} first",
+            f"[data.{variable}] {name} is asked in {SIM2_CRS} and the request carries a box in {request.crs}. Convert the extent to {SIM2_CRS} first",
             code="E207",
         )
     return request.bbox
@@ -339,8 +317,7 @@ def _cube(request: Request, call: Call, parameters: list[str]):
     resp = http.get(call, SIM2_URL, params, timeout=SIM2_TIMEOUT_S)
     if resp.status_code >= 400:
         raise DataError(
-            f"SIM2 EDR API error {resp.status_code} for {SIM2_URL}: {resp.text[:200]}. "
-            "Check the box and the period",
+            f"SIM2 EDR API error {resp.status_code} for {SIM2_URL}: {resp.text[:200]}. Check the box and the period",
             code="E204",
         )
     request.folder.mkdir(parents=True, exist_ok=True)
@@ -354,15 +331,13 @@ def _cube(request: Request, call: Call, parameters: list[str]):
 
 
 def _sim2_member(variable: str, member: Member) -> Callable:
-    """The cached source of one Dataset of a SIM2 product.
-
-    The cube is asked as NetCDF, not CoverageJSON: its axis names do not match the flat
-    order of the values, which scrambles time with space. The NetCDF names the dimensions.
-    """
+    """The cached source of one Dataset of a SIM2 product, asked as NetCDF: its axis names name the dimensions."""
 
     @source(
         variable,
         "sim2",
+        hosts=("api.geosas.fr",),
+        license="etalab-2.0",
         period="required",
         kind="fields",
         names=(member.variable,),
@@ -397,6 +372,7 @@ def sim2_source(variable: str) -> Callable:
             variable=variable,
             fields=tuple(f for item in loaded for f in item.fields),
             files=tuple(f for item in loaded for f in item.files),
+            provenance=tuple(p for item in loaded for p in item.provenance),
         )
 
     return sim2
@@ -418,15 +394,13 @@ def _explore2_grid(ds, variable: str) -> tuple[str, str]:
     grids = [n for n, da in ds.data_vars.items() if {"time", "y", "x"} <= set(da.dims)]
     if len(grids) != 1:
         raise DataError(
-            f"[data.{variable}] reads the one (time, y, x) grid of a DRIAS Explore2 file, and "
-            f"this file holds {grids or 'none'}. Keep one variable per file",
+            f"[data.{variable}] explore2 file holds {len(grids)} (time, y, x) grids, one is read: keep one variable per file",
             code="E201",
         )
     unit = ds[grids[0]].attrs.get("units")
     if not unit:
         raise DataError(
-            f"[data.{variable}] the grid {grids[0]!r} declares no units, so mm/day cannot be "
-            "told from kg m-2 s-1. Add the units attribute to the file",
+            f"[data.{variable}] grid {grids[0]!r} declares no units: add the units attribute to the file",
             code="E201",
         )
     return grids[0], str(unit)
@@ -439,8 +413,7 @@ def _metres(units: object) -> float:
     if token in HECTOMETRE_TOKENS:
         return 100.0
     raise DataError(
-        f"DRIAS Explore2 file declares x/y units {units!r}, only metres or hectometres are read. "
-        "Convert the coordinates",
+        f"explore2 x/y units {units!r} are neither metres nor hectometres: convert the coordinates",
         code="E201",
     )
 
@@ -458,39 +431,32 @@ def _range(coord: np.ndarray, lo: float, hi: float, what: str) -> slice:
     inside = np.flatnonzero((coord >= lo) & (coord <= hi))
     if inside.size == 0:
         raise DataError(
-            f"DRIAS Explore2 file covers no cell between {lo:.0f} and {hi:.0f} on the {what} "
-            "axis. Use a file that covers the site",
+            f"explore2 file covers no cell on the {what} axis between {lo:.0f} and {hi:.0f}: use a file that covers the site",
             code="E206",
         )
     return slice(int(inside.min()), int(inside.max()) + 1)
 
 
 def _nearest_stack(values: np.ndarray, sx, sy, tx1d, ty1d) -> np.ndarray:
-    """Nearest valid source point of each target cell, for every slice of the stack."""
+    """Nearest source cell with data of each target cell, per slice of the stack.
+
+    A slice that holds no data at all stays NaN: the run refuses it later, when the
+    grid is put on the mesh cells, rather than reading it as a zero.
+    """
     from scipy.spatial import cKDTree
 
     tx, ty = np.meshgrid(tx1d, ty1d, indexing="xy")
     nrow, ncol = ty1d.size, tx1d.size
     flat = values.reshape(values.shape[0], -1)
-    out = np.empty((values.shape[0], nrow, ncol), dtype=float)
     src = np.column_stack([sx.ravel(), sy.ravel()])
     target = np.column_stack([tx.ravel(), ty.ravel()])
-    finite = np.isfinite(flat)
-    if (
-        flat.shape[0]
-        and finite[0].any()
-        and np.array_equal(finite, np.broadcast_to(finite[0], flat.shape))
-    ):
-        _, idx = cKDTree(src[finite[0]]).query(target)  # one lookup serves every slice
-        for i in range(flat.shape[0]):
-            out[i] = flat[i][finite[0]][idx].reshape(nrow, ncol)
-        return out
+    out = np.full((flat.shape[0], nrow, ncol), np.nan)
     for i in range(flat.shape[0]):
-        if not finite[i].any():
-            out[i] = 0.0
+        finite = np.isfinite(flat[i])
+        if not finite.any():
             continue
-        _, idx = cKDTree(src[finite[i]]).query(target)
-        out[i] = flat[i][finite[i]][idx].reshape(nrow, ncol)
+        _, idx = cKDTree(src[finite]).query(target)
+        out[i] = flat[i][finite][idx].reshape(nrow, ncol)
     return out
 
 
@@ -498,8 +464,8 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
     """The file as a regular (time, y, x) Dataset in mm/day on an 8 km grid of EPSG:2154.
 
     The native SAFRAN grid is regular in EPSG:27572, and its centres turn into a warped
-    set of points in EPSG:2154. They are resampled by nearest neighbour onto a regular grid
-    of the same spacing. The cut by box and period is done before any value is read.
+    set of points in EPSG:2154, resampled by nearest neighbour onto a regular grid of
+    the same spacing. The cut by box and period happens before any value is read.
     """
     import pandas as pd
     import xarray as xr
@@ -509,14 +475,13 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
     calendar = str(ds["time"].attrs.get("calendar", "standard"))
     if calendar.lower() not in STANDARD_CALENDARS:
         raise DataError(
-            f"[data.{variable}] the file uses the {calendar!r} calendar, and the soil reservoir "
-            "needs real dates. Convert the file to the standard calendar first",
+            f"[data.{variable}] explore2 file uses the {calendar!r} calendar, only the standard one is read: convert the file",
             code="E201",
         )
     units = ds["time"].attrs.get("units")
     if not units:
         raise DataError(
-            "DRIAS Explore2 file: the time coordinate declares no units attribute. Add it",
+            "explore2 time coordinate declares no units: add the units attribute",
             code="E201",
         )
     dates = decode_cf_datetime(
@@ -540,19 +505,18 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
     )
     if inside.size == 0:
         raise DataError(
-            f"DRIAS Explore2 file holds no day between {request.start:%Y-%m-%d} and "
-            f"{request.end:%Y-%m-%d}. Use a file that covers the run",
+            f"explore2 file holds no day between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}: use a file that covers the run",
             code="E206",
         )
     t_slice = slice(int(inside.min()), int(inside.max()) + 1)
     values = np.asarray(ds[name].isel(x=x_slice, y=y_slice, time=t_slice).values, dtype=float)
     kept = dates[t_slice]
     step_days = (
-        float(np.median(np.diff(kept).astype("timedelta64[h]").astype(float))) / 24.0
+        float(np.median(np.diff(kept).astype("timedelta64[h]").astype(float))) / HOURS_PER_DAY
         if len(kept) > 1
         else 0.0
     )
-    frequency = "D" if step_days < 2 else "MS"
+    frequency = "D" if step_days < MONTHLY_STEP_DAYS else "MS"
     if source_unit.strip().lower() not in DEPTH_PER_DAY:
         values = convert(values, source_unit, "mm/day")
     elif frequency == "MS":  # a monthly file in mm holds the total of each month
@@ -580,6 +544,7 @@ def explore2_source(variable: str) -> Callable:
     @source(
         variable,
         "explore2",
+        license="etalab-2.0",
         period="required",
         kind="fields",
         names=(variable,),
@@ -660,8 +625,7 @@ def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
     ds = xr.open_dataset(path)
     if variable not in ds.data_vars:
         raise DataError(
-            f"{path.name} does not contain variable {variable!r}, it has {list(ds.data_vars)}. "
-            f"Rename the variable to {variable!r}",
+            f"{path.name} does not contain variable {variable!r}, it has {list(ds.data_vars)}. Rename the variable to {variable!r}",
             code="E201",
         )
     # xarray moves _FillValue to the encoding when it masks: read it before any conversion.
@@ -675,8 +639,7 @@ def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
     nodata = declared if declared is not None else spec.nodata
     if nodata is None:
         raise DataError(
-            f"{path.name} must declare a nodata value: an attribute 'nodata', '_FillValue' "
-            "or 'missing_value' on the variable, or nodata on the source",
+            f"{path.name} must declare a nodata value: an attribute 'nodata', '_FillValue' or 'missing_value' on the variable, or nodata on the source",
             code="E201",
         )
     # A nodata value is a code in the source unit: mask it before the conversion.
@@ -696,8 +659,7 @@ def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
         index = pd.DatetimeIndex(ds[time_dim].values)
         if len(index) == 0:
             raise DataError(
-                f"{path.name} holds no date in the period {request.start} to {request.end}. "
-                "Use a file that covers the run",
+                f"{path.name} holds no date in the period {request.start} to {request.end}. Use a file that covers the run",
                 code="E206",
             )
         if len(index) >= 3 and pd.infer_freq(index) is None:
@@ -730,7 +692,7 @@ def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
     return Loaded(variable=variable, rasters=(raster,), files=(path,))
 
 
-# -- files ---------------------------------------------------------------------------------------
+# -- the file source ---------------------------------------------------------------------------------
 
 
 def file_source(variable: str) -> Callable:
@@ -758,8 +720,7 @@ def file_source(variable: str) -> Callable:
         if suffix in (".tif", ".tiff"):
             return _read_geotiff(path, variable, spec)
         raise DataError(
-            f"[data.{variable}] unsupported file format {path.suffix!r}. Use a folder of "
-            "chronicles, one .csv chronicle, a .nc or a .tif",
+            f"[data.{variable}] unsupported file format {path.suffix!r}. Use a folder of chronicles, one .csv chronicle, a .nc or a .tif",
             code="E201",
         )
 

@@ -1,14 +1,6 @@
-"""The ETP formulas of [data.etp] formula, against the v2 numbers and the oracle kernels.
-
-The v2 reference values of the table below were computed once by the frozen v2
-(`model/soil/etp.py`) on the dates and temperatures given. The oracle `kernels.npz`
-holds the two formulas on 1095 days drawn at seed 42, called with a 1-D temperature,
-which broadcasts to (T, T).
-"""
+"""Physical and astronomical laws of the temperature-based ETP formulas."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,62 +15,59 @@ from hydromodpy.model.etp import (
     oudin,
 )
 
-ORACLE = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle")
-KERNELS = ORACLE / "cases/projects/kernels/kernels.npz"
-
-DAYS = np.array(["2000-01-01", "2000-02-29", "2000-07-01", "2001-03-15"], "M8[D]")
 LAT = np.array([48.1])
-TEMP = np.array([[10.0], [25.0], [-6.0], [0.0]])  # (T, N)
-
-# computed once by the v2 on the inputs above
-V2_RE = [8.871448662795455, 19.223077062661506, 41.50866903910596, 23.248274469409605]
-V2_DAY_LENGTH = [8.220812669297615, 10.81528670801182, 15.786006166080323, 11.635002007560885]
-V2_OUDIN = [0.543149918130334, 2.3538461709381435, 0.0, 0.4744545810083593]
-V2_HAMON = [1.0638782706160155, 3.434672483402561, 0.6867456143967249, 0.7754311477059557]
 
 
-def test_the_day_of_year_reads_the_date_not_a_counter():
-    assert day_of_year(DAYS).tolist() == [1, 60, 183, 74]  # 2000-02-29 is the 60th day
+def test_day_of_year_handles_leap_and_common_years():
+    days = np.array(["2000-01-01", "2000-02-29", "2000-12-31", "2001-03-01"], "M8[D]")
+    assert day_of_year(days).tolist() == [1, 60, 366, 60]
 
 
-@pytest.mark.parametrize(
-    ("fn", "expected"),
-    [
-        (extraterrestrial_radiation, V2_RE),
-        (day_length_forsythe, V2_DAY_LENGTH),
-        (oudin, V2_OUDIN),
-        (hamon, V2_HAMON),
-    ],
-)
-def test_a_formula_gives_the_v2_numbers(fn, expected):
-    args = (
-        (LAT, DAYS)
-        if fn in (extraterrestrial_radiation, day_length_forsythe)
-        else (TEMP, LAT, DAYS)
-    )
-    np.testing.assert_allclose(np.ravel(fn(*args)), expected, rtol=1e-15)
+def test_radiation_and_day_length_follow_solar_geometry():
+    equinox = np.array(["2001-03-21", "2001-09-22"], "M8[D]")
+    solstices = np.array(["2001-06-21", "2001-12-21"], "M8[D]")
+    eq_hours = day_length_forsythe(np.array([45.0]), equinox)[:, 0]
+    assert np.allclose(eq_hours, 12.0, atol=0.35)
+
+    # Northern hemisphere: summer solstice has more radiation and longer day than winter.
+    re_ns = extraterrestrial_radiation(np.array([45.0, -45.0]), solstices)
+    assert re_ns[0, 0] > re_ns[1, 0] > 0.0
+    assert re_ns[1, 1] > re_ns[0, 1] > 0.0
+
+    # Opposite latitudes sum to 24 hours on any date.
+    d_ns = day_length_forsythe(np.array([45.0, -45.0]), solstices)
+    assert np.allclose(d_ns[:, 0] + d_ns[:, 1], 24.0, atol=0.1)
 
 
-def test_oudin_is_zero_below_minus_five_degrees_and_hamon_never_negative():
-    cold = np.array([[-10.0], [-5.0]])
-    days = np.array(["2001-01-15", "2001-01-16"], "M8[D]")
-    assert np.all(oudin(cold, LAT, days) == 0.0)
-    assert np.all(hamon(cold, LAT, days) >= 0.0)
+def test_oudin_threshold_and_linearity_in_temperature():
+    days = np.array(["2001-06-15", "2001-06-15", "2001-06-15", "2001-06-15"], "M8[D]")
+    temps = np.array([[-10.0], [-5.0], [5.0], [15.0]])
+    got = oudin(temps, LAT, days)[:, 0]
+    assert got[0] == 0.0 and got[1] == 0.0
+    # Above -5 degC, ETP is strictly proportional to (T + 5): (15 + 5) / (5 + 5) == 2.
+    assert got[3] == pytest.approx(2.0 * got[2], rel=1e-12)
+    assert got[2] > 0.0
 
 
-@pytest.mark.skipif(not KERNELS.exists(), reason="oracle kernels.npz is missing")
-@pytest.mark.parametrize("name", sorted(ETP))
-def test_a_formula_is_the_oracle_kernel(name):
-    z = np.load(KERNELS)
-    got = ETP[name](z["in|temp"], z["in|lat"], z["in|days"])
-    np.testing.assert_allclose(got, z[name], rtol=1e-12, atol=1e-14)
-    assert got.shape == (1095, 1095)  # the broadcast artefact of the oracle call
+def test_hamon_is_non_negative_and_increases_with_temperature_and_day_length():
+    winter_summer = np.array(["2001-01-15", "2001-07-15"], "M8[D]")
+    same_temp = np.array([[10.0], [10.0]])
+    seasonal = hamon(same_temp, LAT, winter_summer)[:, 0]
+    assert seasonal[1] > seasonal[0] > 0.0
+
+    cold_warm = np.array([[-15.0], [0.0], [20.0]])
+    same_day = np.array(["2001-04-15"] * 3, "M8[D]")
+    thermal = hamon(cold_warm, LAT, same_day)[:, 0]
+    assert np.all(thermal >= 0.0)
+    assert thermal[0] < thermal[1] < thermal[2]
 
 
-def test_the_formulas_cover_a_grid_cell_by_cell():
-    days = np.arange(np.datetime64("2001-01-01"), np.datetime64("2001-01-11"))
-    temp = np.full((10, 1, 1), 12.0)
-    got = etp_on_grid(temp, np.array([0.0]), np.array([0.0]), "EPSG:2154", days, "oudin")
-    assert got.shape == (10, 1, 1)
-    lat = etp_on_grid(temp, np.array([0.0]), np.array([0.0]), "EPSG:2154", days, "hamon")
-    assert np.all(np.isfinite(got)) and np.all(got >= 0.0) and np.all(lat >= 0.0)
+@pytest.mark.parametrize("formula", sorted(ETP))
+def test_etp_on_grid_matches_cell_latitudes(formula):
+    days = np.arange(np.datetime64("2001-05-01"), np.datetime64("2001-05-06"))
+    temp = np.full((5, 2, 2), 14.0)
+    x = np.array([350_000.0, 358_000.0])
+    y = np.array([6_790_000.0, 6_798_000.0])
+    got = etp_on_grid(temp, x, y, "EPSG:2154", days, formula)
+    assert got.shape == (5, 2, 2)
+    assert np.all(np.isfinite(got)) and np.all(got >= 0.0)

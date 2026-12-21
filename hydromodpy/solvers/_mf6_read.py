@@ -1,977 +1,714 @@
-"""Read every output of a MODFLOW 6 flow run into the store, from `sim.folder` (files by
-`sim.native["name"]`); fluxes keep the MODFLOW sign."""
+"""What a MODFLOW 6 run returns: heads, period means of the flows, lakes, reaches, balance.
+
+MODFLOW 6 computes the flows of every time step k. A run keeps one value per stress period p,
+the mean weighted by the length of the steps,
+
+    Q_p = sum(dt_k Q_k) / sum(dt_k),    k in p
+
+so Q_p times the length of the period is the exact volume. A state (head, lake stage, lake
+volume, depth of a reach) keeps its value at the end of the period. With
+`output_level = "step"` every time step is kept instead.
+
+`average_periods` reads the steps as MODFLOW 6 computes them. It holds the sums of one period
+only, and appends each finished mean to one file per flow, in the folder `period_means` of
+the simulation. `write` then hands these files to the store by blocks of periods, and
+`observe` reads the few values a script or a calibration asks for.
+
+A flow is positive when water enters the aquifer (into the lake or the reach for their own
+exchange with the aquifer). Units: m, m3, m3/s, s; specific discharge in m/s.
+"""
 
 from __future__ import annotations
 
-import csv
-import json
-import math
+import itertools
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from hydromodpy.budget import outflow_per_cell, percent_error
 from hydromodpy.errors import SolverError
-from hydromodpy.model.column import top_active_layer as column_top_active
-from hydromodpy.solvers import Sim
-from hydromodpy.time import ends_epoch_s
+from hydromodpy.fields import FIELDS
+from hydromodpy.grid import cell_polygons
+from hydromodpy.grid import locate as cell_at
+from hydromodpy.model import Model
+from hydromodpy.model.boundaries import FixedHead
+from hydromodpy.model.column import top_active_layer as top_active_layers
+from hydromodpy.model.properties import k33_of
+from hydromodpy.solvers import Request, Sim
+from hydromodpy.store import mask_sentinels
 
+MEANS_FOLDER = "period_means"
+BLOCK_BYTES = 1 << 26
+"""Memory a flow takes while it goes to the store, 64 MiB."""
 
-def _pairs(text: str) -> dict[str, str]:
-    return {k.replace("~", " "): v for k, v in (p.split(":", 1) for p in text.split())}
-
-
-SCALAR_RECORDS = frozenset(
-    "FLOW-JA-FACE FLOW RIGHT FACE FLOW FRONT FACE FLOW LOWER FACE DATA-SPDIS DATA-SAT".split()
+SPECIFIC_DISCHARGE_FIELDS = (
+    "specific_discharge_x",
+    "specific_discharge_y",
+    "specific_discharge_z",
 )
 
-COMPONENTS = _pairs(
-    "RCHA:recharge RCH:recharge RECHARGE:recharge DRN:drain DRAINS:drain DRAIN:drain "
-    "DRAINS~(DRT):drain DRN-TO-MVR:drain_to_mover LAK-TO-MVR:lake_to_mover "
-    "SFR-TO-MVR:stream_to_mover WEL:well WELLS:well RIV:river RIVER~LEAKAGE:river "
-    "STREAM~LEAKAGE:stream LAKE~SEEPAGE:lake CHD:constant_head CONSTANT~HEAD:constant_head "
-    "EVT:evapotranspiration EVTA:evapotranspiration ET:evapotranspiration GHB:general_head "
-    "HEAD~DEP~BOUNDS:general_head STORAGE:storage STO-SS:storage_ss STO-SY:storage_sy "
-    "LAK:lake SFR:stream MVR:mover"
-)
-"""Budget record text of MODFLOW -> budget term name of FIELDS."""
+NO_OBSERVATION = 1.0e29
+"""MODFLOW 6 writes 3e30 for an observation it cannot compute, such as a dry connection."""
 
-TIME_UNIT_SECONDS = {
-    k: float(v)
-    for k, v in _pairs("SECONDS:1 MINUTES:60 HOURS:3600 DAYS:86400 YEARS:31536000").items()
-}
+SAME_TIME = 1.0e-9
+"""Relative difference under which two end times are the same step."""
 
-LAKE_RATES = frozenset(
-    "gwf_exchange lake_bed_vertical_exchange rainfall evaporation runoff inflow withdrawal "
-    "ext_outflow lake_storage outlet outlet_inflow to_mvr from_mvr lak_connection".split()
-)
-LAKE_NEGATED = frozenset("ext_outflow outlet to_mvr".split())
-LAKE_UNITS = _pairs("stage:m volume:m3 surface_area:m2")
-SFR_RATES = frozenset(
-    "downstream_flow ext_inflow ext_outflow gw_exchange to_mvr from_mvr runoff".split()
-)
-SFR_NEGATED = frozenset("downstream_flow ext_outflow to_mvr gw_exchange".split())
-SFR_UNITS = _pairs("stage:m depth:m")
-OBS_NO_DATA = 1.0e29  # above this an obs value is the MF6 no-data sentinel, read as zero flow
+FLOW_UNIT = "m3 s-1"
+UNITS = {"stage": "m", "depth": "m", "volume": "m3", "surface_area": "m2"}
+"""The observed states and their unit. Every other observation is a flow."""
+
+LEAVES_THE_LAKE = {"ext_outflow", "outlet", "to_mvr"}
+LEAVES_THE_REACH = {"downstream_flow", "ext_outflow", "to_mvr", "gw_exchange"}
+"""Observations that MODFLOW 6 signs the other way round from the series we keep."""
+
+
+# --- the steps and the mean of each period --------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """What MODFLOW 6 computed over one time step."""
+
+    kstp: int  # step in the period, from 0
+    kper: int  # stress period, from 0
+    dt: float  # s
+    time: float  # s since the start of the run, end of the step
+    head: np.ndarray | None  # (nlay, n) m, NaN where inactive, None when not read
+    terms: dict[str, np.ndarray]  # budget term -> (nlay, n) m3/s
+    others: dict[str, np.ndarray]  # face_flow (m,) m3/s, saturation and discharge (nlay, n)
 
 
 def component(text: str) -> str:
-    key = " ".join(str(text).upper().split())
-    return COMPONENTS.get(key, key.lower())
+    """The `FIELDS` name of a MODFLOW budget record or package type."""
+    label = " ".join(str(text).upper().split())
+    return COMPONENTS.get(label, label.lower())
 
 
-def heads(hds: Path, nlay: int, n: int) -> tuple[np.ndarray, np.ndarray, list]:
+@dataclass(frozen=True)
+class PeriodMeans:
+    """The flows `average_periods` kept. `mean_of` opens one of them."""
+
+    shapes: dict[str, tuple[int, ...]]  # field -> shape of one period
+    seconds: np.ndarray  # (T,) length of each kept period or step, s
+    kper: np.ndarray  # (T,) stress period of each, from 0
+    step_ends: np.ndarray  # (steps,) end of every time step, s
+    connections: np.ndarray  # (m, 2) the two cells of each face flow, smaller index first
+    balance: list[tuple]  # (t, zone, term, inflow, outflow) m3/s
+
+
+def average_periods(
+    steps: Iterable[Step],
+    folder: Path,
+    grb: Path,
+    catchment: np.ndarray | None = None,
+    every_step: bool = False,
+) -> PeriodMeans:
+    """Average the flows of the steps over each stress period and write them in `folder`.
+
+    `grb` is the grid file MODFLOW 6 writes when it starts, for the order of its
+    connections. The balance adds the inflows and the outflows of the cells separately, over
+    the domain and over the `catchment` cells, before the mean: a cell that stores then
+    releases water in one period counts on both sides.
+    """
+    out = folder / MEANS_FOLDER
+    out.mkdir(exist_ok=True)
+    zones = {"domain": slice(None)} | ({} if catchment is None else {"catchment": catchment})
+    shapes: dict[str, tuple[int, ...]] = {}
+    files: dict[str, object] = {}
+    seconds: list[float] = []
+    kper: list[int] = []
+    step_ends: list[float] = []
+    balance: list[tuple] = []
+    connections, slots = np.zeros((0, 2), dtype=np.int64), None
+    try:
+        same_period = (lambda s: (s.kper, s.kstp)) if every_step else (lambda s: s.kper)
+        for t, (_, period) in enumerate(itertools.groupby(steps, same_period)):
+            duration = 0.0
+            volume: dict[str, np.ndarray] = {}
+            in_out: dict[tuple[str, str], np.ndarray] = {}
+            for step in period:
+                duration += step.dt
+                step_ends.append(step.time)
+                flows = step.terms | step.others
+                if "face_flow" in flows:
+                    if slots is None:
+                        connections, slots = connection_pairs(*grid_connections(grb))
+                    flows["face_flow"] = flows["face_flow"][slots]
+                for name, flow in flows.items():
+                    volume[name] = volume.get(name, 0.0) + step.dt * flow
+                for zone, cells in zones.items():
+                    for term, flow in step.terms.items():
+                        q = flow[:, cells]
+                        both = np.array([q[q > 0.0].sum(), -q[q < 0.0].sum()])
+                        in_out[zone, term] = in_out.get((zone, term), 0.0) + step.dt * both
+            for name, total in volume.items():
+                if name not in files:
+                    files[name] = (out / f"{name}.f64").open("wb")
+                    shapes[name] = total.shape
+                (total / duration).tofile(files[name])
+            balance += [
+                (t, zone, term, *(in_out[zone, term] / duration))
+                for zone, term in sorted(in_out, key=_balance_order)
+            ]
+            seconds.append(duration)
+            kper.append(step.kper)
+    finally:
+        for file in files.values():
+            file.close()
+    return PeriodMeans(
+        shapes, np.array(seconds), np.array(kper), np.array(step_ends), connections, balance
+    )
+
+
+def _balance_order(row: tuple[str, str]) -> tuple[bool, bool, str]:
+    """The domain before the catchment, the storage before the other terms, then by name."""
+    zone, term = row
+    return zone != "domain", not term.startswith("storage"), term
+
+
+def mean_of(sim: Sim, name: str) -> np.ndarray:
+    """The period means (T, ...) of one flow, read from the disk when it is used."""
+    means = sim.native["means"]
+    if name not in means.shapes:
+        raise SolverError(
+            f"this run has no {name}; it holds {sorted(means.shapes)}, "
+            "enable the process or keep the field",
+            code="E406",
+        )
+    shape = (means.seconds.size, *means.shapes[name])
+    path = Path(sim.folder) / MEANS_FOLDER / f"{name}.f64"
+    return np.memmap(path, dtype=np.float64, mode="r", shape=shape)
+
+
+def heads(hds: Path, nlay: int, n: int) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
+    """The saved heads (T, nlay, n) in m, their times in s and their (kstp, kper) from 0."""
     import flopy
 
-    f = flopy.utils.HeadFile(str(hds))
-    times = np.asarray(f.get_times(), dtype=float)
-    stamps = f.get_kstpkper()
-    data = np.stack([np.asarray(f.get_data(totim=t), float).reshape(nlay, n) for t in times])
+    file = flopy.utils.HeadFile(str(hds))
+    try:
+        times = np.asarray(file.get_times(), dtype=float)
+        stamps = [(int(kstp), int(kper)) for kstp, kper in file.get_kstpkper()]
+        data = np.stack([file.get_data(totim=t).reshape(nlay, n) for t in times]).astype(float)
+    finally:
+        file.close()
     return data, times, stamps
 
 
-def per_cell(rec, nlay: int, n: int) -> np.ndarray:
-    if isinstance(rec, np.ndarray) and rec.dtype.names:
-        out = np.zeros((nlay, n), dtype=np.float64)
-        idx = np.asarray(rec["node"], dtype=np.int64) - 1
-        np.add.at(out, (idx // n, idx % n), np.asarray(rec["q"], dtype=np.float64))
-        return out
-    return np.asarray(rec, dtype=np.float64).reshape(nlay, n)
-
-
-def _cbc_index(cbc: Path):
-    import flopy
-
-    f = flopy.utils.CellBudgetFile(str(cbc), precision="double")
-    kk = [tuple(int(v) for v in k) for k in f.get_kstpkper()]
-    delt = np.diff(np.concatenate(([0.0], np.asarray(f.get_times(), dtype=float))))
-    return f, kk, delt
-
-
-def _groups(steps, stamps) -> list[list[int]]:
-    out, start = [], 0
-    for stamp in stamps:
-        stop = steps.index(tuple(int(v) for v in stamp)) + 1
-        out.append(list(range(start, stop)))
-        start = stop
-    return out
-
-
-def _wsum(values: list[float], weights: list[float]) -> float:
-    total = float(weights[0]) * float(values[0])
-    for w, v in zip(weights[1:], values[1:], strict=True):
-        total += float(w) * float(v)
-    return total
-
-
-def budget(
-    cbc: Path, stamps: list, nlay: int, n: int, catchment=None
-) -> tuple[dict[str, np.ndarray], list[str], list[tuple]]:
-    """Per-cell budget terms (time, nlay, n) per saved head, and the budget rows (v2 sum order)."""
-    f, kk, delt = _cbc_index(cbc)
-    names = []
-    for raw in f.get_unique_record_names():
-        text = raw.decode().strip() if isinstance(raw, bytes) else str(raw).strip()
-        if " ".join(text.upper().split()) not in SCALAR_RECORDS:
-            names.append(text)
-    order = [component(t) for t in names]
-    groups = _groups(kk, stamps)
-    out: dict[str, np.ndarray] = {}
-    rows: list[tuple] = []
-    for text, term in zip(names, order, strict=True):
-        stack = np.zeros((len(groups), nlay, n))
-        for g, steps in enumerate(groups):
-            weights = delt[steps] / delt[steps].sum()
-            used, ins, outs, basin = [], [], [], ([], []) if catchment is not None else None
-            for w, step in zip(weights, steps, strict=True):
-                recs = f.get_data(kstpkper=kk[step], text=text)
-                if not recs:
-                    continue
-                grid = per_cell(recs[0], nlay, n)
-                stack[g] += w * grid
-                used.append(float(w))
-                ins.append(float(np.maximum(grid, 0.0).sum()))
-                outs.append(float(np.minimum(grid, 0.0).sum()))
-                if basin is not None:
-                    part = grid[:, catchment]
-                    basin[0].append(float(np.maximum(part, 0.0).sum()))
-                    basin[1].append(float(np.minimum(part, 0.0).sum()))
-            if not used:
-                continue
-            rows.append((g, "domain", term, _wsum(ins, used), abs(_wsum(outs, used))))
-            if basin is not None:
-                rows.append(
-                    (g, "catchment", term, _wsum(basin[0], used), abs(_wsum(basin[1], used)))
-                )
-        out[term] = stack
-    return out, order, rows
-
-
-def wells_pumped_percent(cbc: Path, model, n: int) -> float | None:
-    wells = model.wells
-    if not wells:
-        return None
-    f, kk, delt = _cbc_index(cbc)
-    requested: dict[tuple[int, int], float] = {}
-    applied: dict[tuple[int, int], float] = {}
-    for (kstp, kper), dt in zip(kk, delt, strict=True):
-        for w in wells:
-            key = (int(w.layer), int(w.cell))
-            requested[key] = requested.get(key, 0.0) + float(w.rate[int(kper)]) * float(dt)
-        for rec in f.get_data(kstpkper=(int(kstp), int(kper)), text="WEL"):
-            for item in np.atleast_1d(rec):
-                node = int(item["node"]) - 1
-                key = (node // n, node % n)
-                applied[key] = applied.get(key, 0.0) + float(item["q"]) * float(dt)
-    wanted = sum(abs(v) for v in requested.values())
-    if wanted <= 0.0:
-        return None
-    return 100.0 * sum(abs(applied.get(cell, 0.0)) for cell in requested) / wanted
-
-
-def _bdict(t: int, zone: str, comp: str, value: float) -> dict:
-    return {
-        "timestep": t,
-        "zone_id": zone,
-        "component": comp,
-        "unit": "m3 s-1",
-        "flux_in": max(value, 0.0),
-        "flux_out": abs(min(value, 0.0)),
-    }
-
-
-def listing_balance(lst: Path, stamps: list, spt: float = 1.0):
-    """The water balance of the listing, one row per saved period, in m3/s."""
-    import flopy
-    import pandas as pd
-
-    from hydromodpy.budget import percent_error
-
-    inc, _ = flopy.utils.Mf6ListBudget(str(lst)).get_budget()
-    keys = [(int(r["time_step"]), int(r["stress_period"])) for r in inc]
-    names = inc.dtype.names
-
-    def mean(key, steps, w):
-        if key not in names:
-            return 0.0
-        values = [float(inc[i][key]) for i in steps]
-        return values[0] if len(values) == 1 else float(np.dot(w, values))
-
-    rows = []
-    for t, steps in enumerate(_groups(keys, stamps)):
-        w = np.asarray([float(inc[i]["tslen"]) if "tslen" in names else 1.0 for i in steps])
-        w = w / w.sum()
-        tin, tout = mean("TOTAL_IN", steps, w), mean("TOTAL_OUT", steps, w)
-        rows.append(
-            {
-                "timestep": t,
-                "quantity": "water",
-                "total_in": tin / spt,
-                "total_out": tout / spt,
-                "storage_in": (mean("STO-SS_IN", steps, w) + mean("STO-SY_IN", steps, w)) / spt,
-                "storage_out": (mean("STO-SS_OUT", steps, w) + mean("STO-SY_OUT", steps, w)) / spt,
-                "percent_error": percent_error(tin, tout, mean("IN-OUT", steps, w)),
-            }
-        )
-    return pd.DataFrame(rows).assign(unit="m3 s-1")
-
-
-def listing_discrepancies(lst: Path) -> list[float]:
-    out, in_model = [], None
-    for line in Path(lst).read_text(errors="replace").splitlines():
-        head = line.strip().upper()
-        if "BUDGET FOR ENTIRE MODEL" in head:
-            in_model = head.startswith("VOLUME")
-            continue
-        if in_model is False or "PERCENT DISCREPANCY" not in line:
-            continue
-        for part in line.split("PERCENT DISCREPANCY")[1:]:
-            token = part.split("=", 1)[1].split()[0] if "=" in part else ""
-            try:
-                out.append(float(token))
-            except ValueError:
-                continue
-    return out
-
-
-def grid_connections(folder: Path, sim_name: str):
-    grb = folder / f"{sim_name}.disv.grb"
-    if not grb.is_file():
-        found = sorted(folder.glob("*.disv.grb")) + sorted(folder.glob("*.dis.grb"))
-        grb = found[0] if found else None
-    if grb is None:
-        return None
+def grid_connections(grb: Path) -> tuple[np.ndarray, np.ndarray]:
+    """The connections of the grid in MODFLOW 6 order: row pointer `ia`, cell `ja`, from 0."""
     from flopy.mf6.utils import MfGrdFile
 
     grid = MfGrdFile(str(grb), verbose=False)
-    ia = np.asarray(grid.ia, dtype=np.int64)
-    ja = np.asarray(grid.ja, dtype=np.int64)
-    ncpl = (
-        int(grid.ncpl) if str(grid.grid_type).upper() == "DISV" else int(grid.nrow) * int(grid.ncol)
-    )
-    return ia, ja, ncpl, grb, np.asarray(grid.idomain, dtype=np.int8)
-
-
-def _ja_where(ia: np.ndarray, ja: np.ndarray) -> dict[tuple[int, int], int]:
-    rows = np.repeat(np.arange(ia.size - 1, dtype=np.int64), np.diff(ia))
-    return {(int(r), int(o)): p for p, (r, o) in enumerate(zip(rows, ja, strict=True))}
+    return np.asarray(grid.ia, dtype=np.int64), np.asarray(grid.ja, dtype=np.int64)
 
 
 def connection_pairs(ia: np.ndarray, ja: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    ia = np.asarray(ia, dtype=np.int64)
-    ja = np.asarray(ja, dtype=np.int64)
-    rows = np.repeat(np.arange(ia.size - 1, dtype=np.int64), np.diff(ia))
-    where = _ja_where(ia, ja)
-    pairs = sorted(
-        (int(a), int(b), pos)
-        for a, b in zip(rows[ja > rows], ja[ja > rows], strict=True)
-        if (pos := where.get((int(b), int(a)))) is not None
-    )
-    if not pairs:
-        return np.zeros((0, 2), dtype=np.int32), np.zeros(0, dtype=np.int64)
-    cells = np.asarray([(a, b) for a, b, _ in pairs], dtype=np.int32)
-    positions = np.asarray([p for _, _, p in pairs], dtype=np.int64)
-    return cells, positions
+    """The cells (a, b) of each face with a < b, and the slot of its flow in FLOW-JA-FACE.
+
+    MODFLOW 6 stores each face twice, once per cell, positive into the cell of the row. The
+    slot kept is the one of row b, so the flow is positive from a to b.
+    """
+    row = np.repeat(np.arange(ia.size - 1), np.diff(ia))
+    slots = np.flatnonzero(ja < row)
+    slots = slots[np.lexsort((row[slots], ja[slots]))]
+    return np.column_stack([ja[slots], row[slots]]), slots
 
 
-def face_flows(cbc: Path, stamps: list, positions: np.ndarray) -> np.ndarray:
-    f, kk, delt = _cbc_index(cbc)
-    out = np.full((len(stamps), positions.size), np.nan, dtype=np.float64)
-    for g, steps in enumerate(_groups(kk, stamps)):
-        weights = delt[steps] / delt[steps].sum()
-        acc, found = np.zeros(positions.size), False
-        for w, step in zip(weights, steps, strict=True):
-            if recs := f.get_data(kstpkper=kk[step], text="FLOW-JA-FACE"):
-                acc += w * np.asarray(recs[0], dtype=np.float64).reshape(-1)[positions]
-                found = True
-        if found:
-            out[g] = acc
-    return out
-
-
-def read_obs(obs_path: Path) -> tuple[list[str], list[list[float]]]:
-    with obs_path.open("rb") as fh:
-        binary = fh.read(4).lower() == b"cont"
-    if not binary:
-        with obs_path.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.reader(fh)
-            header = [t.strip().upper() for t in next(reader)]
-            return header, [[float(v) for v in raw] for raw in reader if raw]
-    from flopy.utils import Mf6Obs
-
-    data = Mf6Obs(str(obs_path), isBinary=True).get_data()
-    names = list(data.dtype.names)
-    header = ["TIME", *(n.strip().upper() for n in names[1:])]
-    return header, [[float(r[n]) for n in names] for r in data]
-
-
-def rows_matrix(rows: list[list[float]], n_steps: int) -> np.ndarray:
-    rows = rows[:n_steps]
-    if not rows:
-        return np.empty((0, 0), dtype="float64")
-    if len({len(r) for r in rows}) == 1:
-        return np.asarray(rows, dtype="float64")
-    matrix = np.full((len(rows), max(len(r) for r in rows)), np.nan, dtype="float64")
-    for t, row in enumerate(rows):
-        matrix[t, : len(row)] = row
-    return matrix
-
-
-def _ends_groups(ends, stamps) -> list[tuple[list[int], np.ndarray]]:
-    ends_a = np.asarray(ends, dtype=float).reshape(-1)
-    lengths = np.diff(np.concatenate(([0.0], ends_a)))
-    groups, pos = [], 0
-    for closing in stamps:
-        limit = float(closing) + 1e-8 * max(1.0, abs(float(closing)))
-        start = pos
-        while pos < ends_a.size and ends_a[pos] <= limit:
-            pos += 1
-        w = lengths[start:pos]
-        groups.append((list(range(start, pos)), np.ones(1) if w.size <= 1 else w / w.sum()))
-    return groups
-
-
-def _wmean(values: list[float], w: np.ndarray) -> float:
-    return float(values[0]) if len(w) == 1 else float(w @ np.asarray(values, dtype=float))
-
-
-def obs_rows_on_stamps(rows, times, col_index: dict[str, int], mean_positions) -> list[list[float]]:
-    time_col = col_index.get("TIME")
-    if time_col is None or not rows:
-        return [list(row) for row in rows]
-    groups = _ends_groups([float(row[time_col]) for row in rows], times)
-    if len(rows) == len(groups) and all(len(p) == 1 for p, _ in groups):
-        return [list(row) for row in rows]
-    means = sorted({int(p) for p in mean_positions})
-    filled = [bool(p) for p, _ in groups]
-    if any(not here and any(filled[i + 1 :]) for i, here in enumerate(filled)):
-        raise SolverError(
-            "the obs file does not reach every solver totim, fix its rows or the TDIS periods",
-            code="E406",
-        )
-    if not any(filled) and rows:
-        raise SolverError(
-            "the first obs time is past every solver totim, fix the obs file or the TDIS periods",
-            code="E406",
-        )
-    out = []
-    for positions, weights in groups:
-        if not positions:
-            break
-        block = rows_matrix([rows[i] for i in positions], len(positions))
-        row = block[-1].copy()  # a state column keeps the last step of the stamp
-        for pos in means:
-            if pos < block.shape[1] and pos != time_col:
-                row[pos] = float(weights @ block[:, pos])
-        out.append(row.tolist())
-    return out
-
-
-def _verify_obs_alignment(rows, times, col_index, n_steps, obs_path) -> None:
-    time_col = col_index.get("TIME")
-    for t in range(min(n_steps, len(rows)) if time_col is not None else 0):
-        csv_time = float(rows[t][time_col])
-        if not math.isclose(csv_time, float(times[t]), rel_tol=1e-6, abs_tol=1e-3):
-            raise SolverError(
-                f"obs {obs_path.name} row {t} time {csv_time} != solver totim {float(times[t])}, "
-                "fix the obs file or the TDIS periods",
-                code="E406",
-            )
-
-
-def _series_row(station: str, quantity: str, t: int, calendar, value: float, unit: str) -> dict:
-    return {
-        "station_id": station,
-        "variable": quantity,
-        "source": "simulated",
-        "component": None,
-        "timestep": int(t),
-        "time": None if calendar is None else calendar[t],
-        "value": float(value),
-        "unit": unit,
-    }
-
-
-def _read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-def _rate_positions(entries, col_index: dict[str, int], rates) -> list[int]:
-    return [
-        col_index[e["obsname"].upper()]
-        for e in entries
-        if e["quantity"] in rates and e["obsname"].upper() in col_index
-    ]
-
-
-def _lake_meta(folder: Path, name: str) -> dict | None:
-    """The `{name}.lak.meta.json` sidecar the build wrote beside the solver files."""
-    return _read_json(folder / f"{name}.lak.meta.json")
-
-
-def _sfr_meta(folder: Path, name: str) -> dict | None:
-    """The `{name}.sfr.meta.json` sidecar the build wrote beside the solver files."""
-    return _read_json(folder / f"{name}.sfr.meta.json")
-
-
-def applied_exchange(
-    folder: Path, spec: dict, times
-) -> dict[str, tuple[list[float], list[float] | None]]:
-    path = folder / str(spec.get("budget_bin") or "")
-    if not spec.get("budget_bin") or not path.is_file():
-        return {}
-    entries = spec.get("entries", [])
-    lake_ids = list(dict.fromkeys(e["lake_id"] for e in entries))
-
-    masks = {}
-    for lake in lake_ids:
-        conns = sorted(
-            (e for e in entries if e["lake_id"] == lake and e["quantity"] == "lak_connection"),
-            key=lambda e: int(e.get("iconn") or 0),
-        )
-        masks[lake] = np.asarray([e.get("under_dam", False) for e in conns], dtype=bool)
-    f, kk, _ = _cbc_index(path)
-    totals = {lake: [] for lake in lake_ids}
-    vertical = {lake: [] for lake in lake_ids}
-    for positions, weights in _ends_groups(np.asarray(f.get_times(), dtype=float), times):
-        if not positions:
-            break
-        step = {lake: [] for lake in lake_ids}
-        for pos in positions:
-            recs = f.get_data(kstpkper=kk[pos], text="GWF")
-            if not recs:
-                continue
-            flux = np.asarray(recs[0]["q"], dtype=float)
-            node = np.asarray(recs[0]["node"], dtype=int)
-            for index, lake_id in enumerate(lake_ids, start=1):
-                own, mask = flux[node == index], masks[lake_id]
-                if mask.size != own.size:
-                    return {}
-                step[lake_id].append((float(own.sum()), float(own[mask].sum())))
-        for lake_id in lake_ids:
-            w = weights[: len(step[lake_id])]
-            totals[lake_id].append(_wmean([a for a, _ in step[lake_id]], w))
-            vertical[lake_id].append(_wmean([b for _, b in step[lake_id]], w))
-    return {lake: (totals[lake], vertical[lake] if any(masks[lake]) else None) for lake in lake_ids}
-
-
-def cutoff_wall_flow(
-    folder: Path, sim_name: str, spec: dict, times
-) -> dict[str, dict[int, list[float]]]:
-    walls = {lake: faces for lake, faces in (spec.get("cutoff_walls") or {}).items() if faces}
-    grid = grid_connections(folder, sim_name)
-    path = folder / str(spec.get("gwf_budget_bin") or "")
-    if not walls or grid is None or not spec.get("gwf_budget_bin") or not path.is_file():
-        return {}
-    ia, ja, ncpl, _, _ = grid
-    where = _ja_where(ia, ja)
-    positions: dict[str, dict[int, list[int]]] = {}
-    for lake_id, faces in walls.items():
-        per_layer = {}
-        for layer in range((ia.size - 1) // ncpl):
-            hits = [
-                p
-                for up, down in faces
-                if (p := where.get((layer * ncpl + int(down), layer * ncpl + int(up)))) is not None
-            ]
-            if hits:
-                per_layer[layer + 1] = hits
-        positions[lake_id] = per_layer
-    if not any(positions.values()):
-        return {}
-    f, kk, _ = _cbc_index(path)
-    out = {lake: {layer: [] for layer in layers} for lake, layers in positions.items()}
-    for group, weights in _ends_groups(np.asarray(f.get_times(), dtype=float), times):
-        if not group:
-            break
-        per_step: dict[tuple[str, int], list[float]] = {}
-        for pos in group:
-            if not (recs := f.get_data(kstpkper=kk[pos], text="FLOW-JA-FACE")):
-                continue
-            flowja = np.asarray(recs[0], dtype=np.float64).reshape(-1)
-            for lake_id, layers in positions.items():
-                for layer, hits in layers.items():
-                    per_step.setdefault((lake_id, layer), []).append(
-                        float(flowja[np.asarray(hits, int)].sum())
-                    )
-        for (lake_id, layer), values in per_step.items():
-            out[lake_id][layer].append(_wmean(values, weights[: len(values)]))
-    return out
-
-
-def _obs_on_stamps(folder: Path, name: str, spec, times, rates):
-    obs_path = folder / str(spec["obs_file"]) if spec is not None else None
-    if obs_path is None or not obs_path.is_file():
-        return None
-    header, rows = read_obs(obs_path)
-    if not rows:
-        return None
-    col_index = {h: i for i, h in enumerate(header)}
-    entries = spec.get("entries", [])
-    rows = obs_rows_on_stamps(rows, times, col_index, _rate_positions(entries, col_index, rates))
-    n_steps = min(len(rows), len(times))
-    if n_steps == 0:
-        return None
-    _verify_obs_alignment(rows, times, col_index, n_steps, obs_path)
-    return spec, entries, col_index, rows, n_steps, obs_path
-
-
-def lake_records(folder, name, sim_name, native, times, spt, calendar):
-    """The lake series rows, the lak_gwf budget rows, the final lake stages."""
-    got = _obs_on_stamps(folder, name, _lake_meta(folder, name), times, LAKE_RATES)
-    if got is None:
-        return [], [], []
-    spec, entries, col_index, rows, n_steps, _obs = got
-    lake_ids = list(dict.fromkeys(e["lake_id"] for e in entries))
-    exchange = applied_exchange(folder, spec, list(times[:n_steps]))
-    series: list[dict] = []
-    budgets: list[dict] = []
-    for lake_id in lake_ids:
-        station = f"lake:{lake_id}"
-        scalar = [
-            e
-            for e in entries
-            if e["lake_id"] == lake_id
-            and e.get("iconn") is None
-            and e["quantity"] != "lak_connection"
-        ]
-        for t in range(n_steps):
-            row = rows[t]
-            by_quantity: dict[str, float] = {}
-            for entry in scalar:
-                pos = col_index.get(entry["obsname"].upper())
-                if pos is None or pos >= len(row):
-                    continue
-                value = float(row[pos])
-                if abs(value) > OBS_NO_DATA:
-                    value = 0.0
-                if entry["quantity"] in LAKE_RATES:
-                    value /= spt
-                if entry["quantity"] in LAKE_NEGATED:
-                    value = -value
-                by_quantity[entry["quantity"]] = by_quantity.get(entry["quantity"], 0.0) + value
-            for quantity, value in by_quantity.items():
-                unit = LAKE_UNITS.get(quantity, "m3 s-1")
-                series.append(_series_row(station, quantity, t, calendar, value, unit))
-            applied = exchange.get(lake_id)
-            if applied is not None and t < len(applied[0]):
-                value = applied[0][t] / spt
-                series.append(_series_row(station, "gwf_exchange", t, calendar, value, "m3 s-1"))
-                if applied[1] is not None:
-                    series.append(
-                        _series_row(
-                            station,
-                            "lake_bed_vertical_exchange",
-                            t,
-                            calendar,
-                            applied[1][t] / spt,
-                            "m3 s-1",
-                        )
-                    )
-                budgets.append(_bdict(t, station, "lak_gwf", value))
-    walls = cutoff_wall_flow(folder, sim_name, spec, list(times[:n_steps]))
-    for lake_id, layers in walls.items():
-        station = f"lake:{lake_id}"
-        for t in range(n_steps):
-            total = 0.0
-            for layer, values in sorted(layers.items()):
-                if t < len(values):
-                    total += values[t] / spt
-                    series.append(
-                        _series_row(
-                            f"{station}:layer{layer}",
-                            "cutoff_wall_flow",
-                            t,
-                            calendar,
-                            values[t] / spt,
-                            "m3 s-1",
-                        )
-                    )
-            series.append(_series_row(station, "cutoff_wall_flow", t, calendar, total, "m3 s-1"))
-    return series, budgets, final_lake_stages(folder, name, lake_ids)
-
-
-def final_lake_stages(folder: Path, name: str, lake_ids: list[str]) -> list[float]:
-    import flopy
-
-    found = sorted(folder.glob(f"{name}*.lak.stage")) or sorted(folder.glob("*.lak.stage"))
-    if not found or not lake_ids:
-        return []
-    f = flopy.utils.HeadFile(str(found[0]), text="STAGE", precision="double")
-    try:
-        times = f.get_times()
-        last = (
-            np.asarray(f.get_data(totim=times[-1]), dtype=np.float64).reshape(-1)
-            if times
-            else np.zeros(0)
-        )
-    finally:
-        f.close()
-    if last.size != len(lake_ids):
-        raise SolverError(
-            f"{found[0].name} holds {last.size} lake stage(s), the run declares {len(lake_ids)}: "
-            f"{lake_ids}, check the LAK package",
-            code="E406",
-        )
-    return [float(v) for v in last]
-
-
-def _sfr_obs(folder: Path, name: str, native, times):
-    got = _obs_on_stamps(folder, name, _sfr_meta(folder, name), times, SFR_RATES)
-    if got is None:
-        return None
-    spec, entries, col_index, rows, n_steps, _obs = got
-    return spec, entries, col_index, rows_matrix(rows, n_steps), n_steps
-
-
-def sfr_records(folder, name, native, times, spt, calendar):
-    """The reach series rows, the sfr_gwf budget rows, the sfr_reaches rows."""
-    got = _sfr_obs(folder, name, native, times)
-    if got is None:
-        return [], [], None
-    spec, entries, col_index, matrix, n_steps = got
-    network_id = str(spec.get("network_id") or "net0")
-    series: list[dict] = []
-    for entry in entries:
-        pos = col_index.get(entry["obsname"].upper())
-        if pos is None or pos >= matrix.shape[1]:
-            continue
-        steps = np.flatnonzero(~np.isnan(matrix[:, pos]))
-        if steps.size == 0:
-            continue
-        values = matrix[steps, pos]
-        if entry["quantity"] in SFR_RATES:
-            values = values / spt
-        if entry["quantity"] in SFR_NEGATED:
-            values = -values
-        station = f"{entry.get('network_id') or network_id}:{int(entry['reach']) + 1}"
-        unit = SFR_UNITS.get(entry["quantity"], "m3 s-1")
-        for t, value in zip(steps, values, strict=True):
-            series.append(_series_row(station, entry["quantity"], int(t), calendar, value, unit))
-    budgets: list[dict] = []
-    gw_pos = _rate_positions(
-        [e for e in entries if e["quantity"] == "gw_exchange"], col_index, {"gw_exchange"}
-    )
-    if gw_pos:
-        totals = -np.nansum(matrix[:, gw_pos], axis=1) / spt
-        budgets += [
-            _bdict(t, f"sfr:{network_id}", "sfr_gwf", float(v)) for t, v in enumerate(totals)
-        ]
-    reaches = None
-    if spec.get("reaches"):
-        keys = (
-            "cell2d",
-            "layer",
-            "rtp",
-            "rbth",
-            "rlen",
-            "rwid",
-            "rgrd",
-            "rhk",
-            "manning",
-            "strahler",
-            "ustrf",
-        )
-
-        def reach_row(r):
-            row = {
-                "reach_id": f"{network_id}:{int(r['ifno']) + 1}",
-                "network_id": network_id,
-                "reach": int(r["ifno"]) + 1,
-                "downstream": [int(d) + 1 for d in r["downstream"]],
-            }
-            for k in keys:
-                row[k] = (
-                    r.get(k)
-                    if k in ("cell2d", "layer")
-                    else int(r[k])
-                    if k == "strahler"
-                    else float(r[k])
-                )
-            return row
-
-        reaches = [reach_row(r) for r in spec["reaches"]]
-    return series, budgets, reaches
-
-
-def reach_flow_by_cell(
-    folder: Path, name: str, native, times, spt: float
-) -> dict[int, np.ndarray] | None:
-    got = _sfr_obs(folder, name, native, times)
-    if got is None:
-        return None
-    spec, entries, col_index, matrix, n_steps = got
-    cell_by_reach = {
-        int(r["ifno"]): r.get("cell2d")
-        for r in spec.get("reaches", [])
-        if r.get("cell2d") is not None
-    }
-    by_cell: dict[int, np.ndarray] = {}
-    for entry in entries:
-        if entry["quantity"] != "downstream_flow":
-            continue
-        cell = cell_by_reach.get(int(entry["reach"]))
-        pos = col_index.get(entry["obsname"].upper())
-        if cell is None or pos is None or pos >= matrix.shape[1]:
-            continue
-        series = -np.nan_to_num(matrix[:, pos], nan=0.0) / spt
-        known = by_cell.get(int(cell))
-        if known is None or float(np.nansum(series)) > float(np.nansum(known)):
-            by_cell[int(cell)] = series
-    return by_cell or None
-
-
-def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
-    _, row, col = (int(v) for v in cell)
-    if grid.shape is not None:
-        nrow, ncol = grid.shape
-        if not (0 <= row < nrow and 0 <= col < ncol):
-            raise SolverError(f"cell {(row, col)} is outside the {nrow} x {ncol} grid", code="E407")
-        return row * ncol + col
-    if row != 0:
-        raise SolverError(f"unstructured mesh cell row must be 0, got row={row}", code="E407")
-    return col
-
-
-def _opened(sim: Sim):
-    nat = sim.native
-    folder = Path(sim.folder)
-    name = str(nat["name"])
-    sim_name = str(nat.get("sim_name") or name)
-    model = sim.model
-    nlay, n = model.column.botm.shape
-    hds = folder / f"{name}.hds"
-    if not hds.is_file():
-        raise SolverError(f"no {name}.hds in {folder}, run the solver first", code="E406")
-    head, times, stamps = heads(hds, nlay, n)
-    tdis = folder / f"{name}.tdis"
-    if not tdis.is_file() and (others := sorted(folder.glob("*.tdis"))):
-        tdis = others[0]
-    spt = 1.0
-    for line in tdis.read_text(errors="replace").splitlines() if tdis.is_file() else []:
-        tokens = line.split()
-        if len(tokens) >= 2 and tokens[0].upper() == "TIME_UNITS":
-            spt = TIME_UNIT_SECONDS.get(tokens[1].upper(), 1.0)
-    return nat, folder, name, sim_name, model, nlay, n, head, times, stamps, spt
+# --- the store ------------------------------------------------------------------------------
 
 
 def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Every output of a MODFLOW 6 flow run, read from sim.folder, into the store."""
+    """Hand every result of a run to the store, or only the fields named in `keep`."""
     import pandas as pd
 
-    def kept(field: str) -> bool:
-        return keep is None or field in keep
+    def kept(name: str) -> bool:
+        return keep is None or name in keep
 
-    nat, folder, name, sim_name, model, nlay, n, head, times, stamps, spt = _opened(sim)
-    n_saved = head.shape[0]
-    store.write_time(ends_epoch_s(model.time)[:n_saved])
+    model, native = sim.model, sim.native
+    if "heads" not in native:
+        raise SolverError(f"{native['name']} did not run yet, call run first", code="E406")
+    means = native["means"]
+    start = model.time.start.astype("datetime64[s]").astype(np.int64)
+    ends = start + np.rint(native["times"]).astype(np.int64)
+    store.write_time(ends)
+
     if kept("head"):
-        store.write_field("head", head)
-    cbc = folder / f"{name}.cbc"
-    descent = getattr(model, "descent", None)
-    basin = getattr(descent, "basin", None) if descent is not None else None
-    catchment = None
-    if basin is not None and getattr(descent, "basin_rule", "") != "largest_basin":
-        mask = np.asarray(basin, dtype=bool).reshape(-1)
-        catchment = mask if mask.size == n and mask.any() else None
-    terms, order, brows = budget(cbc, stamps, nlay, n, catchment) if cbc.is_file() else ({}, [], [])
-    roles = _read_json(folder / f"{name}.chd_roles.json") or {}
-    stream_cells = roles.get("cells_by_role", {}).get("stream") or []
-    stream_chd = (
-        np.isin(np.arange(n), np.asarray(stream_cells, dtype=int))
-        if stream_cells and int(roles.get("n_cells", n)) == n
-        else None
+        store.write_field("head", native["heads"])
+    for name, shape in means.shapes.items():
+        if kept(name):
+            flow = mean_of(sim, name)
+            block = max(1, BLOCK_BYTES // (8 * int(np.prod(shape)) or 1))
+            for first in range(0, flow.shape[0], block):
+                store.write_field(name, flow[first : first + block], start=first)
+    stream = _stream_head_cells(model)
+    if stream.size and "constant_head" in means.shapes and kept("constant_head_stream"):
+        into_stream = np.zeros((means.seconds.size, *means.shapes["constant_head"]))
+        into_stream[..., stream] = mean_of(sim, "constant_head")[..., stream]
+        store.write_field("constant_head_stream", into_stream)
+    if keep is not None and "connection_cells" in keep:
+        store.write_field("connection_cells", means.connections.astype(np.int32))
+    for name, values in _model_fields(sim).items():
+        if kept(name):
+            store.write_field(name, values)
+
+    if means.balance:
+        columns = ["timestep", "zone_id", "component", "flux_in", "flux_out"]
+        frame = pd.DataFrame(means.balance, columns=columns)
+        store.write_table("budgets", frame.assign(unit=FLOW_UNIT))
+    listing = Path(sim.folder) / f"{native['sim_name']}.lst"
+    store.write_table("mass_balance", listing_balance(listing, means.step_ends, native["times"]))
+    metrics = _run_metrics(sim, listing)
+    store.write_table(
+        "metrics",
+        pd.DataFrame(list(metrics.items()), columns=["metric", "value"]).assign(
+            station_id=None, variable="runtime"
+        ),
     )
-    for term in order:
-        if kept(term):
-            store.write_field(term, terms[term])
-        if term == "constant_head" and stream_chd is not None and kept("constant_head_stream"):
-            store.write_field(
-                "constant_head_stream", np.where(stream_chd[None, None, :], terms[term], 0.0)
-            )
-    grid = grid_connections(folder, sim_name) if cbc.is_file() or kept("idomain") else None
-    if cbc.is_file() and kept("face_flow") and grid is not None:
-        cells, positions = connection_pairs(grid[0], grid[1])
-        if cells.shape[0]:
-            store.write_field("face_flow", face_flows(cbc, stamps, positions))
-            if keep is not None and "connection_cells" in keep:
-                store.write_field("connection_cells", cells)
-    if kept("idomain"):
-        src = grid[4] if grid is not None else model.column.idomain
-        store.write_field("idomain", np.asarray(src, dtype=np.int8).reshape(nlay, n))
-    if kept("layer_thickness"):
-        store.write_field("layer_thickness", np.asarray(model.column.thickness, dtype=np.float64))
-    sidecar = folder / f"{name}.flow_properties.npz"
-    if sidecar.is_file():
-        with np.load(sidecar, allow_pickle=False) as payload:
-            for field in payload.files:
-                values = np.asarray(payload[field], dtype=np.float64)
-                if values.ndim == 2 and values.shape[1] == n and kept(field):
-                    store.write_field(field, values)
-    if terms:
-        cols = ["timestep", "zone_id", "component", "flux_in", "flux_out"]
-        store.write_table("budgets", pd.DataFrame(brows, columns=cols).assign(unit="m3 s-1"))
-    lst = folder / f"{sim_name}.lst"
-    if lst.is_file():
-        store.write_table("mass_balance", listing_balance(lst, stamps, spt))
-        found = listing_discrepancies(lst)
-        metrics_rows = []
-        if found:
-            metrics_rows.append(("water_budget_percent_discrepancy", found[-1]))
-            metrics_rows.append(("water_budget_worst_percent_discrepancy", max(found, key=abs)))
-        pumped = wells_pumped_percent(cbc, model, n) if cbc.is_file() else None
-        if pumped is not None:
-            metrics_rows.append(("wells_pumped_percent", pumped))
-        if metrics_rows:
-            store.write_table(
-                "metrics",
-                pd.DataFrame(metrics_rows, columns=["metric", "value"]).assign(
-                    station_id=None, variable="runtime"
-                ),
-            )
-    cal = ends_epoch_s(model.time)[:n_saved]
-    calendar = cal.astype("datetime64[s]").astype("datetime64[ms]") if model.time.dated else None
-    lake_series, lake_budgets, stages = lake_records(
-        folder, name, sim_name, nat, list(times), spt, calendar
-    )
-    sfr_series, sfr_budgets, reaches = sfr_records(folder, name, nat, list(times), spt, calendar)
-    for table, frame in (
-        ("timeseries", lake_series),
-        ("budgets", lake_budgets),
-        ("timeseries", sfr_series),
-        ("budgets", sfr_budgets),
-    ):
-        if frame:
-            store.write_table(table, pd.DataFrame(frame))
-    if reaches is not None:
-        store.write_table("sfr_reaches", pd.DataFrame(reaches))
-    at = str(model.time.ends[-1].astype("datetime64[s]")) if model.time.dated else None
-    store.write_state("head", head[-1], {"at": at})
-    stages = np.asarray(stages, dtype=np.float64)
-    store.write_state("lake_stage", stages, {"at": at})
+
+    dates = ends.astype("datetime64[s]").astype("datetime64[ms]") if model.time.dated else None
+    lakes, reaches = lake_series(sim), reach_series(sim)
+    for series in (lakes, reaches):
+        if series:
+            store.write_table("timeseries", _series_table(series, dates))
+    for lake in model.lakes:
+        station = f"lake:{lake.id}"
+        store.write_table("budgets", _exchange(station, "lak_gwf", lakes[station, "gwf_exchange"]))
+    for river in model.rivers:
+        total = sum(q for (_, variable), q in reaches.items() if variable == "gw_exchange")
+        store.write_table(
+            "budgets",
+            _exchange(f"sfr:{river.name}", "sfr_gwf", total + np.zeros(means.seconds.size)),
+        )
+        store.write_table("sfr_reaches", _reach_table(sim))
+
+    at = {"at": str(model.time.ends[-1].astype("datetime64[s]")) if model.time.dated else None}
+    store.write_state("head", native["heads"][-1], at)
+    stages = np.array(list(final_lake_stages(sim).values()))
+    store.write_state("lake_stage", stages, at)
     if stages.size:
         store.write_state("lake_state_final/stage", stages)
 
 
-def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
-    """One batch of `solvers.Request`: head, discharge, lake series, budget term."""
-    from hydromodpy.budget import outflow_per_cell
-    from hydromodpy.store import mask_sentinels
+def _stream_head_cells(model: Model) -> np.ndarray:
+    """The cells where a stream is a fixed head."""
+    cells = [b.cells for b in model.boundaries if isinstance(b, FixedHead) and b.name == "stream"]
+    return np.unique(np.concatenate(cells)) if cells else np.zeros(0, dtype=np.int64)
 
-    nat, folder, name, sim_name, model, nlay, n, head, times, stamps, spt = _opened(sim)
-    grid = model.grid
-    cbc = folder / f"{name}.cbc"
-    terms, _, _ = budget(cbc, stamps, nlay, n) if cbc.is_file() else ({}, [], [])
-    out: dict[str, np.ndarray] = {}
-    for request in requests:
-        mode = request.times
-        idx = (
-            list(range(head.shape[0]))
-            if mode in ("all", None)
-            else [head.shape[0] - 1]
-            if mode == "last"
-            else [int(i) for i in mode]
+
+def tensor_angles(model: Model) -> dict[str, np.ndarray]:
+    """The angles of the conductivity tensor that MODFLOW 6 takes, degrees.
+
+    It wants the three of them as soon as the tensor is tilted; a missing one is zero.
+    """
+    angles = {name: np.asarray(a, dtype=float) for name, a in (model.angles or {}).items()}
+    if "angle2" in angles or "angle3" in angles:
+        level = np.zeros(np.shape(model.K))
+        angles = {name: angles.get(name, level) for name in ("angle1", "angle2", "angle3")}
+    return angles
+
+
+def _model_fields(sim: Sim) -> dict[str, np.ndarray]:
+    """The mesh and the hydraulic properties the run used, per layer and cell, in SI."""
+    model = sim.model
+    fields = {
+        "idomain": np.asarray(model.column.idomain, dtype=np.int8),
+        "layer_thickness": model.column.thickness,
+        "hydraulic_conductivity": model.K,
+        "hydraulic_conductivity_k33": k33_of(model.K, model.K33, sim.options.process_specific.vka),
+        "specific_yield": model.Sy,
+        "specific_storage": model.Ss,
+    }
+    if model.K22 is not None:
+        fields["hydraulic_conductivity_k22"] = model.K22
+    for name, angle in tensor_angles(model).items():
+        fields[f"conductivity_tensor_{name}"] = angle
+    return fields
+
+
+def _run_metrics(sim: Sim, listing: Path) -> dict[str, float]:
+    """The water budget discrepancy of the listing and the share of the pumping obtained, %."""
+    metrics = {}
+    if found := listing_discrepancies(listing):
+        metrics["water_budget_percent_discrepancy"] = found[-1]
+        metrics["water_budget_worst_percent_discrepancy"] = max(found, key=abs)
+    pumped = wells_pumped_percent(sim)
+    if pumped is not None:
+        metrics["wells_pumped_percent"] = pumped
+    return metrics
+
+
+def wells_pumped_percent(sim: Sim) -> float | None:
+    """Volume the wells exchanged over the volume they asked for, %.
+
+    MODFLOW 6 reduces a pumping rate when the cell gets dry. None without a well.
+    """
+    wells, means = sim.model.wells, sim.native["means"]
+    if not wells or "well" not in means.shapes:
+        return None
+    asked: dict[tuple[int, int], float] = {}
+    for well in wells:
+        cell = (int(well.layer), int(well.cell))
+        asked[cell] = asked.get(cell, 0.0) + float(well.rate[means.kper] @ means.seconds)
+    total = sum(abs(volume) for volume in asked.values())
+    if total == 0.0:
+        return None
+    flow = mean_of(sim, "well")
+    given = sum(abs(float(flow[:, layer, cell] @ means.seconds)) for layer, cell in asked)
+    return 100.0 * given / total
+
+
+# --- the listing ----------------------------------------------------------------------------
+
+
+def listing_balance(listing: Path, step_ends: np.ndarray, saved_ends: np.ndarray):
+    """The water balance MODFLOW 6 prints at each step, averaged per kept period, m3/s.
+
+    The listing prints its times with six digits, so the exact ends of the steps are given.
+    """
+    import flopy
+    import pandas as pd
+
+    steps, _ = flopy.utils.Mf6ListBudget(str(listing)).get_budget()
+    names = [n for n in steps.dtype.names if n not in ("totim", "time_step", "stress_period")]
+    values = np.column_stack([steps[n] for n in names]).astype(float)
+    if values.shape[0] != len(step_ends):
+        raise SolverError(
+            f"{listing} has {values.shape[0]} budgets for {len(step_ends)} time steps, "
+            "run the simulation again",
+            code="E406",
         )
-        if request.name == "head" and request.support in ("cell", "station"):
-            if request.cell is None:
-                raise SolverError(
-                    f"a head request needs a cell, {request.id!r} has none", code="E407"
-                )
-            flat = _flat_cell(grid, request.cell)
-            out[request.id] = mask_sentinels(
-                np.asarray([head[i, request.cell[0], flat] for i in idx], float)
-            )
-        elif request.name == "discharge" and request.support == "domain":
-            if "drain" not in terms:
-                raise SolverError(
-                    "the budget of this run holds no drain term, add a DRN package or observe "
-                    "a term the run writes",
-                    code="E406",
-                )
-            q = terms["drain"] + terms.get("drain_to_mover", 0.0)
-            out[request.id] = outflow_per_cell(q)[idx].sum(axis=-1)
-        elif request.name == "discharge" and request.support == "reach":
-            by_cell = reach_flow_by_cell(folder, name, nat, list(times), spt)
-            spec = _sfr_meta(folder, name) or {}
-            text = str(request.key)
-            ifno = int(text.rpartition(":")[2] if ":" in text else text) - 1
-            cell = next(
-                (r.get("cell2d") for r in spec.get("reaches", []) if int(r["ifno"]) == ifno), None
-            )
-            if by_cell is None or cell is None or cell not in by_cell:
-                raise SolverError(
-                    f"no SFR reach under {request.key!r} in {folder}, check the reach id against "
-                    "the sfr meta file",
-                    code="E406",
-                )
-            out[request.id] = np.asarray(by_cell[cell], dtype=np.float64)[idx]
-        elif request.support == "lake":
-            series, _, _ = lake_records(folder, name, sim_name, nat, list(times), spt, None)
-            station = f"lake:{request.key}"
-            values = [
-                row["value"]
-                for row in series
-                if row["station_id"] == station and row["variable"] == request.name
-            ]
-            if not values:
-                raise SolverError(
-                    f"no {request.name!r} series for lake {request.key!r}, check the lake obs "
-                    "entries of the run",
-                    code="E406",
-                )
-            out[request.id] = np.asarray(values, dtype=np.float64)[idx]
-        elif request.name in terms:
-            stack = terms[request.name]
-            if request.support == "domain":
-                out[request.id] = stack[idx].sum(axis=(1, 2))
-            elif request.support in ("cell", "station") and request.cell is not None:
-                out[request.id] = stack[idx][:, :, _flat_cell(grid, request.cell)].sum(axis=1)
-            else:
-                raise SolverError(
-                    f"a budget term on support {request.support!r} needs a cell", code="E407"
-                )
+    _, means = on_saved_times(step_ends, values, saved_ends)
+    mean = dict(zip(names, means.T, strict=True))
+    none = np.zeros(means.shape[0])
+    total_in, total_out = mean["TOTAL_IN"], mean["TOTAL_OUT"]
+    return pd.DataFrame(
+        {
+            "timestep": np.arange(means.shape[0]),
+            "quantity": "water",
+            "total_in": total_in,
+            "total_out": total_out,
+            "storage_in": mean.get("STO-SS_IN", none) + mean.get("STO-SY_IN", none),
+            "storage_out": mean.get("STO-SS_OUT", none) + mean.get("STO-SY_OUT", none),
+            "percent_error": [
+                percent_error(i, o, d)
+                for i, o, d in zip(total_in, total_out, mean["IN-OUT"], strict=True)
+            ],
+            "unit": FLOW_UNIT,
+        }
+    )
+
+
+def listing_discrepancies(listing: Path) -> list[float]:
+    """The percent discrepancy of the volume budget of the whole model, at each print."""
+    found: list[float] = []
+    whole_model = True
+    for line in Path(listing).read_text(encoding="utf-8", errors="replace").splitlines():
+        title = line.strip().upper()
+        if "BUDGET FOR ENTIRE MODEL" in title:
+            whole_model = title.startswith("VOLUME")  # a package prints its own budget
+        elif whole_model:
+            values = re.findall(r"PERCENT DISCREPANCY\s*=\s*(\S+)", line)
+            found += [float(value) for value in values]
+    return found
+
+
+def on_saved_times(
+    step_ends: np.ndarray, values: np.ndarray, saved_ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Values (steps, k) at the end of each kept period, and their mean over the period.
+
+    A step belongs to the first kept time at or after its end. A kept time that no step
+    reaches means that the two outputs are not of the same run, so it is refused.
+    """
+    step_ends, saved_ends = np.asarray(step_ends, dtype=float), np.asarray(saved_ends, dtype=float)
+    stops = np.searchsorted(step_ends, saved_ends * (1.0 + SAME_TIME), side="right")
+    reached = step_ends[np.maximum(stops, 1) - 1] if step_ends.size else np.zeros(stops.size)
+    if not np.allclose(reached, saved_ends, rtol=1e-6, atol=1e-3):
+        raise SolverError(
+            "the steps MODFLOW 6 wrote do not reach the times of the saved heads, "
+            "run the simulation again",
+            code="E406",
+        )
+    dt = np.diff(step_ends, prepend=0.0)
+    means = [
+        dt[first:stop] @ values[first:stop] / dt[first:stop].sum()
+        for first, stop in zip([0, *stops[:-1]], stops, strict=True)
+    ]
+    return values[stops - 1], np.array(means)
+
+
+# --- lakes and reaches ----------------------------------------------------------------------
+
+
+def read_obs(path: Path) -> tuple[list[str], np.ndarray]:
+    """A binary observation file of MODFLOW 6: its column names, TIME first, and its rows."""
+    from flopy.utils import Mf6Obs
+
+    rows = Mf6Obs(str(path), isBinary=True).get_data()
+    header = ["TIME", *(name.strip().upper() for name in rows.dtype.names[1:])]
+    return header, np.column_stack([rows[name] for name in rows.dtype.names])
+
+
+def _record(sim: Sim, package: str) -> dict | None:
+    """What the build noted of its LAK or SFR package, None without the package."""
+    return sim.native["lak_sfr"]["meta"].get(f"{sim.native['name']}.{package}.meta.json")
+
+
+def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
+    """The values (T,) of each observation of the LAK or SFR package, with its entry.
+
+    A state is taken at the end of the period and a flow is averaged. A flow without
+    observation is zero (a dry connection), a state without observation is NaN.
+    """
+    record = _record(sim, package)
+    if record is None:
+        return []
+    header, rows = read_obs(Path(sim.folder) / record["obs_file"])
+    is_state = np.zeros(len(header), dtype=bool)
+    column = {name: i for i, name in enumerate(header)}
+    for entry in record["entries"]:
+        is_state[column[entry["obsname"].upper()]] = entry["quantity"] in UNITS
+    rows = np.where(np.abs(rows) < NO_OBSERVATION, rows, np.where(is_state, np.nan, 0.0))
+    at_end, mean = on_saved_times(rows[:, 0], rows, sim.native["times"])
+    values = np.where(is_state, at_end, mean)
+    return [(e, values[:, column[e["obsname"].upper()]]) for e in record["entries"]]
+
+
+def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
+    """The water balance of each lake, (station, variable) -> (T,), station `lake:<id>`.
+
+    `gwf_exchange` is what the aquifer gives to the lake, summed over its connections, and
+    `lake_bed_vertical_exchange` the part that crosses the bed. `cutoff_wall_flow` is the flow
+    under or through the wall of the dam, from the lake side outwards, total and per layer.
+    """
+    record = _record(sim, "lak") or {}
+    series: dict[tuple[str, str], np.ndarray] = {}
+
+    def add(station: str, variable: str, values: np.ndarray) -> None:
+        series[station, variable] = series.get((station, variable), 0.0) + values
+
+    for entry, values in _observed(sim, "lak"):
+        station, quantity = f"lake:{entry['lake_id']}", entry["quantity"]
+        if quantity == "lak_connection":  # MODFLOW 6 counts it positive into the aquifer
+            add(station, "gwf_exchange", -values)
+            if entry["under_dam"]:
+                add(station, "lake_bed_vertical_exchange", -values)
         else:
+            add(station, quantity, -values if quantity in LEAVES_THE_LAKE else values)
+    if record.get("cutoff_walls") and "face_flow" in sim.native["means"].shapes:
+        flow, faces = mean_of(sim, "face_flow"), sim.native["means"].connections
+        nlay, n = sim.model.column.botm.shape
+        slot_of = {(int(a), int(b)): slot for slot, (a, b) in enumerate(faces)}
+        for lake_id, wall in record["cutoff_walls"].items():
+            for layer in range(nlay):
+                for inside, outside in wall:
+                    a, b = layer * n + inside, layer * n + outside
+                    slot = slot_of.get((min(a, b), max(a, b)))
+                    if slot is not None:  # an inactive cell has no face
+                        outwards = flow[:, slot] if a < b else -flow[:, slot]
+                        add(f"lake:{lake_id}", "cutoff_wall_flow", outwards)
+                        add(f"lake:{lake_id}:layer{layer + 1}", "cutoff_wall_flow", outwards)
+    return series
+
+
+def final_lake_stages(sim: Sim) -> dict[str, float]:
+    """The stage of each lake at the end of the run, m."""
+    return {
+        entry["lake_id"]: float(values[-1])
+        for entry, values in _observed(sim, "lak")
+        if entry["quantity"] == "stage"
+    }
+
+
+def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
+    """The observations of each reach, (station, variable) -> (T,), station `<network>:<n>`.
+
+    n counts from 1. `gw_exchange` is positive when the aquifer feeds the reach.
+    """
+    return {
+        (f"{entry['network_id']}:{entry['reach'] + 1}", entry["quantity"]): (
+            -values if entry["quantity"] in LEAVES_THE_REACH else values
+        )
+        for entry, values in _observed(sim, "sfr")
+    }
+
+
+def _series_table(series: dict[tuple[str, str], np.ndarray], dates: np.ndarray | None):
+    """The rows of `timeseries` for simulated series; a value without observation has none."""
+    import pandas as pd
+
+    n = next(iter(series.values())).size
+    stations, variables = zip(*series, strict=True)
+    return pd.DataFrame(
+        {
+            "station_id": np.repeat(stations, n),
+            "variable": np.repeat(variables, n),
+            "source": "simulated",
+            "component": None,
+            "timestep": np.tile(np.arange(n), len(series)),
+            "time": None if dates is None else np.tile(dates, len(series)),
+            "value": np.concatenate(list(series.values())),
+            "unit": np.repeat([UNITS.get(variable, FLOW_UNIT) for variable in variables], n),
+        }
+    ).dropna(subset="value")
+
+
+def _exchange(zone: str, term: str, flow: np.ndarray):
+    """The rows of `budgets` for the exchange of a lake or a network with the aquifer."""
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "timestep": np.arange(flow.size),
+            "zone_id": zone,
+            "component": term,
+            "unit": FLOW_UNIT,
+            "flux_in": np.maximum(flow, 0.0),
+            "flux_out": np.maximum(-flow, 0.0),
+        }
+    )
+
+
+def _reach_table(sim: Sim):
+    """The geometry of each reach as MODFLOW 6 received it; reaches count from 1."""
+    import pandas as pd
+
+    record = _record(sim, "sfr")
+    network = record["network_id"]
+    return pd.DataFrame(
+        [
+            {k: v for k, v in reach.items() if k != "ifno"}
+            | {
+                "reach_id": f"{network}:{reach['ifno'] + 1}",
+                "network_id": network,
+                "reach": reach["ifno"] + 1,
+                "downstream": [d + 1 for d in reach["downstream"]],
+            }
+            for reach in record["reaches"]
+        ]
+    )
+
+
+# --- the values a script asks for -----------------------------------------------------------
+
+
+def observe(sim: Sim, requests: Iterable[Request]) -> dict[str, np.ndarray]:
+    """The series of each request, by its id: heads in m, flows in m3/s."""
+    return {request.id: _observation(sim, request) for request in requests}
+
+
+def _observation(sim: Sim, request: Request) -> np.ndarray:
+    times = {"all": slice(None), "last": slice(-1, None)}
+    at = times[request.times] if isinstance(request.times, str) else list(request.times)
+    name, support = request.name, request.support
+    at_cell = support in ("cell", "station")
+    if at_cell and request.cell is None:
+        raise SolverError(f"{request.id}: {name} at a {support} needs its cell", code="E407")
+    if name == "head" and at_cell:
+        layer, cell = request.cell[0], _flat_cell(sim, request.cell)
+        return mask_sentinels(sim.native["heads"][at, layer, cell])
+    if name == "discharge" and support == "domain":
+        drained = mean_of(sim, "drain")[at]
+        if "drain_to_mover" in sim.native["means"].shapes:
+            drained = drained + mean_of(sim, "drain_to_mover")[at]
+        return outflow_per_cell(drained).sum(axis=-1)
+    if support in ("lake", "reach"):
+        lake = support == "lake"
+        series = lake_series(sim) if lake else reach_series(sim)
+        station = f"lake:{request.key}" if lake else _reach_station(sim, str(request.key))
+        variable = "downstream_flow" if name == "discharge" and not lake else name
+        if (station, variable) not in series:
             raise SolverError(
-                f"modflow6 cannot observe {request.name!r} on support {request.support!r}",
-                code="E407",
+                f"no {name} for {support} {request.key!r}; "
+                f"this run has {sorted({s for s, _ in series})}",
+                code="E406",
             )
-    return out
+        return series[station, variable][at]
+    if name in FIELDS and FIELDS[name].path.startswith("budget/"):
+        flow = mean_of(sim, name)[at]
+        if support == "domain":
+            return flow.sum(axis=(1, 2))
+        if at_cell:
+            return flow[:, :, _flat_cell(sim, request.cell)].sum(axis=1)
+    raise SolverError(f"MODFLOW 6 cannot observe {name!r} on a {support!r}", code="E407")
+
+
+def _reach_station(sim: Sim, key: str) -> str:
+    """The station of a reach given as `<network>:<n>` or `<n>`."""
+    return key if ":" in key or not sim.model.rivers else f"{sim.model.rivers[0].name}:{key}"
+
+
+def _flat_cell(sim: Sim, cell: tuple[int, int, int]) -> int:
+    """The index in its layer of a cell (layer, row, col); row is 0 on a mesh without rows."""
+    _, row, col = cell
+    nrow, ncol = sim.model.grid.shape or (1, sim.model.grid.n_cells)
+    if not (0 <= row < nrow and 0 <= col < ncol):
+        raise SolverError(
+            f"cell (row {row}, column {col}) is outside the {nrow} x {ncol} mesh", code="E407"
+        )
+    return row * ncol + col
 
 
 def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
+    """The cell (layer, 0, cell) that holds a point, in its top active layer.
+
+    A point outside the mesh takes the nearest cell within one cell width, because a station
+    on the edge of the catchment often falls just out. None farther.
+    """
     import shapely
     from scipy.spatial import cKDTree
 
-    from hydromodpy.grid import cell_polygons
-    from hydromodpy.grid import locate as grid_locate
-
     grid = sim.model.grid
     point = np.array([[float(x), float(y)]])
-    idx = int(grid_locate(grid, point)[0])
-    if idx < 0:
-        near = int(cKDTree(grid.centres).query(point)[1][0])
-        polygon = cell_polygons(grid.vertices, grid.cells)[near]
-        if float(shapely.distance(polygon, shapely.points(float(x), float(y)))) > float(
-            np.sqrt(grid.area[near])
-        ):
+    cell = int(cell_at(grid, point)[0])
+    if cell < 0:
+        cell = int(cKDTree(grid.centres).query(point)[1][0])
+        polygon = cell_polygons(grid.vertices, grid.cells)[cell]
+        if shapely.distance(polygon, shapely.points(*point[0])) > np.sqrt(grid.area[cell]):
             return None
-        idx = near
-    layer = column_top_active(sim.model.column.idomain)[idx]
-    return (max(int(layer), 0), 0, idx)
+    return max(int(top_active_layers(sim.model.column.idomain)[cell]), 0), 0, cell
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
-    grid = sim.model.grid
-    layers = column_top_active(sim.model.column.idomain)
-    if grid.shape is not None:
-        nrow, ncol = grid.shape
-        if not (0 <= row < nrow and 0 <= col < ncol):
-            return None
-        cell = row * ncol + col
-    elif row != 0 or not 0 <= col < layers.size:
+    """The top active layer of the column (row, col), None outside the mesh."""
+    nrow, ncol = sim.model.grid.shape or (1, sim.model.grid.n_cells)
+    if not (0 <= row < nrow and 0 <= col < ncol):
         return None
-    else:
-        cell = col
-    return max(int(layers[cell]), 0)
+    return max(int(top_active_layers(sim.model.column.idomain)[row * ncol + col]), 0)
+
+
+COMPONENTS = {
+    "RCH": "recharge",
+    "RCHA": "recharge",
+    "RECHARGE": "recharge",
+    "DRN": "drain",
+    "DRAIN": "drain",
+    "DRAINS": "drain",
+    "DRAINS (DRT)": "drain",
+    "DRN-TO-MVR": "drain_to_mover",
+    "LAK-TO-MVR": "lake_to_mover",
+    "SFR-TO-MVR": "stream_to_mover",
+    "MVR": "mover",
+    "WEL": "well",
+    "WELLS": "well",
+    "RIV": "river",
+    "RIVER LEAKAGE": "river",
+    "STREAM LEAKAGE": "stream",
+    "SFR": "stream",
+    "LAK": "lake",
+    "LAKE SEEPAGE": "lake",
+    "CHD": "constant_head",
+    "CONSTANT HEAD": "constant_head",
+    "EVT": "evapotranspiration",
+    "EVTA": "evapotranspiration",
+    "ET": "evapotranspiration",
+    "GHB": "general_head",
+    "HEAD DEP BOUNDS": "general_head",
+    "STORAGE": "storage",
+    "STO-SS": "storage_ss",
+    "STO-SY": "storage_sy",
+}
+"""Budget record of MODFLOW 6 or MODFLOW-NWT -> its name in `FIELDS`."""

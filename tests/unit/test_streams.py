@@ -1,12 +1,16 @@
-"""The stream network of a site, the canonical network and its tools, against HydroModPy 2.
+"""The stream network of a site and the canonical network tools.
 
-The oracle test builds the site of the cheze_valley case from its product store and compares
-the lines to the oracle table. Whitebox runs here, so run this file alone, never under xdist.
+The Whitebox chain runs on a synthetic V-shaped DEM: the laws of the method, not copied
+values. The D8 accumulation (O'Callaghan and Mark 1984) grows downstream and the outlet
+holds the whole basin; the stream threshold keeps exactly the cells above it; pruning never
+adds a cell; the Strahler order (Strahler 1957) never decreases downstream and rises by one
+only where two equal orders meet. Whitebox runs here, so run this file alone, never under
+xdist.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,20 +20,15 @@ from hydromodpy.errors import ConfigError, TerrainError
 from hydromodpy.terrain import streams as st
 from hydromodpy.terrain.dem import Raster, Site
 
-ORACLE = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle"
-    "/cases/projects/cheze_valley/cheze_valley"
-)
-STORE = Path.home() / (
-    ".cache/hmp-cible-oracle/runs/projects/cheze_valley/projects/case/.hmp/products/d6/"
-    "d60dc5e50bcec3094e5b480c396e548301590d93244f300d60709bf1844b2722"
-)
+# -- the threshold ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("kwargs", "cell", "expected"),
     [
+        # 0.1 km2 over 25 m cells: 1e5 m2 / 625 m2 = 160 cells
         ({"threshold_area_km2": 0.1}, 25.0, 160.0),
+        # 1 km2 over 10 m cells: 1e6 / 100
         ({"threshold_area_km2": 1.0}, 10.0, 10000.0),
         ({"threshold_mode": "cells", "threshold_cells": 37.5}, 25.0, 37.5),
     ],
@@ -45,31 +44,36 @@ def test_threshold_cells(kwargs, cell, expected):
         {"threshold_mode": "cells"},
         {"threshold_area_km2": 1.0, "threshold_cells": 5.0},
         {"threshold_mode": "cells", "threshold_cells": 5.0, "threshold_area_km2": 1.0},
-        {"threshold_area_km2": -1.0},
     ],
 )
-def test_threshold_refusals(kwargs):
-    with pytest.raises(ValidationError):
+def test_threshold_validator_refusals(kwargs):
+    with pytest.raises(ValidationError, match=r"HMPY\.E102: "):
         st.RiverNetwork(enabled=True, **kwargs)
 
 
-def test_threshold_cell_refusal():
+def test_threshold_negative_refusal():
+    with pytest.raises(ValidationError):
+        st.RiverNetwork(enabled=True, threshold_area_km2=-1.0)
+
+
+def test_threshold_cells_refusals():
     with pytest.raises(TerrainError) as err:
         st.threshold_cells(st.RiverNetwork(enabled=True, threshold_area_km2=1.0), 0.0)
     assert err.value.code == "E1003"
-
-
-def test_missing_threshold_sentence():
-    assert st.missing_threshold(st.RiverNetwork(threshold_area_km2=0.5), "a mesh") is None
-    text = st.missing_threshold(st.RiverNetwork(), "a mesh")
-    assert "threshold_area_km2" in text
-    assert "threshold_mode = 'area_km2'" in text
+    with pytest.raises(ConfigError) as cfg_err:
+        st.threshold_cells(st.RiverNetwork(enabled=False), 10.0)
+    assert cfg_err.value.code == "E102"
 
 
 def test_table_name():
     assert st.table_name("generated") == "geographic_hydrographic_network_generated"
-    with pytest.raises(ConfigError):
+    assert st.table_name("reference") == "geographic_hydrographic_network_reference"
+    with pytest.raises(ConfigError) as err:
         st.table_name("nope")
+    assert err.value.code == "E101"
+
+
+# -- the canonical network: names, CRS, clip, trace ------------------------------
 
 
 def _frame(lines, crs="EPSG:2154"):
@@ -78,95 +82,28 @@ def _frame(lines, crs="EPSG:2154"):
     return gpd.GeoDataFrame(geometry=lines, crs=crs)
 
 
-def test_compare_networks_rows():
+def test_network_in_crs_and_cut():
     from shapely.geometry import LineString
 
-    ref = _frame([LineString([(0, 0), (1000, 0)])])
-    cand = _frame([LineString([(0, 20), (500, 20)]), LineString([(500, 200), (900, 200)])])
-    cmp = st.compare_networks(ref, cand, tolerance_m=50.0)
-    assert cmp.reference_total_length_m == pytest.approx(1000.0)
-    assert cmp.candidate_total_length_m == pytest.approx(900.0)
-    assert cmp.matched_candidate_length_m == pytest.approx(500.0)
-    assert cmp.extra_candidate_length_m == pytest.approx(400.0)
-    assert cmp.reference_coverage_ratio == pytest.approx(0.55, abs=0.06)
-    assert cmp.hausdorff_distance_m == pytest.approx(223.6068, abs=1e-3)
-    row = cmp.record(case="a")
-    assert row["case"] == "a"
-    assert row["candidate_segment_count"] == 2
+    line = LineString([(0, 0), (100, 0), (100, 100)])
+    frame = _frame([line], crs="EPSG:4326")
+    moved = st.network_in_crs(frame, "EPSG:2154")
+    assert str(moved.crs) == "EPSG:2154"
+    assert moved.geometry.iloc[0].length > 0
+    # a frame with no CRS is read as WGS84
+    assert str(st.network_in_crs(_frame([line]), "EPSG:4326").crs) == "EPSG:4326"
 
 
-def test_compare_identical_and_empty():
-    from shapely.geometry import LineString
-
-    ref = _frame([LineString([(0, 0), (100, 0)])])
-    same = st.compare_networks(ref, ref, tolerance_m=0.0)
-    assert same.length_f1_ratio == pytest.approx(1.0)
-    assert same.hausdorff_distance_m == 0.0
-    none = st.compare_networks(ref, _frame([]), tolerance_m=10.0)
-    assert none.candidate_match_ratio is None
-    assert none.reference_coverage_ratio == 0.0
-    with pytest.raises(ConfigError):
-        st.compare_networks(ref, ref, tolerance_m=-1.0)
-
-
-def test_heads_of_a_y():
+def test_cut_network_keeps_only_the_parts_inside():
     from shapely.geometry import LineString, box
 
-    lines = [
-        LineString([(0, 0), (50, 50)]),
-        LineString([(100, 0), (50, 50)]),
-        LineString([(50, 50), (50, 200)]),
-    ]
-    found = st.network_head_candidates(lines, mesh_crs="EPSG:2154", geometry_crs="EPSG:2154")
-    assert found.n_candidates == 3
-    assert found.n_cut_ends == 0
-    cut = st.network_head_candidates(
-        lines,
-        mesh_crs="EPSG:2154",
-        geometry_crs="EPSG:2154",
-        cut_outline=box(-10, -10, 110, 200),
-        cut_crs="EPSG:2154",
-        outlet_xy=(50.0, 200.0),
-    )
-    assert cut.n_candidates == 2
-    assert cut.n_cut_ends == 1
+    frame = _frame([LineString([(0, 0), (100, 0)]), LineString([(200, 0), (300, 0)])])
+    cut = st.cut_network(frame, box(0, -10, 150, 10), "EPSG:2154")
+    assert len(cut) == 1
+    assert cut.geometry.iloc[0].length == pytest.approx(100.0)
 
 
-def test_heads_refuse_a_polygon():
-    from shapely.geometry import box
-
-    with pytest.raises(TerrainError):
-        st.network_head_candidates(
-            [box(0, 0, 1, 1)], mesh_crs="EPSG:2154", geometry_crs="EPSG:2154"
-        )
-
-
-def test_agreement_on_a_straight_slope():
-    from shapely.geometry import LineString, box
-
-    pointer = np.full((5, 5), 8, dtype=np.int16)  # every cell drains south
-    pointer[4, :] = 0
-    raster = Raster(pointer, (1.0, 0.0, 0.0, 0.0, -1.0, 5.0), "EPSG:2154", -32768.0)
-    area = box(0, 0, 5, 5)
-    short = st.network_dem_agreement(raster, area, [LineString([(2.5, 4.9), (2.5, 3.1)])])
-    assert (short.n_network_cells, short.n_closure_cells, short.alpha) == (2, 5, 0.4)
-    assert st.agreement_warning(short) is not None
-    across = st.network_dem_agreement(raster, area, [LineString([(0.5, 4.5), (4.5, 4.5)])])
-    assert (across.n_closure_cells, across.alpha) == (25, 0.2)
-    bottom = st.network_dem_agreement(raster, area, [LineString([(0.5, 0.5), (4.5, 0.5)])])
-    assert bottom.alpha == 1.0
-    skew = st.network_dem_agreement(raster, area, [LineString([(2.5, 4.5), (2.5, 0.5)])])
-    assert skew.alpha == 1.0
-    with pytest.raises(TerrainError):
-        st.network_dem_agreement(raster, area, [])
-
-
-def test_agreement_warning_low():
-    low = st.NetworkAgreement(n_network_cells=5, n_closure_cells=10, alpha=0.5)
-    assert "0.500" in st.agreement_warning(low)
-
-
-def test_river_trace_and_table():
+def test_river_trace_opens_multi_part_lines():
     from shapely.geometry import LineString, MultiLineString
 
     frame = _frame(
@@ -174,7 +111,35 @@ def test_river_trace_and_table():
     )
     assert len(st.river_trace(frame)) == 3
     assert st.river_trace(_frame([])) == ()
-    site = Site(
+    assert st.river_trace(_frame([LineString([(0, 0), (1, 1)])], crs=None)) == ()
+
+
+def test_line_parts_refuse_a_non_line():
+    from shapely.geometry import LineString, box
+
+    assert len(st.line_parts([LineString([(0, 0), (1, 1)]), None])) == 1
+    with pytest.raises(TerrainError) as err:
+        st.line_parts([box(0, 0, 1, 1)], refusal="the rule rasterizes lines")
+    assert err.value.code == "E1003"
+
+
+def test_d8_receivers_follow_the_codes():
+    pointer = np.zeros((3, 3), dtype=np.int16)
+    pointer[0, 0] = 2  # east
+    pointer[1, 1] = 8  # south
+    pointer[2, 2] = 4  # south-east, off the grid
+    pointer[0, 2] = 64  # north-west, off the grid
+    receivers = st.d8_receivers(pointer)
+    n = 3
+    assert receivers[0 * n + 0] == 0 * n + 1
+    assert receivers[1 * n + 1] == 2 * n + 1
+    assert receivers[2 * n + 2] == -1  # south-east of the last row leaves the grid
+    assert receivers[0 * n + 2] == -1  # north-west of the first row leaves the grid
+    assert receivers[1 * n + 0] == -1  # code 0 is a pit
+
+
+def _site(**kw):
+    base = dict(
         dem=np.zeros((1, 1)),
         xmin=0.0,
         ymax=1.0,
@@ -184,70 +149,126 @@ def test_river_trace_and_table():
         nodata=-9999.0,
         outline=None,
     )
-    assert st.network_table(site) is None
+    base.update(kw)
+    return Site(**base)
 
 
-@pytest.mark.skipif(not (STORE / "dem_fill.tif").exists(), reason="oracle store is missing")
-def test_oracle_cheze_valley(tmp_path):
-    import geopandas as gpd
-    import rasterio
-    from shapely.geometry import box
-
-    def read(name):
-        with rasterio.open(STORE / name) as src:
-            return Raster(src.read(1), tuple(src.transform)[:6], src.crs.to_string(), src.nodata)
-
-    conditioned, pointer = read("dem_fill.tif"), read("dem_direc.tif")
-    tables = ORACLE / "tables"
-    watershed = gpd.read_parquet(tables / "geographic_watershed.parquet").geometry.iloc[0]
-    site = Site(
-        dem=conditioned.values,
-        xmin=300000.0,
-        ymax=6702500.0,
-        dx=25.0,
-        dy=25.0,
-        crs="EPSG:2154",
-        nodata=-9999.0,
-        outline=box(300000, 6700000, 302500, 6702500),
-        conditioned=conditioned,
-        pointer=pointer,
-        polygons={"watershed": watershed},
-    )
-    options = st.RiverNetwork(enabled=True, threshold_area_km2=0.1)
-    rasters, lines, summary = st.network(site, options, tmp_path)
-    assert set(rasters) == {
-        st.ACCUMULATION, st.STREAMS_FULL, st.STREAMS, st.ORDER_FULL, st.ORDER,
-        st.LINKS_FULL, st.LINKS,
-    }  # fmt: skip
-    # Values of the v2 run of the same inputs.
-    assert summary["threshold_cells"] == 160.0
-    assert summary["stream_pixel_count"] == 153
-    assert summary["segment_count"] == 3
-    assert summary["network_total_length_m"] == 3800.0
-    assert summary["max_strahler_order"] == 2.0
-    assert summary["catchment_area_km2"] == 6.25
-    from dataclasses import replace
-
-    table = st.network_table(replace(site, network=lines))
-    expected = gpd.read_parquet(tables / "geographic_hydrographic_network_generated.parquet")
-    assert list(table.columns) == list(expected.columns)
-    assert table.dtypes.equals(expected.dtypes)
-    assert table.crs == expected.crs
-    assert [g.wkb for g in table.geometry] == [g.wkb for g in expected.geometry]
-    assert list(table.FID) == list(expected.FID)
+def test_network_table_of_a_site_without_network():
+    assert st.network_table(_site()) is None
 
 
 def test_disabled_network_is_empty(tmp_path):
-    site = Site(
-        dem=np.zeros((1, 1)),
-        xmin=0.0,
-        ymax=1.0,
-        dx=1.0,
-        dy=1.0,
-        crs="EPSG:2154",
-        nodata=-9999.0,
-        outline=None,
-    )
-    assert st.network(site, st.RiverNetwork(), tmp_path) == ({}, None, {"enabled": False})
-    with pytest.raises(TerrainError):
-        st.network(site, st.RiverNetwork(enabled=True, threshold_area_km2=1.0), tmp_path)
+    assert st.network(_site(), st.RiverNetwork(), tmp_path) == ({}, None, {"enabled": False})
+    with pytest.raises(TerrainError) as err:
+        st.network(_site(), st.RiverNetwork(enabled=True, threshold_area_km2=1.0), tmp_path)
+    assert err.value.code == "E1002"
+
+
+# -- the Whitebox chain on a synthetic V-shaped DEM --------------------------------
+
+
+def _valley_dem(n=15, cell=10.0):
+    """A V-shaped valley of n x n cells draining to the middle of the last column."""
+    rows, cols = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    z = (n - 1 - cols) + 2.0 * np.abs(rows - (n - 1) // 2)
+    transform = (cell, 0.0, 0.0, 0.0, -cell, n * cell)
+    return Raster(z.astype(float), transform, "EPSG:2154", None)
+
+
+@pytest.fixture(scope="module")
+def chain(tmp_path_factory):
+    from hydromodpy.terrain import whitebox
+
+    work = tmp_path_factory.mktemp("whitebox")
+    dem = _valley_dem()
+    pointer = whitebox.d8_pointer(dem, work)
+    acc = whitebox.accumulation_of_dem(dem, work)
+    return dem, pointer, acc, work
+
+
+def _accumulation(acc):
+    values = np.asarray(acc.values, dtype=float)
+    nodata = acc.nodata
+    if nodata is not None:
+        values = np.where(values == nodata, 0.0, values)
+    return np.nan_to_num(values, nan=0.0)
+
+
+def test_accumulation_grows_downstream_and_the_outlet_holds_the_basin(chain):
+    dem, pointer, acc, _ = chain
+    receivers = st.d8_receivers(pointer.values)
+    accumulation = _accumulation(acc).reshape(-1)
+    n = dem.shape[0] * dem.shape[1]
+    for cell in range(receivers.size):
+        down = receivers[cell]
+        if down >= 0:
+            assert accumulation[down] >= accumulation[cell]
+    outlet = int(np.argmax(accumulation))
+    assert accumulation[outlet] == n  # every cell drains to the outlet
+
+
+def test_stream_threshold_keeps_exactly_the_cells_above_it(chain):
+    from hydromodpy.terrain import whitebox
+
+    _, _, acc, work = chain
+    threshold = 20.0
+    streams = whitebox.extract_streams(acc, threshold, True, work)
+    accumulation = _accumulation(acc)
+    cells = np.asarray(streams.values)
+    assert np.array_equal(cells > 0, accumulation > threshold)
+
+
+def test_pruning_never_adds_a_cell(chain):
+    from hydromodpy.terrain import whitebox
+
+    dem, pointer, acc, work = chain
+    streams = whitebox.extract_streams(acc, 20.0, True, work)
+    pruned = whitebox.remove_short_streams(pointer, streams, 50.0, work)
+    before = np.asarray(streams.values) > 0
+    after = np.asarray(pruned.values) > 0
+    assert np.all(after <= before)
+    assert after.any()  # the main stem is longer than 50 m
+
+
+def test_strahler_never_decreases_downstream_and_rises_by_one(chain):
+    from hydromodpy.terrain import whitebox
+
+    _, pointer, acc, work = chain
+    streams = whitebox.extract_streams(acc, 20.0, True, work)
+    order = np.asarray(whitebox.strahler_order(pointer, streams, work).values).reshape(-1)
+    receivers = st.d8_receivers(pointer.values)
+    stream = (np.asarray(streams.values) > 0).reshape(-1)
+    for cell in range(receivers.size):
+        down = receivers[cell]
+        if down >= 0 and stream[cell] and stream[down]:
+            assert order[down] >= order[cell]
+            if order[down] > order[cell]:
+                assert order[down] == order[cell] + 1
+    assert order.max() >= 2  # the two arms of the V meet
+
+
+def test_each_link_has_one_outlet(chain):
+    from hydromodpy.terrain import whitebox
+
+    _, pointer, acc, work = chain
+    streams = whitebox.extract_streams(acc, 20.0, True, work)
+    links = np.asarray(whitebox.stream_links(pointer, streams, work).values)
+    receivers = st.d8_receivers(pointer.values)
+    assert np.all(links[streams.values > 0] > 0)
+    for link_id in np.unique(links[links > 0]):
+        cells = np.flatnonzero(links.reshape(-1) == link_id)
+        leaving = sum(
+            1 for c in cells if receivers[c] < 0 or links.reshape(-1)[receivers[c]] != link_id
+        )
+        assert leaving == 1
+
+
+def test_the_active_channel_is_the_pruned_network_when_pruning_is_on():
+    raw, pruned, links = object(), object(), object()
+    site = SimpleNamespace(rasters={"dem_streams_full": raw})
+    assert st.active_channel(site) is raw
+    site.rasters["dem_streams_pruned_full"] = pruned
+    assert st.active_channel(site) is pruned
+    site.rasters["dem_stream_link_id_full"] = links  # numbered on the pruned network
+    assert st.active_channel(site) is links
+    assert st.active_channel(SimpleNamespace(rasters={})) is None

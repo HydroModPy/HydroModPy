@@ -1,14 +1,11 @@
-"""A 50 mm pulse through the soil reservoir, driven end to end by `compute_soil`.
+"""Analytical check of a 50 mm pulse routed through the soil linear reservoir.
 
-Port of the v2 validation case `projects/val_routed_impulse`
-(`tests/validation/analytical/transient/test_a_routed_impulse_matches_the_exponential_reservoir.py`,
-oracle row O33). Compared with the closed form of a 50 mm pulse on a full soil routed
-through a linear reservoir of time constant k: `Q(0) = 50 (1 - k a)`,
-`Q(t >= 1) = 50 k a^2 exp(-(t - 1) / k)`, `a = 1 - exp(-1 / k)`.
+A 50 mm pulse on a full soil with zero ETP enters a linear reservoir of time constant ``k``
+days integrated exactly over 1-day steps. Its exact daily outflow is:
 
-`spinup = "none"` starts the soil full, which is exactly the soil a pulse is compared
-on. The tolerances are those of the v2 case: 1e-12 mm on the largest daily error and on
-the volume, one day on t95.
+    Q(0) = P * (1 - k * a),    Q(t >= 1) = P * k * a^2 * exp(-(t - 1) / k)
+
+where ``a = 1 - exp(-1 / k)``. Cumulative outflow reaches 95 % near ``t95 = -k * ln(0.05)``.
 """
 
 from __future__ import annotations
@@ -16,7 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from hydromodpy.model.soil import SoilOptions, compute_soil
+from hydromodpy.model.soil import compute_soil
+from hydromodpy.model.soil_options import SoilOptions
 
 CRS = "EPSG:2154"
 TRANSIT_TIMES_DAYS = (2.0, 5.0, 20.0)

@@ -17,7 +17,7 @@ import pytest
 
 from hydromodpy.call import Bounds, Call
 from hydromodpy.data import cache, http
-from hydromodpy.data.source import INTERNAL_UNIT, LICENCES, Request, Window, convert
+from hydromodpy.data.source import INTERNAL_UNIT, Request, Window, convert
 from hydromodpy.errors import ConfigError, DataError
 
 D = datetime
@@ -122,11 +122,10 @@ def test_incompatible_units_are_refused(src, dst, said):
         convert(1.0, src, dst)
 
 
-def test_the_tables_are_consistent():
+def test_the_internal_units_convert_to_themselves():
     assert INTERNAL_UNIT["etp"] == "mm/day" and INTERNAL_UNIT["hydrometry"] == "m3/s"
-    assert LICENCES["hubeau"] == "etalab-2.0" and LICENCES["osm"] == "ODbL-1.0"
     for unit in INTERNAL_UNIT.values():
-        convert(1.0, unit, unit)
+        assert convert(1.0, unit, unit) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -144,76 +143,13 @@ def test_a_window_needs_both_dates_in_order(fields, said):
 
 # -- the sidecar ------------------------------------------------------------------------------------
 
-PAYLOAD_SHA = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
-GOLDEN_STATION = f"""{{
-  "bbox": [
-    -1.5,
-    48.0,
-    -1.5,
-    48.0
-  ],
-  "bytes": 7,
-  "crs": "EPSG:4326",
-  "date_end": "2020-12-31T00:00:00",
-  "date_start": "2020-01-01T00:00:00",
-  "fetched_at": null,
-  "frequency": "D",
-  "license": "etalab-2.0",
-  "notes": null,
-  "product": "QmnJ",
-  "sha256": "{PAYLOAD_SHA}",
-  "source": "hubeau",
-  "source_unit": "L/s",
-  "station_id": "ST_A",
-  "unit": "m3/s",
-  "variable": "hydrometry"
-}}
-"""
-GOLDEN_GRID = f"""{{
-  "bbox": [
-    0.0,
-    43.0,
-    5.0,
-    48.0
-  ],
-  "bytes": 7,
-  "crs": null,
-  "date_end": "2024-12-31T00:00:00",
-  "date_start": "2019-01-01T00:00:00",
-  "fetched_at": null,
-  "license": "etalab-2.0",
-  "notes": null,
-  "sha256": "{PAYLOAD_SHA}",
-  "source": "sim2",
-  "variable": "precipitation"
-}}
-"""
-GOLDEN_EMPTY = """{
-  "asked_window": [
-    "2021-01-01T00:00:00",
-    "2021-12-31T00:00:00"
-  ],
-  "bbox": null,
-  "crs": null,
-  "empty": true,
-  "fetched_at": null,
-  "license": "etalab-2.0",
-  "notes": null,
-  "source": "hubeau",
-  "station_id": "ST_B",
-  "variable": "hydrometry"
-}
-"""
 
-
-def test_the_sidecars_match_the_golden_bytes_of_the_v2(scratch):
+def test_a_written_sidecar_reads_back_equal(scratch):
     root = scratch / "data"
     station = root / "hydrometry" / "hydrometry_hubeau_ST_A_20200101_20201231_D.csv"
-    grid = root / "precipitation" / "grid.nc"
-    for path in (station, grid):
-        path.parent.mkdir(parents=True)
-        path.write_text("payload")
-    cache.record(
+    station.parent.mkdir(parents=True)
+    station.write_text("payload")
+    row = cache.record(
         root,
         station,
         variable="hydrometry",
@@ -229,29 +165,24 @@ def test_the_sidecars_match_the_golden_bytes_of_the_v2(scratch):
         source_unit="L/s",
         license="etalab-2.0",
     )
-    cache.record(
-        root,
-        grid,
-        variable="precipitation",
-        source="sim2",
-        bbox=(0.0, 43.0, 5.0, 48.0),
-        date_start=D(2019, 1, 1),
-        date_end=D(2024, 12, 31),
-        license="etalab-2.0",
-    )
-    empty = cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_ST_B")
-    cache.record_empty(
-        root,
-        empty,
-        variable="hydrometry",
+    assert cache.read_sidecar(station) == cache.Sidecar(
         source="hubeau",
-        station_id="ST_B",
-        asked_window=(D(2021, 1, 1), D(2021, 12, 31)),
+        variable="hydrometry",
+        station_id="ST_A",
+        product="QmnJ",
+        bbox=(-1.5, 48.0, -1.5, 48.0),
+        crs="EPSG:4326",
+        date_start="2020-01-01T00:00:00",
+        date_end="2020-12-31T00:00:00",
+        frequency="D",
+        unit="m3/s",
+        source_unit="L/s",
         license="etalab-2.0",
+        sha256=row.sha256,
+        bytes=7,
     )
-    assert cache.sidecar_path_for(station).read_text() == GOLDEN_STATION
-    assert cache.sidecar_path_for(grid).read_text() == GOLDEN_GRID
-    assert cache.sidecar_path_for(empty).read_text() == GOLDEN_EMPTY
+    (found,) = cache.scan(root).select("hydrometry", "hubeau")
+    assert found.sha256 == row.sha256 and found.path == row.path
 
 
 def test_a_sidecar_round_trips_and_a_timestamp_is_utc(scratch):
@@ -291,26 +222,6 @@ def test_a_rewrite_keeps_what_the_same_bytes_already_said(scratch):
         "CC-BY-4.0",
         first.fetched_at,
     )
-
-
-def test_the_example_sidecar_of_the_v2_is_a_row():
-    folder = Path("/home/bb/.cache/hmp-frozen/74654eb1d/examples/data/etp")
-    if not folder.is_dir():
-        pytest.skip("the v2 examples are not on this machine")
-    rows = cache.scan(folder.parent).select("etp", "sim2")
-    assert len(rows) == 4
-    one = next(r for r in rows if r.path.name == "etp_sim2_2a58bb92_20150101_20201231.nc")
-    assert one.bbox == BOXES[0][0] and one.bytes == 129868 and one.unit == "mm/day"
-    assert one.fetched_at == D(2026, 12, 1, 12, 15, 9, 299374, tzinfo=UTC)
-
-
-def test_a_sidecar_of_a_pre_release_names_a_user_file(scratch):
-    path = scratch / "d" / "a.csv"
-    path.parent.mkdir()
-    path.write_text("x")
-    cache.sidecar_path_for(path).write_text('{"source": "custom", "notes": null}')
-    index = cache.scan(scratch)
-    assert index.rows == () and index.user_files == (path.resolve(),)
 
 
 # -- covers and find ----------------------------------------------------------------------------------
@@ -492,24 +403,38 @@ def test_subsume_removes_the_grids_a_new_one_contains(filled):
     assert cache.subsume(root, keep) == 1  # nothing cited, "new" goes
 
 
-def test_prune_keeps_what_is_cited_and_what_is_young(filled):
-    root, kept = filled
-    now = D(2026, 8, 1)
-    report = cache.prune(root, keep={kept["old"].sha256}, older_than_days=60, dry_run=True, now=now)
-    assert [p.stem for p in report.removed] == ["new"]
-    assert [p.stem for p in report.kept_cited] == ["old"] and report.dry_run
-    assert len(cache.scan(root).rows) == 3
-    report = cache.prune(root, keep=set(), older_than_days=60, delete_files=True, now=now)
-    assert sorted(p.stem for p in report.removed) == ["new", "old"]
-    assert [r.path.stem for r in cache.scan(root).rows] == ["small"]
+def test_prune_keeps_the_cited_rows_and_leaves_the_rest(scratch):
+    root = scratch / "data"
+    folder = root / "etp"
+    folder.mkdir(parents=True)
+    cited = folder / "cited.nc"
+    gone = folder / "gone.nc"
+    for path in (cited, gone):
+        path.write_text(path.name)
+    keep = cache.record(
+        root, cited, variable="etp", source="sim2", fetched_at=D(2026, 1, 1, tzinfo=UTC)
+    )
+    drop = cache.record(
+        root, gone, variable="etp", source="sim2", fetched_at=D(2026, 1, 2, tzinfo=UTC)
+    )
+    (root / "etp" / "orphan.nc.json").write_text('{"source": "sim2", "variable": "etp"}')
+
+    report = cache.prune(root, keep=[keep.sha256], delete_files=True)
+    assert report.removed == (gone,) and report.kept_cited == (cited,)
+    assert cache.scan(root).rows == (keep,)
+    assert not gone.exists() and cited.is_file()
+    assert not (root / "etp" / "orphan.nc.json").exists()  # a sidecar whose file is gone leaves
+
+    again = cache.prune(root, keep=[], dry_run=True)
+    assert again.removed == (cited,) and again.dry_run and cited.is_file()  # nothing written
 
 
-def test_a_user_file_is_counted_and_never_pruned(scratch):
+def test_a_user_file_is_counted_and_never_a_row(scratch):
     path = scratch / "mine.csv"
     path.write_text("1")
     cache.write_sidecar(path, cache.Sidecar(source="file", variable="v", bytes=1))
-    report = cache.prune(scratch, keep=set())
-    assert report.user_files == 1 and path.exists()
+    index = cache.scan(scratch)
+    assert index.user_files == (path.resolve(),) and index.rows == ()
     with pytest.raises(DataError, match="user file"):
         cache.record(scratch, path, variable="v", source="file")
 

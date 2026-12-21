@@ -1,13 +1,12 @@
 """Recharge, [data.recharge]: a synthetic series, a file, SIM2, Explore2 or a URL.
 
-The sources `file`, `url`, `sim2` and `explore2` are the ones of `climate.py`. This file adds
-`synthetic`, the generator of the v2 (stamps at the start of each period, a sine term,
-an offset), the section class, and `load`, which hands the pipeline the record of one point.
+The sources `file`, `url`, `sim2` and `explore2` are the ones of `climate.py`. This file
+adds `synthetic`, the generator (stamps at the start of each period, a sine term, an
+offset), and the section class.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Annotated, ClassVar, Literal
 
 import numpy as np
@@ -16,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
 
-from . import climate
 from .climate import ClimateSeries, Section
 from .source import Loaded, Record, Request, source
 
@@ -37,16 +35,14 @@ class SyntheticSource(BaseModel):
 
     @model_validator(mode="after")
     def _wave(self) -> SyntheticSource:
-        written = [n for n in ("amplitude", "period_days") if getattr(self, n) is not None]
-        if len(written) == 1:
-            missing = "period_days" if written[0] == "amplitude" else "amplitude"
+        if (self.amplitude is None) != (self.period_days is None):
+            missing = "period_days" if self.amplitude is not None else "amplitude"
             raise ValueError(
-                f"{written[0]} draws a sinusoid only with {missing}: write both, or neither"
+                f"a sinusoid needs amplitude and period_days together, {missing} is missing: write both, or neither"
             )
-        if self.offset is not None and not written:
+        if self.offset is not None and self.amplitude is None:
             raise ValueError(
-                f"offset = {self.offset} shifts the sinusoid, and this source declares none: "
-                "write amplitude and period_days, or add the offset to values"
+                f"offset = {self.offset} shifts the sinusoid, and this source declares none: write amplitude and period_days, or add the offset to values"
             )
         return self
 
@@ -70,8 +66,7 @@ class RechargeData(Section):
     def _sources_xor_formula(self) -> RechargeData:
         if self.sources and self.formula is not None:
             raise ValueError(
-                "[data.recharge] loads its recharge from sources or computes it with a "
-                "formula: write [[data.recharge.sources]], or formula = 'turc', one of the two"
+                "[data.recharge] loads its recharge from sources or computes it with a formula: write [[data.recharge.sources]], or formula = 'turc', one of the two"
             )
         return self
 
@@ -84,10 +79,11 @@ def _stamps(freq: str, *, start, end=None, periods=None):
 
     offset = to_offset(freq)
     if isinstance(offset, (MonthEnd, QuarterEnd, YearEnd)):
-        if end is not None:
-            spans = pd.period_range(start=start, end=end, freq=offset)
-        else:
-            spans = pd.period_range(start=start, periods=periods, freq=offset)
+        spans = (
+            pd.period_range(start=start, end=end, freq=offset)
+            if end is not None
+            else pd.period_range(start=start, periods=periods, freq=offset)
+        )
         return pd.DatetimeIndex(spans.start_time)
     if end is not None:
         return pd.date_range(start=start, end=end, freq=freq)
@@ -124,9 +120,7 @@ def synthetic(spec: SyntheticSource, request: Request, call: Call) -> Loaded:
         series = np.array(values)
     else:
         raise DataError(
-            f"[data.recharge] synthetic values holds {len(values)} numbers and the series has "
-            f"{len(index)} samples at freq = {freq!r}: give one number, or one per sample. "
-            "Repeating or cutting the list would change the water the model receives",
+            f"[data.recharge] synthetic values holds {len(values)} numbers and the series has {len(index)} samples at freq = {freq!r}: give one number, or one per sample. Repeating or cutting the list would change the water the model receives",
             code="E201",
         )
     if spec.amplitude is not None:
@@ -144,47 +138,6 @@ def synthetic(spec: SyntheticSource, request: Request, call: Call) -> Loaded:
         station_id="synthetic",
     )
     return Loaded(variable="recharge", records=(record,))
-
-
-def _naive(moment) -> datetime:
-    import pandas as pd
-
-    when = pd.Timestamp(moment).to_pydatetime()
-    return when.astimezone(UTC).replace(tzinfo=None) if when.tzinfo else when
-
-
-def load(data: RechargeData, call: Call, start, end) -> Record | None:
-    """The record of the first source, or None when the section has none.
-
-    `start` and `end` are the first and the last instant of the run, and the window of the
-    section wins when it is written. A synthetic series keeps the mm/day the v2 stamps on
-    it (data/variables/recharge/synthetic.py of the v2): the `units` of
-    `[flow.sinks_sources.recharge]` reads the `values` of that section, not this one. The
-    folder of the cache is `data/recharge` under the data root, which is the project folder
-    in a run.
-    """
-    if not data.sources:
-        return None
-    entry = data.sources[0]
-    first, last = (data.date_start or start), (data.date_end or end)
-    request = Request(
-        variable="recharge",
-        folder=call.data_root / "data" / "recharge",
-        crs="EPSG:2154",
-        start=_naive(first),
-        end=_naive(last),
-    )
-    sources = climate.SOURCES | SOURCES
-    loaded = sources[f"recharge_{entry.source}"](entry, request, call)
-    if len(loaded.records) != 1:
-        raise DataError(
-            f"[data.recharge] source {entry.source!r} gave {len(loaded.records)} series, and "
-            "this version applies one series at one point. Name one station in station_ids, "
-            "or use a file of one station",
-            code="E201",
-        )
-    (record,) = loaded.records
-    return record
 
 
 SOURCES = {"recharge_synthetic": synthetic}

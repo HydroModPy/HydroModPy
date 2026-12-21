@@ -1,225 +1,47 @@
-"""Stream networks of [flow.sinks_sources.sfr.<id>]: options, resolved reaches, bed, forcings.
+"""The river reaches of [flow.sinks_sources.sfr.<id>]: the resolved network the SFR package reads.
 
 A network is traced on the river network of the site (the reaches of `terrain/reaches`,
 split here onto the cells of the mesh) or declared explicitly through `reaches`. On a mesh
 that carries the `rivers` chains a line shares its length among its chain cells, otherwise
 it is cut at the cell boundaries. The post-split graph is Kahn-numbered so `ifno` increases
-strictly downstream (queue started with the sorted zero-indegree nodes, each popped node
-pushing its newly free downstream nodes sorted), then the bed profile is solved inside each
-reach's own cell. Everything is SI: m, m/s, m3/s, slopes unitless.
+strictly downstream (the queue starts sorted and each popped node pushes its newly free
+downstream nodes sorted, so the numbering is deterministic), then the bed profile is
+solved inside each reach's own cell. With `rectify_on_mesh` the traced reaches are first re-drawn
+along the cells (`streams_rectify.py`). Everything is SI: m, m/s, m3/s, slopes unitless.
+The options of the section live in `streams_options.py`.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid, cell_polygons
-from hydromodpy.mesh.plan import LUMPED
+from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.column import Column, top_active_layer
-from hydromodpy.model.dated import (
-    ConstantForcing,
-    DatedForcing,
-    PiecewiseForcing,
-    SeasonalForcing,
-    period_values,
+from hydromodpy.model.dated import ConstantForcing, period_values
+from hydromodpy.model.descent import Descent
+from hydromodpy.model.streams_options import (
+    ReachNetworkOptions,
+    ReachWidth,
+    ReachWidthByOrder,
+    ReachWidthConstant,
 )
-from hydromodpy.model.wells import WellLocation
+from hydromodpy.model.streams_rectify import rectify_reaches
 from hydromodpy.terrain.site import missing_threshold_refusal
 from hydromodpy.time import TimeAxis
-from hydromodpy.units import Length, parse, to_si
-
-SFR_DIRECTED_FORCINGS = ("headwater_inflow", "runoff", "rainfall", "evaporation")
-"""Forcings whose name says the direction of the water: each declares zero or more."""
+from hydromodpy.units import to_si
 
 MIN_PIECE_LENGTH_M = 1.0e-6
 """A share shorter than this [m] is a corner graze, not a reach."""
 
 RTP_ABOVE_BOTTOM_M = 0.1
 """A bed on the cell bottom leaves no saturated thickness for the exchange."""
-
-
-class ReachWidthConstant(BaseModel):
-    """A uniform reach width."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["constant"] = "constant"
-    value: Length = Field(description="Uniform reach width rwid [m] for all reaches.")
-
-
-class ReachWidthByOrder(BaseModel):
-    """A width per Strahler stream order."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["by_order"] = "by_order"
-    widths: dict[int, Length] = Field(description="Reach width rwid [m] per Strahler order.")
-
-    @field_validator("widths")
-    @classmethod
-    def _non_empty(cls, value: dict[int, Length]) -> dict[int, Length]:
-        if not value:
-            raise ValueError(
-                "flow.sinks_sources.sfr width 'by_order' needs at least one Strahler order"
-            )
-        return value
-
-
-class ReachWidthPowerLaw(BaseModel):
-    """A hydraulic-geometry width: rwid = coef * area_km2 ** exp [m]."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["power_law"] = "power_law"
-    coef: float = Field(gt=0.0, description="Width [m] of a reach that drains 1 km2.")
-    exp: float = Field(0.5, description="Exponent of the drained area in km2.")
-
-
-ReachWidth = Annotated[
-    ReachWidthConstant | ReachWidthByOrder | ReachWidthPowerLaw, Field(discriminator="kind")
-]
-"""The reach-width laws of `width`."""
-
-
-class ReachOptions(BaseModel):
-    """One explicit reach of `reaches`."""
-
-    model_config = ConfigDict(extra="forbid")
-    cell: WellLocation | None = Field(None, description="Cell of the reach; None = routing only.")
-    length: Length = Field(description="Length along the channel rlen [m].")
-    width: Length = Field(description="Channel width rwid [m].")
-    slope: float = Field(gt=0.0, description="Bed slope rgrd, m of drop per m.")
-    top: Length = Field(description="Streambed top rtp [m].")
-    upstream: list[int] = Field(default_factory=list, description="1-based ids of the feeders.")
-    downstream: list[int] = Field(default_factory=list, description="1-based ids of the fed.")
-    ustrf: float = Field(1.0, ge=0.0, description="Share of the upstream flow received, 0 to 1.")
-
-
-class DiversionOptions(BaseModel):
-    """A controlled split from one reach to a downstream one."""
-
-    model_config = ConfigDict(extra="forbid")
-    reach: int = Field(ge=1, description="1-based id of the reach the diversion leaves.")
-    to_reach: int = Field(ge=1, description="1-based id of the receiving reach.")
-    cprior: Literal["FRACTION", "EXCESS", "THRESHOLD", "UPTO"] = "FRACTION"
-    divflow: DatedForcing | None = Field(None, description="Per-period diversion flow [m3/s].")
-
-
-def _declared_values(forcing: object) -> list[float]:
-    """The values a forcing declares in the file, before any csv is read."""
-    if isinstance(forcing, ConstantForcing):
-        value = forcing.value
-        return [parse(value)[0] if isinstance(value, str) else float(value)]
-    if isinstance(forcing, SeasonalForcing):
-        mapping = forcing.by_month if forcing.by_month is not None else forcing.by_season or {}
-        return [float(value) for value in mapping.values()]
-    if isinstance(forcing, PiecewiseForcing):
-        return [v for seg in forcing.segments for v in _declared_values(seg.forcing)]
-    return []
-
-
-class ReachNetworkOptions(BaseModel):
-    """[flow.sinks_sources.sfr.<id>] one stream network, traced or explicit."""
-
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(description="Whether this network is built. Required.")
-    min_reach_length: Length = Field(0.0, description="Prune reaches shorter than this [m].")
-    manning: float = Field(0.035, gt=0.0, description="Manning roughness n, s/m^(1/3).")
-    streambed_k: float = Field(
-        1e-6, ge=0.0, description="Streambed conductivity rhk, in streambed_k_unit."
-    )
-    streambed_k_unit: str = Field(
-        "m/s", description="Unit of streambed_k, a velocity (m/s, m/day)."
-    )
-    streambed_thickness: Length = Field(1.0, description="Streambed thickness rbth [m], > 0.")
-    min_slope: float = Field(1e-4, gt=0.0, description="Smallest bed slope rgrd, m/m.")
-    bed_incision: Length | None = Field(
-        None, description="Depth [m] of rtp below the reach's cell top."
-    )
-    max_bed_sag: Length = Field(
-        5.0, description="How far [m] below cell top - incision the bed may sink."
-    )
-    width: ReachWidth = Field(
-        default_factory=lambda: ReachWidthConstant(value=1.0), description="The reach-width law."
-    )
-    connected_to_aquifer: bool = Field(True, description="False: no aquifer cell on any reach.")
-    route_drainage: bool = Field(True, description="Route the hillslope drainage into the network.")
-    storage: bool = Field(False, description="Enable the channel-storage term.")
-    headwater_inflow: DatedForcing | None = Field(
-        None, description="Inflow at the headwaters [m3/s]."
-    )
-    runoff: DatedForcing | None = Field(
-        None, description="Runoff into the network [m3/s], shared by length."
-    )
-    rainfall: DatedForcing | None = Field(None, description="Rainfall on the channel [m/s].")
-    evaporation: DatedForcing | None = Field(
-        None, description="Evaporation from the channel [m/s]."
-    )
-    reaches: list[ReachOptions] | None = Field(
-        None, description="Explicit reaches; None traces the network."
-    )
-    diversions: list[DiversionOptions] = Field(
-        default_factory=list, description="Reach-to-reach splits."
-    )
-    outflow_to_lake: int | None = Field(
-        None, ge=1, description="1-based lake the last reach feeds."
-    )
-    outflow_mvrtype: Literal["FACTOR", "UPTO", "EXCESS", "THRESHOLD"] = Field(
-        "FACTOR", description="Rule of the outflow transfer to the lake."
-    )
-    outflow_value: float = Field(
-        1.0, ge=0.0, description="Amount of the rule: share for FACTOR, m3/s else."
-    )
-    lake_feeder_snap: Length = Field(
-        300.0, description="Max [m] from a shore a dead end snaps to a lake."
-    )
-    outlet_keepout: Length = Field(
-        1000.0, description="Min [m] from the outlet a feeder must keep."
-    )
-    rectify_on_mesh: bool = Field(
-        False, description="Re-derive the reach cells as a single-flow channel."
-    )
-    rectify_stub_max_upstream: int = Field(2, description="Max upstream cells of a pruned stub.")
-    rectify_min_component_cells: int = Field(2, description="Min cells of a kept component.")
-
-    @model_validator(mode="after")
-    def _refuse_negative_forcings(self) -> ReachNetworkOptions:
-        for keyword in SFR_DIRECTED_FORCINGS:
-            negative = [v for v in _declared_values(getattr(self, keyword)) if v < 0.0]
-            if negative:
-                raise ValueError(
-                    f"Stream network {keyword} = {negative[0]:g} is negative. The name says "
-                    "the direction of the water, so the value is a rate of zero or more. "
-                    f"Write {keyword} as a positive rate."
-                )
-        return self
-
-    @field_validator("streambed_k_unit")
-    @classmethod
-    def _velocity_unit(cls, value: str) -> str:
-        try:
-            to_si(1.0, value, "velocity")
-        except ValueError as exc:
-            raise ValueError(
-                f"streambed_k_unit {value!r} is not a velocity unit (m/s, m/day, m/h): {exc}"
-            ) from None
-        return value
-
-    @model_validator(mode="after")
-    def _validate_outflow(self) -> ReachNetworkOptions:
-        if (
-            self.outflow_to_lake is not None
-            and self.outflow_mvrtype == "FACTOR"
-            and not 0.0 <= self.outflow_value <= 1.0
-        ):
-            raise ValueError(
-                "flow.sinks_sources.sfr outflow_value must be in [0, 1] for a FACTOR coupling"
-            )
-        return self
 
 
 @dataclass(frozen=True)
@@ -229,6 +51,9 @@ class ReachNetwork:
     `cell`/`layer` hold -1 where the reach has no aquifer cell. `terminal` flags the
     shoreline reaches, `terminal_lake` their 1-based lake (-1 bare). `up_*`/`down_*` are
     the CSR connections in ifno. Forcings are (nper, n) arrays, None when not declared.
+    Diversion i takes water from reach `diversion_source[i]` to its downstream connection
+    `diversion_target[i]` by the MF6 rule `diversion_rule[i]`; `diversion_flow` is (nper, k),
+    a share of the source outflow for FRACTION and m3/s otherwise.
     """
 
     name: str
@@ -255,6 +80,10 @@ class ReachNetwork:
     runoff: np.ndarray | None = None  # (nper, n) m3/s
     rainfall: np.ndarray | None = None  # (nper, n) m/s
     evaporation: np.ndarray | None = None  # (nper, n) m/s
+    diversion_source: np.ndarray | None = None  # (k,) ifno
+    diversion_target: np.ndarray | None = None  # (k,) ifno
+    diversion_rule: np.ndarray | None = None  # (k,) str
+    diversion_flow: np.ndarray | None = None  # (nper, k)
 
     @property
     def n(self) -> int:
@@ -271,7 +100,16 @@ class ReachNetwork:
         return all(d > i for i in range(self.n) for d in self.downstream_of(i))
 
 
-def reach_width(width: ReachWidth, *, strahler: int, area_km2: float, location: str) -> float:
+@dataclass(frozen=True)
+class LinePiece:
+    """The share of one traced line held by one cell: length and middle along the line [m]."""
+
+    cell: int
+    length: float
+    middle: float
+
+
+def reach_width(width: ReachWidth, *, strahler: int, area_km2: float) -> float:
     """One reach width [m] from the law, clamped to the declared orders."""
     if isinstance(width, ReachWidthConstant):
         return float(width.value)
@@ -282,15 +120,6 @@ def reach_width(width: ReachWidth, *, strahler: int, area_km2: float, location: 
         below = [order for order in by_order if order < strahler]
         return by_order[max(below)] if below else by_order[min(by_order)]
     return float(width.coef * max(float(area_km2), 0.0) ** width.exp)
-
-
-@dataclass(frozen=True)
-class LinePiece:
-    """The share of one traced line held by one cell: length and middle along the line [m]."""
-
-    cell: int
-    length: float
-    middle: float
 
 
 def chain_pieces(grid: Grid, lines: list, *, family: str = "rivers") -> list[list[LinePiece]]:
@@ -390,10 +219,7 @@ def crossing_pieces(grid: Grid, line) -> list[LinePiece]:
 
 
 def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location: str) -> list[dict]:
-    """Kahn-sort the post-split graph; the queue starts sorted, each pop pushes sorted frees.
-
-    A different tie rule renumbers the reaches, so the v2 order is kept exactly.
-    """
+    """Kahn-sort the post-split graph so ifno increases downstream; the sorted tie rule keeps it deterministic."""
     n = len(nodes)
     downstream_of: dict[int, list[int]] = {k: [] for k in range(n)}
     upstream_of: dict[int, list[int]] = {k: [] for k in range(n)}
@@ -415,14 +241,15 @@ def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location:
             queue.append(down)
     if len(order) != n:
         raise ConfigError(
-            f"{location} post-split reach graph has a cycle; cannot route.", code="E101"
+            f"{location} the reach graph has a cycle; a stream cannot flow back into itself.",
+            code="E101",
         )
     ifno_of = {node: ifno for ifno, node in enumerate(order)}
     for up, down in edges:
         if ifno_of[down] <= ifno_of[up]:
             raise ConfigError(
-                f"{location} post-split numbering is not downstream-increasing "
-                f"(reach {ifno_of[up]} feeds reach {ifno_of[down]}); refusing to mis-route.",
+                f"{location} reach {ifno_of[up]} feeds reach {ifno_of[down]}, numbered before it; "
+                "the numbering must increase downstream.",
                 code="E101",
             )
     out = []
@@ -483,6 +310,8 @@ def resolve_trace_network(
     location: str,
     lake_cell2d: frozenset[int] = frozenset(),
     lake_number_of: dict[int, int] | None = None,
+    descent: Descent | None = None,
+    spillway_cells: tuple[int, ...] = (),
 ) -> ReachNetwork:
     """Split the traced reaches onto the mesh, truncate at the lake, Kahn-number, freeze.
 
@@ -531,10 +360,7 @@ def resolve_trace_network(
         line_length = float(parent.line.length)
         rgrd = max(float(parent.rgrd), min_slope)
         rwid = reach_width(
-            options.width,
-            strahler=int(parent.strahler),
-            area_km2=float(parent.area_km2),
-            location=location,
+            options.width, strahler=int(parent.strahler), area_km2=float(parent.area_km2)
         )
         base = len(nodes)
         cut_lake: int | None = None
@@ -599,6 +425,28 @@ def resolve_trace_network(
                     nodes[last]["terminal_lake"] = lake
                 continue
             edges.append((last, d_first))
+    if options.rectify_on_mesh:
+        if descent is None:
+            raise ConfigError(
+                f"{location}.rectify_on_mesh needs the descent of the model top; build the "
+                "network through the model.",
+                code="E101",
+            )
+        nodes, edges = rectify_reaches(
+            nodes,
+            options,
+            grid,
+            column,
+            descent,
+            lake_number_of=lake_number_of,
+            spillway_cells=spillway_cells,
+        )
+        if not nodes:
+            raise ConfigError(
+                f"{location}.rectify_on_mesh leaves no reach; lower "
+                "rectify_min_component_cells or set rectify_on_mesh = false.",
+                code="E101",
+            )
     records = number_reaches(nodes, edges, location=location)
     return freeze_network(
         name,
@@ -659,11 +507,21 @@ def resolve_explicit_network(
                     f"{row_location}.cell [lay, row, col] addressing needs a structured grid.",
                     code="E101",
                 )
-            layer, cell2d = lay, row_i * int(grid.shape[1]) + col
-            if cell2d < 0 or cell2d >= grid.n_cells:
+            nrow, ncol = grid.shape
+            nlay = int(idomain.shape[0])
+            # a column past the last wraps into the next row, a layer past the last reads out
+            # of the array: both are refused here, as well_cell does for a well
+            if not 0 <= row_i < nrow:
+                raise ConfigError(f"{row_location}.cell row is outside the grid.", code="E101")
+            if not 0 <= col < ncol:
+                raise ConfigError(f"{row_location}.cell col is outside the grid.", code="E101")
+            if not 0 <= lay < nlay:
                 raise ConfigError(
-                    f"{row_location}.cell is outside the grid ({grid.n_cells} cells).", code="E101"
+                    f"{row_location}.cell layer {lay} is outside the grid: valid layers are "
+                    f"0..{nlay - 1} (0-based).",
+                    code="E101",
                 )
+            layer, cell2d = lay, row_i * ncol + col
             if int(idomain[layer, cell2d]) <= 0:
                 raise SolverError(
                     f"{row_location}.cell (layer {layer}, cell {cell2d}) is inactive; a reach "
@@ -793,10 +651,9 @@ def bed_profile(
             low = max(low, high - float(max_bed_sag))
         if low > high:
             raise SolverError(
-                f"{location} reach {i} (cell {(layer, cell)}) cannot hold a streambed: its own "
-                f"cell leaves the band [{low:.3f}, {high:.3f}] m empty. The aquifer is too thin "
-                "there for bed_incision plus streambed_thickness; lower bed_incision, thin "
-                "streambed_thickness, or deepen the layer.",
+                f"{location} reach {i} has no room for a streambed in its cell: the aquifer is "
+                f"thinner there than bed_incision + streambed_thickness; lower bed_incision, "
+                f"thin streambed_thickness, or deepen the layer.",
                 code="E405",
             )
         lo[i], hi[i] = low, high
@@ -902,34 +759,126 @@ def reach_forcings(
     return out
 
 
+def route_catchment_runoff(
+    networks: Sequence[ReachNetwork], discharge: np.ndarray
+) -> tuple[ReachNetwork, ...]:
+    """Put the catchment runoff `discharge` (nper,) in m3/s into the reaches, by length.
+
+    The networks that declare no runoff share it over their total reach length, so the
+    basin water enters once. A declared runoff stays as written.
+    """
+    length = sum(float(net.rlen.sum()) for net in networks if net.runoff is None)
+    if length <= 0.0:
+        return tuple(networks)
+    return tuple(
+        net
+        if net.runoff is not None
+        else replace(net, runoff=discharge[:, None] * (net.rlen / length)[None, :])
+        for net in networks
+    )
+
+
+def diversion_records(
+    options: ReachNetworkOptions,
+    network: ReachNetwork,
+    time: TimeAxis,
+    folder: Path,
+    *,
+    location: str,
+    coverage_policy: str = "error",
+) -> dict[str, np.ndarray]:
+    """The diversion arrays of `ReachNetwork` from `diversions`, empty without any.
+
+    `reach` and `to_reach` are 1-based ids of the explicit table. MF6 only diverts into a
+    reach that the source also lists downstream. One `divflow` value per period.
+    """
+    if not options.diversions:
+        return {}
+    flows = np.zeros((time.ends.size, len(options.diversions)))
+    for index, diversion in enumerate(options.diversions):
+        here = f"{location}.diversions[{index}]"
+        source, target = diversion.reach - 1, diversion.to_reach - 1
+        if max(source, target) >= network.n:
+            raise ConfigError(
+                f"{here} names a reach outside the network (1..{network.n}).", code="E101"
+            )
+        if target not in network.downstream_of(source):
+            raise ConfigError(
+                f"{here}.to_reach {target + 1} is not downstream of reach {source + 1}; list it "
+                "in the downstream of that reach.",
+                code="E101",
+            )
+        forcing = diversion.divflow
+        if forcing is None:
+            continue
+        share = diversion.cprior == "FRACTION"
+        if share and (
+            forcing.units is not None
+            or (isinstance(forcing, ConstantForcing) and isinstance(forcing.value, str))
+        ):
+            raise ConfigError(
+                f"{here}.divflow is a share for FRACTION; write it without unit.", code="E101"
+            )
+        flows[:, index] = period_values(
+            forcing,
+            time,
+            "discharge",
+            folder,
+            coverage_policy=coverage_policy,
+            label=f"{here}.divflow",
+        )
+        upper = 1.0 if share else np.inf
+        if not np.all((flows[:, index] >= 0.0) & (flows[:, index] <= upper)):
+            bounds = "a share in [0, 1]" if share else "0 or more [m3/s]"
+            raise ConfigError(f"{here}.divflow must be {bounds}.", code="E101")
+    return {
+        "diversion_source": np.array([d.reach - 1 for d in options.diversions], dtype=np.int64),
+        "diversion_target": np.array([d.to_reach - 1 for d in options.diversions], dtype=np.int64),
+        "diversion_rule": np.array([d.cprior for d in options.diversions]),
+        "diversion_flow": flows,
+    }
+
+
 def drain_cells_of(network: ReachNetwork) -> np.ndarray:
     """The cells hosting a connected reach; their drain rows are dropped."""
     return np.unique(network.cell[network.cell >= 0]).astype(np.int64)
 
 
-def terminal_reaches(network: ReachNetwork, *, location: str) -> np.ndarray:
-    """The ifno of the reaches whose outflow feeds a lake, or the single bare outlet."""
-    flagged = np.flatnonzero(network.terminal)
+def feeding_reaches(
+    terminal: np.ndarray, has_downstream: np.ndarray, *, location: str
+) -> np.ndarray:
+    """The reaches whose outflow leaves the network: the flagged terminals, else the single bare outlet.
+
+    This is the one definition of the outlet rule; `terminal_reaches` and the stream-to-lake
+    transfers both read it.
+    """
+    flagged = np.flatnonzero(np.asarray(terminal, dtype=bool))
     if flagged.size:
         return flagged
-    outlets = np.flatnonzero(
-        [network.down_ptr[i + 1] - network.down_ptr[i] == 0 for i in range(network.n)]
-    )
+    outlets = np.flatnonzero(~np.asarray(has_downstream, dtype=bool))
     if outlets.size != 1:
         raise ConfigError(
-            f"{location} has {outlets.size} network outlets and no terminal-to-lake flag; "
+            f"{location} has {outlets.size} outlets and no terminal-to-lake flag; "
             "outflow_to_lake cannot pick the feeding reach.",
             code="E101",
         )
     return outlets
 
 
+def terminal_reaches(network: ReachNetwork, *, location: str) -> np.ndarray:
+    """The ifno of the reaches whose outflow feeds a lake, or the single bare outlet."""
+    has_downstream = np.asarray(
+        [network.down_ptr[i + 1] - network.down_ptr[i] > 0 for i in range(network.n)]
+    )
+    return feeding_reaches(network.terminal, has_downstream, location=location)
+
+
 def check_network_options(options: ReachNetworkOptions, *, location: str) -> None:
-    """Refuse what this lot does not build: the mesh rectification, a non-positive bed."""
-    if options.rectify_on_mesh:
+    """Refuse a non-positive bed and the options that need another way to build the network."""
+    if options.rectify_on_mesh and (options.reaches or not options.connected_to_aquifer):
         raise ConfigError(
-            f"{location}.rectify_on_mesh is not built in this version: the reach rectification "
-            "on the mesh descent is a later lot. Set it to false.",
+            f"{location}.rectify_on_mesh re-draws a traced network on aquifer cells; remove "
+            "the reaches table and keep connected_to_aquifer = true, or set it to false.",
             code="E101",
         )
     if options.streambed_thickness <= 0.0:
@@ -955,8 +904,13 @@ def resolve_network(
     location: str,
     lake_cell2d: frozenset[int] = frozenset(),
     lake_number_of: dict[int, int] | None = None,
+    descent: Descent | None = None,
+    spillway_cells: tuple[int, ...] = (),
 ) -> ReachNetwork:
-    """Resolve one network: explicit table or trace, reciprocal check, solved bed profile."""
+    """Resolve one network: explicit table or trace, reciprocal check, solved bed profile.
+
+    `descent` and `spillway_cells` are read by `rectify_on_mesh` only.
+    """
     check_network_options(options, location=location)
     if options.reaches:
         network = resolve_explicit_network(grid, column, options, name=name, location=location)
@@ -970,6 +924,8 @@ def resolve_network(
             location=location,
             lake_cell2d=lake_cell2d,
             lake_number_of=lake_number_of,
+            descent=descent,
+            spillway_cells=spillway_cells,
         )
     else:
         raise ConfigError(
@@ -983,7 +939,7 @@ def resolve_network(
 
 
 def refuse_a_river_mesh_without_a_threshold(geographic, mesh, flow) -> str | None:
-    """A mesh that follows the rivers, with no threshold to draw them (v2 rule).
+    """A mesh that follows the rivers, with no threshold to draw them.
 
     A triangulation read from a file needs the rivers only for an active stream boundary.
     """

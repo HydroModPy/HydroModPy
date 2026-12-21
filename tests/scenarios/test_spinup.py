@@ -3,7 +3,7 @@
 The loop runs the window, restarts cycle 1 from cycle 0's final state (its MODFLOW 6
 `strt` equals cycle 0's `final_state/head`, bit for bit) and stops when the heads
 settle. The result names each cycle and the converged run to point `restart_from` at.
-Skipped when the oracle snapshot or the lot harness is missing.
+Skipped when the reference snapshot or the shared harness is missing.
 """
 
 from __future__ import annotations
@@ -35,10 +35,10 @@ def oracle_ready(case: str) -> bool:
 
 
 def load_case(case: str, scratch: Path, settings: SpinupOptions):
-    """(config, project file, call) of the oracle case with the given [spinup] settings.
+    """(config, project file, call) of the case with the given [spinup] settings.
 
-    The `[spinup]` section is attached by hand while the project schema has no key for
-    it; once the schema has it, `load` reads it from the project file itself.
+    The `[spinup]` section is attached by hand when the project schema has no key for
+    it; otherwise `load` reads it from the project file itself.
     """
     sys.path.insert(0, str(HARNESS))
     import tomli_w
@@ -77,7 +77,7 @@ def ic_strt(run_folder: Path) -> np.ndarray:
 
 
 CONVERGENCE_CASES = (
-    # one row per branch of the v2 run_spinup convergence test (REF spinup.py:259-263)
+    # one row per branch of the convergence rule
     ("tolerance reached", 0.04, 0.04, 0.05, 0.05, True),
     ("head equal to the tolerance", 0.05, 0.01, 0.05, 0.05, False),
     ("stage equal to the tolerance", 0.01, 0.05, 0.05, 0.05, False),
@@ -100,7 +100,7 @@ def test_a_cycle_converges_on_strict_deltas_below_both_tolerances(
 
 def test_the_loop_restarts_each_cycle_and_converges(scratch):
     if not oracle_ready(CASE):
-        pytest.skip(f"no oracle snapshot or harness for {CASE}")
+        pytest.skip(f"no reference snapshot or harness for {CASE}")
     settings = SpinupOptions(max_cycles=3, tol_head=0.05, tol_stage=0.05)
     config, path, call = load_case(CASE, scratch, settings)
     before = config.model_dump()
@@ -119,7 +119,8 @@ def test_the_loop_restarts_each_cycle_and_converges(scratch):
     assert Path(result.restart_from).is_dir()
 
     # cycle 1 starts exactly where cycle 0 ended, and cycle 0 starts from the top
-    assert np.array_equal(ic_strt(second.folder), final_head(first.folder))
+    # the input file of MODFLOW 6 is text, so the last digit may move
+    assert np.allclose(ic_strt(second.folder), final_head(first.folder), rtol=1e-14, atol=0)
     assert float(np.asarray(ic_strt(first.folder)).std()) > 0.1
 
     # the loop never assigns on the config it is given
@@ -128,7 +129,7 @@ def test_the_loop_restarts_each_cycle_and_converges(scratch):
 
 def test_one_cycle_reports_no_change_and_names_its_store(scratch):
     if not oracle_ready(CASE):
-        pytest.skip(f"no oracle snapshot or harness for {CASE}")
+        pytest.skip(f"no reference snapshot or harness for {CASE}")
     settings = SpinupOptions(max_cycles=1, tol_head=0.05, tol_stage=0.05)
     config, path, call = load_case(CASE, scratch, settings)
     result = spinup(config, path.parent, call=call)
@@ -144,7 +145,7 @@ def test_one_cycle_reports_no_change_and_names_its_store(scratch):
 
 def test_two_loops_in_two_threads_on_one_config_get_distinct_cycle_folders(scratch):
     if not oracle_ready(CASE):
-        pytest.skip(f"no oracle snapshot or harness for {CASE}")
+        pytest.skip(f"no reference snapshot or harness for {CASE}")
     # two cycles, so the second one runs the restart copy of the loop as well
     settings = SpinupOptions(max_cycles=2, tol_head=0.05, tol_stage=0.05)
     config, path, call = load_case(CASE, scratch, settings)

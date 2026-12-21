@@ -1,9 +1,9 @@
 """Face family rows the mesh engines share: oriented edges, the face table, the zones.
 
-A family line lies on mesh edges. Each of its edges becomes one row with the cell on the
-left of the oriented line as `cell_a` and the cell on the right as `cell_b` (-1 on the
-domain boundary, where the row is flipped so that `cell_a` is the cell). The rows of every
-family stack into one `FaceTable`. The regions the faces of a family cut are in `cells.py`.
+Each edge of a family line becomes one row with the cell on the left of the oriented
+line as `cell_a` and the cell on the right as `cell_b` (-1 on the domain boundary, where
+the row is flipped so that `cell_a` is the cell). The rows of every family stack into one
+`FaceTable`. The regions the faces of a family cut are in `cells.py`.
 """
 
 from __future__ import annotations
@@ -190,12 +190,9 @@ def box_side_edges(grid: Grid, lookup: EdgeLookup) -> tuple[FamilyEdges, ...]:
 
 
 def stack_faces(families: Sequence[tuple[str, Mapping[str, np.ndarray]]]) -> FaceTable:
-    """The table of the rows of each family, family after family.
-
-    Each family is its name and its columns `cell_a`, `cell_b`, `node_a` and `node_b`, one
-    entry per row. `zone_left` and `zone_right` are -1 where a family leaves them out. A
-    family without a row keeps its name and its index. Dtypes are the stored ones.
-    """
+    """The table of the rows of each family, family after family. A family without a row
+    keeps its name and its index; `zone_left` and `zone_right` are -1 where a family
+    leaves them out."""
     sizes = [np.asarray(columns["cell_a"]).size for _, columns in families]
 
     def column(key: str) -> np.ndarray:

@@ -1,7 +1,9 @@
-"""Crossings sources: the kinds of the BD TOPO and the ROE, the file source, the paging.
+"""Crossings laws: the kind of a BD TOPO segment follows its level above the ground, the ROE
+keeps the existing obstacles with their drop, the paging ends on the announced total, a file
+reads into the fixed columns, refusals.
 
-The WFS services are played by a fake `http.get`, so no connection is opened. The kinds are
-the rules of the v2 sources (`crossings/apis/bdtopo.py`, `roe.py`).
+The WFS services are played by a fake `http.get`, so no connection is opened; the paging and
+the record rules under test are the real ones.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ def test_roe_kind(code, kind):
     assert cr.roe_kind(code) == kind
 
 
-def _feature(fid, layer_kind, position, **props):
+def _feature(fid, position, **props):
     return {
         "id": fid,
         "geometry": {"type": "LineString", "coordinates": [[0, 0, 5], [10, 0, 5]]},
@@ -54,21 +56,19 @@ def _feature(fid, layer_kind, position, **props):
     }
 
 
-def test_bdtopo_records_follow_the_v2_rules(monkeypatch):
+def test_bdtopo_records_follow_the_structure_rules(monkeypatch):
     roads = {
         "features": [
-            _feature("r1", "road", "0", etat_de_l_objet="En service", nature="Route a 1 chaussee"),
-            _feature(
-                "r2", "road", "1", etat_de_l_objet="En service", nom_collaboratif_gauche=" Pont "
-            ),
-            _feature("r3", "road", "-2", etat_de_l_objet="En service"),
-            _feature("r4", "road", "0", etat_de_l_objet="En service", nature="Escalier"),
-            _feature("r5", "road", "0", etat_de_l_objet="En service", nature="Bac ou liaison"),
-            _feature("r6", "road", "0", etat_de_l_objet="Projet"),
-            _feature("r7", "road", "0", etat_de_l_objet="En service", fictif=True),
+            _feature("r1", "0", etat_de_l_objet="En service", nature="Route a 1 chaussee"),
+            _feature("r2", "1", etat_de_l_objet="En service", nom_collaboratif_gauche=" Pont "),
+            _feature("r3", "-2", etat_de_l_objet="En service"),
+            _feature("r4", "0", etat_de_l_objet="En service", nature="Escalier"),
+            _feature("r5", "0", etat_de_l_objet="En service", nature="Bac ou liaison"),
+            _feature("r6", "0", etat_de_l_objet="Projet"),
+            _feature("r7", "0", etat_de_l_objet="En service", fictif=True),
         ]
     }
-    rails = {"features": [_feature("v1", "rail", "0", etat_de_l_objet="En service")]}
+    rails = {"features": [_feature("v1", "0", etat_de_l_objet="En service")]}
     asked = []
 
     def fake(call, url, params=None, *, timeout=None, **kw):
@@ -83,6 +83,7 @@ def test_bdtopo_records_follow_the_v2_rules(monkeypatch):
 
     monkeypatch.setattr(hy.http, "get", fake)
     frame = cr._bdtopo_records(Call.local("."), (0, 0, 1, 1), page_size=3)
+    # a segment above the ground is a bridge, below it a tunnel (other), at 0 its layer kind
     assert frame["kind"].tolist() == ["road", "bridge", "other", "railway"]
     assert frame["name"].tolist() == ["", "Pont", "", ""]
     assert frame["source"].unique().tolist() == ["bdtopo"]
@@ -110,13 +111,13 @@ GML = """<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0"
 </wfs:FeatureCollection>"""
 
 
-def test_roe_keeps_existing_obstacles(monkeypatch):
+def test_roe_keeps_the_existing_obstacles_with_their_drop(monkeypatch):
     def fake(call, url, params=None, *, timeout=None, **kw):
         return _hits(3) if params.get("RESULTTYPE") == "hits" else Reply(GML.encode())
 
     monkeypatch.setattr(hy.http, "get", fake)
     frame = cr._roe_records(Call.local("."), (0, 0, 1, 1), page_size=10)
-    assert frame["kind"].tolist() == ["weir", "dam"]
+    assert frame["kind"].tolist() == ["weir", "dam"]  # the destroyed one is left out
     assert frame["name"].tolist() == ["Moulin", ""]
     assert frame["drop_m"].iloc[0] == 1.5
     assert frame["drop_m"].isna().tolist() == [False, True]
@@ -127,6 +128,7 @@ def test_roe_keeps_existing_obstacles(monkeypatch):
     ("pages", "message"),
     [
         ([Reply(b"<ows:ExceptionReport>bad box</ows:ExceptionReport>")], "refused"),
+        ([Reply(b'<wfs:FeatureCollection numberReturned="0"/>')], "without numberMatched"),
         ([_hits(2)] + [Reply(json.dumps({"features": []}).encode())] * 3, "announced 2"),
         (
             [_hits(2), Reply(json.dumps({"features": [{"id": "a"}, {"id": "a"}]}).encode())],
@@ -153,53 +155,67 @@ def test_wfs_refusals(monkeypatch, pages, message):
                 timeout=1.0,
             )
         )
-    assert error.value.code in ("E204",)
+    assert error.value.code == "E204"
 
 
 # -- the file source ---------------------------------------------------------------------------
 
 
-def _write(tmp_path, kinds, crs="EPSG:2154", name="c.gpkg", **columns):
+def _write(tmp_path, kinds, crs="EPSG:2154", file="c.gpkg", **columns):
     import geopandas as gpd
     from shapely.geometry import Point
 
     data = {"kind": kinds, **columns}
     frame = gpd.GeoDataFrame(data, geometry=[Point(i, i) for i in range(len(kinds))], crs=crs)
-    frame.to_file(tmp_path / name)
-    return Path(name)
+    frame.to_file(tmp_path / file)
+    return Path(file)
 
 
-def test_file_source_reads_the_fixed_columns(tmp_path):
-    path = _write(tmp_path, [" Road", "WEIR"], drop_m=["1.5", "n/a"])
+def test_the_file_source_reads_the_fixed_columns(tmp_path):
+    path = _write(tmp_path, [" Road", "WEIR"], drop_m=["1.5", "n/a"], name=["A", "B"])
     request = Request(variable="crossings", folder=tmp_path)
     loaded = cr.SOURCES["crossings_file"](
         cr.CrossingsFile(path=path), request, Call.local(tmp_path)
     )
     frame = loaded.features
     assert list(frame.columns) == ["kind", "source", "name", "drop_m", "geometry"]
-    assert frame["kind"].tolist() == ["road", "weir"]
+    assert frame["kind"].tolist() == ["road", "weir"]  # lower case, trimmed
+    assert frame["name"].tolist() == ["A", "B"]
     assert frame["source"].tolist() == ["file", "file"]
     assert frame["drop_m"].iloc[0] == 1.5 and frame["drop_m"].isna().tolist() == [False, True]
     assert loaded.files == (tmp_path / "c.gpkg",)
 
 
-def test_file_source_without_kind_is_refused(tmp_path):
+def test_a_file_without_a_kind_column_is_refused(tmp_path):
     import geopandas as gpd
     from shapely.geometry import Point
 
     gpd.GeoDataFrame(geometry=[Point(0, 0)], crs="EPSG:2154").to_file(tmp_path / "n.gpkg")
     request = Request(variable="crossings", folder=tmp_path)
-    with pytest.raises(DataError, match="E201.*no 'kind'"):
+    with pytest.raises(DataError, match="no 'kind' column") as error:
         cr.SOURCES["crossings_file"](
             cr.CrossingsFile(path=Path("n.gpkg")), request, Call.local(tmp_path)
         )
+    assert error.value.code == "E201"
 
 
-def test_file_source_with_an_unknown_kind_is_refused(tmp_path):
+def test_an_unknown_kind_is_refused(tmp_path):
     path = _write(tmp_path, ["road", "tunnel"])
     request = Request(variable="crossings", folder=tmp_path)
-    with pytest.raises(DataError, match="E201.*tunnel"):
+    with pytest.raises(DataError, match="tunnel") as error:
         cr.SOURCES["crossings_file"](cr.CrossingsFile(path=path), request, Call.local(tmp_path))
+    assert error.value.code == "E201"
+
+
+def test_a_missing_file_is_refused(tmp_path):
+    from hydromodpy.errors import NotFoundError
+
+    request = Request(variable="crossings", folder=tmp_path)
+    with pytest.raises(NotFoundError) as error:
+        cr.SOURCES["crossings_file"](
+            cr.CrossingsFile(path=Path("nothing.gpkg")), request, Call.local(tmp_path)
+        )
+    assert error.value.code == "E211"
 
 
 @pytest.mark.parametrize(
@@ -213,9 +229,6 @@ def test_options_refuse(entry):
 
 def test_sources_and_sections():
     assert sorted(cr.SOURCES) == [
-        "crossings_bdtopo",
-        "crossings_file",
-        "crossings_roe",
-        "crossings_url",
-    ]
+        "crossings_bdtopo", "crossings_file", "crossings_roe", "crossings_url",
+    ]  # fmt: skip
     assert cr.SECTIONS == {"crossings": cr.CrossingsData}

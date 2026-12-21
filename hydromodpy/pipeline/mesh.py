@@ -1,14 +1,16 @@
-"""The mesh step of a run: the inputs of the planner from the site, the plan, the engine.
+"""The mesh step of a run: from the site and the flow sections to the grid.
 
-`mesh_inputs` does what the v2 `workflow/steps/mesh_inputs.py` did for the parts this lot
-holds: the DEM grid, the domain of `domain_extent`, the watershed, the traced rivers, the
-refinement zones drawn by a layer and a triangulation read from a `.msh` file. The lakes,
-cutoff walls, flow barriers and support contacts come from the flow and domain sections,
-through `structures_of`.
+`structures_of` gathers the lines of the model sections the mesh follows (lakes, cutoff
+walls, flow barriers, geology contacts), because the engines draw them on the mesh.
+`mesh_inputs` then turns the site into the inputs of the planner: the DEM grid, the
+domain of `domain_extent`, the watershed, the traced rivers, the refinement zones drawn by
+a layer. A triangulation read from a `.msh` file replaces the generated one. `mesh_of`
+runs the engine the `[mesh]` section names on the plan of those inputs.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,13 +20,22 @@ from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, MeshError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh import ENGINES, MeshOptions
+from hydromodpy.mesh.inputs import GRADED, LUMPED, MeshInputs, RasterGrid
 from hydromodpy.mesh.msh import read_msh
-from hydromodpy.mesh.plan import GRADED, LUMPED, MeshInputs, RasterGrid, plan
+from hydromodpy.mesh.plan import plan
+from hydromodpy.mesh.quality import quality, quality_warnings
 from hydromodpy.mesh.sizing import lake_structures, refinement_regions
 from hydromodpy.model import DomainOptions, FlowOptions
 from hydromodpy.model.barriers import barrier_line
+from hydromodpy.model.flow import requested_supports
 from hydromodpy.model.lake_wall import mesh_lines
-from hydromodpy.model.supports import support_contacts
+from hydromodpy.model.supports import (
+    GeologyOptions,
+    VectorZones,
+    geology_zones,
+    support_contacts,
+    vector_contacts,
+)
 from hydromodpy.pipeline.site import project_file
 from hydromodpy.registry import with_plugins
 from hydromodpy.terrain.dem import Site
@@ -55,40 +66,48 @@ class Structures:
     lakes: tuple = ()  # (lake id, Polygon), cut along the wall when the lake has one
     cutoff_walls: tuple = ()  # (lake id, LineString)
     barriers: tuple = ()  # (barrier id, LineString)
-    contacts: object | None = None  # GeologyLines between the zones of a support
-    walls: dict = field(default_factory=dict)  # lake id -> wall line, for the lake sizes
+    contacts: object | None = None  # the shared edges between the zones of a support
+    walls: dict = field(default_factory=dict)  # lake id -> wall LineString, for the lake sizes
     footprints: dict = field(default_factory=dict)  # lake id -> Polygon, for the lake sizes
 
 
-def requested_supports(flow: FlowOptions) -> tuple[str, ...]:
-    """The supports a heterogeneous parameter reads, in the order of [flow.param] (v2 rule)."""
-    found: list[str] = []
-    for param in flow.param.values():
-        sid = getattr(param.field, "field_spatial_id", None)
-        if sid and sid.lower() not in {f.lower() for f in found}:
-            found.append(sid)
-    return tuple(found)
-
-
 def contacts_of(
-    mesh: MeshOptions, flow: FlowOptions, domain: DomainOptions, grid: RasterGrid
+    mesh: MeshOptions,
+    flow: FlowOptions,
+    domain: DomainOptions,
+    grid: RasterGrid,
+    loaded: dict[str, Loaded],
 ) -> object | None:
-    """The contacts of the bands or rings a parameter reads, for an engine with exact faces.
+    """The contacts a parameter reads, for an engine that follows face lines exactly.
 
-    The v2 serves a custom vector geology map here too. No case reads one yet, so a
-    vector map reaches the model sampled on the cells, as a national map does.
+    The bands and rings of a `[domain.supports]` entry give their cut lines; the vector
+    geology file of the user gives the shared edges of its polygons. A raster map and the
+    national maps give none, their zones are sampled on the cells: the hundreds of small
+    outcrops of a 1:50 000 map would set the size of the mesh.
     """
     if mesh.families.geology != "face" or mesh.engine not in GRADED:
         return None
     if mesh.triangle is not None and mesh.triangle.path is not None:
         return None
     bounds = (grid.xmin, grid.ymin, grid.xmax, grid.ymax)
+    wants_geology = False
     for sid in requested_supports(flow):
         options = domain.supports.get(sid)
-        contacts = None if options is None else support_contacts(options, bounds)
+        if options is None:
+            continue
+        if isinstance(options, GeologyOptions):
+            wants_geology = True
+            continue
+        contacts = support_contacts(options, bounds)
         if contacts is not None:
             return contacts
-    return None
+    if not wants_geology:
+        return None
+    geology = loaded.get("geology")
+    if geology is None or any(p.source.startswith("geology_brgm") for p in geology.provenance):
+        return None
+    zones = geology_zones(geology)
+    return vector_contacts(zones) if isinstance(zones, VectorZones) else None
 
 
 def structures_of(
@@ -122,17 +141,18 @@ def structures_of(
         for sid, options in ss.flow_barriers.items()
         if options.enabled
     )
-    contacts = contacts_of(mesh, flow, domain, raster_grid(site))
+    contacts = contacts_of(mesh, flow, domain, raster_grid(site), loaded)
     return Structures(
         found.lakes, found.cutoff_walls, barriers, contacts, found.walls, found.footprints
     )
 
 
 def follows_rivers(mesh: MeshOptions, synthetic: bool) -> bool:
-    """Whether the mesh step needs the river network traced from the DEM (v2 rule).
+    """Whether the mesh step needs the river network traced from the DEM.
 
-    A triangulation read from a file traced it only for a stream boundary, which the flow
-    lot wires; the engines here do not follow rivers on a read triangulation.
+    A graded engine that follows rivers on cells, or a refinement zone drawn by height
+    above the stream, needs the traced network. A regular or lumped mesh does not, and
+    neither does a triangulation read from a file, which carries its own lines.
     """
     if synthetic or mesh.engine == "regular" or mesh.engine in LUMPED:
         return False
@@ -143,7 +163,8 @@ def follows_rivers(mesh: MeshOptions, synthetic: bool) -> bool:
 
 
 def largest_part(geometry: object) -> object:
-    """A polygon as it is, the largest part of a multipolygon (v2 `_read_polygon`)."""
+    """A polygon as it is, or the largest part of a multipolygon: the domain is meshed as
+    its largest piece."""
     if geometry is None or geometry.geom_type == "Polygon":
         return geometry
     return max(getattr(geometry, "geoms", ()), key=lambda part: part.area, default=None)
@@ -205,8 +226,8 @@ def mesh_inputs(
     if graded and not read and mesh.refinement_zone:
         if any(zone.run is not None for zone in mesh.refinement_zone):
             raise ConfigError(
-                "[[mesh.refinement_zone]] run: a zone drawn on the fields of an earlier run "
-                "is not served yet. Draw the zone with a path or with height_above_stream",
+                "[[mesh.refinement_zone]] run names an earlier run whose fields no step reads "
+                'yet: draw the zone with path = "..." or with where = "height_above_stream"',
                 code="E101",
             )
         layered = [
@@ -257,4 +278,8 @@ def mesh_of(
             f"[mesh] engine {mesh.engine!r} is not one of {sorted(engines)}", code="E101"
         )
     inputs, outlet = mesh_inputs(mesh, geographic, site, call, structures)
-    return engines[mesh.engine](mesh, plan(mesh, inputs, outlet=outlet))
+    grid = engines[mesh.engine](mesh, plan(mesh, inputs, outlet=outlet))
+    # A mesh is never refused for its quality, but a cell crossing a threshold is said.
+    for sentence in quality_warnings(quality(grid, domain=inputs.domain)):
+        warnings.warn(f"mesh quality: {sentence}", UserWarning, stacklevel=2)
+    return grid

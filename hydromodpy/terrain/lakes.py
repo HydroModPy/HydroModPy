@@ -1,14 +1,18 @@
-"""The area each lake drains on the D8 grid of the regional flow products.
+"""Ground that drains directly to each lake on a D8 pointer grid (O'Callaghan and Mark, 1984).
 
-Without a stream network the catchment runoff has no route to a lake, so each lake is fed
-directly with its own share of the basin runoff, rate times area. That area is the one the
-lake drains. Giving every lake the whole basin would count the runoff once per lake.
+When surface runoff is not explicitly routed through a stream network, each lake receives
+runoff from the cells whose D8 flow path reaches that lake first:
 
-A cell belongs to the first lake its D8 path meets. A lake sitting downstream of another
-takes the ground between the two, not the ground the upper lake already drains. The upper
-lake's own outflow is the water that travels on, and it reaches the lower lake through the
-outlets the user declared. The shares are disjoint, so they sum to the part of the basin
-that drains to a lake. The ground below the last lake feeds none.
+    A_k = dx * dy * |{n in catchment, n outside the lakes : first_lake(n) = k}|   [m2]
+
+Lake catchments are therefore disjoint: an upstream lake intercepts everything above it, a
+downstream lake receives only the ground between the two, and ground draining out of the grid
+without meeting a lake feeds none. The footprint of a lake is not in its area, because the
+rain on it is the rainfall of the lake.
+
+Assumptions and units: regular projected DEM grid in metres, Whitebox D8 pointer codes
+(`D8_WBT`), lake polygons in the CRS of the pointer, returned areas in m2. A lake smaller
+than one DEM pixel falls back to `all_touched=True` so it still claims the pixel it covers.
 """
 
 from __future__ import annotations
@@ -20,12 +24,9 @@ import numpy as np
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.streams import d8_receivers
 
-MAX_JUMPS = 64
-"""Pointer jumps before the walk stops. 2**64 steps exceed any raster."""
-
 
 def burn(polygons, shape: tuple[int, int], transform, *, all_touched: bool = False) -> np.ndarray:
-    """Rasterize `(geometry, value)` pairs, 0 outside, as a uint8 grid."""
+    """Rasterize `(geometry, value)` pairs onto `shape` with affine `transform`, 0 outside."""
     from rasterio import features
 
     return features.rasterize(
@@ -43,12 +44,10 @@ def lake_catchments(
     lakes: Mapping[str, object],
     watershed: Sequence[object] = (),
 ) -> dict[str, float]:
-    """Return, per lake id, the area in m2 whose D8 path ends in that lake first.
+    """Return the ground (m2) that drains to each lake in `lakes` along D8, the lake excluded.
 
-    `lakes` maps an id to its polygon, in the CRS of the pointer. `watershed` is a list of
-    polygons that restrict the count to the modelled catchment, none for the whole grid.
-    A lake no D8 path reaches holds an area of zero. A footprint smaller than a cell takes
-    the cells it touches.
+    `watershed` restricts counted cells to the modelled catchment polygons (all grid cells
+    when empty). A lake unreachable by any D8 path gets 0.0 m2.
     """
     from affine import Affine
 
@@ -61,30 +60,33 @@ def lake_catchments(
 
     label = np.zeros(shape, dtype=np.int32)
     for number, lake_id in enumerate(ids, start=1):
-        mine = burn([(lakes[lake_id], 1)], shape, transform).astype(bool)
-        if not mine.any():
-            mine = burn([(lakes[lake_id], 1)], shape, transform, all_touched=True).astype(bool)
-        label[mine] = number
-    sink = label > 0
+        lake_cells = burn([(lakes[lake_id], 1)], shape, transform).astype(bool)
+        if not lake_cells.any():
+            lake_cells = burn([(lakes[lake_id], 1)], shape, transform, all_touched=True).astype(
+                bool
+            )
+        label[lake_cells] = number
 
-    # A lake cell is where the walk ends: what falls in stays in.
+    # Lakes and pits act as absorbing sinks; pointer doubling reaches every cell's terminal
+    # sink in O(log N) vectorized passes.
     root = d8_receivers(d8)
     pits = root < 0
     root[pits] = np.flatnonzero(pits)
-    root[sink.reshape(-1)] = np.flatnonzero(sink.ravel())
-    for _ in range(MAX_JUMPS):
-        jumped = root[root]
-        if np.array_equal(jumped, root):
-            break
+    lake_sink = (label > 0).reshape(-1)
+    root[lake_sink] = np.flatnonzero(lake_sink)
+    jumped = root[root]
+    while not np.array_equal(jumped, root):
         root = jumped
+        jumped = root[root]
     owner = label.reshape(-1)[root]
 
-    counted = np.ones(owner.size, dtype=bool)
+    in_catchment = ~lake_sink
     polygons = [polygon for polygon in watershed if polygon is not None]
     if polygons:
-        counted = burn(((polygon, 1) for polygon in polygons), shape, transform)
-        counted = counted.astype(bool).reshape(-1)
+        in_catchment &= (
+            burn(((polygon, 1) for polygon in polygons), shape, transform).astype(bool).reshape(-1)
+        )
 
-    cell_area = abs(float(transform.a) * float(transform.e))
-    counts = np.bincount(owner[counted], minlength=len(ids) + 1)
-    return {lake_id: float(counts[number]) * cell_area for number, lake_id in enumerate(ids, 1)}
+    cell_area_m2 = abs(float(transform.a) * float(transform.e))
+    counts = np.bincount(owner[in_catchment], minlength=len(ids) + 1)
+    return {lake_id: float(counts[number]) * cell_area_m2 for number, lake_id in enumerate(ids, 1)}

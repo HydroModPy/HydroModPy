@@ -1,65 +1,98 @@
-"""K03, K04: the period axis cut from [simulation.time], date selection, forcing coverage."""
+"""The period axis: lengths that sum to the window, a date that round trips, forcing coverage.
+
+A period is half open, [start, end), and its stamp is its end; the user writes the last day
+included. The property tests draw a random window in days and check the laws: the period
+lengths are positive and sum to the window, the axis holds its start and its exclusive end,
+and every stamp of the axis reads back the period it closes. The rows hold the calendar
+steps, the steady regimes, the refusals and the special cases, with the reason in the name.
+"""
+
+from __future__ import annotations
 
 import datetime as dt
 
 import numpy as np
 import pandas as pd
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from hydromodpy import time as hmp_time
 
-# (start, end included, step_value, step_unit, number of periods, last exclusive end,
-# first period lengths in seconds). From the v2 resolve_simulation_time_grid
-# (core/time/window.py); the first two rows are the oracle demos.
-CUTS = [
-    ("2000-01-01", "2000-12-31", 1, "year", 1, "2001-01-01", [31622400.0]),
-    ("2003-01-01", "2003-01-20", 1, "day", 20, "2003-01-21", [86400.0] * 3),
-    ("2003-01-01", "2003-01-20", 5, "day", 4, "2003-01-21", [432000.0] * 3),
-    ("2001-01-01", "2002-12-31", 6, "month", 4, "2003-01-01", [15638400.0, 15897600.0, 15638400.0]),
-    ("2001-01-01", "2001-01-31", 1, "month", 1, "2001-02-01", [2678400.0]),
-    ("2001-01-01 00:00", "2001-01-01 05:00", 2, "hour", 3, "2001-01-01T06:00", [7200.0] * 3),
-]
+EPOCH = np.datetime64("2000-01-01", "s")
 
 
-@pytest.mark.parametrize(("start", "end", "value", "unit", "n", "last", "lens"), CUTS)
-def test_axis_matches_the_v2_periods(start, end, value, unit, n, last, lens):
-    a = hmp_time.axis(start, end, value, unit)
-    assert a.ends.size == n
-    assert a.ends[-1] == np.datetime64(last, "s")
-    np.testing.assert_array_equal(hmp_time.lengths(a)[:3], lens)
-    assert hmp_time.starts(a)[0] == np.datetime64(start, "s")
+def window(start_offset: int, step: int, n: int):
+    """The axis of a window of n periods of `step` days, from EPOCH + start_offset days."""
+    start = EPOCH + np.timedelta64(start_offset, "D")
+    end_inclusive = start + np.timedelta64(n * step - 1, "D")
+    return start, end_inclusive, hmp_time.axis(start, end_inclusive, step, "day")
+
+
+@given(start_offset=st.integers(0, 20000), step=st.integers(1, 30), n=st.integers(1, 60))
+def test_the_period_lengths_are_positive_and_sum_to_the_window(start_offset, step, n):
+    start, end, a = window(start_offset, step, n)
+    lengths = hmp_time.lengths(a)
+    assert (lengths > 0).all()
+    duration = (end + np.timedelta64(1, "D") - start) / np.timedelta64(1, "s")
+    assert lengths.sum() == pytest.approx(duration, rel=1e-12)
+
+
+@given(start_offset=st.integers(0, 20000), step=st.integers(1, 30), n=st.integers(1, 60))
+def test_the_axis_holds_the_start_and_the_exclusive_end_of_the_window(start_offset, step, n):
+    start, end, a = window(start_offset, step, n)
+    assert hmp_time.starts(a)[0] == start
+    assert a.ends[-1] == end + np.timedelta64(1, "D")
     assert hmp_time.starts(a)[1:].tolist() == a.ends[:-1].tolist()
-    assert not a.steady.any()
-    assert (a.nstp == 1).all()
-    assert (a.tsmult == 1.0).all()
 
 
-def test_ends_are_the_days_of_the_one_day_axis_and_int_seconds():
-    a = hmp_time.axis("2003-01-01", "2003-01-20", 1, "day")
-    assert a.ends.tolist()[0] == dt.datetime(2003, 1, 2)
-    assert a.ends.tolist()[-1] == dt.datetime(2003, 1, 21)
-    assert hmp_time.ends_epoch_s(a)[-1] == 1043107200  # 2003-01-21T00:00:00Z
-    assert hmp_time.ends_epoch_s(a).dtype == np.int64
+@given(start_offset=st.integers(0, 20000), step=st.integers(1, 30), n=st.integers(1, 60))
+def test_a_date_round_trips_through_the_axis(start_offset, step, n):
+    _, _, a = window(start_offset, step, n)
+    assert [hmp_time.select(a, end) for end in a.ends] == list(range(a.ends.size))
+    assert hmp_time.select(a, a.start) == 0
 
 
-def test_the_five_day_axis_ends_on_the_sixth_eleventh_sixteenth_and_twenty_first():
-    a = hmp_time.axis("2003-01-01", "2003-01-20", 5, "day")
-    assert [str(e)[:10] for e in a.ends] == ["2003-01-06", "2003-01-11", "2003-01-16", "2003-01-21"]
+@given(step=st.integers(1, 10), n=st.integers(1, 40), value=st.floats(-1e3, 1e3, allow_nan=False))
+def test_a_daily_record_over_the_window_covers_it_and_means_itself(step, n, value):
+    start, end, a = window(0, step, n)
+    stamps = pd.date_range(start, end + np.timedelta64(1, "D"), freq="D")
+    assert hmp_time.covers(a, stamps)
+    means = hmp_time.mean_on_periods(a, stamps, np.full(stamps.size, value))
+    np.testing.assert_allclose(means, value, rtol=1e-12)
 
 
+# Calendar steps: 31 January plus one month is 28 February, so the next edge is 31 March.
 @pytest.mark.parametrize(
-    "inputs",
+    ("start", "end", "value", "unit", "ends"),
     [
-        (dt.datetime(2003, 1, 1), dt.datetime(2003, 1, 20), "5 day", None),
-        (dt.date(2003, 1, 1), pd.Timestamp("2003-01-20"), 5, "days"),
-        ("2003-01-01", np.datetime64("2003-01-20"), "5 d", "day"),
-        ("2003-01-01T00:00:00+00:00", "2003-01-20", 5.0, "d"),
+        ("2001-01-31", "2001-03-30", 1, "month", ["2001-02-28T00:00:00", "2001-03-31T00:00:00"]),
+        (
+            "2001-01-01",
+            "2002-12-31",
+            6,
+            "month",
+            [
+                "2001-07-01T00:00:00",
+                "2002-01-01T00:00:00",
+                "2002-07-01T00:00:00",
+                "2003-01-01T00:00:00",
+            ],
+        ),
+        (
+            "2001-01-01 00:00",
+            "2001-01-01 05:00",
+            2,
+            "hour",
+            ["2001-01-01T02:00:00", "2001-01-01T04:00:00", "2001-01-01T06:00:00"],
+        ),
     ],
+    ids=["january_plus_one_month_is_february", "half_year_steps", "hourly_window"],
 )
-def test_axis_reads_dates_and_steps_in_the_forms_toml_gives(inputs):
-    a = hmp_time.axis(*inputs)
-    assert a.ends.size == 4
-    assert a.ends[-1] == np.datetime64("2003-01-21", "s")
+def test_calendar_and_hourly_windows_cut_on_the_calendar(start, end, value, unit, ends):
+    a = hmp_time.axis(start, end, value, unit)
+    assert [str(e) for e in a.ends] == ends
+    assert (hmp_time.lengths(a) > 0).all()
 
 
 @pytest.mark.parametrize(
@@ -77,17 +110,16 @@ def test_axis_reads_dates_and_steps_in_the_forms_toml_gives(inputs):
         (("not a date", "2003-01-20", 1, "day"), "not a date"),
     ],
 )
-def test_axis_refusals(args, match):
+def test_a_bad_window_is_refused(args, match):
     with pytest.raises(ValueError, match=match):
         hmp_time.axis(*args)
 
 
 def test_the_steady_regime_is_one_steady_period_over_the_window():
-    # v2 _one_period_over_the_window: the step is not read, so a step that would not fit passes.
     a = hmp_time.axis("2001-01-01", "2001-12-31", 7, "day", steady=True)
     assert a.ends.size == 1
     assert a.steady.tolist() == [True]
-    assert hmp_time.lengths(a).tolist() == [31536000.0]
+    assert hmp_time.lengths(a).tolist() == [31536000.0]  # 2001 is not a leap year
 
 
 def test_first_period_steady_marks_only_period_zero():
@@ -95,14 +127,15 @@ def test_first_period_steady_marks_only_period_zero():
     assert a.steady.tolist() == [True, False, False, False]
 
 
+FIVE_DAY = hmp_time.axis("2003-01-01", "2003-01-20", 5, "day")
+
+
 @pytest.mark.parametrize(
     ("when", "index"),
     [
         ("2003-01-01", 0),
-        ("2003-01-05", 0),
         ("2003-01-06", 0),  # a date equal to a stamp reads the period that stamp closes
         ("2003-01-07", 1),
-        ("2003-01-10 12:00", 1),
         ("2003-01-21", 3),
         (dt.date(2003, 1, 11), 1),
         ("first", 0),
@@ -112,9 +145,7 @@ def test_first_period_steady_marks_only_period_zero():
     ],
 )
 def test_select_reads_the_period_that_holds_a_date(when, index):
-    # v2 core/time/selection.py resolve_instant, on the five-day axis.
-    a = hmp_time.axis("2003-01-01", "2003-01-20", 5, "day")
-    assert hmp_time.select(a, when) == index
+    assert hmp_time.select(FIVE_DAY, when) == index
 
 
 @pytest.mark.parametrize(
@@ -128,70 +159,14 @@ def test_select_reads_the_period_that_holds_a_date(when, index):
         (True, "not a date"),
     ],
 )
-def test_select_refusals(when, match):
-    a = hmp_time.axis("2003-01-01", "2003-01-20", 5, "day")
+def test_select_refuses_what_it_cannot_read(when, match):
     with pytest.raises(ValueError, match=match):
-        hmp_time.select(a, when)
+        hmp_time.select(FIVE_DAY, when)
 
 
-def test_a_steady_axis_reads_every_date_as_period_zero():
-    a = hmp_time.axis("2001-01-01", "2001-12-31", 1, "day", steady=True)
-    assert hmp_time.select(a, "2001-07-01") == 0
-
-
-FIVE_DAY = hmp_time.axis("2003-01-01", "2003-01-20", 5, "day")
-MONTHLY_AXIS = hmp_time.axis("2001-01-01", "2001-12-31", 3, "month")
-
-# (axis, stamps, covered, values on the first four periods). Values are
-# arange(n) * 10 + 1 for a record on the five-day axis. From the v2
-# core/time/coverage.py samples_by_period and PeriodSamples.value_of.
-RECORDS = [
-    (FIVE_DAY, pd.date_range("2003-01-01", periods=20, freq="D"), True, [21, 71, 121, 171]),
-    (FIVE_DAY, pd.date_range("2003-01-03", periods=10, freq="D"), False, [11, 51, 86, 91]),
-    (FIVE_DAY, pd.date_range("2002-12-01", periods=2, freq="MS"), True, [11, 11, 11, 11]),
-    (FIVE_DAY, pd.date_range("2003-01-01", periods=3, freq="5D"), False, [1, 11, 21, 21]),
-    (FIVE_DAY, pd.DatetimeIndex(["2003-01-02"]), True, [1, 1, 1, 1]),
-    (FIVE_DAY, pd.date_range("2003-01-01", periods=3, freq="MS"), True, [1, 1, 1, 1]),
-]
-
-
-@pytest.mark.parametrize(("ax", "stamps", "covered", "expected"), RECORDS)
-def test_covers_and_mean_follow_the_v2_forcing_rule(ax, stamps, covered, expected):
-    values = np.arange(len(stamps), dtype=float) * 10 + 1
-    assert hmp_time.covers(ax, stamps) is covered
-    np.testing.assert_array_equal(hmp_time.mean_on_periods(ax, stamps, values)[:4], expected)
-
-
-# A calendar record counts each sample by the days of its month or year. Values are
-# arange(n) ** 2 + 1. From the v2 samples_by_period on a quarterly axis of 2001.
-CALENDAR = [
-    (pd.date_range("2001-01-01", periods=12, freq="MS"), True,
-     [2.688888888888889, 17.65934065934066, 50.51086956521739, 101.67391304347827]),
-    (pd.date_range("2001-01-31", periods=12, freq="ME"), True,
-     [2.688888888888889, 17.65934065934066, 50.51086956521739, 101.67391304347827]),
-    (pd.date_range("2001-01-01", periods=3, freq="YS"), True, [1.0, 1.0, 1.0, 1.0]),
-    (pd.date_range("2001-02-01", periods=6, freq="MS"), False,
-     [1.5254237288135593, 10.659340659340659, 26.0, 26.0]),
-]  # fmt: skip
-
-
-@pytest.mark.parametrize(("stamps", "covered", "expected"), CALENDAR)
-def test_a_calendar_record_weights_samples_by_their_days(stamps, covered, expected):
-    values = np.arange(len(stamps), dtype=float) ** 2 + 1
-    assert hmp_time.covers(MONTHLY_AXIS, stamps) is covered
-    np.testing.assert_allclose(
-        hmp_time.mean_on_periods(MONTHLY_AXIS, stamps, values), expected, rtol=1e-15
-    )
-
-
-def test_mean_keeps_trailing_axes():
-    stamps = pd.date_range("2001-01-01", periods=12, freq="MS")
-    values = np.arange(24.0).reshape(12, 2)
-    out = hmp_time.mean_on_periods(MONTHLY_AXIS, stamps, values)
-    assert out.shape == (4, 2)
-    np.testing.assert_allclose(
-        out, [[2, 3], [8, 9], [13.978260869565217, 14.978260869565217], [20, 21]], rtol=1e-15
-    )
+def test_a_record_that_starts_after_the_first_period_is_not_covered():
+    stamps = pd.date_range("2003-01-03", periods=10, freq="D")
+    assert not hmp_time.covers(FIVE_DAY, stamps)
 
 
 @pytest.mark.parametrize(

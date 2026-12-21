@@ -1,14 +1,11 @@
 """The triangle engine: gmsh constrained Delaunay triangles, or a read `.msh`.
 
-A generated triangulation embeds every family line as mesh edges, so the face families are
-exact. The `rivers` cell family is derived from its faces: the triangles on the left bank of
-each line, in order. Centres are the vertex means the solvers use.
-
-`triangulate` is the public stage: the triangulation with its families, before the `Grid`
-is assembled. The Voronoi dual of a triangulation starts from it.
-
-gmsh is imported inside the generator. It keeps one global state per process, so two
-generated triangulations must not run in two threads of one process.
+A generated triangulation embeds every family line as mesh edges, so the face families
+are exact; the `rivers` cell family is the triangles on the left bank of each line, in
+order. Centres are the vertex means. `triangulate` is the public stage before the `Grid`
+is assembled; the Voronoi dual of a triangulation starts from it. gmsh is imported inside
+the generator and keeps one global state per process, so two generated triangulations
+must not run in two threads of one process.
 """
 
 from __future__ import annotations
@@ -34,14 +31,9 @@ from hydromodpy.mesh.families import (
     without_repeats,
     zone_names,
 )
+from hydromodpy.mesh.inputs import BARRIERS, LineFamily, MeshPlan, SizeField
 from hydromodpy.mesh.linework import kink_pieces, resample_families
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.mesh.plan import (
-    BARRIERS,
-    LineFamily,
-    MeshPlan,
-    SizeField,
-)
 
 ALGORITHMS: dict[str, int] = {"meshadapt": 1, "delaunay": 5, "frontal": 6}
 """gmsh `Mesh.Algorithm` number of each `[mesh.triangle] algorithm` value."""
@@ -49,24 +41,43 @@ ALGORITHMS: dict[str, int] = {"meshadapt": 1, "delaunay": 5, "frontal": 6}
 MESH_SIZE_PER_CELL_SIZE: dict[str, float] = {"meshadapt": 1.58, "delaunay": 1.62, "frontal": 1.52}
 """gmsh mesh size per cell size of each algorithm [-].
 
-A cell size is the side of the square of the same mean area, and gmsh reads a size as an
-edge length. An equilateral triangle of side s has the area (sqrt(3) / 4) s^2, so the area
-l^2 needs s = 1.52 l. Frontal-Delaunay meets its size. Delaunay and MeshAdapt lay edges
-about 5 and 3 per cent shorter than asked, so their factors are measured: on a uniform
-10 km square at 100 m and 200 m the triangle count is A / l^2 within 3 per cent.
+A cell size is the side of the square of the same mean area and gmsh reads a size as an
+edge length: the area l^2 needs the edge s = 1.52 l of an equilateral triangle. Frontal-
+Delaunay meets its size; the factors of Delaunay and MeshAdapt are measured, they lay
+edges a few per cent shorter than asked.
 """
 
-ORIGIN_STEP_M = 1000.0  # the shift origin is the domain centre rounded to this step
-ON_LINE_M = 1.0e-6  # a noded vertex within this distance of a line splits it
-MAX_FIELD_NODES = 2_000_000  # largest node count of the size field handed to gmsh
+ORIGIN_STEP_M = 1000.0
+"""The local frame origin is the domain centre rounded to this step [m], so the coordinates
+handed to gmsh stay small and keep their precision."""
+
+ON_LINE_M = 1.0e-6
+"""A noded vertex within this distance [m] of a line splits it."""
+
+EDGE_ON_LINE_SHARE = 1.0e-8
+"""Share of the vertex extent within which a mesh edge lies on a line."""
+
+EDGE_ON_LINE_MIN_M = 1.0e-4
+"""Smallest on-line distance [m]: 0.1 mm, above the float64 noise of Lambert-93
+coordinates, so an edge that truly follows a line is never missed."""
+
+MAX_FIELD_NODES = 2_000_000
+"""Largest node count of the size field handed to gmsh, above which it is coarsened."""
+
 GMSH_LINE = 1
+"""gmsh element type of a two-node line."""
+
 GMSH_TRIANGLE = 2
+"""gmsh element type of a three-node triangle."""
 
 SIDE_STATEMENT = (
     "a side head applies to the triangles that have an edge on the side: their centre is "
     "the vertex mean, inside the domain"
 )
 READ_NOTE = "triangle read the input triangulation; family lines were not embedded"
+
+# Prefixes of the physical group names of a read `.msh`: a group of one family, whose
+# zones are the parts after `interface::`.
 RIVER_LABEL = "river::"
 INTERFACE_LABEL = "interface::"
 WATERSHED_LABEL = "watershed::"
@@ -90,9 +101,8 @@ class TriangleFamilies:
 class Triangulated:
     """A triangulation with its families, before any other product of the engine.
 
-    `lines` are the families with the lines the triangulation follows: those gmsh embedded
-    (resampled at the edge length), or those of the plan for a triangulation read. `grid`
-    has the vertices, the triangles and the vertex-mean centres only.
+    `lines` are the families with the lines the triangulation follows, `grid` has the
+    vertices, the triangles and the vertex-mean centres only.
     """
 
     grid: Grid
@@ -131,7 +141,7 @@ def triangulate(options: MeshOptions, plan: MeshPlan) -> Triangulated:
     )
     lookup = edge_lookup(vertices, triangles)
     if triangulation is None:
-        families = families_from_line_edges(plan, lookup, line_edges)
+        families = _families_from_line_edges(plan, lookup, line_edges)
         notes = (_generated_note(),)
     else:
         families, notes = _read_families(plan, grid, lookup)
@@ -158,7 +168,7 @@ def assemble(triangulated: Triangulated) -> Grid:
     chains = []
     for name in families.cell_families:
         if (family := families.get(name)) is not None:
-            chains.extend(chains_of(family, triangulated.lookup))
+            chains.extend(_chains_of(family, triangulated.lookup))
     return annotate_side_cells(
         amend(
             grid,
@@ -190,11 +200,9 @@ def algorithm_of(options: MeshOptions) -> str:
 
 
 def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ...]:
-    """The family lines a generated triangulation follows, resampled at the gmsh edge length.
-
-    The barrier corners stay vertices. A plan without a size field keeps its lines, since
-    gmsh splits each segment at its own mesh size. A mesh quality report reads these lines.
-    """
+    """The family lines a generated triangulation follows, resampled at the gmsh edge
+    length. The barrier corners stay vertices; a plan without a size field keeps its
+    lines, since gmsh splits each segment at its own mesh size."""
     if plan.triangulation is not None or plan.size_field is None or not plan.lines:
         return plan.lines
     scale = MESH_SIZE_PER_CELL_SIZE[algorithm_of(options)]
@@ -287,11 +295,9 @@ def _node(domain, lines: tuple[LineFamily, ...], origin: np.ndarray) -> LineGrap
 
 
 def _write_size_field(gmsh, size_field: SizeField, scale: float, origin: np.ndarray, scratch: Path):
-    """Hand the size field times `scale` to gmsh as a `Structured` background field.
-
-    The nodes are the pixel centres. A field above `MAX_FIELD_NODES` nodes is coarsened by an
-    integer factor, keeping the minimum of each block.
-    """
+    """Hand the size field times `scale` to gmsh as a `Structured` background field on the
+    pixel centres. A field above `MAX_FIELD_NODES` nodes is coarsened by an integer factor,
+    keeping the minimum of each block."""
     grid = size_field.grid
     values = scale * np.asarray(size_field.values, dtype=float)
     factor = max(1, int(np.ceil(np.sqrt(values.size / MAX_FIELD_NODES))))
@@ -453,7 +459,7 @@ def _zone_indices(family: LineFamily, names: tuple[str, ...]) -> tuple[np.ndarra
     )
 
 
-def families_from_line_edges(
+def _families_from_line_edges(
     plan: MeshPlan, lookup: EdgeLookup, line_edges: Mapping[tuple[str, int], np.ndarray]
 ) -> TriangleFamilies:
     """Families of a generated triangulation, from the mesh edges of each line."""
@@ -496,10 +502,10 @@ def _read_families(
     return families, (READ_NOTE, *notes)
 
 
-def matching_tolerance(vertices: np.ndarray) -> float:
-    """Distance [m] within which an edge lies on a line: 1e-8 of the extent, 0.1 mm at least."""
+def _matching_tolerance(vertices: np.ndarray) -> float:
+    """Distance [m] within which an edge lies on a line."""
     extent = float(np.ptp(vertices, axis=0).max())
-    return max(1.0e-8 * extent, 1.0e-4)
+    return max(EDGE_ON_LINE_SHARE * extent, EDGE_ON_LINE_MIN_M)
 
 
 def _matched_family(
@@ -511,7 +517,7 @@ def _matched_family(
 
     geo = geometry(grid)
     vertices = grid.vertices
-    tolerance = matching_tolerance(vertices)
+    tolerance = _matching_tolerance(vertices)
     lines = np.asarray(family.lines, dtype=object)
     tree = STRtree(lines)
     start = shapely.points(vertices[geo.edge_nodes[:, 0]])
@@ -549,10 +555,7 @@ def families_from_matching(
 
 
 def _walks(edges: np.ndarray) -> list[np.ndarray]:
-    """Split undirected edges into polylines through the vertices of degree two.
-
-    Each polyline is a (k, 2) array of oriented vertex pairs, in order.
-    """
+    """Split undirected edges into polylines through the vertices of degree two."""
     if edges.size == 0:
         return []
     incident: dict[int, list[int]] = {}
@@ -594,14 +597,10 @@ def _label_family(label: str) -> str:
 def families_from_labels(
     edge_labels: Mapping[str, np.ndarray], lookup: EdgeLookup, grid: Grid
 ) -> tuple[tuple[FamilyEdges, ...], tuple[str, ...], tuple[str, ...]]:
-    """Families of a read triangulation from its physical line groups.
-
-    `river::*` gives `rivers` (a cell family, one line per walk through degree-two
-    vertices), `interface::<a>::<b>` gives `geology` with zones `a` and `b` set on the side
-    each one fills, `watershed::*` gives `watershed_boundary` and any other group
-    `boundary:<name>` (its boundary edges only). Returns the families, the zone names and the
-    notes.
-    """
+    """Families of a read triangulation from its physical line groups: `river::*` gives
+    `rivers`, `interface::<a>::<b>` gives `geology` with both zones, `watershed::*` gives
+    `watershed_boundary`, any other group `boundary:<name>`. Returns the families, the
+    zone names and the notes."""
     grouped: dict[str, list[tuple[str, np.ndarray]]] = {}
     for label, edges in edge_labels.items():
         if len(edges):
@@ -643,31 +642,23 @@ def families_from_labels(
 def _subset(rows: FamilyEdges, keep: np.ndarray) -> FamilyEdges:
     return FamilyEdges(
         name=rows.name,
-        **{
-            column: getattr(rows, column)[keep]
-            for column in (
-                "node_a",
-                "node_b",
-                "cell_a",
-                "cell_b",
-                "zone_left",
-                "zone_right",
-                "line",
-                "forward",
-            )
-        },
+        node_a=rows.node_a[keep],
+        node_b=rows.node_b[keep],
+        cell_a=rows.cell_a[keep],
+        cell_b=rows.cell_b[keep],
+        zone_left=rows.zone_left[keep],
+        zone_right=rows.zone_right[keep],
+        line=rows.line[keep],
+        forward=rows.forward[keep],
     )
 
 
 def _labelled_geology(
     parts: list[tuple[str, np.ndarray]], lookup: EdgeLookup, grid: Grid, names: tuple[str, ...]
 ) -> FamilyEdges:
-    """Geology rows of `interface::a::b` groups, each zone set on the side it fills.
-
-    A group name does not say which zone lies left of its edges. The component of cells
-    between interfaces whose pairs share one zone takes it, and the zone propagates across
-    each interface to the other side.
-    """
+    """Geology rows of `interface::a::b` groups, each zone set on the side it fills: the
+    component whose pairs share one zone takes it, and the zone propagates across each
+    interface to the other side."""
     index = {name: position for position, name in enumerate(names)}
     pairs = [
         tuple(index[zone] for zone in label.removeprefix(INTERFACE_LABEL).split("::"))
@@ -720,13 +711,9 @@ def _labelled_geology(
 # -- chains and zones ---------------------------------------------------------------------------
 
 
-def chains_of(family: FamilyEdges, lookup: EdgeLookup) -> tuple[Chain, ...]:
-    """One chain per line: the triangles on its left bank, in order, stepping by faces.
-
-    Between the triangles left of two consecutive edges, the triangles around their shared
-    vertex on the same bank are inserted, so two neighbours of a chain share a face. The chain
-    ids count from 0 in each family.
-    """
+def _chains_of(family: FamilyEdges, lookup: EdgeLookup) -> tuple[Chain, ...]:
+    """One chain per line: the triangles on its left bank, in order, stepping by faces. The
+    chain ids count from 0 in each family."""
     chains = []
     for line in np.unique(family.line[family.line >= 0]).tolist():
         rows = np.flatnonzero(family.line == line)

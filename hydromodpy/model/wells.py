@@ -1,7 +1,8 @@
 """Wells of [flow.sinks_sources.wells.<id>]: one cell and one rate per period, in m3/s, negative pumps.
 
 The rate follows the solver sign convention: negative extracts, positive injects. A well takes
-`flux` (one value or one per period, in `units`) or a `forcing` chronicle, never both.
+`flux` (one value or one per period, in `units`) or a `forcing` chronicle, never both. The WEL
+package of MODFLOW 6 reads the cell and the rate (q).
 """
 
 from __future__ import annotations
@@ -21,11 +22,142 @@ from hydromodpy.time import TimeAxis
 from hydromodpy.units import to_si
 
 _NUMBERS = (int, float, np.integer, np.floating)
-_UNITS_HINT = "must be compatible with m3/s (for example m3/day, m3/h, m3/s, l/s)"
+
+
+@dataclass(frozen=True)
+class Well:
+    """One well: its layer and cell, and its rate per period in m3/s (negative pumps)."""
+
+    name: str
+    layer: int
+    cell: int
+    rate: np.ndarray  # float64 (nper,) m3/s
+
+
+def well_cell(grid: Grid, column: Column, well_id: str, options: WellOptions) -> tuple[int, int]:
+    """The (layer, cell) of one well, resolved on the grid."""
+    where = f"flow.sinks_sources.wells.{well_id}"
+    location = options.location
+    nlay, n = column.botm.shape[0], grid.n_cells
+    if location.kind == "cell":
+        lay, row, col = location.cell
+        if grid.shape is None:
+            raise ConfigError(
+                f"{where}.cell [lay, row, col] addressing needs a regular grid; use a coordinate-based location on a triangle or Voronoi mesh.",
+                code="E101",
+            )
+        nrow, ncol = grid.shape
+        if row < 0 or row >= nrow:
+            raise ConfigError(f"{where}.cell row is outside the grid.", code="E101")
+        if col < 0 or col >= ncol:
+            raise ConfigError(f"{where}.cell col is outside the grid.", code="E101")
+        layer, cell = lay, row * ncol + col
+    else:
+        if location.kind == "absolute_xy":
+            x, y = float(location.x), float(location.y)
+        else:
+            xmin, ymin = grid.vertices[:, 0].min(), grid.vertices[:, 1].min()
+            xmax, ymax = grid.vertices[:, 0].max(), grid.vertices[:, 1].max()
+            x = xmin + float(location.x_rel) * (xmax - xmin)
+            y = ymin + float(location.y_rel) * (ymax - ymin)
+        cell = int(locate(grid, [[x, y]])[0])
+        if cell < 0:
+            raise ConfigError(
+                f"{where} coordinates ({x}, {y}) are outside the mesh domain.", code="E101"
+            )
+        layer = location.layer
+        if layer is None:
+            layer = int(top_active_layer(column.idomain)[cell])
+            if layer < 0:
+                raise ConfigError(
+                    f"{where} lies in a column with no active cell (cell {cell}); place the well inside the catchment.",
+                    code="E101",
+                )
+    if layer < 0 or layer >= nlay:
+        raise ConfigError(
+            f"{where} layer {layer} is outside the grid: valid layers are 0..{nlay - 1} (0-based).",
+            code="E101",
+        )
+    if cell < 0 or cell >= n:
+        raise ConfigError(f"{where} cell {cell} is outside the grid ({n} cells).", code="E101")
+    if column.idomain[layer, cell] <= 0:
+        raise ConfigError(
+            f"{where} targets an inactive cell (layer {layer}, cell {cell}); place the well inside the catchment.",
+            code="E101",
+        )
+    return layer, cell
+
+
+def well_rates(
+    well_id: str, options: WellOptions, time: TimeAxis, folder: Path, coverage_policy: str = "error"
+) -> np.ndarray:
+    """The rate of one well per period, in m3/s: the forcing, else the flux in `units`."""
+    where = f"flow.sinks_sources.wells.{well_id}"
+    nper = int(time.ends.size)
+    if options.forcing is not None:
+        return np.asarray(
+            period_values(
+                options.forcing,
+                time,
+                "discharge",
+                folder,
+                units=options.units,
+                coverage_policy=coverage_policy,
+                label=f"{where}.forcing",
+            ),
+            dtype=float,
+        )
+    flux = options.flux
+    if isinstance(flux, _NUMBERS) and not isinstance(flux, bool):
+        vector = np.full(nper, float(flux), dtype=float)
+    else:
+        parsed = np.asarray(list(flux), dtype=float)
+        if parsed.size == 1:
+            vector = np.full(nper, float(parsed[0]), dtype=float)
+        elif parsed.size == nper:
+            vector = parsed.astype(float)
+        else:
+            # one period and a list of several fluxes is a length mismatch, not a rate to average
+            raise ConfigError(
+                f"{where}.flux length ({parsed.size}) must be 1 or match nper ({nper}).",
+                code="E101",
+            )
+    try:
+        si = np.asarray(to_si(vector, options.units, "discharge"), dtype=float)
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}", code="E101") from exc
+    if not np.all(np.isfinite(si)):
+        raise ConfigError(f"{where}.flux must be finite.", code="E101")
+    return si
+
+
+def build_wells(
+    wells: dict[str, WellOptions],
+    grid: Grid,
+    column: Column,
+    time: TimeAxis,
+    folder: Path,
+    coverage_policy: str = "error",
+) -> tuple[Well, ...]:
+    """The wells of [flow.sinks_sources.wells], in the order of the table, the enabled ones."""
+    out = []
+    for well_id, options in wells.items():
+        if not options.enabled or (options.flux is None and options.forcing is None):
+            continue
+        layer, cell = well_cell(grid, column, well_id, options)
+        out.append(
+            Well(
+                name=well_id,
+                layer=layer,
+                cell=cell,
+                rate=well_rates(well_id, options, time, folder, coverage_policy),
+            )
+        )
+    return tuple(out)
 
 
 def _int_index(value: object, axis: str) -> int:
-    """One integer index of a well cell, with the v2 refusals."""
+    """One integer index of a well cell."""
     if isinstance(value, bool) or not isinstance(value, _NUMBERS):
         raise TypeError(f"well.cell.{axis} must be an integer")
     numeric = float(value)
@@ -55,37 +187,19 @@ def _coerce_cell(value: object) -> tuple[int, int, int]:
     )
 
 
-def _coerce_layer(value: object) -> int | None:
-    if value is None:
-        return None
+def _finite(
+    value: object, label: str, low: float | None = None, high: float | None = None
+) -> float:
+    """A numeric coordinate of a well location, finite and inside its bounds."""
     if isinstance(value, bool) or not isinstance(value, _NUMBERS):
-        raise TypeError("well.layer must be an integer")
-    numeric = float(value)
-    if not numeric.is_integer():
-        raise TypeError("well.layer must be an integer")
-    layer = int(numeric)
-    if layer < 0:
-        raise ValueError("well.layer must be >= 0")
-    return layer
-
-
-def _coerce_absolute(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, _NUMBERS):
-        raise TypeError("well absolute coordinates must be numeric")
+        raise TypeError(f"well {label} must be numeric")
     numeric = float(value)
     if not np.isfinite(numeric):
-        raise ValueError("well absolute coordinates must be finite")
-    return numeric
-
-
-def _coerce_relative(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, _NUMBERS):
-        raise TypeError("well relative coordinates must be numeric")
-    numeric = float(value)
-    if not np.isfinite(numeric):
-        raise ValueError("well relative coordinates must be finite")
-    if numeric < 0.0 or numeric > 1.0:
-        raise ValueError("well relative coordinates must be within [0, 1]")
+        raise ValueError(f"well {label} must be finite")
+    if low is not None and numeric < low:
+        raise ValueError(f"well {label} must be >= {low}")
+    if high is not None and numeric > high:
+        raise ValueError(f"well {label} must be <= {high}")
     return numeric
 
 
@@ -111,9 +225,13 @@ class WellLocation(BaseModel):
     )
 
     _cell = field_validator("cell", mode="before")(_coerce_cell)
-    _layer = field_validator("layer", mode="before")(_coerce_layer)
-    _xy = field_validator("x", "y", mode="before")(_coerce_absolute)
-    _rel = field_validator("x_rel", "y_rel", mode="before")(_coerce_relative)
+    _layer = field_validator("layer", mode="before")(
+        lambda v: None if v is None else _int_index(v, "layer")
+    )
+    _xy = field_validator("x", "y", mode="before")(lambda v: _finite(v, "absolute coordinates"))
+    _rel = field_validator("x_rel", "y_rel", mode="before")(
+        lambda v: _finite(v, "relative coordinates", 0.0, 1.0)
+    )
 
     @model_validator(mode="after")
     def _of_its_kind(self) -> WellLocation:
@@ -179,7 +297,9 @@ class WellOptions(BaseModel):
         try:
             to_si(1.0, value, "discharge")
         except ValueError:
-            raise ValueError(f"well.units {_UNITS_HINT}. Got: {value!r}") from None
+            raise ValueError(
+                f"well.units must be compatible with m3/s (for example m3/day, m3/h, m3/s, l/s). Got: {value!r}"
+            ) from None
         return value
 
     @model_validator(mode="after")
@@ -196,153 +316,21 @@ class WellOptions(BaseModel):
             try:
                 forcing_factor = to_si(1.0, self.forcing.units, "discharge")
             except ValueError:
-                raise ValueError(f"well.units {_UNITS_HINT}. Got: {self.forcing.units!r}") from None
+                raise ValueError(
+                    f"well.units must be compatible with m3/s. Got: {self.forcing.units!r}"
+                ) from None
             if to_si(1.0, self.units, "discharge") != 1.0 and forcing_factor != to_si(
                 1.0, self.units, "discharge"
             ):
                 raise ValueError(
                     f"well units = {self.units!r} and its forcing names the unit {self.forcing.units!r}. "
-                    "Write the unit once: on the well, or on the forcing. A value written with its unit, "
-                    "such as '100 m**3/day', names the unit of the forcing."
+                    "Write the unit once: on the well, or on the forcing."
                 )
         return self
 
 
-@dataclass(frozen=True)
-class Well:
-    """One well: its layer and cell, and its rate per period in m3/s (negative pumps)."""
-
-    name: str
-    layer: int
-    cell: int
-    rate: np.ndarray  # float64 (nper,) m3/s
-
-
-def well_cell(grid: Grid, column: Column, well_id: str, options: WellOptions) -> tuple[int, int]:
-    """The (layer, cell) of one well, resolved on the grid, with the v2 refusals."""
-    where = f"flow.sinks_sources.wells.{well_id}"
-    location = options.location
-    nlay, n = column.botm.shape[0], grid.n_cells
-    if location.kind == "cell":
-        lay, row, col = location.cell
-        if grid.shape is None:
-            raise ConfigError(
-                f"{where}.cell [lay, row, col] addressing needs a regular grid; use a coordinate-based location on a triangle or Voronoi mesh.",
-                code="E101",
-            )
-        nrow, ncol = grid.shape
-        if row < 0 or row >= nrow:
-            raise ConfigError(f"{where}.cell row is outside the grid.", code="E101")
-        if col < 0 or col >= ncol:
-            raise ConfigError(f"{where}.cell col is outside the grid.", code="E101")
-        layer, cell = lay, row * ncol + col
-    else:
-        if location.kind == "absolute_xy":
-            x, y = float(location.x), float(location.y)
-        else:
-            xmin, ymin = grid.vertices[:, 0].min(), grid.vertices[:, 1].min()
-            xmax, ymax = grid.vertices[:, 0].max(), grid.vertices[:, 1].max()
-            x = xmin + float(location.x_rel) * (xmax - xmin)
-            y = ymin + float(location.y_rel) * (ymax - ymin)
-        cell = int(locate(grid, [[x, y]])[0])
-        if cell < 0:
-            raise ConfigError(
-                f"{where} coordinates ({x}, {y}) are outside the mesh domain.", code="E101"
-            )
-        layer = location.layer
-        if layer is None:
-            layer = int(top_active_layer(column.idomain)[cell])
-            if layer < 0:
-                raise ConfigError(
-                    f"{where} lies in a column with no active cell (cell {cell}); place the well inside the catchment.",
-                    code="E101",
-                )
-    if layer < 0 or layer >= nlay:
-        raise ConfigError(
-            f"{where} layer {layer} is outside the grid: valid layers are 0..{nlay - 1} (0-based).",
-            code="E101",
-        )
-    if cell < 0 or cell >= n:
-        raise ConfigError(f"{where} cell {cell} is outside the grid ({n} cells).", code="E101")
-    if column.idomain[layer, cell] <= 0:
-        raise ConfigError(
-            f"{where} targets an inactive cell (layer {layer}, cell {cell}); place the well inside the catchment.",
-            code="E101",
-        )
-    return layer, cell
-
-
-def well_rates(
-    well_id: str, options: WellOptions, time: TimeAxis, folder: Path, coverage_policy: str = "error"
-) -> np.ndarray:
-    """The rate of one well per period, in m3/s: the forcing, else the flux list rules of the v2."""
-    where = f"flow.sinks_sources.wells.{well_id}"
-    nper = int(time.ends.size)
-    if options.forcing is not None:
-        return np.asarray(
-            period_values(
-                options.forcing,
-                time,
-                "discharge",
-                folder,
-                units=options.units,
-                coverage_policy=coverage_policy,
-                label=f"{where}.forcing",
-            ),
-            dtype=float,
-        )
-    flux = options.flux
-    if isinstance(flux, _NUMBERS) and not isinstance(flux, bool):
-        vector = np.full(nper, float(flux), dtype=float)
-    else:
-        parsed = np.asarray(list(flux), dtype=float)
-        if parsed.size == 1:
-            vector = np.full(nper, float(parsed[0]), dtype=float)
-        elif parsed.size == nper:
-            vector = parsed.astype(float)
-        elif nper == 1:
-            vector = np.full(1, float(np.mean(parsed)), dtype=float)
-        else:
-            raise ConfigError(
-                f"{where}.flux length ({parsed.size}) must be 1 or match nper ({nper}).",
-                code="E101",
-            )
-    try:
-        si = np.asarray(to_si(vector, options.units, "discharge"), dtype=float)
-    except ValueError as exc:
-        raise ConfigError(f"{where}: {exc}", code="E101") from exc
-    if not np.all(np.isfinite(si)):
-        raise ConfigError(f"{where}.flux must be finite.", code="E101")
-    return si
-
-
-def build_wells(
-    wells: dict[str, WellOptions],
-    grid: Grid,
-    column: Column,
-    time: TimeAxis,
-    folder: Path,
-    coverage_policy: str = "error",
-) -> tuple[Well, ...]:
-    """The wells of [flow.sinks_sources.wells], in the order of the table, the enabled ones."""
-    out = []
-    for well_id, options in wells.items():
-        if not options.enabled or (options.flux is None and options.forcing is None):
-            continue
-        layer, cell = well_cell(grid, column, well_id, options)
-        out.append(
-            Well(
-                name=well_id,
-                layer=layer,
-                cell=cell,
-                rate=well_rates(well_id, options, time, folder, coverage_policy),
-            )
-        )
-    return tuple(out)
-
-
 def refuse_a_cell_address_on_an_irregular_mesh(flow, mesh) -> str | None:
-    """A [lay, row, col] address on a mesh without rows and columns (v2 rule)."""
+    """A [lay, row, col] address on a mesh without rows and columns."""
     if mesh.engine == "regular":
         return None
     sinks_sources = flow.sinks_sources
@@ -369,7 +357,7 @@ def refuse_a_cell_address_on_an_irregular_mesh(flow, mesh) -> str | None:
 TRAITS = {
     "wells": (
         "flow.sinks_sources",
-        lambda ss: any(w.enabled for w in getattr(ss, "wells", {}).values()),
+        lambda ss: any(w.enabled for w in ss.wells.values()),
     ),
 }
 

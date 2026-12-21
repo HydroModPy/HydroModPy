@@ -1,10 +1,8 @@
-"""The descent of the ground on the cells, as the v2 build computes it first.
+"""The descent of the ground on the cells: the routing copy of the top and its receiver graph.
 
-D is a filled copy of the column top with one receiver per routable cell, built before
-the drains and the reaches walk it (v2 build.py l. 740-780 and flow_directions.py).
-The kernel lives in `terrain/descent.py` and
-`terrain/routing.py`; this file wires it on the model grid and keeps the arrays the v2
-writes under `hmp|descent|*`.
+The kernel lives in `terrain/descent.py` and `terrain/routing.py`; this file wires it on the
+model grid and exposes the arrays the drains and the reaches walk: one receiver per routable
+cell, the flood seeds, the basin and the dam feet.
 """
 
 from __future__ import annotations
@@ -16,6 +14,7 @@ import numpy as np
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.column import Column, top_active_layer
+from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.descent import (
     DEFAULT_EPSILON_M,
     build_descent,
@@ -35,21 +34,19 @@ from hydromodpy.terrain.routing import (
     domain_edge_cells,
     resolve_outlet,
 )
-
-LINK_RASTERS = ("dem_streams_full", "watershed_direc", "dem_acc_cells")
-"""The site rasters of the river network A, on one DEM grid: link, D8 pointer, accumulation."""
+from hydromodpy.terrain.streams import ACCUMULATION, active_channel
 
 
 @dataclass(frozen=True)
 class Descent:
-    """The routing copy of the top and its receiver graph, the `hmp|descent|*` arrays.
+    """The routing copy of the top and its receiver graph.
 
     `receiver` is -1 at an outlet or off the graph. `base_level` holds the flood seeds
     (the rim, the declared constant-head cells), `constant_head` the subset of them that
     holds a fixed head. `stopping_receiver` follows the receivers through a constant-head
     cell that has no lower neighbour. `lake_of` holds the 0-based lake number of each
     cell, -1 off the lakes. `basin_rule` is the rule the outlet of the basin was found
-    by, the one the v2 stamps as the `basin_rule` attribute.
+    by.
     """
 
     receiver: np.ndarray  # int64 (n,)
@@ -77,18 +74,18 @@ class Descent:
     lake_of: np.ndarray  # int64 (n,), -1 off the lakes
 
 
-def channel_exits_of(grid: Grid, site) -> object | None:
+def channel_exits_of(grid: Grid, site: Site) -> object | None:
     """The river network A read on the cells of `grid`, None when the run traced none.
 
-    The three rasters of `LINK_RASTERS` are on the site only when the river-network
-    step ran for the run. v2: workflow/steps/prepare_solver/model.py `_channel_exits`.
+    A is the active network, pruned when pruning is on, with its D8 pointer and its
+    accumulation on the same DEM grid.
     """
     from hydromodpy.mesh.cells import rasterize_cell_ids
 
-    rasters = getattr(site, "rasters", {}) or {}
-    if any(name not in rasters for name in LINK_RASTERS):
+    rasters = site.rasters
+    link, accumulation = active_channel(site), rasters.get(ACCUMULATION)
+    if link is None or accumulation is None:
         return None
-    link, pointer, accumulation = (rasters[name] for name in LINK_RASTERS)
     vertices = np.asarray(grid.vertices, dtype=float)
     bounds = (
         float(vertices[:, 0].min()),
@@ -96,23 +93,21 @@ def channel_exits_of(grid: Grid, site) -> object | None:
         float(vertices[:, 0].max()),
         float(vertices[:, 1].max()),
     )
-    tree = read_channel_tree(link, pointer, accumulation, bounds)
+    tree = read_channel_tree(link, site.pointer, accumulation, bounds)
     if not np.any(tree.link):
         return None
     labels = rasterize_cell_ids(grid, transform=tree.transform, out_shape=tree.link.shape)
     return channel_exits(tree, labels, n_cells=grid.n_cells)
 
 
-def _watershed_mask(grid: Grid, site) -> np.ndarray | None:
+def _watershed_mask(grid: Grid, site: Site) -> np.ndarray | None:
     """The cells whose centre the watershed polygon covers, None without one."""
     from hydromodpy.mesh.cells import vector_cell_mask
 
-    polygon = (getattr(site, "polygons", {}) or {}).get("watershed")
+    polygon = site.polygons.get("watershed")
     if polygon is None:
         return None
-    mask = vector_cell_mask(
-        grid, [polygon], geometry_crs=getattr(site, "crs", None), rule="centroid"
-    )
+    mask = vector_cell_mask(grid, [polygon], geometry_crs=site.crs, rule="centroid")
     return mask if mask.any() else None
 
 
@@ -122,22 +117,21 @@ def descent_of(
     *,
     lake_of: np.ndarray | None = None,
     constant_head: np.ndarray | None = None,
-    site=None,
+    site: Site | None = None,
     domain_extent: str = "box",
     spillway_seeds: dict[str, int] | None = None,
 ) -> Descent:
-    """Build D on the final column: the filled top, the receivers, the basin, the dam feet.
+    """Build the descent on the final column: the filled top, the receivers, the basin, the dam feet.
 
     `lake_of` numbers the lake cells (0-based, in the lake order of the build), -1 off
     them; a column is routable when it is active or holds a lake cell. `constant_head`
     marks the fixed-head cells, the seeds of the flood beside the rim. When the domain is
-    the catchment (`domain_extent = "watershed"`), D is flooded twice: once on the rim
-    to find the outlet, once seeded at it. `spillway_seeds` maps each lake with a
-    spillway to its dam-toe cell. v2: flow_directions.build_solver_mesh_descent +
-    catchment_basin.run_basin + build.py `_build_descent_and_dam_feet`.
+    the catchment (`domain_extent = "watershed"`), the descent is flooded twice: once on
+    the rim to find the outlet, once seeded at it. `spillway_seeds` maps each lake with a
+    spillway to its dam-toe cell.
     """
     if site is not None and grid.crs is None:
-        grid = replace(grid, crs=getattr(site, "crs", None))
+        grid = replace(grid, crs=site.crs)
     n = grid.n_cells
     lakes = (
         np.full(n, -1, dtype=np.int64)
@@ -168,8 +162,7 @@ def descent_of(
         )
 
     near = site.outlet if site is not None else None
-    # The v2 reads the polygon of the catchment outline, None for a synthetic
-    # geographic (catchment/preprocess/delineated_catchment.py `catchment_outline`).
+    # The catchment outline polygon, None for a synthetic geographic.
     within = _watershed_mask(grid, site) if site is not None and not site.synthetic else None
     if within is not None:
         within = within & routable
@@ -192,11 +185,11 @@ def descent_of(
     )
     fraction = None
     if basin.is_catchment and site is not None:
-        polygon = (getattr(site, "polygons", {}) or {}).get("watershed")
+        polygon = site.polygons.get("watershed")
         if polygon is not None:
             from hydromodpy.mesh.cells import cell_area_fraction
 
-            fraction = cell_area_fraction(grid, [polygon], geometry_crs=getattr(site, "crs", None))
+            fraction = cell_area_fraction(grid, [polygon], geometry_crs=site.crs)
     foot = dam_foot_cells(kernel, spillway_seeds or {})
     return Descent(
         receiver=kernel.receiver,
@@ -231,7 +224,7 @@ def closed_depressions(grid: Grid, column: Column, covered_cells=()) -> np.ndarr
     A priority flood seeded on every rim cell, on the four shared faces only (the
     neighbours the solver connects), with no epsilon: the mask is the cells it raised.
     Closed columns and the covered cells carry no finite elevation and neither cross
-    nor raise. v2: sink_mask.py `closed_depression_mask`.
+    nor raise.
     """
     geo = geometry(grid)
     top = np.asarray(column.top, dtype=float).reshape(-1)

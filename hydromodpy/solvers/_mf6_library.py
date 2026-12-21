@@ -1,0 +1,161 @@
+"""The process that runs MODFLOW 6 through libmf6 and hands back every time step.
+
+`_mf6_run.library_steps` starts this file as a script. It is a process of its own for three
+reasons: xmipy changes the working directory around each call, a Fortran STOP on a wrong
+input ends the process that hosts the library, and a loaded libmf6 is never unloaded. So two
+runs in two threads never meet, and none of this reaches the program of the user.
+
+`update()` plays one whole time step, with the retries of the adaptive time step (ATS). The
+budget of the step stays in the memory of MODFLOW 6 until the next one, so it is read there
+and no budget file is written. With exposed-band runoff, the step is played by its three
+calls, so the lake runoff can follow the stage. `do_time_step` holds the retries of ATS.
+
+The script imports numpy and xmipy only, to start fast. It writes one pickle per step on its
+standard output, `(kstp, kper, dt, time, head, flows)`: kstp and kper from 0, dt and time in
+s, head in m on every cell of the grid (NaN where inactive) or None. `flows` has the names
+and the content of the budget file of MODFLOW 6: m3/s per cell (positive enters the
+aquifer), `FLOW-JA-FACE` in m3/s per connection, `DATA-SAT` the saturated fraction and
+`DATA-SPDIS` the specific discharge (3, n) in m/s.
+Reference: Langevin et al. (2017), USGS TM 6-A55; Hughes et al. (2022) for the interface.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pickle
+import re
+import sys
+
+import numpy as np
+
+DIVERGED = 3
+"""Exit code when a time step did not converge."""
+
+SAME_TIME = 1.0e-9
+"""Relative difference of two times that are one: a sum of many cut steps rounds its end."""
+
+
+def band_runoff(bed, areas, stage: float, rate: float) -> float:
+    """Runoff [m3/s] the emerged bed of one lake sheds to its pool at one step.
+
+    `bed` [m] and `areas` [m2] are the bed elevation and the plan area of the lake in each of
+    its cells. A cell is emerged when its bed stands at or above the lake `stage` [m]. The
+    emerged area sheds `rate * area`, with `rate` the overland runoff of the catchment [m/s].
+    """
+    return float(rate) * float(np.sum(np.asarray(areas)[np.asarray(bed) >= stage]))
+
+
+def steps(mf6, model: str, labels: list[str] | None, with_head: bool, bands: list[dict] = ()):
+    """Play the simulation and yield each time step. `labels` None reads every flow.
+
+    `bands` has one entry per lake with exposed-band runoff: its number `lake` in the LAK
+    package, the lists `bed` [m] and `area` [m2] of its cells, and per stress period the
+    runoff rate `rate` [m/s] and the other lake runoff `base` [m3/s].
+    """
+    known = set(mf6.get_output_var_names())
+
+    def value(name: str) -> np.ndarray:
+        return mf6.get_value(f"{model}/{name}")
+
+    def scalar(address: str) -> float:
+        return mf6.get_value(address)[0]
+
+    def wanted(label: str) -> bool:
+        return labels is None or label in labels
+
+    # NODEUSER is empty when every cell is active: the nodes are then the cells of the grid.
+    n_cells = int(value("DIS/NODESUSER")[0])
+    n_nodes = int(value("DIS/NODES")[0])
+    cell_of = value("DIS/NODEUSER") - 1 if n_nodes < n_cells else np.arange(n_cells)
+
+    def on_grid(values: np.ndarray, empty: float = 0.0) -> np.ndarray:
+        """Values per active node, placed on the cells of the grid."""
+        grid = np.full((*values.shape[:-1], n_cells), empty)
+        grid[..., cell_of] = values
+        return grid
+
+    def summed(package: str, name: str) -> np.ndarray:
+        """The rows of a boundary package, summed per cell."""
+        count = int(value(f"{package}/NBOUND")[0])
+        nodes = value(f"{package}/NODELIST")[:count]
+        rows = value(f"{package}/{name}")[:count]
+        bound = nodes > 0  # a lake or a reach without aquifer cell has node 0
+        return np.bincount(cell_of[nodes[bound] - 1], rows[bound], minlength=n_cells)
+
+    # the kind (DRN, CHD, ...) of each boundary package, by its name
+    packages = {
+        name.split("/")[1]: str(value(f"{name.split('/')[1]}/PACKAGE_TYPE")[0]).strip().upper()
+        for name in sorted(known)
+        if name.startswith(f"{model}/") and name.endswith("/SIMVALS")
+    }
+
+    def flows() -> dict[str, np.ndarray]:
+        out: dict[str, np.ndarray] = {}
+        for package, kind in packages.items():
+            if wanted(kind):
+                out[kind] = out.get(kind, 0.0) + summed(package, "SIMVALS")
+            if kind == "DRN" and wanted("DRN-TO-MVR") and value(f"{package}/IMOVER")[0]:
+                out["DRN-TO-MVR"] = summed(package, "SIMTOMVR")
+        for label, name in (("STO-SS", "STO/STRGSS"), ("STO-SY", "STO/STRGSY")):
+            if wanted(label) and f"{model}/{name}" in known:
+                out[label] = on_grid(value(name))
+        if wanted("FLOW-JA-FACE"):
+            out["FLOW-JA-FACE"] = value("FLOWJA")
+        if wanted("DATA-SAT") and value("NPF/ISAVSAT")[0]:
+            out["DATA-SAT"] = on_grid(value("NPF/SAT"))
+        if wanted("DATA-SPDIS") and value("NPF/ISAVSPDIS")[0]:
+            out["DATA-SPDIS"] = on_grid(value("NPF/SPDIS").T)
+        return out
+
+    end = mf6.get_end_time()
+    solutions = [name for name in known if re.fullmatch(r"SLN_\d+/ICNVG", name)]
+    while mf6.get_current_time() < end * (1.0 - SAME_TIME):
+        if not bands:
+            mf6.update()
+        else:
+            # The calls of update(), with the lake runoff set in between. The stage is the one
+            # of the previous step (explicit, one step late).
+            mf6.prepare_time_step(mf6.get_time_step())
+            period = int(scalar("TDIS/KPER")) - 1
+            stage = mf6.get_value_ptr(f"{model}/LAK/XNEWPAK")
+            runoff = mf6.get_value_ptr(f"{model}/LAK/RUNOFF")
+            for band in bands:
+                lake = band["lake"]
+                runoff[lake] = band["base"][period] + band_runoff(
+                    band["bed"], band["area"], stage[lake], band["rate"][period]
+                )
+            mf6.do_time_step()
+            if all(scalar(name) for name in solutions):  # else it raises instead of saying so
+                mf6.finalize_time_step()
+        kstp, kper = int(scalar("TDIS/KSTP")) - 1, int(scalar("TDIS/KPER")) - 1
+        time = float(scalar("TDIS/TOTIM"))
+        if any(scalar(name) == 0 for name in solutions):
+            print(f"no convergence in period {kper + 1}, step {kstp + 1}, at {time} s")
+            mf6.finalize()  # closes the listing
+            raise SystemExit(DIVERGED)
+        head = on_grid(value("X"), np.nan) if with_head else None
+        yield kstp, kper, float(scalar("TDIS/DELT")), time, head, flows()
+
+
+def main(job: dict) -> None:
+    """Run the simulation of `job` and write its steps on the standard output."""
+    from xmipy import XmiWrapper
+
+    # Only the pickles go to the caller: any other print of this process goes to stderr.
+    results = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    mf6 = XmiWrapper(job["library"], working_directory=job["folder"])
+    mf6.initialize()
+    bands = []
+    if job["bands"] is not None:
+        with open(job["bands"], encoding="utf-8") as file:
+            bands = json.load(file)
+    for step in steps(mf6, job["model"].upper(), job["labels"], job["with_head"], bands):
+        pickle.dump(step, results, protocol=pickle.HIGHEST_PROTOCOL)
+        results.flush()
+    mf6.finalize()
+
+
+if __name__ == "__main__":
+    main(json.loads(sys.argv[1]))

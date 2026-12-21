@@ -2,8 +2,7 @@
 
 A `Transfer` is one row from a feature of one kind to a feature of another kind, with a rule
 and a value. Kinds are plain (`lake`, `reach`, `drain`); the solver maps them to its own
-package names. The functions take plain inputs (outlet tuples, cell arrays), never the lake
-or drain objects of the other concept files, which are written at the same time as this one.
+package names. The functions take plain arrays and tuples, and the stream networks.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.model.streams import feeding_reaches
 
 KINDS = ("lake", "reach", "drain")
 """The kinds a transfer connects; the solver names its packages after them."""
@@ -68,6 +68,40 @@ def outlet_transfers(outlets: Sequence, *, location: str = "") -> tuple[Transfer
     )
 
 
+def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequence) -> int:
+    """The 0-based reach on the dam foot cell `foot` of a lake, which takes its spillway water.
+
+    `number` is the 1-based number of the lake. The nearest reach is never a guess for a
+    missing one, because it can be a tributary of the lake. A reach whose water comes back
+    to the same lake is refused, the overflow would circulate around the loop.
+    """
+    where = f"flow.sinks_sources.lakes.{lake_id} outlet mover to_downstream_reach"
+    for network in networks:
+        on_foot = np.flatnonzero(network.cell == foot) if foot is not None else []
+        if not len(on_foot):
+            continue
+        reach = int(on_foot[0])
+        seen, below = set(), [reach]
+        while below:
+            here = below.pop()
+            if here in seen:
+                continue
+            seen.add(here)
+            if network.terminal[here] and network.terminal_lake[here] == number:
+                raise ConfigError(
+                    f"{where} finds reach {reach + 1}, whose water flows back to the lake; "
+                    "give the point under the dam with mover.discharge_xy",
+                    code="E101",
+                )
+            below.extend(int(i) for i in network.downstream_of(here))
+        return reach
+    raise ConfigError(
+        f"{where} finds no reach on the dam foot (cell {foot}); set rectify_on_mesh = true on "
+        "the stream network to draw one, or name the reach with mover.reach",
+        code="E101",
+    )
+
+
 def sfr_to_lake_transfers(
     *,
     reach_cell: np.ndarray,
@@ -99,20 +133,9 @@ def sfr_to_lake_transfers(
     lake_xy = (
         np.asarray([centroids[c] for c, _ in lake_points], dtype=float) if lake_points else None
     )
-    flagged = bool(terminal.any())
-    if not flagged and outflow_to_lake is None:
+    if not terminal.any() and outflow_to_lake is None:
         return []
-    if flagged:
-        terminals = np.flatnonzero(terminal)
-    else:
-        outlets = np.flatnonzero(~has_downstream)
-        if outlets.size != 1:
-            raise ConfigError(
-                f"{location} has {outlets.size} network outlets and no terminal-to-lake flag; "
-                "outflow_to_lake cannot pick the feeding reach.",
-                code="E101",
-            )
-        terminals = outlets
+    terminals = feeding_reaches(terminal, has_downstream, location=location)
     mvrtype = str(rule).strip().upper()
 
     def near_outlet(cell: int) -> bool:
@@ -122,7 +145,7 @@ def sfr_to_lake_transfers(
         return float(np.hypot(here[0] - outlet_xy[0], here[1] - outlet_xy[1])) < keepout_m
 
     records: list[Transfer] = []
-    if flagged and lake_xy is not None:
+    if terminal.any() and lake_xy is not None:
         for i in range(n):
             if has_downstream[i] or terminal[i] or reach_cell[i] < 0:
                 continue

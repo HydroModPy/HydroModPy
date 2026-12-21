@@ -1,10 +1,9 @@
 """Crossings sources, [data.crossings]: structures laid across the channels.
 
-A crossing is a road, a railway, a bridge, a weir or a dam. The DEM shows its embankment as
-a wall, so the routing needs to know where they are. A source answers one GeoDataFrame in
-the fixed columns `kind`, `source`, `name`, `drop_m` and `geometry`. The sources are not
-merged here. The services are asked over the box of the request in Lambert-93, and a feature
-comes whole (a road that leaves the box is not cut).
+A crossing is a road, a railway, a bridge, a weir or a dam: the DEM shows its embankment as a
+wall, so the routing needs to know where they are. A source answers one GeoDataFrame in the
+fixed columns `kind`, `source`, `name`, `drop_m`, `geometry`. The services are asked over
+the box of the request in Lambert-93, and a feature comes whole.
 """
 
 from __future__ import annotations
@@ -53,33 +52,30 @@ _PROPERTIES: Final = {
 _SA: Final = "{http://xml.sandre.eaufrance.fr/}"
 _GML: Final = "{http://www.opengis.net/gml/3.2}"
 
-# -- options ---------------------------------------------------------------------------------
-
 
 class CrossingsFile(BaseModel):
-    """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column.
-
-    `kind` holds one of road, railway, bridge, weir, dam or other. `name` and `drop_m` (the
-    drop of a weir or a dam, in m) are read when present.
-    """
+    """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
 
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="File or folder. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
+        description="File or folder. Relative: project folder, workspace:<name> reads "
+        "data/crossings/<name>."
     )
     default_crs: str = Field("EPSG:2154", description="CRS of a file that declares none.")
 
 
 class CrossingsUrl(UrlOptions):
-    """A remote crossings file, read as a file once cached."""
+    """A crossings file at a URL, downloaded once into the data cache."""
 
     source: Literal["url"] = "url"
     default_crs: str = Field("EPSG:2154", description="CRS of a file that declares none.")
 
 
 class _Online(BaseModel):
+    """What every online crossings source reads: the paging and the cache refresh."""
+
     model_config = ConfigDict(extra="forbid")
 
     page_size: int = Field(1000, ge=1, description="Features of one WFS page.")
@@ -87,11 +83,7 @@ class _Online(BaseModel):
 
 
 class CrossingsBdtopo(_Online):
-    """Roads and railways of the IGN BD TOPO, from the Geoplateforme WFS.
-
-    A segment above the ground is a bridge, one below it is `other` (a tunnel). Ferries and
-    stairs are left out.
-    """
+    """Roads and railways of the IGN BD TOPO, from the Geoplateforme WFS."""
 
     source: Literal["bdtopo"] = "bdtopo"
 
@@ -108,28 +100,23 @@ CrossingsSource = Annotated[
 
 
 class CrossingsData(BaseModel):
-    """[data.crossings]. Every source is asked over the same box."""
+    """[data.crossings]: the sources of the structures laid across the channels."""
 
     model_config = ConfigDict(extra="forbid")
 
     sources: list[CrossingsSource] = Field(min_length=1, description="At least one source.")
-    mask_path: Path | None = Field(
-        None,
-        description="Mask whose box the services are asked over. A project run fills it.",
-    )
-
-
-# -- the records -----------------------------------------------------------------------------
+    mask_path: Path | None = Field(None, description="Mask whose box the services are asked over.")
 
 
 def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs: str):
-    """The records of one source, columns in the fixed order."""
+    """One GeoDataFrame in the fixed columns `kind`, `source`, `name`, `drop_m`, `geometry`."""
     import geopandas as gpd
 
     unknown = sorted(set(kind) - set(KINDS))
     if unknown:
         raise DataError(
-            f"crossings kind {unknown} is not one of {list(KINDS)}. Use one", code="E201"
+            f"crossings kind {unknown} is not one of {list(KINDS)}. Fix the 'kind' column",
+            code="E201",
         )
     return gpd.GeoDataFrame(
         {
@@ -144,12 +131,14 @@ def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs
 
 
 def _text(frame, column: str) -> list[str]:
+    """The strings of a column, empty where the column is missing or the value is null."""
     if column not in frame.columns:
         return [""] * len(frame)
     return ["" if v is None or v != v else str(v) for v in frame[column]]
 
 
 def _numbers(frame, column: str) -> list[float]:
+    """The numbers of a column, NaN where the column is missing or the value is not one."""
     if column not in frame.columns:
         return [float("nan")] * len(frame)
     import pandas as pd
@@ -158,6 +147,7 @@ def _numbers(frame, column: str) -> list[float]:
 
 
 def _vector_file(path: Path) -> Path:
+    """The vector file a `path` names: itself, or the first one of a folder."""
     if not path.exists():
         raise NotFoundError(f"crossings path {path} does not exist. Check the path", code="E211")
     if path.is_dir():
@@ -169,7 +159,8 @@ def _vector_file(path: Path) -> Path:
         raise DataError(f"crossings folder {path} holds no vector file. Add one", code="E201")
     if path.suffix.lower() not in (".gpkg", ".shp", ".geojson"):
         raise DataError(
-            f"crossings file {path} is not a vector file. Use GPKG, SHP or GeoJSON", code="E201"
+            f"crossings file {path} is not a vector file (gpkg, shp, geojson). Give a vector file",
+            code="E201",
         )
     return path
 
@@ -182,16 +173,11 @@ def _read(spec: Any, request: Request, call: Call) -> Loaded:
     frame = gpd.read_file(path)
     if "kind" not in frame.columns:
         raise DataError(
-            f"crossings file {path} has no 'kind' column. Add one holding {list(KINDS)}",
+            f"crossings file {path} has no 'kind' column, which holds {list(KINDS)}. "
+            "Add the column",
             code="E201",
         )
     kind = frame["kind"].astype(str).str.strip().str.lower().tolist()
-    unknown = sorted({k for k in kind if k not in KINDS})
-    if unknown:
-        raise DataError(
-            f"crossings file {path}: 'kind' value(s) {unknown} are not allowed. Use {list(KINDS)}",
-            code="E201",
-        )
     if frame.crs is None:
         frame = frame.set_crs(str(spec.default_crs))
     keep = ~(frame.geometry.isna() | frame.geometry.is_empty)
@@ -211,15 +197,8 @@ def _read(spec: Any, request: Request, call: Call) -> Loaded:
 crossings_file = source(VARIABLE, "file", kind="files")(_read)
 
 
-def _no_host(spec: Any) -> tuple[str, ...]:
-    """A cached answer needs no host. The client checks the host of a miss."""
-    return ()
-
-
-# -- BD TOPO ---------------------------------------------------------------------------------
-
-
 def _line(feature: dict):
+    """The 2D line of a feature, or None when it holds no line."""
     from shapely import force_2d
     from shapely.geometry import shape
 
@@ -233,6 +212,7 @@ def _line(feature: dict):
 
 
 def _is_a_structure(props: dict, layer_kind: str) -> bool:
+    """Whether a BD TOPO segment really lays something across a channel."""
     state = props.get("etat_de_l_objet")
     if state is not None and str(state).strip().lower() != "en service":
         return False
@@ -246,6 +226,7 @@ def _is_a_structure(props: dict, layer_kind: str) -> bool:
 
 
 def _kind(layer_kind: str, position: Any) -> str:
+    """A segment above the ground is a bridge, below it a tunnel (`other`), else its layer kind."""
     try:
         level = int(str(position).strip())
     except ValueError:
@@ -258,6 +239,7 @@ def _kind(layer_kind: str, position: Any) -> str:
 
 
 def _first_text(props: dict, keys: tuple[str, ...]) -> str:
+    """The first non-empty string of `props` among `keys`."""
     for key in keys:
         value = props.get(key)
         if isinstance(value, str) and value.strip():
@@ -300,8 +282,9 @@ def _bdtopo_records(call: Call, box, page_size: int):
     return build(geometry, kind, "bdtopo", name, [float("nan")] * len(kind), LAMBERT93)
 
 
-@source(VARIABLE, "bdtopo", hosts=_no_host, kind="features", period="refused")
+@source(VARIABLE, "bdtopo", kind="features", period="refused", license="etalab-2.0")
 def crossings_bdtopo(spec: CrossingsBdtopo, request: Request, call: Call) -> Loaded:
+    """The roads and railways of the BD TOPO over the box, as crossing records."""
     frame, path = answer(
         VARIABLE,
         "bdtopo",
@@ -315,11 +298,8 @@ def crossings_bdtopo(spec: CrossingsBdtopo, request: Request, call: Call) -> Loa
     return Loaded(variable=VARIABLE, features=frame, files=(path,))
 
 
-# -- ROE -------------------------------------------------------------------------------------
-
-
 def _roe_page(body: bytes) -> list[dict]:
-    """The obstacles of one GML page as plain rows, point included."""
+    """One WFS page of the ROE as plain rows, with the point of each obstacle."""
     root = ET.fromstring(body)
     rows: list[dict] = []
     for member in root.iter(f"{_SA}ObstEcoul_FXX"):
@@ -328,8 +308,7 @@ def _roe_page(body: bytes) -> list[dict]:
         position = member.find(f".//{_GML}Point/{_GML}pos")
         if position is None or not position.text:
             raise DataError(
-                f"ROE obstacle {row['id']!r} has no gml:Point, and the layer holds points only. "
-                "The layer changed: check the service",
+                "the ROE sent an obstacle with no point. The layer changed: check the service",
                 code="E204",
             )
         x, y = (float(v) for v in re.split(r"\s+", position.text.strip())[:2])
@@ -345,6 +324,7 @@ def roe_kind(code: str | None) -> str:
 
 
 def _number(text: str | None) -> float:
+    """A text as a float, NaN when it is none."""
     try:
         return float(str(text).strip())
     except ValueError:
@@ -352,6 +332,7 @@ def _number(text: str | None) -> float:
 
 
 def _roe_records(call: Call, box, page_size: int):
+    """The existing obstacles of the ROE touching `box`, as crossing records."""
     from shapely.geometry import Point
 
     geometry: list = []
@@ -381,8 +362,9 @@ def _roe_records(call: Call, box, page_size: int):
     return build(geometry, kind, "roe", name, drop, LAMBERT93)
 
 
-@source(VARIABLE, "roe", hosts=_no_host, kind="features", period="refused")
+@source(VARIABLE, "roe", kind="features", period="refused", license="etalab-2.0")
 def crossings_roe(spec: CrossingsRoe, request: Request, call: Call) -> Loaded:
+    """The existing obstacles of the ROE over the box, as crossing records."""
     frame, path = answer(
         VARIABLE,
         "roe",

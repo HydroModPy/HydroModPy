@@ -12,7 +12,8 @@ from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh import ENGINES, MeshOptions
-from hydromodpy.mesh.plan import MeshInputs, RasterGrid, plan
+from hydromodpy.mesh.inputs import MeshInputs, RasterGrid
+from hydromodpy.mesh.plan import plan
 
 NAMES = sorted(ENGINES)
 SIDE = 600.0

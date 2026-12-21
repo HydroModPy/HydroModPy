@@ -2,7 +2,7 @@
 
 The departments come from `departement.gpkg` beside this file (IGN ADMIN EXPRESS COG
 CARTO, Licence Ouverte 2.0, simplified to 500 m, EPSG:2154). Nothing here reaches the
-network. v2: catchment/administrative/france.py and regions.py.
+network.
 """
 
 from __future__ import annotations
@@ -88,10 +88,14 @@ def _code_column(frame) -> str:
         if name in frame.columns:
             return name
     raise DataError(
-        f"the department file has no code column, it holds {list(frame.columns)}. "
-        "Restore hydromodpy/data/departement.gpkg",
+        f"the department file has no code column, it holds {list(frame.columns)}. Restore hydromodpy/data/departement.gpkg",
         code="E202",
     )
+
+
+def _hit_codes(frame, mask) -> list[str]:
+    hit = frame.loc[mask]
+    return sorted({department_code(str(c).strip()) for c in hit[_code_column(hit)]})
 
 
 def departments_in_bbox(bbox: tuple[float, float, float, float]) -> list[str]:
@@ -100,8 +104,7 @@ def departments_in_bbox(bbox: tuple[float, float, float, float]) -> list[str]:
 
     frame = _departments()
     ok = frame.geometry.notna() & (~frame.geometry.is_empty)
-    hit = frame.loc[ok & frame.geometry.intersects(box(*bbox))]
-    return sorted({department_code(str(c).strip()) for c in hit[_code_column(hit)]})
+    return _hit_codes(frame, ok & frame.geometry.intersects(box(*bbox)))
 
 
 def departments_in_regions(regions: Sequence[str]) -> list[str]:
@@ -116,7 +119,7 @@ def departments_in_regions(regions: Sequence[str]) -> list[str]:
     hit = frame.loc[frame["code_insee_de_la_region"].astype(str).str.strip().isin(codes)]
     if hit.empty:
         raise DataError(f"no French department found for the regions {list(regions)}", code="E207")
-    return sorted({department_code(str(c)) for c in hit[_code_column(hit)]})
+    return _hit_codes(frame, frame.index.isin(hit.index))
 
 
 def department_geometry(departments: Sequence[str]):

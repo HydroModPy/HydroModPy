@@ -1,23 +1,17 @@
-"""Shared helpers of the analytical and MMS flow validation tests.
+"""Shared helpers for analytical and MMS flow validation tests.
 
-Port of the v2 ``tests/validation/helpers/`` (assertions, disv_meshes, petsc)
-and ``tests/_helpers/tolerances.py``, reduced to what the tests under
-``tests/validation/analytical/`` and ``tests/validation/mms/`` use. The v2
-recording helpers (record_metric, record_scale, record_series,
-record_comparison) only fed the documentation figures, so they are dropped and
-the assertions stay plain. Every tolerance is the v2 number, with the row of
-the v2 ``tests/TOLERANCES.md`` it comes from.
+Provides metric assertions, binary and runtime guards, structured and unstructured
+test meshes (Cartesian box, concentric-ring disc, and geometrically graded radial
+disc), and workspace snapshot comparison. All coordinates and lengths are in metres.
 """
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -29,18 +23,18 @@ from hydromodpy.solvers import mf6
 NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
 ORACLE_PROJECTS = NOTES / "oracle" / "cases" / "projects"
 
-# Tolerances of the v2 tests/TOLERANCES.md, by row.
-THEIS_NSE_MIN = 0.999  # row 4: NSE vs analytical, 9 probes
-THEIS_MAX_REL_ERROR = 0.01  # row 5: max pointwise relative drawdown error
-THEIS_VORONOI_LIMITS = (0.9956, 0.0229)  # row 138: known gap of the Voronoi disc
-SUBSTEP_RMSE_RATIO_MIN = 10.0  # row 65: RMSE(nstp=1) / RMSE(nstp=10)
-TSMULT_R_RINV_RMSE_DIFF_M = 1.0e-6  # row 66: RMSE difference between TSMULT r and 1/r
-ATS_RMSE_REL_DIFF = 1.0e-12  # row 67: relative RMSE difference, ATS on against off
-ONE_STEP_DRIFT_MIN = 0.10  # row 68: monthly discharge drift of 1 step against 30
-BOUSSINESQ_RATIO_FLOOR = 4.8  # row 132: Boussinesq RMSE ratio between nstp 1 and 10
-ORDER_BAND = 0.2  # rows 8, 9, 10, 98, 99, 134, 135: |p - expected| band
+# Documented validation tolerances (units in comments).
+THEIS_NSE_MIN = 0.999  # NSE against analytical drawdown, 9 probes
+THEIS_MAX_REL_ERROR = 0.01  # max pointwise relative drawdown error
+THEIS_VORONOI_LIMITS = (0.9956, 0.0229)  # Voronoi disc (NSE min, max rel error)
+SUBSTEP_RMSE_RATIO_MIN = 10.0  # RMSE(nstp=1) / RMSE(nstp=10)
+TSMULT_R_RINV_RMSE_DIFF_M = 1.0e-6  # head RMSE difference between TSMULT r and 1/r, m
+ATS_RMSE_REL_DIFF = 1.0e-12  # relative RMSE difference, ATS on vs off
+ONE_STEP_DRIFT_MIN = 0.10  # monthly discharge drift, 1 step vs 30
+BOUSSINESQ_RATIO_FLOOR = 4.8  # Boussinesq RMSE ratio between nstp 1 and 10
+ORDER_BAND = 0.2  # |p - expected| convergence order band
 
-HEADS_RTOL = 1.0e-9  # oracle comparison of the heads of a MODFLOW workspace
+HEADS_RTOL = 1.0e-9  # relative head comparison tolerance for MODFLOW workspaces
 BOUSSINESQ_HEADS_RTOL = 1.0e-8
 
 
@@ -356,6 +350,336 @@ def radial_mesh(
     clip = Point(0.0, 0.0).buffer(r_last * (1.0 + 0.5 * (growth - 1.0)), quad_segs=64)
     grid, polygons = _voronoi_grid(pts, clip)
     return _finish(kind, grid, top, botm, polygons)
+
+
+# -- Validation-grid meshes -----------------------------------------------------------
+
+
+def box_grid(engine: str, lx: float, ly: float, h: float, x0: float = 0.0, y0: float = 0.0) -> Grid:
+    """A mesh of cell size ``h`` over the box ``[x0, x0+lx] x [y0, y0+ly]``, one engine.
+
+    ``regular`` is the structured grid of the box, ``triangle`` its split: each square is
+    cut into two triangles along a checkerboard diagonal, so a 1D strip case stays uniform
+    in y and a side cell centroid sits a third of a cell inside the face. ``voronoi`` is
+    the Voronoi dual of a square lattice of pitch h whose seeds sit on the box faces, so a
+    boundary cell is centred on the face.
+    """
+    from hydromodpy.mesh.regular import quad_grid
+
+    ncol = max(1, round(lx / h))
+    nrow = max(1, round(ly / h))
+    dx, dy = lx / ncol, ly / nrow
+    if engine == "regular":
+        vertices, cells = quad_grid(nrow, ncol, dx, dy, x0, y0)
+        return Grid(
+            vertices=vertices,
+            cells=cells,
+            centres=vertices[cells].mean(axis=1),
+            engine="regular",
+            shape=(nrow, ncol),
+            crs="EPSG:2154",
+        )
+    vertices, quads = quad_grid(nrow, ncol, dx, dy, x0, y0)
+    if engine == "triangle":
+        cells = []
+        for j, (nw, ne, se, sw) in enumerate(quads):
+            if (j + j // ncol) % 2 == 0:  # diagonal west-northEast
+                cells.append((sw, se, ne))
+                cells.append((sw, ne, nw))
+            else:  # diagonal south-north
+                cells.append((sw, se, nw))
+                cells.append((se, ne, nw))
+        cells = np.asarray(cells, dtype=np.int64)
+        return Grid(
+            vertices=vertices,
+            cells=cells,
+            centres=vertices[cells].mean(axis=1),
+            engine="triangle",
+            crs="EPSG:2154",
+        )
+    if engine == "voronoi":
+        from shapely.geometry import Polygon
+
+        seeds = np.asarray(
+            [(x0 + i * dx, y0 + j * dy) for j in range(nrow + 1) for i in range(ncol + 1)],
+            dtype=float,
+        )
+        domain = Polygon([(x0, y0), (x0 + lx, y0), (x0 + lx, y0 + ly), (x0, y0 + ly)])
+        grid, _ = _voronoi_grid(seeds, domain)
+        return Grid(
+            vertices=grid.vertices,
+            cells=grid.cells,
+            centres=grid.centres,
+            engine="voronoi",
+            crs="EPSG:2154",
+        )
+    raise ValueError(f"engine must be regular, triangle or voronoi, got {engine!r}")
+
+
+def disc_grid(engine: str, radius: float, h: float, cx: float = 0.0, cy: float = 0.0) -> Grid:
+    """Concentric-ring mesh of cell size ``h`` (m) over a circular island of radius ``radius`` (m).
+
+    Nodes lie on concentric rings spaced by ``h * sqrt(3) / 2`` with one ring on the
+    coastline ``r = radius`` and one ocean ring outside it, staggered by half an angular
+    step per ring. ``triangle`` returns the near-equilateral Delaunay triangulation (so
+    two-point flux lines stay nearly normal to edges); ``voronoi`` returns its Voronoi
+    dual clipped outside the ocean ring, so each radial ring sits at one exact radius.
+    """
+    ring_spacing = h * float(np.sqrt(3.0)) / 2.0
+    n_rings = max(1, round(radius / ring_spacing))
+    radii = [radius * k / n_rings for k in range(1, n_rings + 1)] + [radius + ring_spacing]
+    points = [(cx, cy)]
+    for ring_idx, r in enumerate(radii):
+        n_nodes = max(6, round(2.0 * np.pi * r / h))
+        theta = 2.0 * np.pi * (np.arange(n_nodes) + 0.5 * (ring_idx % 2)) / n_nodes
+        points.extend(zip(cx + r * np.cos(theta), cy + r * np.sin(theta)))
+    vertices = np.asarray(points, dtype=float)
+    if engine == "triangle":
+        from scipy.spatial import Delaunay
+
+        cells = Delaunay(vertices).simplices.astype(np.int64)
+        return Grid(
+            vertices=vertices,
+            cells=cells,
+            centres=vertices[cells].mean(axis=1),
+            engine="triangle",
+            crs="EPSG:2154",
+        )
+    if engine == "voronoi":
+        from shapely.geometry import Point
+
+        clip = Point(cx, cy).buffer(radius + 1.5 * ring_spacing, quad_segs=64)
+        grid, _ = _voronoi_grid(vertices, clip)
+        return Grid(
+            vertices=grid.vertices,
+            cells=grid.cells,
+            centres=grid.centres,
+            engine="voronoi",
+            crs="EPSG:2154",
+        )
+    raise ValueError(f"disc_grid engine must be triangle or voronoi, got {engine!r}")
+
+
+def boundary_sides(grid: Grid) -> dict[str, np.ndarray]:
+    """The cells that own a boundary edge on each side of the vertex box, west/east/south/north."""
+    geo = geometry(grid)
+    edge = geo.edge_cells
+    mid = geo.edge_midpoint
+    bnd = edge[:, 1] < 0
+    verts = np.asarray(grid.vertices, dtype=float)
+    xmin, xmax = verts[:, 0].min(), verts[:, 0].max()
+    ymin, ymax = verts[:, 1].min(), verts[:, 1].max()
+    tol = 1e-9 * max(xmax - xmin, ymax - ymin, 1.0)
+    mx, my = mid[bnd, 0], mid[bnd, 1]
+    cells = edge[bnd, 0].astype(int)
+    return {
+        side: cells[mask]
+        for side, mask in (
+            ("west", np.isclose(mx, xmin, rtol=0.0, atol=tol)),
+            ("east", np.isclose(mx, xmax, rtol=0.0, atol=tol)),
+            ("south", np.isclose(my, ymin, rtol=0.0, atol=tol)),
+            ("north", np.isclose(my, ymax, rtol=0.0, atol=tol)),
+        )
+        if mask.any()
+    }
+
+
+def one_layer_model(
+    grid: Grid,
+    *,
+    ground: np.ndarray | float,
+    bottom: float,
+    K: np.ndarray | float,
+    Sy: float = 0.1,
+    Ss: float = 1e-10,
+    recharge: float | np.ndarray = 0.0,
+    time,
+    initial,
+    boundaries: tuple = (),
+):
+    """Build a single-layer ``Model`` over ``grid`` in SI units (m, s, m/s)."""
+    from hydromodpy.model import Model
+    from hydromodpy.model.column import Column
+
+    n = grid.n_cells
+    ground_arr = np.broadcast_to(np.asarray(ground, dtype=float), (n,)).copy()
+    k_arr = np.broadcast_to(np.asarray(K, dtype=float), (1, n)).copy()
+    column = Column(
+        ground=ground_arr,
+        top=ground_arr.copy(),
+        botm=np.full((1, n), float(bottom)),
+        idomain=np.ones((1, n), dtype=np.int32),
+    )
+    nper = int(time.ends.size)
+    recharge_arr = np.broadcast_to(np.asarray(recharge, dtype=float), (nper, n)).copy()
+    return Model(
+        grid=grid,
+        column=column,
+        ground=ground_arr,
+        K=k_arr,
+        K33=None,
+        Sy=np.full((1, n), float(Sy)),
+        Ss=np.full((1, n), float(Ss)),
+        time=time,
+        recharge=recharge_arr,
+        initial=initial,
+        boundaries=boundaries,
+    )
+
+
+def steady_time(days: float = 1.0):
+    """Build a single steady ``TimeAxis`` period of ``days`` days."""
+    from hydromodpy.time import TimeAxis
+
+    t0 = np.datetime64("2003-01-01T00:00:00", "s")
+    return TimeAxis(
+        start=t0,
+        ends=np.array([t0 + np.timedelta64(int(round(days * 86400)), "s")], dtype="datetime64[s]"),
+        steady=np.array([True]),
+        nstp=np.ones(1, dtype=np.int64),
+        tsmult=np.ones(1),
+    )
+
+
+def stepped_time(period_s: float, nper: int, nstp: int = 1):
+    """Build ``nper`` transient ``TimeAxis`` periods of ``period_s`` s with ``nstp`` steps each."""
+    from hydromodpy.time import TimeAxis
+
+    t0 = np.datetime64("2003-01-01T00:00:00", "s")
+    ends = t0 + (np.arange(1, nper + 1) * int(round(period_s))).astype("timedelta64[s]")
+    return TimeAxis(
+        start=t0,
+        ends=np.asarray(ends, dtype="datetime64[s]"),
+        steady=np.zeros(nper, dtype=bool),
+        nstp=np.full(nper, int(nstp), dtype=np.int64),
+        tsmult=np.ones(nper),
+    )
+
+
+def fixed_head_bc(name: str, where: str, cells: np.ndarray, head: float, nper: int = 1):
+    """Build a single-layer ``FixedHead`` boundary holding ``head`` (m) on ``cells``."""
+    from hydromodpy.model.boundaries import FixedHead
+
+    cells_arr = np.asarray(cells, dtype=np.int64)
+    return FixedHead(
+        name=name,
+        where=where,
+        layers=np.zeros(cells_arr.size, dtype=np.int64),
+        cells=cells_arr,
+        head=np.full((nper, cells_arr.size), float(head)),
+    )
+
+
+def strip_errors(
+    grid: Grid,
+    h: float,
+    times: np.ndarray,
+    heads: np.ndarray,
+    exact,
+    lx: float,
+    ly: float,
+    x0: float = 0.0,
+    y0: float = 0.0,
+) -> dict[str, float]:
+    """Compute head profile errors (m) on a 1D strip of size ``lx x ly`` binned at ``h``.
+
+    Evaluates ``exact(x, times, west_x, east_x)`` at every cell centroid, posed at the mean
+    x of the held west and east boundary cells, then bins residuals onto ``(nrow, ncol)``
+    cells so the comparison isolates discretization error from column-averaging quadrature.
+    """
+    ncol, nrow = max(1, round(lx / h)), max(1, round(ly / h))
+    dx, dy = lx / ncol, ly / nrow
+    centres = np.asarray(grid.centres, dtype=float)
+    col = np.clip(((centres[:, 0] - x0) / dx).astype(int), 0, ncol - 1)
+    row = np.clip(((centres[:, 1] - y0) / dy).astype(int), 0, nrow - 1)
+    idx = row * ncol + col
+    counts = np.bincount(idx, minlength=nrow * ncol).reshape(nrow, ncol)
+    sides = boundary_sides(grid)
+    west_x = float(np.mean(centres[sides["west"], 0])) if "west" in sides else x0
+    east_x = float(np.mean(centres[sides["east"], 0])) if "east" in sides else x0 + lx
+    exact_cells = np.asarray(
+        exact(
+            np.clip(centres[:, 0], west_x, east_x), np.asarray(times, dtype=float), west_x, east_x
+        ),
+        dtype=float,
+    )
+    nt, denom = heads.shape[0], np.maximum(counts, 1)
+    field = np.stack(
+        [
+            np.bincount(idx, weights=heads[k], minlength=nrow * ncol).reshape(nrow, ncol) / denom
+            for k in range(nt)
+        ]
+    )
+    res_field = np.stack(
+        [
+            np.bincount(idx, weights=heads[k] - exact_cells[k], minlength=nrow * ncol).reshape(
+                nrow, ncol
+            )
+            / denom
+            for k in range(nt)
+        ]
+    )
+    for r in range(nrow):  # fill empty bins linearly along the row before computing row spread
+        empty = counts[r] == 0
+        if empty.any() and (~empty).any():
+            good = np.flatnonzero(~empty)
+            for k in range(nt):
+                field[k, r, empty] = np.interp(np.flatnonzero(empty), good, field[k, r, good])
+    residual = res_field.mean(axis=1)
+    flat = residual.reshape(-1)
+    spread = float(np.max(np.std(field, axis=1)))
+    if nt == 1:
+        return {
+            "rms_error": float(np.sqrt(np.mean(flat**2))),
+            "max_error": float(np.max(np.abs(flat))),
+            "row_spread": spread,
+        }
+    return {
+        "space_time_rmse": float(np.sqrt(np.mean(flat**2))),
+        "space_time_max_error": float(np.max(np.abs(flat))),
+        "final_profile_rmse": float(np.sqrt(np.mean(residual[-1] ** 2))),
+        "final_profile_max_error": float(np.max(np.abs(residual[-1]))),
+        "row_spread": spread,
+    }
+
+
+def annular_errors(
+    grid: Grid,
+    h: float,
+    heads: np.ndarray,
+    exact_radius,
+    cx: float,
+    cy: float,
+    island_r: float,
+    rmax: float,
+) -> dict[str, float]:
+    """Compute annular RMS, max and azimuthal spread errors (m) up to ``rmax`` (m)."""
+    centres = np.asarray(grid.centres, dtype=float)
+    radius = np.round(np.hypot(centres[:, 0] - cx, centres[:, 1] - cy), 3)
+    land = radius < island_r
+    bin_width = 0.5 * h if grid.engine == "voronoi" else 10.0  # one node ring per Voronoi bin
+    edges = np.arange(0.0, rmax + bin_width, bin_width)
+    residuals, spreads = [], []
+    final = heads[-1]
+    for k, (lo, hi) in enumerate(zip(edges[:-1], edges[1:])):
+        ring = land & (radius >= lo) & (radius < hi if k < len(edges) - 2 else radius <= hi)
+        if not ring.any():
+            continue
+        if grid.engine == "triangle":
+            cell_err = final[ring] - exact_radius(radius[ring])
+            residuals.append(float(cell_err.mean()))
+            spreads.append(float(cell_err.std()))
+        else:
+            residuals.append(
+                float(final[ring].mean() - exact_radius(np.array([radius[ring].mean()]))[0])
+            )
+            spreads.append(float(final[ring].std()))
+    res = np.asarray(residuals)
+    return {
+        "rms_error": float(np.sqrt(np.mean(res**2))),
+        "max_error": float(np.max(np.abs(res))),
+        "azimuthal_spread": float(np.max(spreads)),
+    }
 
 
 # -- Oracle comparison --------------------------------------------------------------

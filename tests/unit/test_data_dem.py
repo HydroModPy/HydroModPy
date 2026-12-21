@@ -1,257 +1,150 @@
-"""DEM sources: file reads, retired names, the IGN cache names and an offline replay.
+"""DEM laws: a user file reads back as it is, the request box grows to whole pixels, refusals.
 
-Reference numbers come from the v2 example files read with rasterio (no-data as NaN):
-shape, transform, CRS, no-data, count of NaN and the sum of the finite values. The replay
-copies cached IGN files of the v2 examples into a scratch data root and uses a Call that
-allows no host, so any network call would be refused.
+All files are written by the test itself. No network: the IGN sources are only asked for
+their refusals, which fire before any request leaves.
 """
 
 from __future__ import annotations
 
-import json
-import shutil
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
+from rasterio.transform import from_origin
 
 from hydromodpy.call import Call
-from hydromodpy.data import dem, france
+from hydromodpy.data import dem
 from hydromodpy.data.source import Request
 from hydromodpy.errors import DataError
 
-EXAMPLES = Path("/home/bb/.cache/hmp-frozen/74654eb1d/examples/data/dem")
-PROCESSED = EXAMPLES / "processed"
 
-pytestmark = pytest.mark.skipif(
-    not EXAMPLES.is_dir(), reason="the v2 examples are not on this machine"
-)
+def write_dem(path: Path, values: np.ndarray, crs: str | None = "EPSG:2154", nodata=-9999.0):
+    import rasterio
+
+    rows, cols = values.shape
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=cols,
+        height=rows,
+        count=1,
+        dtype="float32",
+        crs=crs,
+        transform=from_origin(100.0, 300.0, 25.0, 25.0),
+        nodata=nodata,
+    ) as dst:
+        dst.write(values.astype("float32"), 1)
 
 
-def _call(root: Path) -> Call:
-    return Call.bounded(root, hosts=(), roots=(EXAMPLES,))
+def ask(scratch: Path, spec, request=None):
+    call = Call.local(scratch, data_root=scratch)
+    request = request or Request(variable="dem", folder=scratch / "dem")
+    return dem.SOURCES[f"dem_{spec.source}"], request, call
 
 
-@pytest.mark.parametrize(
-    ("name", "shape", "transform", "nodata", "n_nan", "total"),
-    [
-        (
-            "regional_dem_aber.tif",
-            (682, 617),
-            (75.0, 0.0, 121537.5, 0.0, -75.0, 6875887.5),
-            -99999.0,
-            192090,
-            13543053.432955533,
-        ),
-        (
-            "DEM_armorican_massif.tif",
-            (4964, 4773),
-            (75.0, 0.0, 124012.5, 0.0, -75.0, 6969862.5),
-            -99999.0,
-            12603528,
-            1085837857.2486193,
-        ),
-    ],
-)
-def test_file_source_reads_as_the_v2(scratch, name, shape, transform, nodata, n_nan, total):
-    spec = dem.DemFile(path=EXAMPLES / name)
-    request = Request(variable="dem", folder=scratch / "dem")
-    got = dem.dem_file(spec, request, _call(scratch))
+def test_a_user_raster_reads_back_its_crs_transform_and_values(scratch):
+    values = np.array([[1.0, 2.0, -9999.0, 4.0], [5.0, 6.0, 7.0, 8.0]], dtype="float32")
+    write_dem(scratch / "dem.tif", values)
+    source, request, call = ask(scratch, dem.DemFile(path="dem.tif"))
+    got = source(dem.DemFile(path="dem.tif"), request, call)
     raster = got.rasters[0]
-    assert raster.values.shape == shape
     assert raster.values.dtype == np.float64
-    assert raster.transform == transform
+    assert raster.transform == (25.0, 0.0, 100.0, 0.0, -25.0, 300.0)
     assert raster.crs == "EPSG:2154"
-    assert raster.nodata == nodata
-    assert int(np.isnan(raster.values).sum()) == n_nan
-    assert float(np.nansum(raster.values)) == total
+    assert raster.nodata == -9999.0
+    expected = values.astype("float64")
+    expected[expected == -9999.0] = np.nan
+    np.testing.assert_array_equal(raster.values, expected)  # no-data reads as NaN
     assert got.state == "raw"
     assert len(got.sha256) == 64
-    assert got.files == ((EXAMPLES / name).resolve(),)
+    assert got.files == ((scratch / "dem.tif").resolve(),)
 
 
-def test_conditioned_state_is_kept(scratch):
-    spec = dem.DemFile(path=EXAMPLES / "regional_dem_aber.tif", state="conditioned")
-    got = dem.dem_file(spec, Request(variable="dem", folder=scratch / "dem"), _call(scratch))
+def test_a_conditioned_state_is_kept(scratch):
+    write_dem(scratch / "dem.tif", np.ones((2, 2), dtype="float32"))
+    source, request, call = ask(scratch, dem.DemFile(path="dem.tif", state="conditioned"))
+    got = source(dem.DemFile(path="dem.tif", state="conditioned"), request, call)
     assert got.state == "conditioned"
 
 
-def test_a_folder_gives_its_first_dem(scratch):
+def test_a_folder_gives_its_first_dem_file_and_skips_the_examples(scratch):
     folder = scratch / "dems"
     folder.mkdir()
-    shutil.copy(EXAMPLES / "regional_dem_aber.tif", folder / "b.tif")
-    shutil.copy(EXAMPLES / "regional_dem_aber.tif", folder / "EXAMPLE.tif")
-    got = dem.dem_file(
-        dem.DemFile(path=folder), Request(variable="dem", folder=scratch / "d"), _call(scratch)
-    )
+    write_dem(folder / "b.tif", np.ones((2, 2), dtype="float32"))
+    write_dem(folder / "EXAMPLE.tif", np.zeros((2, 2), dtype="float32"))
+    source, request, call = ask(scratch, dem.DemFile(path="dems"))
+    got = source(dem.DemFile(path="dems"), request, call)
     assert got.files[0].name == "b.tif"
 
 
+@given(
+    box=st.tuples(
+        st.floats(1.0, 1e6), st.floats(1.0, 1e7), st.floats(1.0, 1e6), st.floats(1.0, 1e7)
+    )
+)
+def test_the_request_box_grows_outward_to_whole_pixels(box):
+    x0, y0, x1, y1 = box
+    if x1 <= x0 or y1 <= y0:
+        return
+    snapped = dem._snap((x0, y0, x1, y1), 25.0)
+    assert snapped[0] <= x0 and snapped[1] <= y0  # the asked box is inside
+    assert snapped[2] >= x1 and snapped[3] >= y1
+    assert snapped[0] % 25.0 == 0 and snapped[3] % 25.0 == 0  # on whole pixels
+
+
+def test_the_processed_name_is_the_box_and_the_departments():
+    a = dem.request_hash((1.0, 2.0, 3.0, 4.0), ["035", "022"])
+    assert a == dem.request_hash((1.0, 2.0, 3.0, 4.0), ["022", "035"])  # order does not matter
+    assert a != dem.request_hash((1.0, 2.0, 3.0, 5.0), ["035", "022"])
+    assert a != dem.request_hash((1.0, 2.0, 3.0, 4.0))  # the departments are part of it
+
+
 @pytest.mark.parametrize(
-    ("make", "fragment"),
+    ("raw", "expected"),
     [
-        (lambda s: dem.DemFile(path=s / "missing.tif"), "file source path not found"),
-        (lambda s: dem.DemFile(path=s / "x.nc"), "unsupported DEM format"),
-        (lambda s: dem.DemFile(path=s / "nocrs.tif"), "declares no CRS"),
+        # land far from the water plateau is kept
+        ([[10.0, 10.0, 10.0, 10.0, 10.0]], [[10.0, 10.0, 10.0, 10.0, 10.0]]),
+        # the flat water at -5 m and its blend are no-data
+        ([[-5.0, -5.0, 3.0, 3.0, 3.0]], [[np.nan, np.nan, 3.0, 3.0, 3.0]]),
+        ([[-6.0, -5.0, 10.0, 10.0, 10.0]], [[np.nan, np.nan, 10.0, 10.0, 10.0]]),
     ],
 )
-def test_file_refusals(scratch, make, fragment):
-    import rasterio
-    from rasterio.transform import from_origin
+def test_the_water_plateau_and_its_blend_are_masked(raw, expected):
+    got = dem.mask_rge_alti(np.asarray(raw, dtype="float32"))
+    np.testing.assert_array_equal(got, np.asarray(expected, dtype="float32"))
 
+
+REFUSALS = [
+    (lambda s: dem.DemFile(path=s / "missing.tif"), "E200", "path not found"),
+    (lambda s: dem.DemFile(path=s / "x.nc"), "E201", "unsupported DEM format '.nc'"),
+    (lambda s: dem.DemFile(path=s / "nocrs.tif"), "E201", "declares no CRS"),
+]
+
+
+@pytest.mark.parametrize(("make", "code", "fragment"), REFUSALS)
+def test_a_bad_user_file_is_refused(scratch, make, code, fragment):
     (scratch / "x.nc").write_bytes(b"")
-    with rasterio.open(
-        scratch / "nocrs.tif",
-        "w",
-        driver="GTiff",
-        height=2,
-        width=2,
-        count=1,
-        dtype="float32",
-        transform=from_origin(0, 2, 1, 1),
-    ) as dst:
-        dst.write(np.ones((2, 2), dtype="float32"), 1)
+    write_dem(scratch / "nocrs.tif", np.ones((2, 2), dtype="float32"), crs=None)
+    source, request, call = ask(scratch, dem.DemFile(path="x"))
     with pytest.raises(DataError, match=fragment) as error:
-        dem.dem_file(make(scratch), Request(variable="dem", folder=scratch / "d"), _call(scratch))
-    assert error.value.code in ("E200", "E201")
+        source(make(scratch), request, call)
+    assert error.value.code == code
 
 
-def test_retired_source_names_what_replaces_it():
-    with pytest.raises(ValidationError, match='Write source = "bdalti"'):
-        dem.DemData.model_validate({"sources": [{"source": "ign_geoplateforme_dem"}]})
-
-
-@pytest.mark.parametrize(
-    ("row", "ok"),
-    [
-        ({"source": "rgealti"}, True),
-        ({"source": "rgealti", "resolution_m": 1}, True),
-        ({"source": "rgealti", "resolution_m": 2}, False),
-        ({"source": "bdalti", "regions": ["bretagne", "53"]}, True),
-        ({"source": "bdalti", "regions": ["Atlantide"]}, False),
-        ({"source": "bdalti", "dataset": "x"}, False),
-        ({"source": "file"}, False),
-    ],
-)
-def test_union_on_source(row, ok):
-    if ok:
-        got = dem.DemData.model_validate({"sources": [row]}).sources[0]
-        assert got.source == row["source"]
-    else:
-        with pytest.raises(ValidationError):
-            dem.DemData.model_validate({"sources": [row]})
-
-
-def test_regions_are_canonical():
-    got = dem.DemBdAlti(regions=["bretagne", "53", "Pays de la Loire"])
-    assert got.regions == ["Bretagne", "Pays-de-la-Loire"]
-
-
-def test_archive_index_and_extract_names():
-    names = dem.bdalti_archives()
-    assert len(names) == 104
-    assert names["035"] == "BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2022-12-15"
-    assert names["974"] == "BDALTIV2_2-0_25M_ASC_RGR92UTM40S-REUN89_D974_2023-09-05"
-    archive = Path("raw/bd-alti/25m/D035") / f"{names['035']}.7z"
-    assert dem._extract_dir(Path("e"), archive).name == "D035_3ac33147"
-
-
-def _processed_requests():
-    for meta in sorted(PROCESSED.glob("*.json")):
-        if meta.name.endswith(".tif.json"):
-            continue
-        yield json.loads(meta.read_text())["request"], meta.stem
-
-
-@pytest.mark.parametrize(("request_", "stem"), list(_processed_requests()))
-def test_processed_names_follow_the_box_and_departments(request_, stem):
-    token = dem.request_hash(request_["bbox"], request_["departments"])
-    assert stem.endswith(token)
-    assert france.departments_in_bbox(tuple(request_["bbox"])) == request_["departments"]
-
-
-def _data_root(scratch: Path, token: str) -> Path:
-    folder = scratch / "data" / "dem" / "processed"
-    folder.mkdir(parents=True)
-    stem = f"dem_ign_geoplateforme_bdalti_25m_{token}"
-    for suffix in (".tif", ".json"):
-        shutil.copy(PROCESSED / f"{stem}{suffix}", folder / f"{stem}{suffix}")
-    return scratch / "data"
-
-
-def _request(root: Path, meta: dict) -> Request:
-    return Request(
-        variable="dem", folder=root / "dem", bbox=tuple(meta["request"]["bbox"]), crs="EPSG:2154"
-    )
-
-
-def test_bdalti_replays_offline_from_the_processed_cache(scratch):
-    token = "15052a8e"
-    root = _data_root(scratch, token)
-    meta = json.loads((PROCESSED / f"dem_ign_geoplateforme_bdalti_25m_{token}.json").read_text())
-    got = dem.dem_bdalti(dem.DemBdAlti(), _request(root, meta), _call(root))
-    raster = got.rasters[0]
-    assert raster.values.shape == (450, 405)
-    assert raster.transform == (25.0, 0.0, 385910.91, 0.0, -25.0, 6826493.749)
-    assert raster.nodata == -9999.0
-    assert int(np.isnan(raster.values).sum()) == 0
-    assert float(np.nansum(raster.values)) == 28680068.818244934
-    assert got.state == "raw"
-    sidecar = json.loads(Path(f"{got.files[0]}.json").read_text())
-    assert sidecar["source"] == "bdalti"
-    assert sidecar["variable"] == "dem"
-    assert sidecar["source_unit"] == "bd-alti:25m:ASC"
-    assert sidecar["bbox"] == meta["request"]["bbox"]
-
-
-def test_a_changed_request_is_not_the_cache(scratch):
-    root = _data_root(scratch, "15052a8e")
-    tif = root / "dem/processed/dem_ign_geoplateforme_bdalti_25m_15052a8e.tif"
-    request = json.loads(tif.with_suffix(".json").read_text())["request"]
-    assert dem._is_cached(tif, request)
-    assert not dem._is_cached(tif, {**request, "departments": ["035", "022"]})
-    assert not dem._is_cached(tif, {**request, "bbox": [0.0, 0.0, 1.0, 1.0]})
-
-
-def test_bdalti_rebuilds_the_mosaic_from_archives_on_disk(scratch):
-    token = "15052a8e"
-    stem = f"dem_ign_geoplateforme_bdalti_25m_{token}"
-    if not (EXAMPLES / "extracted_ign" / "D035_3ac33147" / ".extracted").is_file():
-        pytest.skip("the extracted department is not on this machine")
-    root = scratch / "data"
-    folder = root / "dem"
-    (folder / "extracted_ign").mkdir(parents=True)
-    (folder / "extracted_ign" / "D035_3ac33147").symlink_to(
-        EXAMPLES / "extracted_ign/D035_3ac33147"
-    )
-    archive = Path("raw_ign/bd-alti/25m/D035/BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2022-12-15.7z")
-    (folder / archive).parent.mkdir(parents=True)
-    (folder / archive).symlink_to(EXAMPLES / archive)
-    meta = json.loads((PROCESSED / f"{stem}.json").read_text())
-    got = dem.dem_bdalti(dem.DemBdAlti(), _request(root, meta), _call(root))
-    import rasterio
-
-    with rasterio.open(PROCESSED / f"{stem}.tif") as ref:
-        expected = ref.read(1)
-    with rasterio.open(got.files[0]) as made:
-        assert made.profile["nodata"] == -9999
-        assert made.transform == ref.transform
-        np.testing.assert_array_equal(made.read(1), expected)
-    assert (folder / "processed" / f"{stem}.json").is_file()
-
-
-def test_ign_sources_refuse_a_period_and_a_missing_box(scratch):
-    call = _call(scratch)
+def test_the_ign_sources_refuse_a_period_and_a_missing_extent(scratch):
+    call = Call.local(scratch, data_root=scratch)
     spec = dem.DemRgeAlti()
-    from datetime import datetime
-
     with pytest.raises(DataError) as error:
         dem.dem_rgealti(
             spec,
             Request(
                 variable="dem",
-                folder=scratch,
+                folder=scratch / "d",
                 bbox=(0, 0, 1, 1),
                 start=datetime(2000, 1, 1),
                 end=datetime(2000, 2, 1),
@@ -260,28 +153,263 @@ def test_ign_sources_refuse_a_period_and_a_missing_box(scratch):
         )
     assert error.value.code == "E208"
     with pytest.raises(DataError) as error:
-        dem.dem_rgealti(spec, Request(variable="dem", folder=scratch), call)
+        dem.dem_rgealti(spec, Request(variable="dem", folder=scratch / "d"), call)
     assert error.value.code == "E207"
 
 
-def test_rgealti_refuses_a_box_too_large_and_one_outside_france(scratch):
-    call = _call(scratch)
-    big = Request(variable="dem", folder=scratch, bbox=(0.0, 6_000_000.0, 30_000.0, 6_030_000.0))
-    with pytest.raises(DataError, match="use resolution_m = 5"):
+def test_an_rge_alti_box_too_large_or_outside_france_is_refused(scratch):
+    call = Call.local(scratch, data_root=scratch)
+    big = Request(
+        variable="dem", folder=scratch / "d", bbox=(0.0, 6_000_000.0, 30_000.0, 6_030_000.0)
+    )
+    with pytest.raises(DataError, match="use resolution_m = 5") as error:
         dem.dem_rgealti(dem.DemRgeAlti(resolution_m=1), big, call)
-    sea = Request(variable="dem", folder=scratch, bbox=(-1e6, 5e6, -999_000.0, 5_001_000.0))
-    with pytest.raises(DataError, match="no department found"):
+    assert error.value.code == "E207"
+    sea = Request(variable="dem", folder=scratch / "d", bbox=(-1e6, 5e6, -999_000.0, 5_001_000.0))
+    with pytest.raises(DataError, match="no French department") as error:
         dem.dem_rgealti(dem.DemRgeAlti(), sea, call)
+    assert error.value.code == "E207"
+
+
+OPTION_ROWS = [
+    ({"source": "rgealti"}, True),
+    ({"source": "rgealti", "resolution_m": 1}, True),
+    ({"source": "rgealti", "resolution_m": 2}, False),
+    ({"source": "bdalti", "regions": ["bretagne", "53"]}, True),
+    ({"source": "bdalti", "regions": ["Atlantide"]}, False),
+    ({"source": "bdalti", "dataset": "x"}, False),
+    ({"source": "file"}, False),
+    ({"source": "nowhere"}, False),
+]
+
+
+@pytest.mark.parametrize(("row", "ok"), OPTION_ROWS)
+def test_the_section_accepts_only_its_own_keys(row, ok):
+    if ok:
+        got = dem.DemData.model_validate({"sources": [row]}).sources[0]
+        assert got.source == row["source"]
+    else:
+        with pytest.raises(ValidationError):
+            dem.DemData.model_validate({"sources": [row]})
+
+
+def test_the_retired_source_names_what_replaces_it():
+    with pytest.raises(ValidationError, match='Write source = "bdalti"'):
+        dem.DemData.model_validate({"sources": [{"source": "ign_geoplateforme_dem"}]})
+
+
+def test_regions_are_canonical():
+    got = dem.DemBdAlti(regions=["bretagne", "53", "Pays de la Loire"])
+    assert got.regions == ["Bretagne", "Pays-de-la-Loire"]
+
+
+def test_the_archive_index_names_one_dated_archive_per_department():
+    names = dem.bdalti_archives()
+    assert len(set(names.values())) == len(names)  # no archive shared by two departments
+    for code, name in names.items():
+        assert name.startswith("BDALTIV2_2-0_25M_ASC_")
+        assert f"_D{code}_" in name  # the archive names its department
+        assert name.rsplit("_", 1)[1]  # and carries its edition date
+    assert names["035"].startswith("BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_")
+    assert names["974"].startswith("BDALTIV2_2-0_25M_ASC_RGR92UTM40S-REUN89_D974_")
+
+
+def test_sources_and_sections():
+    assert sorted(dem.SOURCES) == ["dem_bdalti", "dem_file", "dem_rgealti", "dem_url"]
+    assert dem.SECTIONS == {"dem": dem.DemData}
+
+
+# -- the BD ALTI discovery at the Geoplateforme ------------------------------------------------------
+
+FEED = """<feed xmlns="http://www.w3.org/2005/Atom">
+<entry><title>BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2024-06-01</title></entry>
+<entry><title>BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D022_2023-08-10</title></entry>
+</feed>"""
+
+
+class _Page:
+    def __init__(self, text: str, status: int = 200):
+        self.text = text
+        self.status_code = status
+
+
+def test_discovery_asks_the_geoplateforme_with_zone_format_and_crs(monkeypatch, scratch):
+    asked = []
+
+    def fake_get(call, url, params=None, *, timeout=None, **kw):
+        asked.append((url, params))
+        return _Page(FEED)
+
+    monkeypatch.setattr(dem.http, "get", fake_get)
+    call = Call.local(scratch, data_root=scratch)
+    got = dem._discover_archive(call, "035", dem.DemBdAlti(crs="EPSG:2154"))
+    assert got == "BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2024-06-01"
+    assert asked[0][0].endswith("/resource/BDALTI")
+    assert asked[0][1] == {"zone": "D035", "format": "ASC", "limit": "50", "crs": "EPSG:2154"}
+
+
+def test_discovery_falls_back_to_none_when_the_service_does_not_answer(monkeypatch, scratch):
+    monkeypatch.setattr(dem.http, "get", lambda *a, **k: _Page("", 503))
+    call = Call.local(scratch, data_root=scratch)
+    assert dem._discover_archive(call, "035", dem.DemBdAlti()) is None
+    monkeypatch.setattr(dem.http, "get", lambda *a, **k: _Page("<not xml"))
+    assert dem._discover_archive(call, "035", dem.DemBdAlti()) is None
+
+
+def test_the_static_index_is_the_fallback_and_crs_does_not_filter_it(monkeypatch, scratch):
+    monkeypatch.setattr(dem.http, "get", lambda *a, **k: _Page("", 503))
+    code = "035"
+    name = dem.bdalti_archives()[code]
+    raw = scratch / "raw"
+    folder = raw / "bd-alti" / "25m" / f"D{code}"
+    folder.mkdir(parents=True)
+    (folder / f"{name}.7z").write_bytes(b"archive")
+    call = Call.local(scratch, data_root=scratch)
+    spec = dem.DemBdAlti(departments=[code], crs="EPSG:2154")  # crs is a discovery filter only
+    got = dem._archives_of(call, spec, [code], raw)
+    assert got == [folder / f"{name}.7z"]
+
+
+def test_a_discovered_newer_archive_is_used_when_it_is_already_downloaded(monkeypatch, scratch):
+    monkeypatch.setattr(dem.http, "get", lambda *a, **k: _Page(FEED))
+    code = "035"
+    discovered = "BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2024-06-01"
+    raw = scratch / "raw"
+    folder = raw / "bd-alti" / "25m" / f"D{code}"
+    folder.mkdir(parents=True)
+    (folder / f"{discovered}.7z").write_bytes(b"newer archive")
+    call = Call.local(scratch, data_root=scratch)
+    got = dem._archives_of(call, dem.DemBdAlti(departments=[code]), [code], raw)
+    assert got == [folder / f"{discovered}.7z"]
+
+
+# -- the RGE ALTI warning outside France -------------------------------------------------------------
+
+
+def test_the_foreign_warning_fires_only_above_one_percent():
+    assert dem.foreign_warning((0, 0, 10, 10), 100, 0) is None
+    assert dem.foreign_warning((0, 0, 10, 10), 100, 1) is None  # exactly 1 % is not above
+    warning = dem.foreign_warning((0, 0, 10, 10), 100, 2)
+    assert warning is not None
+    assert "2.0 %" in warning and "outside the French department outlines" in warning
+
+
+def test_mask_by_strips_counts_the_valid_pixels_outside_the_outline(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    values = np.arange(16, dtype="float32").reshape(4, 4) + 100.0  # no water, no no-data
+    profile = dict(
+        driver="GTiff", height=4, width=4, count=1, dtype="float32", crs="EPSG:2154",
+        transform=from_origin(0.0, 4.0, 1.0, 1.0), nodata=-9999.0,
+    )  # fmt: skip
+    raw_path = tmp_path / "raw.tif"
+    with rasterio.open(raw_path, "w", **profile) as dst:
+        dst.write(values, 1)
+    out_path = tmp_path / "out.tif"
+    outline = box(0.0, 0.0, 2.0, 4.0)  # the left half of the grid is in France
+    with rasterio.open(raw_path) as raw, rasterio.open(out_path, "w", **profile) as dst:
+        valid_n, foreign_n = dem._mask_by_strips(raw, dst, (0.0, 0.0, 4.0, 4.0), 1.0, outline)
+    assert valid_n == 16
+    assert foreign_n == 8  # the right half is outside the outline
+
+
+# -- the 7z extractor and the frozen refusals ----------------------------------------------------------
+
+
+def test_a_missing_7z_extractor_is_refused(scratch, monkeypatch):
+    import subprocess
+    import sys
+
+    def no_7z(*args, **kwargs):
+        raise FileNotFoundError("7z")
+
+    monkeypatch.setattr(subprocess, "run", no_7z)
+    monkeypatch.setitem(sys.modules, "py7zr", None)  # `import py7zr` then raises ImportError
+    archive = scratch / "a.7z"
+    archive.write_bytes(b"x")
+    extracted = scratch / "out"
+    extracted.mkdir()
+    with pytest.raises(DataError, match="no 7z extractor") as error:
+        dem._extract(archive, extracted, False)
+    assert error.value.code == "E202"
+
+
+def test_a_stale_pinned_processed_raster_is_refused_in_frozen_mode(scratch):
+    from hydromodpy.data import cache, france, lock
+
+    project = scratch / "project"
+    root = project / "data"
+    bbox = (650_000.0, 6_790_000.0, 660_000.0, 6_800_000.0)  # a box in Brittany, EPSG:2154
+    codes = france.departments_in_bbox(bbox)
+    name = f"dem_ign_geoplateforme_bdalti_25m_{dem.request_hash(bbox, codes)}.tif"
+    folder = root / "dem" / "processed"
+    folder.mkdir(parents=True)
+    tif = folder / name
+    write_dem(tif, np.ones((2, 2), dtype="float32"))
+    cache.record(root, tif, variable="dem", source="bdalti", bbox=bbox)
+    pin = lock.lock_project(lock.lockfile_path(project), root)
+    tif.write_bytes(b"changed after the pin")
+    call = Call(**{**Call.local(project, data_root=root).__dict__, "lock": pin})
+    request = Request(variable="dem", folder=root / "dem", bbox=bbox, crs="EPSG:2154")
+    with pytest.raises(DataError, match="SHA-256 mismatch") as error:
+        dem.dem_bdalti(dem.DemBdAlti(departments=codes), request, call)
+    assert error.value.code == "E210"
+
+
+# -- the departments of the BD ALTI --------------------------------------------------------------------
+
+BRITTANY_BOX = (650_000.0, 6_790_000.0, 652_000.0, 6_790_500.0)
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected"),
+    ("options", "codes"),
     [
-        # flat water at -5 m and its neighbours are masked, land far from it is kept
-        ([[10.0, 10.0, 10.0, 10.0, 10.0]], [[10.0, 10.0, 10.0, 10.0, 10.0]]),
-        ([[-5.0, -5.0, 3.0, 3.0, 3.0]], [[np.nan, np.nan, 3.0, 3.0, 3.0]]),
+        ({"regions": ["Bretagne"]}, ["022", "029", "035", "056"]),
+        ({"regions": ["Bretagne"], "departments": ["35"]}, ["035"]),  # the list wins
+        ({"regions": ["Bretagne"], "country": "BE"}, None),  # not a French region: the box
+        ({}, None),
     ],
 )
-def test_rge_mask(raw, expected):
-    got = dem.mask_rge_alti(np.asarray(raw, dtype="float32"))
-    np.testing.assert_array_equal(got, np.asarray(expected, dtype="float32"))
+def test_the_bd_alti_departments_are_the_list_else_the_regions_else_the_box(options, codes):
+    from hydromodpy.data import france
+
+    got = dem.bdalti_departments(dem.DemBdAlti(**options), BRITTANY_BOX)
+    assert got == (codes or france.departments_in_bbox(BRITTANY_BOX))
+
+
+# -- the RGE ALTI cache ----------------------------------------------------------------------------------
+
+
+def test_an_rge_alti_cache_hit_keeps_the_warning_and_another_mask_rule_rebuilds(
+    scratch, monkeypatch
+):
+    from shapely.geometry import box
+
+    from hydromodpy.data import cache
+
+    drawn = []
+
+    def tile(call, tile):
+        drawn.append(tile)
+        return np.full((tile[3], tile[2]), 50.0, dtype="float32")
+
+    monkeypatch.setattr(dem, "_fetch_tile", tile)
+    # France stops at x = 650 km: east of its buffered outline the pixels are foreign
+    monkeypatch.setattr(dem.france, "department_geometry", lambda codes: box(0, 0, 650_000, 7e6))
+    call = Call.local(scratch, data_root=scratch)
+    request = Request(variable="dem", folder=scratch / "dem", bbox=BRITTANY_BOX, crs="EPSG:2154")
+    built = dem.dem_rgealti(dem.DemRgeAlti(), request, call)
+    hit = dem.dem_rgealti(dem.DemRgeAlti(), request, call)
+    assert len(drawn) == 1
+    assert "50.0 %" in built.warnings[0]
+    assert hit.warnings == built.warnings
+
+    (row,) = cache.scan(scratch).rows
+    assert row.product_version == dem.RGE_ALTI_PROCESSING_VERSION
+    assert row.fetch_metadata["outside_france_pixels"] == row.fetch_metadata["valid_pixels"] / 2
+    older = cache.read_sidecar(row.path).model_copy(update={"product_version": "another"})
+    cache.write_sidecar(row.path, older)
+    dem.dem_rgealti(dem.DemRgeAlti(), request, call)
+    assert len(drawn) == 2

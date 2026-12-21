@@ -3,10 +3,10 @@
 The data step loads every variable once, for a dated run (a `[simulation.time]` window)
 and an undated one alike: an undated run gives its recharge the window of one sample at
 the start of the run, 1970-01-01, and `model_of` reads only `step.loaded`. A synthetic
-recharge series is read in mm/day whatever the `units` of `[flow.sinks_sources.recharge]`
-says, the v2 rule (data/variables/recharge/synthetic.py of the v2 stamps mm/day; the
-`units` of the flow section read its own `values`). The substratum and layer base rasters
-reach the column on the DEM grid of the site, by the name their source declared.
+recharge series is generated in mm/day whatever the `units` of
+`[flow.sinks_sources.recharge]` says; the `units` of the flow section read its own
+`values`. The substratum and layer base rasters reach the column on the DEM grid of the
+site, by the name their source declared.
 """
 
 from __future__ import annotations
@@ -234,3 +234,58 @@ def test_a_layering_by_surfaces_reads_its_layer_bases_by_name(scratch):
     botm = np.asarray(model.column.botm).reshape(3, *site.shape)
     assert np.allclose(botm[0], 12.0)
     assert np.allclose(botm[1], 6.0)
+
+
+def test_a_stream_network_runs_without_the_drainage_boundary(scratch: Path):
+    """`route_drainage` is true by default: with no drain there is no water to route."""
+    text = (PROJECTS / "island_transient.toml").read_text()
+    head, rest = text.split("[flow.bc.drainage]")
+    reach = "{{ length = 20.0, width = 1.0, slope = 0.01, top = {top}, cell = {{ kind = 'cell', cell = [0, 15, {column}] }}, {link} }}"
+    first = reach.format(top=9.0, column=17, link="downstream = [2]")
+    second = reach.format(top=8.0, column=18, link="upstream = [1]")
+    path = scratch / "project.toml"
+    path.write_text(
+        head
+        + rest[rest.index("[flow.ic]") :]
+        + f"\n[flow.sinks_sources.sfr.main]\nenabled = true\nreaches = [{first}, {second}]\n"
+    )
+    config = load(path)
+    call = Call.local(scratch)
+    site = site_of(config.geographic, config.data, call)
+    grid = mesh_of(config.mesh, config.geographic, site, call)
+    name, options = solver_of(config)
+    model = model_of(config, call, site, grid, name, options, data_of(config, site, call))
+    assert model.rivers[0].n == 2
+    assert not [row for row in model.transfers if row.from_kind == "drain"]
+
+
+def test_a_homogeneous_recharge_is_the_catchment_mean_of_its_grid(scratch: Path):
+    """The demo square under two pixels of 1 and 3 mm/day: 2 mm/day on every cell, not zero."""
+    import dataclasses
+
+    import xarray as xr
+
+    from hydromodpy.data.source import Loaded
+
+    text = (PROJECTS / "demo_mf6.toml").read_text()
+    text = text.replace('values = 0.8\nunits = "mm/day"\n', 'spatial_mode = "homogeneous"\n')
+    (scratch / "project.toml").write_text(text)
+    config = load(scratch / "project.toml")
+    call = Call.local(scratch)
+    site = site_of(config.geographic, config.data, call)
+    x0, y0, x1, y1 = site.bounds
+    quarter, days = (x1 - x0) / 4, np.arange("2000-01-01", "2001-01-01", dtype="datetime64[D]")
+    rates = np.broadcast_to(np.array([1.0, 3.0]), (days.size, 1, 2))
+    grid_of_rain = xr.Dataset(
+        {"recharge": (("time", "y", "x"), rates)},
+        coords={"time": days, "y": [(y0 + y1) / 2], "x": [x0 + quarter, x1 - quarter]},
+        attrs={"crs": site.crs},
+    )
+    step = data_of(config, site, call)
+    loaded = step.loaded | {"recharge": Loaded("recharge", fields=(grid_of_rain,))}
+    grid = mesh_of(config.mesh, config.geographic, site, call)
+    name, options = solver_of(config)
+    model = model_of(
+        config, call, site, grid, name, options, dataclasses.replace(step, loaded=loaded)
+    )
+    np.testing.assert_allclose(model.recharge, to_si(2.0, "mm/day", "velocity"))
