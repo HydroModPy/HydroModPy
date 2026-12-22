@@ -157,6 +157,9 @@ def _build(
         )
         config = dst / "config.toml"
         text = config.read_text(encoding="utf-8")
+        shared = tomllib.loads(text).get("data", {}).get("folder")
+        if shared is not None:  # the copy stands alone, so it keeps its data in itself
+            mapping[shared] = "."
         for old, new in mapping.items():
             for quote in ('"', "'"):
                 text = text.replace(f"{quote}{old}{quote}", f"{quote}{new}{quote}")

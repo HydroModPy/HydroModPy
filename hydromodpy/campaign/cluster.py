@@ -66,7 +66,7 @@ def script(
 
 def one(project: ProjectBase, index: int, call: Call | None = None) -> dict:
     """Play the case `index` in this process and give its record: one task of the array."""
-    campaign = campaign_of(project, call or Call.local(project.root))
+    campaign = campaign_of(project, project.call(call))
     last = len(campaign.jobs) - 1
     if not 0 <= index <= last:
         raise UsageError(
@@ -80,7 +80,7 @@ def collect(project: ProjectBase, call: Call | None = None):
 
     A case that did not end is `pending`, and so is one played before the project changed.
     """
-    campaign = campaign_of(project, call or Call.local(project.root))
+    campaign = campaign_of(project, project.call(call))
     records = {job.name: record_of(job) for job in campaign.jobs}
     ended = {
         job.name: records[job.name]

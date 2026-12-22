@@ -326,6 +326,7 @@ key	data.flow_state.sources.value_column
 key	data.flow_state.sources.x_column	
 key	data.flow_state.sources.y_column	
 key	data.flow_state.start	
+key	data.folder	
 key	data.geology	
 key	data.geology.samples	
 key	data.geology.sources	

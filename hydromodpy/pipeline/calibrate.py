@@ -99,7 +99,7 @@ def calibrate(
     `keep` replace the ones of [calibration], and of each of its phases. `on_trial` sees the line
     of each trial as it ends. `sites` are the projects of several sites, see `campaign`.
     """
-    call = call or Call.local(project.root)
+    call = project.call(call)
     options = options_of(project)
     if project.sites is not None and sites is None:
         raise ConfigError(
@@ -582,7 +582,7 @@ def plan(
     missing record or a wrong bound is refused now. The values of a phase that is not played yet
     are the ones of the project.
     """
-    call = call or Call.local(project.root)
+    call = project.call(call)
     options, steps = asked_of(project, until, {k: v for k, v in given.items() if v is not None})
     cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
     _check_every_phase(options, steps, cases)
@@ -679,7 +679,7 @@ def promote(
     document = read(found)
     document = laid_over(with_values(document, values), set={"run.name": f"{stem}-t{trial:04d}"})
     project = project_of(document)
-    prepared = prepare_model(prepare_inputs(project, call or Call.local(project.root)))
+    prepared = prepare_model(prepare_inputs(project, project.call(call)))
     about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
     about["fitted"] = next(r["fitted"] for r in session.document["phases"] if r["name"] == phase)
     undelivered: list[Exception] = []

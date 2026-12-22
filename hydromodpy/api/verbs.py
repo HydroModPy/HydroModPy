@@ -96,7 +96,7 @@ def run(
     from hydromodpy.pipeline.run import run as play
 
     loaded = project_of(project, overlay, set)
-    call = call or Call.local(loaded.root)
+    call = loaded.call(call)
     if loaded.sites is not None:
         raise UsageError(f"{project} has a [sites] table, play it with `hmp campaign`", code="E001")
     if until is not None:
@@ -214,7 +214,7 @@ def calibrate(
     from hydromodpy.pipeline.calibrate import plan
 
     loaded = project_of(project, overlay, set)
-    call = call or Call.local(loaded.root)
+    call = loaded.call(call)
     sites = None if loaded.sites is None else site_projects(loaded, call)
     asked = {
         "until": phase,
@@ -691,7 +691,7 @@ def lock(
 
     loaded = project_of(project, overlay, set)
     path = lockfile_path(loaded.root)
-    data_root = (call or Call.local(loaded.root)).data_root
+    data_root = loaded.call(call).data_root
     if check:
         check_project(path, data_root, data=loaded.data, project_root=loaded.root)
     else:

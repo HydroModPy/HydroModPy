@@ -90,7 +90,7 @@ def spinup(project: ProjectBase, call: Call | None = None) -> SpinupResult:
             f"spin-up needs a transient first period to carry the head on: write [run] {asked}",
             code="E101",
         )
-    call = call or Call.local(project.root)
+    call = project.call(call)
     # the head of a cycle is what the next one starts from, so it is stored unrounded; the
     # loop looks at the last state only, so a cycle is one run, without windows nor exports
     changes: dict = {"precision": "exact", "chunk": None}

@@ -133,7 +133,7 @@ def run(
     `draw=False` leaves the figures of the project to the caller. A delivery that fails is raised
     at the end; a caller that still has work to do collects it in `undelivered` and raises it.
     """
-    call = shared_time(call or Call.local(project.root))
+    call = shared_time(project.call(call))
     asked = Asked(model, force, resume, on_step, forcing)
     if project.run.chunk is None:
         done, _ = _play(project, call, asked, project.run.name)
@@ -323,6 +323,7 @@ class Identity:
         """The options, the files, the solvers and the parent runs of a prepared project."""
         project, root = prepared.project, Path(prepared.call.root)
         options = {name: _dump(getattr(project, name)) for name in SOLUTION_SECTIONS}
+        options["data"].pop("folder")  # where the files sit changes no number, their bytes do
         options["run"] = project.run.model_dump(mode="json", include=set(SOLUTION_RUN_KEYS))
         brought = [f for loaded in prepared.step.loaded.values() for f in loaded.files]
         named = files_named([getattr(project, name) for name in SOLUTION_SECTIONS], root)

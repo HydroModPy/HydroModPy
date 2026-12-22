@@ -33,7 +33,7 @@ def calibrate(project: ProjectBase, call: Call | None = None, **asked: Any) -> S
     `asked` goes to `pipeline.calibrate`: `until`, `method`, `max_trials`, `seed`, `parallel`,
     `keep`, `force` and `on_trial`.
     """
-    call = call or Call.local(project.root)
+    call = project.call(call)
     return play(project, call, sites=site_projects(project, call), **asked)
 
 

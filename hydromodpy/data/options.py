@@ -9,6 +9,7 @@ from __future__ import annotations
 import warnings
 from copy import copy
 from functools import cache
+from pathlib import Path
 from typing import Annotated, Union, get_args
 
 from pydantic import BaseModel, Field, create_model
@@ -24,6 +25,11 @@ from .rasters import MapEntry
 class DataBase(Options):
     """[data] the records and the maps of the catchment."""
 
+    folder: Path | None = Field(
+        None,
+        description="Folder of the downloads and of the `data:` paths, the project folder by "
+        "default. Several projects may name the same one. `--data-root` wins over it.",
+    )
     closure: ClosureOptions | None = Field(
         None, description='Close the water volume on a gauge: "gauge", a station, or a table.'
     )

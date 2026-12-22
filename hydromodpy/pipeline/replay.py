@@ -39,7 +39,7 @@ def replay(first: Run, call: Call | None = None) -> tuple[Run, dict[str, float]]
             f"{first.name} cannot be played again: {provenance['replayable']['why']}", code="E504"
         )
     project = load(first.path / "config.toml")
-    call = call or Call.local(project.root)
+    call = project.call(call)
     check_inputs(provenance["inputs"], Path(call.root))
     named = project.run.model_copy(update={"name": f"{first.name}_replay"})
     project = project.model_copy(update={"run": named, "export": [], "figures": FiguresOptions()})

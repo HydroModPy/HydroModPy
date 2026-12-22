@@ -8,14 +8,36 @@ Units are converted to SI when the file is read.
 
 A relative path is read from the folder of the file that writes it, so a project can move or be
 shared with its `inputs/`. An absolute path is read as it is. A path that starts with `data:` is
-read under the data root, which is the project folder unless you give `--data-root`. Use it for
-files that several projects share.
+read under the data folder, which is the project folder by default. Use it for files that several
+projects share.
 
 ```toml
 [data]
 dem = { sources = [{ source = "file", path = "inputs/dem.tif" }] }
-hydrography = { sources = [{ source = "file", path = "data:shared/streams.gpkg" }] }
 ```
+
+## One data folder for several projects
+
+Write the folder once, in {toml}`data.folder` of each project. A relative folder is read from the
+project file, and `~` is your home.
+
+```text
+hydro/
+├── shared/     the files you share, and data/ for the downloads
+├── nancon/     project.toml, runs/
+└── canut/      project.toml, runs/
+```
+
+```toml
+[data]
+folder = "../shared"
+dem = "bdalti"                                                       # downloaded once
+hydrography = { sources = [{ source = "file", path = "data:streams.gpkg" }] }  # shared/streams.gpkg
+```
+
+What one project downloaded, the others read without the network. `--data-root` on the command line
+wins over the key, for one command. The folder changes no number, so a run already there is given
+back when only the folder moved. A project that you send to someone needs this folder too.
 
 The digest of each file that a run reads goes into its `provenance.json`.
 

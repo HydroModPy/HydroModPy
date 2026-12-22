@@ -13,7 +13,8 @@ hmp calibrate project.toml --data-root ~/.cache/hydromodpy-cible   # K then Sy o
 ```
 
 `--data-root` sends the downloads to the shared cache of the library
-(`~/.cache/hydromodpy-cible/data/`); without it the data root is the project folder. `hmp
+(`~/.cache/hydromodpy-cible/data/`). Write {toml}`data.folder` in the project to give the folder once
+and drop the option. Without either the data root is the project folder. `hmp
 run` refuses a `[sites]` project, because a run is one catchment: `hmp campaign` plays it.
 
 ## Declare the sites

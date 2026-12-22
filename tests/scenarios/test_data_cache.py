@@ -15,7 +15,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hydromodpy.call import Call
+from hydromodpy.call import Call, OutOfBounds
+from hydromodpy.config.load import load
 from hydromodpy.data import cache, lock
 from hydromodpy.data.source import FileOptions, Loaded, Record, Request, source
 from hydromodpy.errors import ConfigError, DataError
@@ -386,3 +387,56 @@ def test_the_file_of_the_dem_is_an_input_of_the_run_with_its_source(scratch):
     loaded = prepare(small(scratch), until="data").step.loaded["dem"]
     assert [path.name for path in loaded.files] == ["dem.tif"]
     assert [entry.source for entry in loaded.provenance] == ["dem_file"]
+
+
+def shared_project(folder: Path, name: str, *sets: str, shared: str = "shared"):
+    """A project beside `folder/<shared>`, which holds the gauge record both projects read."""
+    days = pd.date_range("2001-01-01", "2001-12-31")
+    gauge = {"G1": (500.0, 500.0, pd.Series(np.full(days.size, 0.01), index=days))}
+    entry = write_record(folder / shared, "discharge", "m3/s", gauge)
+    entry = entry.replace('path = "discharge"', 'path = "data:discharge"')
+    return small(folder / name, entry, f'data.folder="../{shared}"', *sets)
+
+
+def test_two_projects_read_one_data_folder_named_in_their_file(scratch):
+    from hydromodpy.pipeline.run import run
+
+    for name in ("first", "second"):
+        done = prepare(shared_project(scratch, name))
+        assert done.call.data_root == (scratch / "shared").resolve()
+        assert done.call.root == (scratch / name).resolve()
+        (record,) = done.step.loaded["discharge"].records
+        assert record.values.mean() == pytest.approx(0.01)
+
+    # the folder says where the files sit: the same bytes elsewhere are the same run
+    first = run(shared_project(scratch, "first"))
+    again = run(shared_project(scratch, "first", shared="moved"))
+    assert again.path == first.path and again.outcome()["run_id"] == first.outcome()["run_id"]
+    assert first.path.parent == (scratch / "first" / "runs").resolve()
+
+
+def test_the_data_root_of_the_call_wins_and_its_bounds_hold(scratch):
+    project = shared_project(scratch, "first")
+    root = scratch / "first"
+    other = project.call(Call.local(root, data_root=scratch / "other"))
+    assert other.data_root == (scratch / "other").resolve()
+    assert project.call(Call.local(root)).data_root == (scratch / "shared").resolve()
+    with pytest.raises(OutOfBounds, match=r"\[data\] folder: the path .* is outside"):
+        project.call(Call.bounded(root))
+
+
+def test_a_base_file_names_the_data_folder_from_its_own_place(scratch):
+    (scratch / "common").mkdir()
+    (scratch / "common" / "base.toml").write_text('[data]\nfolder = "../shared"\n')
+    text = 'base = "../../common/base.toml"\n' + TEXT
+    project = load(small_file(scratch / "projects" / "one", text))
+    assert project.call().data_root == (scratch / "shared").resolve()
+
+
+def test_a_published_copy_keeps_no_way_to_the_shared_folder(scratch):
+    from hydromodpy.pipeline.run import run
+    from hydromodpy.runs.publish import publish
+
+    done = run(shared_project(scratch, "first"))
+    publish([done], scratch / "copy")
+    assert load(scratch / "copy" / "runs" / "small" / "config.toml").data.folder == Path(".")

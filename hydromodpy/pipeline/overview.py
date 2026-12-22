@@ -39,7 +39,7 @@ def overview(project: ProjectBase, call: CallArg = None, folder: Folder = None) 
     from hydromodpy.figures.page import write_page
     from hydromodpy.figures.request import write
 
-    call = call or Call.local(project.root)
+    call = project.call(call)
     prepared, refused = _prepared(project, call)
     site, data = prepared.site, prepared.step.loaded
     root = Path(folder) if folder is not None else Path(call.root) / "overview" / site.name

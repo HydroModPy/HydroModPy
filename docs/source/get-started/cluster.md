@@ -19,8 +19,8 @@ hmp campaign project.toml --case 0
 
 It plays the first case only. The cases are numbered from 0 to the number of cases minus one.
 
-The data a case needs is downloaded into the data root, which is the project folder unless you
-give `--data-root`. If the compute nodes have no network, fill it from the login node first.
+The data a case needs is downloaded into the data root, which is the project folder unless the
+project writes {toml}`data.folder` or you give `--data-root`. If the compute nodes have no network, fill it from the login node first.
 With a `[calibration]` section, `hmp calibrate project.toml --dry-run` reads every input of every
 site and solves nothing.
 
@@ -33,9 +33,8 @@ sbatch campaign.slurm
 
 The first command plays nothing. It writes `campaign.slurm` beside the project file and prints
 it: one array of one task per case, one CPU each, and each task runs
-`hmp campaign project.toml --case "$SLURM_ARRAY_TASK_ID"`. The `--overlay` and `--set` options
-you give are copied into the command of the tasks. `--data-root` is not, so add it to the file
-by hand if you use one. Add the lines that activate your environment to the script too.
+`hmp campaign project.toml --case "$SLURM_ARRAY_TASK_ID"`. The `--data-root`, `--overlay` and `--set`
+options you give are copied into the command of the tasks. Add the lines that activate your environment to the script too.
 
 ## Collect
 

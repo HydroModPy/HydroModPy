@@ -30,6 +30,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `--allow-root DIR` on `hmp run`, `calibrate`, `spinup`, `replay`, `export` and `campaign array` confines a call to its folders, repeatable. The project, the configuration and every file the document names must sit under one, or the call is refused before any step. A launched case receives the same roots. A portal that plays a request a user wrote passes the project folder.
 
 - `hmp.run` takes `overlays`, the TOML files merged over a TOML source in order, as `hmp run --overlay` does. Its dry run plans the merged document. Only `hmp.check` took them before.
+- `[data] folder` names the folder of the downloads and of the `data:` paths, so several projects share one. `--data-root` wins over it for one command.
 - `hmp lock --check` compares the lockfile with the files on disk, writes nothing and fails when they differ.
 - `hmp verify <folder>` checks a published folder.
 - `hmp check --inputs` also reads the data and builds the model, and solves nothing.

@@ -60,7 +60,7 @@ def prepare(project: ProjectBase, call: Call | None = None, *, until: str = "mod
     """Play the steps of a project up to one of `STEPS`, and give what each one made."""
     if until not in STEPS:
         raise UsageError(f"no step {until!r}, the steps are {', '.join(STEPS)}", code="E001")
-    prepared = prepare_inputs(project, call or Call.local(project.root), until)
+    prepared = prepare_inputs(project, project.call(call), until)
     return prepare_model(prepared, until) if until in ("mesh", "model") else prepared
 
 

@@ -7,7 +7,7 @@ Nothing is defined here but the list of the sections. `project_class` gathers th
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from pydantic import Field, PrivateAttr, create_model
 from pydantic.json_schema import GenerateJsonSchema
 
 from hydromodpy.calibration.options import CalibrationOptions
+from hydromodpy.call import Call, require_path
 from hydromodpy.data.options import data_class
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import ModelOptions
@@ -65,6 +66,19 @@ class ProjectBase(Options):
     def root(self) -> Path:
         """The folder the relative paths are read from: the one of the file, else the current one."""
         return self._document.root if self._document is not None else Path.cwd()
+
+    def call(self, given: Call | None = None) -> Call:
+        """What a run of this project may touch: `given`, or everything, with its data folder.
+
+        [data] folder is read here and nowhere else. A call that names another data root than the
+        project folder keeps it, so `--data-root` wins.
+        """
+        call = given or Call.local(self.root)
+        if self.data.folder is None or call.data_root != call.root:
+            return call
+        folder = (self.root / self.data.folder.expanduser()).resolve()
+        require_path(call.bounds, folder, "[data] folder")
+        return replace(call, data_root=folder)
 
 
 @cache

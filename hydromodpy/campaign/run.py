@@ -453,5 +453,5 @@ def run_project(
 
     The run of a site is named `<site>`, or `<site>-<case>` when the section has cases or a design.
     """
-    call = call or Call.local(project.root)
+    call = project.call(call)
     return _play(campaign_of(project, call), call, on_case)
