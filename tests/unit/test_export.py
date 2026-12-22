@@ -10,6 +10,7 @@ written with the sums that give it, not by calling the code under test.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -484,3 +485,17 @@ def test_solute_picks_one_of_two_and_names_the_file(tmp_path):
         path = export(run, {**request, "solute": solute})[0]
         assert path.name == f"concentration_{solute}.csv"
         assert read_csv(path)["concentration"].tolist() == [value]
+
+
+def test_a_raster_has_one_pixel_per_cell_when_the_cell_size_is_not_round(tmp_path):
+    import rasterio
+
+    grid = grid_of()
+    side = 2.3  # the width is 4.000000000000001 cells in floats
+    scaled = replace(grid, vertices=grid.vertices * side, centres=grid.centres * side)
+    paths = export(
+        make_run(tmp_path, grid=scaled),
+        {"variable": "head", "layer": 0, "time": "2002-10-15", "format": "geotiff"},
+    )
+    with rasterio.open(paths[0]) as raster:
+        assert raster.shape == grid.shape

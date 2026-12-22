@@ -786,6 +786,9 @@ key	export.statistic
 key	export.time	
 key	export.variable	
 key	figures	
+key	figures.draw	
+key	figures.formats	
+key	figures.on_error	
 key	mesh	
 key	mesh.algorithm	
 key	mesh.cell_size	

@@ -41,6 +41,11 @@ POINT_COLUMNS = (
 OUTLET_COLUMNS = ("outlet", "x_outlet")
 """The columns that hold the outlet of a site, by name or as a pair."""
 
+_VECTOR = (".gpkg", ".geojson", ".shp")
+_PARQUET = (".parquet", ".geoparquet", ".pq")
+TABLES = (".csv", *_VECTOR, *_PARQUET)
+"""The files a sites table is read from, by their extension."""
+
 UNITS = {
     "area": "m2",
     "x": "m",
@@ -100,27 +105,33 @@ def read(path: Path | str, *, crs: str | None = None, project_crs: str | None = 
     carries none. A GeoPackage or a GeoParquet carries its own, replaced by `crs=` when
     given. The table is checked by `table`, which says what `project_crs` does.
     """
+    return table(_opened(path), crs=crs, project_crs=project_crs)
+
+
+def read_results(path: Path | str):
+    """The result table a campaign wrote, one row per case, so a site may be on several rows."""
+    return _as_geo(_opened(path), None, None)
+
+
+def _opened(path: Path | str):
+    """The table of a file, as it is written."""
     path = Path(path).expanduser()
     suffix = path.suffix.lower()
-    if suffix == ".csv":
-        import pandas as pd
-
-        frame = pd.read_csv(path, dtype={SITE: str})  # "001" is a name
-    elif suffix in (".gpkg", ".geojson", ".shp", ".gpkg.zip"):
-        import geopandas as gpd
-
-        frame = gpd.read_file(path)
-    elif suffix in (".parquet", ".geoparquet", ".pq"):
-        import geopandas as gpd
-
-        frame = gpd.read_parquet(path)
-    else:
+    if suffix not in TABLES:
         raise ConfigError(
             f"{path} is a {suffix or 'suffixless'} file, a sites table is a .csv, a .gpkg "
             "or a .parquet",
             code="E101",
         )
-    return table(frame, crs=crs, project_crs=project_crs)
+    if not path.exists():
+        raise ConfigError(f"there is no table {path}", code="E101")
+    if suffix == ".csv":
+        import pandas as pd
+
+        return pd.read_csv(path, dtype={SITE: str})  # "001" is a name
+    import geopandas as gpd
+
+    return gpd.read_file(path) if suffix in _VECTOR else gpd.read_parquet(path)
 
 
 def table(frame, *, crs: str | None = None, project_crs: str | None = None):
@@ -215,7 +226,7 @@ def write(sites, path: Path | str, *, study=None) -> Path:
                 f"{path} is a GeoPackage, which holds geometries: the table has none to write",
                 code="E101",
             )
-        tmp = path.with_suffix(".gpkg.tmp")
+        tmp = path.with_suffix(".tmp.gpkg")
         layer_metadata = {k.decode(): v.decode() for k, v in footer.items()}
         layer_metadata["hmp.units"] = json.dumps(units)
         sites.to_file(tmp, driver="GPKG", layer=SITE, metadata=layer_metadata)

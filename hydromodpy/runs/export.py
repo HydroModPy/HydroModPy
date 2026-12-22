@@ -7,7 +7,8 @@
                  "statistic": "sum", "format": "csv"})
 
 A request names variables: fields of `FIELDS`, series of `SERIES`, tables of `TABLES`,
-layers of the catchment (`LAYERS`), terrain rasters (`terrain/<name>`) or `"mesh"`. What
+layers of the catchment (`LAYERS`), terrain rasters (`terrain/<name>`), `"mesh"` or `"run"`
+for the run itself. What
 can be known without the results is refused first (`check`). Files go under
 `<run>/exports/`, beside `exports/index.json`; the sealed part of the run never changes.
 
@@ -32,7 +33,6 @@ ends on 1 February 00:00 belongs to January.
 from __future__ import annotations
 
 import datetime as dt
-import difflib
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -43,7 +43,7 @@ import pandas as pd
 from pydantic import Field, ValidationError, field_validator
 
 from hydromodpy.call import Call
-from hydromodpy.errors import ConfigError, NotFoundError
+from hydromodpy.errors import ConfigError, NotFoundError, nearest
 from hydromodpy.fields import DIMENSIONS, FIELDS, SERIES, solute_slug
 from hydromodpy.grid import Grid
 from hydromodpy.io import read_document, sha256_file, write_document
@@ -67,6 +67,7 @@ STATISTICS = ("mean", "min", "max", "sum", "median")
 QUANTILE = re.compile(r"^p(\d+)$")  # `p10` is the 10 % quantile
 RATE = re.compile(r"^(.*\S)\s*s-1$")  # a unit per second, whose sum over time is a total
 MESH = "mesh"  # the mesh itself, for the msh format
+RUN = "run"  # the run itself, for the metadata formats of the annex
 RASTER_PREFIX = "terrain/"
 DEFAULT_NODATA = -9999.0  # the usual no-data value of a GIS raster
 LAYERS = (*CATCHMENT_TABLES, *NETWORK_TABLES.values())
@@ -96,7 +97,7 @@ class ExportOptions(Options):
     """[[export]] One export request, with the same words as the arguments of `export`."""
 
     variable: str | list[str] = Field(
-        description="A field, a series, a table, a layer, a terrain/<name> raster or 'mesh'."
+        description="A field, a series, a table, a layer, a terrain/<name> raster, 'mesh' or 'run'."
     )
     time: str | dt.date | None = Field(None, description='A date, "first" or "last".')
     period: tuple[str | dt.date, str | dt.date] | None = Field(
@@ -166,7 +167,7 @@ def variable_names(registry: Changes | None = None) -> list[str]:
     """Every name a request may ask for, old names included."""
     registry = registry or changes()
     rasters = [f"{RASTER_PREFIX}{name}" for name in STORED_RASTERS]
-    names = [*FIELDS, *TABLES, *LAYERS, *SERIES, *rasters, MESH]
+    names = [*FIELDS, *TABLES, *LAYERS, *SERIES, *rasters, MESH, RUN]
     known = {*names, *(c.old for c in registry.conversions if c.new)}
     return sorted(known)
 
@@ -176,6 +177,8 @@ def kind_of(variable: str, registry: Changes | None = None) -> str:
     registry = registry or changes()
     if variable == MESH:
         return "mesh"
+    if variable == RUN:
+        return "run"
     if variable.startswith(RASTER_PREFIX):
         return "raster"
     current = registry.current("field", variable)
@@ -187,12 +190,6 @@ def kind_of(variable: str, registry: Changes | None = None) -> str:
     return "table" if current in TABLES else ""
 
 
-def _nearest(name: str, known) -> str:
-    """The closest known name, for a refusal that says what was meant."""
-    close = difflib.get_close_matches(name, list(known), n=1, cutoff=0.5)
-    return f", did you mean {close[0]!r}?" if close else ""
-
-
 # -- checks before anything is written -----------------------------------------------------
 
 _FIXED = ("time", "period", "space", "every", "statistic", "layer")
@@ -200,6 +197,7 @@ _REFUSED: dict[str, tuple[str, tuple[str, ...]]] = {
     "series": ("is a series, it has no cells", ("space", "layer")),
     "table": ("is a table and exports as it is", ("space", "every", "statistic", "layer")),
     "mesh": ("is the mesh, it has no cells to reduce", _FIXED),
+    "run": ("is the run itself, it only describes it", _FIXED),
     "layer": ("is a fixed layer of the catchment", _FIXED),
     "raster": ("is a terrain raster on its own pixels", (*_FIXED, "resolution")),
 }
@@ -286,7 +284,7 @@ def _kinds_of(names: list[str], registry: Changes, rasters: list[str] | None) ->
             raise _refused(f"no terrain raster {name!r}, there is: {has}")
         if name not in known and name not in rasters:
             raise _refused(
-                f"unknown variable {name!r}{_nearest(name, known)}; a request names a field, "
+                f"unknown variable {name!r}{nearest(name, known)}; a request names a field, "
                 "a table, a series, a layer, a raster or 'mesh'"
             )
         kinds[name] = kind_of(name, registry)
@@ -330,9 +328,14 @@ def _format_of(options: ExportOptions, registry: Changes) -> str:
         raise _refused("the RO-Crate of a run is written by the publish step, not by an export")
     if options.format is not None:
         if options.format not in FORMATS:
+            annex = ""
+            if kind_of(variables_of(options)[0], registry) == RUN:
+                annex = (
+                    "; the formats that describe the run itself come with the annex "
+                    "hydromodpy_annex"
+                )
             raise _refused(
-                f"unknown format {options.format!r}{_nearest(options.format, FORMATS)}; the "
-                f"formats are {formats}"
+                f"unknown format {options.format!r}{nearest(options.format, FORMATS)}{annex}"
             )
         return options.format
     if options.file is not None and options.file.suffix:
@@ -341,10 +344,17 @@ def _format_of(options: ExportOptions, registry: Changes) -> str:
             if writer.suffix == suffix:
                 return name
         raise _refused(
-            f"no format writes a {suffix} file{_nearest(suffix[1:], FORMATS)}; the formats "
+            f"no format writes a {suffix} file{nearest(suffix[1:], FORMATS)}; the formats "
             f"are {formats}"
         )
     kind = kind_of(variables_of(options)[0], registry)
+    if kind == RUN:
+        holders = sorted(name for name, writer in FORMATS.items() if RUN in writer.writes)
+        raise _refused(
+            f"variable 'run' is the run itself, only a metadata format describes it: the "
+            f"formats that hold it ({', '.join(holders) if holders else 'none installed'}) "
+            "come with the annex hydromodpy_annex, set format to one of them"
+        )
     return DEFAULTS["series" if kind == "field" and options.space is not None else kind]
 
 
@@ -402,6 +412,7 @@ def available(run: Run) -> pd.DataFrame:
         rows += [(name, "series", unit, "stored", "time") for name, unit in units.items()]
     rows += [(name, "raster", "", "stored", "y, x") for name in _rasters_of(run)]
     rows.append((MESH, "mesh", "m", "stored", "node, edge, face"))
+    rows.append((RUN, "run", "", "the run itself", "folder"))
     return pd.DataFrame(rows, columns=["name", "kind", "units", "source", "dimensions"])
 
 
@@ -582,7 +593,7 @@ def export(
     writer = FORMATS[format_name]
     folder, target = _destination(run, o, writer)
     grid = run.grid()
-    selection = _selection_of(run, o)
+    selection = _selection_of(run, o.time, o.period)
     conversions: list[dict[str, str]] = []
     parts = []
     for name in variables_of(o):
@@ -607,28 +618,28 @@ def export(
     return written
 
 
-def reaches(run: Run, options: ExportOptions) -> bool:
-    """Whether the time or the period of a request falls in the run, one window of a long one."""
+def reaches(run: Run, time: Any = None, period: Any = None) -> bool:
+    """Whether a time or a period falls in the run, one window of a long one."""
     try:
-        _selection_of(run, options)
+        _selection_of(run, time, period)
     except ConfigError:
         return False
     return True
 
 
-def _selection_of(run: Run, options: ExportOptions) -> Selection:
+def _selection_of(run: Run, time: Any, period: Any) -> Selection:
     """The periods `time` or `period` select, every one when neither is given."""
     bounds = _epoch(run.dataset()["time_bounds"].values)
     ends = bounds[:, 1].astype("datetime64[s]")
     indices = np.arange(len(ends))
-    if options.time is not None:
-        indices = np.asarray([run.period(options.time)])
-    elif options.period is not None:
-        first, last = (_stamp(value) for value in options.period)
+    if time is not None:
+        indices = np.asarray([run.period(time)])
+    elif period is not None:
+        first, last = (_stamp(value) for value in period)
         indices = np.flatnonzero((bounds[:, 1] > first) & (bounds[:, 0] <= last))
         if indices.size == 0:
             raise _refused(
-                f"the period {options.period} overlaps no period of {run.name}, which runs "
+                f"the period {period} overlaps no period of {run.name}, which runs "
                 f"from {ends[0]} to {ends[-1]}"
             )
     return Selection(indices, bounds)
@@ -662,6 +673,8 @@ def _reduce_one(
     """Read one variable of the request and reduce it."""
     if kind == "mesh":
         return Reduced("mesh", MESH, units="m")
+    if kind == "run":
+        return Reduced("run", RUN, name=run.name)
     if kind == "raster":
         return _read_raster(run, name)
     if kind == "layer":

@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from hydromodpy.call import Bounds, Call, Clock, check_stop
+from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase, project_class
-from hydromodpy.errors import ConfigError, NotFoundError, PipelineError
+from hydromodpy.errors import ConfigError, DisplayError, NotFoundError, PipelineError
 from hydromodpy.io import atomic_write_text, sha256_value
 from hydromodpy.options import field_at
+from hydromodpy.pipeline.figures import draw_run
 from hydromodpy.platform import terminate_as_interrupt
 from hydromodpy.runs.identity import files_named, source_digest
 from hydromodpy.runs.run import Run
@@ -143,15 +145,15 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
 # -- playing it ----------------------------------------------------------------------------------
 
 
-def _run_of(job: Job, call: Call) -> Run | None:
-    """Play the project of a job, or call its function."""
+def _run_of(job: Job, call: Call) -> tuple[Run | None, FiguresOptions]:
+    """Play the project of a job, or call its function. Give the figures that are left to draw."""
     from hydromodpy.pipeline.run import run
 
     if job.case.function is None:
         project = project_of(laid_over(job.case.project, set=job.values))
         while True:
             try:
-                return run(project, call)
+                return run(project, call, draw=False), project.figures
             except PipelineError as error:
                 if error.code != "E507":
                     raise
@@ -162,9 +164,9 @@ def _run_of(job: Job, call: Call) -> Run | None:
 
     out = job.case.function.load()(pd.Series(job.row), call)
     if isinstance(out, ProjectBase):
-        return run(out, call)
+        return run(out, call, draw=False), out.figures
     if out is None or isinstance(out, Run):
-        return out
+        return out, FiguresOptions()
     raise ConfigError(
         f"the case function returned a {type(out).__name__}, return a Run, a Project or None",
         code="E101",
@@ -246,11 +248,15 @@ def play(job: Job) -> dict:
     call = Call(job.root, job.data_root, bounds=job.bounds, lock=job.lock, clock=Clock())
     record = {"schema": RECORD_SCHEMA, "digest": job.digest, "run": job.name, "error": None}
     try:
-        run = _run_of(job, call)
+        run, figures = _run_of(job, call)
         if run is None:
             record["status"] = "skipped"
         else:
             record |= {"status": run.status, **_found_in(run)}
+            try:
+                draw_run(figures, run)
+            except DisplayError as error:  # the case is complete, the campaign says it at its end
+                record["error"] = f"DisplayError: {error}"
     except (Exception, KeyboardInterrupt) as error:  # `hmp stop` of one case is an interrupt
         message = " ".join(str(error).split())
         status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"

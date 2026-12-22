@@ -24,17 +24,19 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from hydromodpy.call import Call, check_stop
+from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import keys_of, laid_over, project_of
 from hydromodpy.config.load import read as read_project
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.sites import SitesOptions
 from hydromodpy.config.write import tables_of
-from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.errors import ConfigError, DisplayError, UsageError
+from hydromodpy.pipeline.figures import draw_asked
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.folder import sealed
 from hydromodpy.runs.zarr_store import Study
@@ -60,6 +62,7 @@ class Campaign:
     study: Any
     parallel: int | None = None
     memory_per_case: float | None = None  # bytes
+    figures: FiguresOptions = field(default_factory=FiguresOptions)
 
 
 # -- what is played ------------------------------------------------------------------------------
@@ -223,6 +226,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
         study=project.study,
         parallel=options.parallel,
         memory_per_case=options.memory_per_case,
+        figures=project.figures,
     )
 
 
@@ -319,6 +323,8 @@ def frame_of(campaign: Campaign, records: dict[str, dict]):
     # a table without coordinates is a plain DataFrame
     located = isinstance(campaign.sites, gpd.GeoDataFrame)
     shape = campaign.sites.geometry.name if located else None
+    crs = campaign.sites.crs if located else None
+    crs = crs or next((r["crs"] for r in records.values() if r.get("crs")), None)
     rows = []
     for job in campaign.jobs:
         record = records.get(job.name, {"run": job.name, "status": "pending"})
@@ -333,12 +339,21 @@ def frame_of(campaign: Campaign, records: dict[str, dict]):
                 **{k: record.get(k) for k in ("status", "label", "error", "seconds")},
                 "catchment_area": record.get("area"),
                 **{key: values.get(key) for key in measured},
-                "geometry": from_wkb(polygon) if polygon else job.row.get(shape),
+                "geometry": _brought(from_wkb(polygon), record.get("crs"), crs)
+                if polygon
+                else job.row.get(shape),
             }
         )
-    crs = campaign.sites.crs if located else None
-    crs = crs or next((r["crs"] for r in records.values() if r.get("crs")), None)
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)
+
+
+def _brought(shape, given: str | None, wanted):
+    """The catchment of a run in the CRS of the result table."""
+    import geopandas as gpd
+
+    if given is None or wanted is None:
+        return shape
+    return gpd.GeoSeries([shape], crs=given).to_crs(wanted).iloc[0]
 
 
 def written(campaign: Campaign, records: dict[str, dict]):
@@ -358,6 +373,7 @@ def _is_done(job: Job, record: dict | None) -> bool:
         record is not None
         and record["status"] in ("completed", "skipped")
         and record["digest"] == job.digest
+        and record.get("error") is None  # a figure of a complete case failed: it is drawn again
         and (record["status"] == "skipped" or sealed(job.root / "runs" / record["run"]))
     )
 
@@ -382,7 +398,16 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
             on_case(record)
 
     _play_all(campaign, [job for job in campaign.jobs if job.name not in done], call, ended)
-    return written(campaign, done)
+    frame = written(campaign, done)
+    draw_asked(campaign.figures, "sites", frame, campaign.root / "campaigns" / campaign.name)
+    undrawn = [r for r in done.values() if r["status"] == "completed" and r.get("error")]
+    if undrawn:
+        raise DisplayError(
+            f"the campaign is complete, a figure of {len(undrawn)} cases is not drawn, first "
+            f"{undrawn[0]['run']}: {undrawn[0]['error']}",
+            code="E700",
+        )
+    return frame
 
 
 def run(
@@ -414,6 +439,7 @@ def run(
         sites=sites,
         jobs=_jobs_of(sites, [one], call=call, name=name, bind=None),
         study=Study.model_validate(written["study"]) if "study" in written else None,
+        figures=FiguresOptions.model_validate(written.get("figures", {})),
         parallel=parallel,
     )
     return _play(campaign, call, on_case)

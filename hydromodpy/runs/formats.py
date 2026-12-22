@@ -66,7 +66,7 @@ class Reduced:
     or a table, a GeoDataFrame for a layer, a dict (values, transform, crs) for a raster.
     """
 
-    kind: str  # "field", "series", "table", "layer", "raster" or "mesh"
+    kind: str  # "field", "series", "table", "layer", "raster", "mesh" or "run"
     variable: str  # the name of today, after the conversions
     data: Any = None
     units: str = ""
@@ -121,9 +121,10 @@ def _crs_of(grid: Grid) -> str | None:
     return f"EPSG:{crs}" if isinstance(crs, int) else str(crs)
 
 
-def _path(ctx: WriteContext, label: str = "") -> Path:
-    """`file` when the request names one, else `<variable>[_<instant>]` under the folder;
-    the instant is in the name only for a format of one instant per file."""
+def path_of(ctx: WriteContext, label: str = "") -> Path:
+    """The file a writer writes: `file` when the request names one, else
+    `<variable>[_<instant>]` under the folder; the instant is in the name only for a
+    format of one instant per file. A plugin format of the annex reads it too."""
     one = ctx.format.instants == "one"
     if ctx.file is not None:
         if one and len(ctx.reduced.labels) > 1:
@@ -186,7 +187,7 @@ def write_netcdf(ctx: WriteContext) -> list[Path]:
     if "time" in ds.coords:
         ds["time"].attrs = dict(TIME_ATTRS)
         ds["time"].encoding = {}
-    out = _path(ctx)
+    out = path_of(ctx)
     ds.to_netcdf(out, engine="netcdf4")
     return [out]
 
@@ -205,7 +206,7 @@ def write_geotiff(ctx: WriteContext) -> list[Path]:
         values = reduced.data["values"]
         band = np.where(np.isfinite(values), values, ctx.nodata).astype("float32")
         transform = Affine(*reduced.data["transform"])
-        out = _path(ctx)
+        out = path_of(ctx)
         _write_raster(out, band, transform, reduced.data["crs"] or None, ctx.crs, ctx.nodata)
         return [out]
     values = np.asarray(reduced.data.values, dtype=float)  # (t, face)
@@ -213,8 +214,9 @@ def write_geotiff(ctx: WriteContext) -> list[Path]:
     resolution = ctx.resolution or float(np.sqrt(np.min(grid.area)))
     xy = np.asarray(grid.vertices, dtype=float)[:, :2]
     (xmin, ymin), (xmax, ymax) = xy.min(axis=0), xy.max(axis=0)
-    width = int(np.ceil((xmax - xmin) / resolution))
-    height = int(np.ceil((ymax - ymin) / resolution))
+    # a rounding of the last digit is not one more pixel
+    width = int(np.ceil((xmax - xmin) / resolution - 1e-6))
+    height = int(np.ceil((ymax - ymin) / resolution - 1e-6))
     if width * height > MAX_GEOTIFF_PIXELS:
         raise ConfigError(
             f"a raster of {width * height:,} pixels at {resolution:g} m is above the "
@@ -229,7 +231,7 @@ def write_geotiff(ctx: WriteContext) -> list[Path]:
     for label, column in zip(reduced.labels, values, strict=True):
         band = np.where(cell >= 0, column[np.clip(cell, 0, None)], np.nan)
         band = np.where(np.isfinite(band), band, ctx.nodata).astype("float32")
-        out = _path(ctx, label)
+        out = path_of(ctx, label)
         _write_raster(
             out, band.reshape(height, width), transform, _crs_of(grid), ctx.crs, ctx.nodata
         )
@@ -302,7 +304,7 @@ def write_csv(ctx: WriteContext) -> list[Path]:
     """Write the table as a CSV: `,` separator, `.` decimal mark whatever the locale,
     UTF-8, times as ISO text."""
     frame = _frame_of(ctx)
-    out = _path(ctx)
+    out = path_of(ctx)
     frame.to_csv(out, index=False, sep=",", decimal=".", lineterminator="\n", encoding="utf-8")
     return [out]
 
@@ -310,7 +312,7 @@ def write_csv(ctx: WriteContext) -> list[Path]:
 def write_parquet(ctx: WriteContext) -> list[Path]:
     """Write the table as a Parquet file."""
     frame = _frame_of(ctx)
-    out = _path(ctx)
+    out = path_of(ctx)
     frame.to_parquet(out, index=False)
     return [out]
 
@@ -374,7 +376,7 @@ def _short_names(frame):
 
 def write_geopackage(ctx: WriteContext) -> list[Path]:
     """Write one GeoPackage with one layer per variable, named after it."""
-    out = _path(ctx)
+    out = path_of(ctx)
     out.unlink(missing_ok=True)  # an older file would keep its other layers
     for reduced in ctx.parts:
         frame = _vector_frame(ctx, reduced)
@@ -387,7 +389,7 @@ def write_geopackage(ctx: WriteContext) -> list[Path]:
 def write_shapefile(ctx: WriteContext) -> list[Path]:
     """Write one Shapefile; column names are cut to ten characters, the `.prj` carries
     the CRS."""
-    out = _path(ctx)
+    out = path_of(ctx)
     _short_names(_vector_frame(ctx, ctx.reduced)).to_file(out, driver="ESRI Shapefile")
     return [out]
 
@@ -410,7 +412,7 @@ def write_vtu(ctx: WriteContext) -> list[Path]:
                 cell_data[f"{reduced.variable}_l{layer}"] = values[k, layer]
         else:
             cell_data[reduced.variable] = values[k]
-        out = _path(ctx, label)
+        out = path_of(ctx, label)
         to_vtu(ctx.grid, out, cell_data=cell_data)
         paths.append(out)
     return paths
@@ -442,7 +444,7 @@ def write_msh(ctx: WriteContext) -> list[Path]:
         triangles=np.asarray(grid.cells, dtype=np.int64)[:, :3],
         edge_labels=labels,
     )
-    return [write_msh(_path(ctx), triangulation)]
+    return [write_msh(path_of(ctx), triangulation)]
 
 
 FORMATS: dict[str, Format] = {

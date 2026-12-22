@@ -98,5 +98,6 @@ GROUPS = {
     "mesh.engine": "a mesh engine function that returns a Grid",
     "calibration.evaluator": "a `Kind` of target: its options, what it gets ready, and the cost of a trial",
     "calibration.optimizer": "a `Method` of search: a generator that yields points and gets their trials",
+    "figure": "a function that draws a run, a session or the sites of a campaign",
 }
-"""The seven entry-point groups."""
+"""The eight entry-point groups."""

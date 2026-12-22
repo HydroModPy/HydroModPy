@@ -30,7 +30,12 @@ from hydromodpy.errors import NotFoundError, TerrainError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.cells import line_crossing_cell_mask, vector_cell_mask
 from hydromodpy.model import Model
-from hydromodpy.runs.network_options import NetworkOptions, parse_visible_flow
+from hydromodpy.runs.network_options import (
+    DEFAULT_SEEPAGE_THRESHOLD,
+    DEFAULT_VISIBLE_FLOW,
+    NetworkOptions,
+    parse_visible_flow,
+)
 from hydromodpy.runs.run import Run
 from hydromodpy.scoring import METRICS, distance_gap, distance_mean
 from hydromodpy.terrain.dem import Site
@@ -243,7 +248,10 @@ def prepare_network(
                 "the catchment polygon, or set clip_to_catchment = false",
                 code="E1002",
             )
-    if not np.isfinite(ground.mean_recharge):
+    recharge = ground.mean_recharge
+    if options.seepage_threshold == 0.0 and not np.isfinite(recharge):
+        recharge = 0.0  # a zero threshold needs no recharge
+    if not np.isfinite(recharge):
         raise NotFoundError(
             "the ground carries no mean recharge, which scales the threshold of a stream",
             code="E002",
@@ -266,7 +274,7 @@ def prepare_network(
         face_node_connectivity=grid.cells,
         cell_centroids=grid.centres,
         cell_area_m2=ground.area,
-        mean_recharge_m_s=ground.mean_recharge,
+        mean_recharge_m_s=recharge,
         tau_specific_ratio=options.seepage_threshold,
         inactive_mask=~ground.active,
         excluded=ground.open_water,
@@ -573,6 +581,33 @@ def _release_and_bounds(run: Run) -> tuple[np.ndarray, np.ndarray | None]:
     release = np.asarray(run.field("groundwater_release").values, dtype="float64")
     bounds = np.asarray(data["time_bounds"].values) if "time_bounds" in data else None
     return release, bounds
+
+
+def flowing_of_run(
+    run: Run,
+    *,
+    visible_flow: str = DEFAULT_VISIBLE_FLOW,
+    seepage_threshold: float = DEFAULT_SEEPAGE_THRESHOLD,
+) -> tuple[np.ndarray, NetworkGeometry]:
+    """The cells that flow at each saved step of a run, (time, face), without a mapped network.
+
+    A cell seeps above `seepage_threshold` times the mean recharge, and flows when the release
+    routed to it reaches `visible_flow`. The geometry holds the graph, the outlet and the catchment.
+    """
+    ground = ground_of_run(run)
+    options = NetworkOptions(seepage_threshold=seepage_threshold, max_catchment_mismatch=False)
+    geometry = prepare_network(ground, ground.active, options).geometry
+    release, _ = _release_and_bounds(run)
+    visible, outlet_share = parse_visible_flow(visible_flow)
+    state = flowing_cells(
+        release,
+        threshold_m3_s=geometry.threshold_m3_s,
+        metric=geometry.metric,
+        visible_discharge_m3_s=visible,
+        outlet_share=outlet_share,
+        outlet=geometry.outlet,
+    )
+    return np.atleast_2d(state.flowing), geometry
 
 
 def _observed_of_run(run: Run, observed: Any):

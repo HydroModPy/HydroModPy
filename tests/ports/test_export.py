@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hydromodpy.runs import FORMATS
+from hydromodpy.runs import FORMATS, formats
 from hydromodpy.runs.export import export
 from tests.unit.run_folders import N_CELLS, make_run, triangle_grid_of
 
@@ -27,7 +27,7 @@ def run(tmp_path):
 
 def test_the_registry_holds_one_format_per_name_with_str_keys():
     assert isinstance(FORMATS, dict) or hasattr(FORMATS, "keys")
-    assert set(FORMATS) == {
+    assert set(formats.FORMATS) == {
         "netcdf",
         "geotiff",
         "csv",

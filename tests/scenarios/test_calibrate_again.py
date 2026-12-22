@@ -16,7 +16,7 @@ from hydromodpy.api.verbs import run_of
 from hydromodpy.calibration.journal import lines_of, open_session
 from hydromodpy.campaign.calibrate import calibrate as calibrate_sites
 from hydromodpy.config.load import load
-from hydromodpy.errors import CalibrationError, UsageError
+from hydromodpy.errors import CalibrationError, DisplayError, UsageError
 from hydromodpy.pipeline.calibrate import calibrate, promote
 from hydromodpy.pipeline.run import run
 from hydromodpy.runs.label import label
@@ -338,3 +338,27 @@ def test_days_a_former_phase_was_fitted_on_are_no_check(made):
         ["2001-01-01", "2001-12-31"],
     ]
     assert label(done).name == "calibrated"
+
+
+FIGURES = """
+[figures]
+on_error = "raise"
+[figures.draw.too_early]
+figure = "map"
+time = "1990-01-01"
+"""
+
+
+def test_a_figure_that_fails_leaves_the_session_and_its_run_complete(made):
+    root = made(CAL + FIGURES)
+    with pytest.raises(DisplayError, match="figure too_early is not drawn"):
+        calibrate(project(root))
+    session = open_session(root / "sessions" / "cal")
+    assert (session.status, list(session.runs())) == ("completed", ["cal"])
+    # another figure is drawn in the kept run, and nothing is solved
+    small_file(root, TEXT)
+    file = root / "project.toml"
+    file.write_text(file.read_text() + CAL + "[figures.draw.hydrograph]\n")
+    again = calibrate(project(root))
+    assert again.path == session.path
+    assert (root / "runs" / "cal" / "figures" / "hydrograph.png").is_file()

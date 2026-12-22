@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from typing import get_origin
 
 import pytest
 
@@ -54,6 +55,8 @@ def _shortest_problems(tables: dict, cls, path: tuple[str, ...] = ()) -> list[st
         here = ".".join((*path, key))
         if isinstance(value, dict):
             sub = class_of(annotation, value)
+            if get_origin(annotation) is dict:
+                continue  # names chosen by the user, a table is its only form
             if sub is None:
                 problems.append(here)  # the field takes a bare value, not a table
             elif sub.shorthand and list(value) == [sub.shorthand]:

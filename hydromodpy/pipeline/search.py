@@ -40,6 +40,9 @@ from hydromodpy.runs.folder import stem_of
 ON_BOUND = 1e-3
 """Share of its range within which a value is said to be on its bound."""
 
+KEPT_DRAWS = 1000
+"""The most draws of a posterior a session keeps."""
+
 
 @dataclass(frozen=True)
 class Group:
@@ -184,7 +187,17 @@ def search_group(
         "unrecorded": unrecorded,
         "laws": group.shared.laws(result.values),
         "uncertainty": sure,
+        "sample": sample_of(result),
     }
+
+
+def sample_of(result: Result) -> list[dict[str, float]] | None:
+    """The posterior sample of a phase in SI, at most `KEPT_DRAWS` even draws, None for a point."""
+    points = result.answer.sample
+    if points is None:
+        return None
+    even = np.unique(np.linspace(0, len(points) - 1, min(len(points), KEPT_DRAWS)).astype(int))
+    return [result.space.values(points[i]) for i in even]
 
 
 def at_bounds(result: Result) -> list[str]:

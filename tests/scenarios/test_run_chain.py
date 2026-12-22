@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from hydromodpy.call import Call
-from hydromodpy.errors import ConfigError, PipelineError, SolverError
+from hydromodpy.errors import ConfigError, DisplayError, PipelineError, SolverError
 from hydromodpy.model.wells import Well
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.pipeline.replay import replay
@@ -34,6 +34,18 @@ def test_a_run_in_windows_gives_the_run_in_one_piece(scratch):
     np.testing.assert_array_equal(np.concatenate([heads(r) for r in chain]), heads(whole))
     assert [r.provenance()["chain"]["index"] for r in chain] == [1, 2, 3]
     assert chain[1].provenance()["parents"][0]["run_id"] == chain[0].run_id
+
+
+def test_a_dated_figure_is_drawn_in_the_window_that_holds_its_date(scratch):
+    maps = 'figures.draw.map={ time = ["2001-02-10", "2001-06-10"], overlays = [] }'
+    one = 'figures.draw.june={ figure = "map", time = "2001-06-10", overlays = [] }'
+    raises = 'figures.on_error="raise"'
+    last = run(small(scratch, 'run.chunk="4 months"', maps, one, raises))
+    drawn = [sorted(f.name for f in (r.path / "figures").glob("*")) for r in last.chain()]
+    assert drawn == [["map.png"], ["june.png", "map.png"], []]
+    nowhere = 'figures.draw.map={ time = "1990-01-01" }'
+    with pytest.raises(DisplayError, match="figure map is not drawn"):
+        run(small(scratch, 'run.chunk="4 months"', nowhere, raises))
 
 
 def test_a_chain_goes_on_from_its_last_completed_window(scratch):

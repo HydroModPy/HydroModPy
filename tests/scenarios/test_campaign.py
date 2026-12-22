@@ -23,13 +23,14 @@ import pytest
 import rasterio
 from affine import Affine
 
+from hydromodpy.api.verbs import report
 from hydromodpy.call import Call
 from hydromodpy.campaign import cluster
 from hydromodpy.campaign.run import run, run_project
-from hydromodpy.campaign.sites import read
+from hydromodpy.campaign.sites import read, read_results
 from hydromodpy.cli.main import main
 from hydromodpy.config.load import load
-from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.runs.run import open
 from tests.small_project import TEXT, small_file
 
@@ -187,7 +188,11 @@ def test_a_project_with_a_sites_section_plays_its_cases(scratch):
     assert list(result["run"]) == ["a-low", "a-high"]  # <site>-<case>
     assert (result["status"] == "completed").all()
     assert result.set_index("run").loc["a-low", "model.K"] == pytest.approx(5e-5)
-    assert (scratch / "campaigns" / "campaign.parquet").is_file()  # named after [run]
+    table = scratch / "campaigns" / "campaign.parquet"
+    assert table.is_file()  # named after [run]
+    page = report(str(table), str(scratch / "report.html"))["report"]
+    text = Path(page).read_text(encoding="utf-8")
+    assert text.count("<img") >= 2 and "not drawn" not in text  # model.K is not the same everywhere
 
 
 def test_a_project_with_a_design_samples_its_parameters(scratch):
@@ -383,9 +388,20 @@ def test_two_cases_with_one_solution_share_their_run(scratch):
 
 
 def test_a_case_that_is_stopped_leaves_its_record(scratch, monkeypatch):
-    def stopped(project, call):
+    def stopped(project, call, **_):
         raise KeyboardInterrupt("someone asked")
 
     monkeypatch.setattr("hydromodpy.pipeline.run.run", stopped)
     record = cluster.one(load(dated(scratch, "site\na\n")), 0)
     assert (record["status"], record["error"]) == ("stopped", "KeyboardInterrupt: someone asked")
+
+
+def test_a_figure_that_fails_leaves_its_cases_complete(scratch):
+    figures = '[figures]\non_error = "raise"\n[figures.draw.too_early]\nfigure = "map"\ntime = "1990-01-01"\n'
+    write_project(scratch, PROJECT + '\n[sites]\ntable = "sites.csv"\n' + figures)
+    write_sites(scratch, {"a": "1e-5 m/s"})
+    with pytest.raises(DisplayError, match="a figure of 1 cases is not drawn, first a: "):
+        run_project(load(scratch / "project.toml"), Call.local(scratch))
+    (row,) = read_results(scratch / "campaigns" / "campaign.parquet").to_dict("records")
+    assert row["status"] == "completed" and row["catchment_area"] > 0
+    assert "too_early is not drawn" in row["error"]

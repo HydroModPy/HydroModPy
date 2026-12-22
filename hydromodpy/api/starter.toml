@@ -19,3 +19,8 @@ K = "1e-4 m/s"
 Sy = 0.05
 drain = true
 recharge = { values = [1.0, 0.4, 0.9, 1.6, 0.2, 0.0, 0.1, 0.0, 0.5, 1.2, 1.4, 0.7], unit = "mm/day" }
+
+# Drawn at the end of the run in runs/demo/figures/. `hmp figure runs/demo` lists the other ones.
+[figures.draw]
+hydrograph = {}
+depth_in_august = { figure = "map", variable = "water_table_depth", time = "2001-08-15" }

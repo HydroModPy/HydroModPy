@@ -16,7 +16,6 @@ Every key keeps the name of the layer that wrote it, so a refusal says where to 
 from __future__ import annotations
 
 import copy
-import difflib
 import os
 import tomllib
 from collections.abc import Mapping
@@ -28,7 +27,7 @@ from pydantic import BaseModel, ValidationError
 
 from hydromodpy.config.check import check
 from hydromodpy.config.schema import Document, ProjectBase, project_class
-from hydromodpy.errors import ConfigError
+from hydromodpy.errors import ConfigError, nearest
 from hydromodpy.options import (
     Options,
     class_of,
@@ -280,15 +279,20 @@ def read_assignments(texts: tuple[str, ...] | list[str]) -> dict[str, Any]:
         key, equal, right = text.partition("=")
         if not equal:
             raise ConfigError(f"--set {text!r} has no '=', write key.path=value", code="E101")
-        try:
-            value = tomllib.loads(f"v = {right.strip()}")["v"]
-        except tomllib.TOMLDecodeError:
-            value = right.strip()
+        value = value_of(right)
         known = field_at(project_class(), keys_of(key))
         if not isinstance(value, str) and known is not None and reads_text(known.annotation):
             value = right.strip()
         out[key.strip()] = value
     return out
+
+
+def value_of(text: str) -> Any:
+    """A value written on a command line, read as TOML, and the text itself when it is not TOML."""
+    try:
+        return tomllib.loads(f"v = {text.strip()}")["v"]
+    except tomllib.TOMLDecodeError:
+        return text.strip()
 
 
 def keys_of(dotted: str) -> Path_:
@@ -378,8 +382,7 @@ def _sentence(document: Document, error: Mapping[str, Any]) -> str:
         annotation = above.annotation if above is not None else project_class()
         cls = class_of(annotation, document_at(document, parents))
         known = list(cls.model_fields) if cls is not None else []
-        near = difflib.get_close_matches(key, known, n=1)
-        message = f"no such key, did you mean {near[0]}?" if near else "no such key"
+        message = f"no such key{nearest(key, known)}"
     return f"{'.'.join(keys) or 'the project'}: {message} ({origin})"
 
 

@@ -1,0 +1,83 @@
+"""Draw what `[figures]` asks, once a run, a calibration or a campaign is complete.
+
+The first argument of a figure says what it draws: `run` a sealed run, which may be one a calibration
+or a campaign kept, `session` a calibration, `sites` the table of a campaign. All of them come after
+the numbers are written. The files go in `figures/` of the folder of the
+subject. They are not part of the seal: a figure is drawn again from the results at any time, so the
+same project with another `[figures]` draws and does not solve.
+
+A figure that fails never touches the numbers. It gives a warning, or an error with
+`[figures] on_error = "raise"`, and the run stays complete in both cases.
+"""
+
+from __future__ import annotations
+
+import warnings
+from pathlib import Path
+from typing import Any, Literal
+
+from hydromodpy.config.figures import FiguresOptions
+from hydromodpy.errors import DisplayError, HmpError
+from hydromodpy.runs.export import reaches
+from hydromodpy.runs.run import Run
+
+
+def draw_asked(
+    asked: FiguresOptions, kind: Literal["run", "session", "sites"], subject: Any, folder: Path
+) -> list[Path]:
+    """Draw the figures of a project whose subject is `kind`, and give their files."""
+    if not asked.draw:
+        return []
+    # matplotlib is imported by a project with figures only
+    from hydromodpy.figures.request import draw, subject_of, write
+
+    files = []
+    for name, table in asked.draw.items():
+        figure = table.get("figure", name)
+        if subject_of(figure) != kind:
+            continue
+        options = {key: value for key, value in table.items() if key != "figure"}
+        try:
+            files += write(draw(figure, subject, options), folder / name, asked.formats)
+        except Exception as error:  # noqa: BLE001 - the numbers are written, a drawing cannot lose them
+            failure = _failure(name, error)
+            if asked.on_error == "raise":
+                raise failure from error
+            warnings.warn(str(failure), UserWarning, stacklevel=2)
+    return files
+
+
+def draw_run(asked: FiguresOptions, done: Run) -> None:
+    """Draw the figures of a complete run. In a run cut in windows, each draws the times it holds."""
+    if not asked.draw:
+        return
+    parts = done.chain()
+    drawn: list[dict[str, Any]] = [{} for _ in parts]
+    for name, table in asked.draw.items():
+        held = [_within(part, table) if len(parts) > 1 else table for part in parts]
+        if all(one is None for one in held):
+            held[-1] = table  # no window holds the date: the last one says so
+        for tables, one in zip(drawn, held, strict=True):
+            tables |= {} if one is None else {name: one}
+    for part, tables in zip(parts, drawn, strict=True):
+        draw_asked(asked.model_copy(update={"draw": tables}), "run", part, part.path / "figures")
+
+
+def _within(part: Run, table: dict[str, Any]) -> dict[str, Any] | None:
+    """A figure with the times a window holds, None when it holds none of them."""
+    time, period = table.get("time"), table.get("period")
+    try:
+        if isinstance(time, list):
+            held = [one for one in time if reaches(part, one)]
+            return table | {"time": held} if held else None
+        return table if reaches(part, time, period) else None
+    except ValueError:  # it is no date: the figure refuses it, in its own words
+        return table
+
+
+def _failure(name: str, error: Exception) -> DisplayError:
+    """The refusal of a figure, or the failure of the library that draws it."""
+    if isinstance(error, HmpError):
+        return DisplayError(f"figure {name} is not drawn: {error.message}", code="E700")
+    words = " ".join(str(error).split())
+    return DisplayError(f"figure {name} is not drawn, {type(error).__name__}: {words}", code="E702")

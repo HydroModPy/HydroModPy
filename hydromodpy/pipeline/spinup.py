@@ -14,6 +14,7 @@ from datetime import datetime
 import numpy as np
 
 from hydromodpy.call import Call
+from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.errors import ConfigError
 from hydromodpy.model.initial import InitialOptions, PriorState, SpinupOptions
@@ -101,7 +102,13 @@ def spinup(project: ProjectBase, call: Call | None = None) -> SpinupResult:
         named = project.run.model_copy(update=changes | {"name": f"{SPINUP_PREFIX}_{index}"})
         # the transports wait for the real run, a cycle only brings the head to its regime
         one = project.model_copy(
-            update={"run": named, "model": model, "transport": {}, "export": []}
+            update={
+                "run": named,
+                "model": model,
+                "transport": {},
+                "export": [],
+                "figures": FiguresOptions(),
+            }
         )
         done = run(one, call)
         after = state_of(done, lakes)

@@ -171,6 +171,12 @@ SURFACE_TERMS = ("budget_drain", "budget_surface_excess")
 the external outflow of the streams and the lakes."""
 
 
+def catchment_rows(budgets):
+    """The rows of the table `budgets` over the catchment, the whole domain when it has none."""
+    zones = set(budgets["zone_id"])
+    return budgets[budgets["zone_id"] == ("catchment" if "catchment" in zones else "domain")]
+
+
 def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[str, np.ndarray]:
     """What leaves the catchment, from the tables `budgets` and `timeseries` of a run, in m3/s.
 
@@ -179,8 +185,7 @@ def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[
     plus the `runoff` of the land, (time,). The wells are counted with the sign of the budget,
     negative when they pump. The catchment is the one of the table, else the whole domain.
     """
-    zones = set(budgets["zone_id"])
-    rows = budgets[budgets["zone_id"] == ("catchment" if "catchment" in zones else "domain")]
+    rows = catchment_rows(budgets)
     steps = np.unique(budgets["timestep"])
 
     def per_step(frame, column: str) -> np.ndarray:

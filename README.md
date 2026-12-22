@@ -35,7 +35,7 @@ pip install hydromodpy
 ```
 
 Optional extras: `[calibration]` (CMA-ES), `[mesh]` (gmsh), `[mf6api]`
-(the MODFLOW 6 API), `[viz]`, `[metrics]`, `[sftp]`, and `[all]` for every
+(the MODFLOW 6 API), `[metrics]`, `[sftp]`, and `[all]` for every
 one of them. Solver binaries
 (MODFLOW 6, MODFLOW-NWT, MODPATH, MT3D-USGS) are downloaded on demand into
 `~/.cache/hydromodpy/bin/` on first solver run, or eagerly with

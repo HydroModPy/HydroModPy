@@ -4,6 +4,7 @@
     run = hmp.run(hmp.config.load("project.toml"))      # what `hmp run project.toml` does
     run.field("water_table_depth").isel(time=-1)
     hmp.runs.open("runs/demo").table("budgets")         # an older run
+    hmp.figures.hydrograph(run)                         # a matplotlib Figure
 
 One step at a time, with your own hands on the Model between two:
 
@@ -24,6 +25,8 @@ FACADE = {
     "calibrate": "hydromodpy.pipeline.calibrate",
     "spinup": "hydromodpy.pipeline.spinup",
     "replay": "hydromodpy.pipeline.replay",
+    "overview": "hydromodpy.pipeline.overview",
+    "report": "hydromodpy.figures.report",
     "Run": "hydromodpy.runs.run",
     "Call": "hydromodpy.call",
     "Clock": "hydromodpy.call",
@@ -55,6 +58,7 @@ FOLDERS = {
     "sites": "hydromodpy.campaign.sites",
     "campaign": "hydromodpy.campaign",
     "calibration": "hydromodpy.calibration",
+    "figures": "hydromodpy.figures",
 }
 """Public name -> the module it is: `hmp.runs.find`, `hmp.sites.read`."""
 

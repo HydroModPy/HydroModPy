@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import types
 from collections.abc import Mapping
 from pathlib import Path
@@ -11,7 +10,7 @@ from typing import Any, Literal, Union, get_args, get_origin
 from hydromodpy.config.load import document_at, read_toml
 from hydromodpy.config.schema import ProjectBase, project_class
 from hydromodpy.config.write import toml_text
-from hydromodpy.errors import NotFoundError
+from hydromodpy.errors import NotFoundError, nearest
 from hydromodpy.options import Options, class_of, classes_of, entry_annotation, field_at
 from hydromodpy.runs.changes import Changes, changes
 
@@ -47,10 +46,7 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
     tables = document.values if document is not None else None
     found = field_at(project_class(), keys, tables)
     if found is None:
-        near = difflib.get_close_matches(key, every_key(), n=1)
-        hint = (
-            f", did you mean {near[0]}?" if near else ", `hmp config explain model` lists the keys"
-        )
+        hint = nearest(key, every_key()) or ", `hmp config explain model` lists the keys"
         raise NotFoundError(f"no key {key!r} in a project file{hint}", code="E002")
     out: dict[str, Any] = {
         "key": key,

@@ -1,0 +1,153 @@
+"""The animation of a run: one map per saved period, written as a GIF.
+
+    hmp.figures.animation(run, "water_table_depth", Path("figures") / "depth.gif", seconds=0.2)
+
+One frame per saved period, every `every`-th period, all on the same colour scale so the colours
+compare between frames. The relief and the overlays that do not change with the period are drawn
+once on one figure, and only the cells are recoloured between frames, which is what makes 36 frames
+of a 27 000-cell mesh draw in seconds. The frames are assembled into the GIF by Pillow, straight
+from the PNG buffers of the figure, so no writer of matplotlib and no pyplot is needed.
+
+A mesh of one row or one column has no map to animate: the frames are a sliver, and `animation`
+refuses it and names `figures.section`, the figure that suits a line of cells.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+from pathlib import Path
+from typing import Annotated
+
+import numpy as np
+from pydantic import Field
+
+from hydromodpy.errors import DisplayError
+from hydromodpy.runs.run import Run
+from hydromodpy.runs.score import how_of, steps_in
+
+from . import theme
+from .backdrop import backdrop_at, overlay, seepage
+from .interactive import checked_layer
+from .maps import (
+    USUAL,
+    Layer,
+    Limits,
+    Overlays,
+    Scale,
+    Solute,
+    cell_values,
+    draw_cells,
+    period_name,
+)
+from .quantities import norm_of, shown
+from .timeseries import time_bounds_of
+
+DPI = 150
+"""Resolution of a frame of the GIF, a screen image rather than a print."""
+
+Seconds = Annotated[float, "seconds a frame stays on screen", Field(gt=0)]
+Every = Annotated[int, "one frame every so many saved periods", Field(ge=1)]
+Period = Annotated[
+    tuple[str, str] | None, "two days, both included, that keep only the frames between them"
+]
+
+
+def _checked_period(period: Period) -> Period:
+    """The `period` option, refused when one of its two days is not a date."""
+    if period is None:
+        return None
+    try:
+        first, last = (np.datetime64(str(day), "D") for day in period)
+    except (TypeError, ValueError):
+        raise DisplayError(
+            f"period takes two days (YYYY-MM-DD), got {period!r}", code="E700"
+        ) from None
+    if first > last:
+        raise DisplayError(
+            f"the end {period[1]!r} of the period is before its start {period[0]!r}, exchange them",
+            code="E700",
+        )
+    return period
+
+
+def animation(
+    run: Run,
+    variable: str,
+    path: Path,
+    *,
+    every: Every = 1,
+    period: Period = None,
+    seconds: Seconds = 0.2,
+    overlays: Overlays = USUAL,
+    limits: Limits = None,
+    scale: Scale = None,
+    layer: Layer = None,
+    solute: Solute = None,
+    width: theme.Width = "single",
+) -> list[Path]:
+    """One map per saved period of a field of the run, written as a GIF at `path`.
+
+    The frames share one colour scale, computed over every drawn period. `period` keeps only the
+    frames between two days, both included. The GIF loops forever, one frame for `seconds`.
+    """
+    import PIL.Image
+
+    if every < 1:
+        raise DisplayError(f"every takes one saved period or more, got {every}", code="E700")
+    if seconds <= 0:
+        raise DisplayError(f"seconds takes a positive time, got {seconds}", code="E700")
+    period = _checked_period(period)
+    grid = run.grid()
+    if grid.shape is not None and min(grid.shape) == 1:
+        rows, cols = grid.shape
+        raise DisplayError(
+            f"the mesh is one {'row' if rows == 1 else 'column'} of {grid.n_cells} cells, an "
+            "animation of it is a sliver: draw it with figures.section",
+            code="E700",
+        )
+    checked_layer(run, variable, layer, solute)
+    how = shown(variable)
+    starts, ends, dated = time_bounds_of(run)
+    kept = steps_in(
+        starts.astype("datetime64[s]"), ends.astype("datetime64[s]"), how_of(variable), period
+    )
+    periods = [p for p in range(len(starts))[::every] if kept[p]]
+    if not periods:
+        raise DisplayError(f"no saved period of {run.name} is inside {period}", code="E700")
+    values = [cell_values(run, variable, p, None, layer, solute) for p in periods]
+    log = how.log if scale is None else scale == "log"
+    norm, _ = norm_of(np.concatenate(values), how, limits, log)
+
+    fig, axes = theme.new_figure(width, 1.0)
+    ax = axes[0, 0]
+    back = backdrop_at(run, overlays, periods[0])
+    static = [name for name in overlays if name != "seepage"]  # the seepage mask changes per frame
+    overlay(ax, back, static)
+    colours = draw_cells(ax, back, values[0], how, norm)
+    bar = theme.colour_bar(ax, colours, how.title)
+    bar.ax.tick_params(labelsize=theme.SMALL)
+    theme.signed(fig, run)
+    theme.fit_the_map(fig)
+
+    frames = []
+    seeping = None
+    for p, drawn in zip(periods, values, strict=True):
+        if "seepage" in overlays:
+            if seeping is not None:
+                seeping.remove()
+            wet = run.field("seepage_mask").isel(time=p).values == 1
+            seepage(ax, replace(back, seepage=wet))
+            seeping = ax.collections[-1]
+        colours.set_array(np.where(back.active, drawn, np.nan))  # the relief stays as it was drawn
+        theme.title(ax, how.title, period_name(run, p))
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=DPI)
+        buffer.seek(0)
+        frames.append(PIL.Image.open(buffer).copy())
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=seconds * 1000, loop=0)
+    for frame in frames:
+        frame.close()
+    return [path]

@@ -1,0 +1,441 @@
+"""Baseflow recession analysis on the Brutsaert-Nieber plane: `-dQ/dt` against `Q`.
+
+During periods without recharge, a draining unconfined aquifer controls its own baseflow
+decline so every falling limb collapses onto a power law (Brutsaert and Nieber 1977),
+
+    -dQ / dt = a * Q^b,
+
+where `Q` is discharge (m3 s-1) and `-dQ/dt` is the recession rate (m3 s-2 in tables,
+m3 s-1 day-1 on figures). The non-linear Boussinesq (1904) solution predicts:
+
+- early time: `b = 3`,
+- late time:  `b = 3/2` with `a = 4.804 * (sides / 2) * K^(1/2) * L / (Sy * A^(3/2))`,
+- linear law: `b = 1` (exponential reservoir),
+
+where `K` is hydraulic conductivity (m s-1), `Sy` specific yield (-), `L` draining stream
+length (m), `A` aquifer area (m2) and `sides` the number of draining banks (2 symmetric, 1 for
+a single hillslope). The lower envelope (5th percentile of residuals) isolates pure groundwater
+drainage from faster losses.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+import numpy as np
+import pandas as pd
+from matplotlib.figure import Figure
+from matplotlib.ticker import LogFormatterSciNotation, LogLocator
+from pydantic import Field
+
+from hydromodpy.budget import catchment_rows
+from hydromodpy.errors import DisplayError, HmpError, NotFoundError
+from hydromodpy.runs.run import Run
+from hydromodpy.runs.score import observed_on, record_of
+
+from . import theme
+from .quantities import MM_PER_DAY, shown
+from .timeseries import catchment_recharge
+from .zones import zone_area, zone_cells
+
+SECONDS_PER_DAY = 86_400.0
+BRUTSAERT_NIEBER_CONSTANT = 4.804  # Brutsaert and Nieber (1977) late-time non-linear drainage
+MIN_POINTS = 3  # fewest falling steps that define a power-law slope
+ENVELOPE_QUANTILE = 0.05  # 5th percentile lower envelope (Brutsaert 2008)
+NETWORK_TABLES = ("stream_network", "stream_network_observed")
+A_UNIT = r"m$^{-3/2}$ day$^{-1/2}$"
+REFERENCE_SLOPES = (
+    (3.0, (0, (3, 1, 1, 1)), "b = 3 (early time)"),
+    (1.5, "--", "b = 3/2 (late time)"),
+    (1.0, ":", "b = 1 (linear reservoir)"),
+)
+
+Station = Annotated[str | None, "gauge for observed discharge, needed when the run has several"]
+Outflow = Annotated[
+    Literal["auto", "discharge", "constant_head"],
+    "simulated outflow series: discharge, constant_head, or auto",
+]
+MaxRecharge = Annotated[
+    float | None,
+    "largest recharge rate kept as dry (mm/day); 0 keeps zero-recharge steps only, None keeps all",
+]
+Skip = Annotated[int, "leading periods dropped before extracting recessions", Field(ge=0)]
+StreamLength = Annotated[
+    float | None, "draining stream length in m; read from the run when unset", Field(gt=0.0)
+]
+Sides = Annotated[Literal[1, 2] | None, "draining banks: 2 symmetric, 1 hillslope, None automatic"]
+
+
+# -- science ----------------------------------------------------------------------------------
+
+
+def brutsaert_nieber_coefficient(
+    *, k: float, sy: float, stream_length: float, area: float, sides: int = 2
+) -> float:
+    """Late-time Brutsaert-Nieber recession coefficient `a` in SI (`m^-3/2 s^-1/2`).
+
+    For `-dQ/dt = a Q^(3/2)` with `Q` in m3 s-1 and `t` in s: `k` in m s-1, `sy` dimensionless,
+    `stream_length` in m, `area` in m2, `sides` in {1, 2}.
+    """
+    return BRUTSAERT_NIEBER_CONSTANT * (sides / 2.0) * (k**0.5) * stream_length / (sy * area**1.5)
+
+
+def recession_cloud(
+    discharge: np.ndarray,
+    times_s: np.ndarray,
+    recharge: np.ndarray | None = None,
+    *,
+    max_recharge_m_s: float | None = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract `(Q, -dQ/dt, step_recharge, step_index)` on falling limbs, all in SI.
+
+    Uses forward step differences at the midpoint discharge `Q = (Q_i + Q_{i+1}) / 2`. When
+    `recharge` and `max_recharge_m_s` are given, keeps only transitions where both adjacent
+    periods have recharge `<= max_recharge_m_s`.
+    """
+    q, t = np.asarray(discharge, dtype=float), np.asarray(times_s, dtype=float)
+    if q.size < 2:
+        empty = np.empty(0, dtype=float)
+        return empty, empty, empty, np.empty(0, dtype=np.int64)
+    dt = np.diff(t)
+    rate = np.divide(-np.diff(q), dt, out=np.full(q.size - 1, np.nan), where=dt > 0.0)
+    mid = 0.5 * (q[:-1] + q[1:])
+    step_r = np.full(q.size - 1, np.nan)
+    keep = np.isfinite(rate) & np.isfinite(mid) & (rate > 0.0) & (mid > 0.0)
+    if recharge is not None:
+        r = np.asarray(recharge, dtype=float)
+        step_r = np.maximum(r[:-1], r[1:])
+        if max_recharge_m_s is not None:
+            keep &= np.isfinite(step_r) & (step_r <= float(max_recharge_m_s))
+    idx = np.flatnonzero(keep)
+    return mid[idx], rate[idx], step_r[idx], idx
+
+
+def fit_recession(
+    flow: np.ndarray, rate: np.ndarray, *, quantile: float = ENVELOPE_QUANTILE
+) -> tuple[float, float, float] | None:
+    """Fit `-dQ/dt = a Q^b` in log-log space and its lower envelope `(a, b, a_envelope)` in SI."""
+    if flow.size < MIN_POINTS:
+        return None
+    log_q, log_r = np.log(flow), np.log(rate)
+    slope, intercept = np.polyfit(log_q, log_r, 1)
+    env_intercept = float(np.percentile(log_r - slope * log_q, 100.0 * quantile))
+    return float(np.exp(intercept)), float(slope), float(np.exp(env_intercept))
+
+
+# -- table and figure -------------------------------------------------------------------------
+
+
+def recession_table(
+    run: Run,
+    *,
+    station: Station = None,
+    outflow: Outflow = "auto",
+    max_recharge: MaxRecharge = 0.0,
+    skip: Skip = 0,
+) -> pd.DataFrame:
+    """Recession points of a run in SI: `source`, `time`, `discharge` (m3 s-1), `recession_rate`
+    (m3 s-2) and `recharge` (m s-1).
+
+    Filters falling steps to periods with recharge `<= max_recharge` (mm/day), or all falling
+    steps when `max_recharge` is None. Includes `observed` rows when `run` holds a gauge record.
+    """
+    if skip < 0:
+        raise DisplayError(f"skip must be non-negative, got {skip}", code="E700")
+    bounds = np.asarray(run.dataset()["time_bounds"].values)
+    if bounds.shape[0] < MIN_POINTS + 1:
+        raise DisplayError(
+            f"{run.name} has {bounds.shape[0]} period(s), a recession needs {MIN_POINTS + 1} at least",
+            code="E700",
+        )
+    times_s = (bounds[:, 1] - bounds[0, 0]) / np.timedelta64(1, "s")
+    mid_times = bounds[:-1, 1] + (bounds[1:, 1] - bounds[:-1, 1]) / 2
+    recharge = _recharge_rate(run, bounds.shape[0])
+    r_slice = None if recharge is None else recharge[skip:]
+    limit = None if max_recharge is None else float(max_recharge) / MM_PER_DAY
+
+    kind, sim_q = _simulated_outflow(run, outflow, times_s[skip:], r_slice, limit, skip)
+    flow, rate, step_r, idx = recession_cloud(
+        sim_q[skip:], times_s[skip:], r_slice, max_recharge_m_s=limit
+    )
+    if flow.size < MIN_POINTS:
+        hint = ""
+        if r_slice is not None and max_recharge is not None and np.isfinite(r_slice).any():
+            low = float(np.nanmin(r_slice)) * MM_PER_DAY
+            hint = f" with recharge <= {max_recharge:g} mm/day (lowest is {low:.3g} mm/day); raise max_recharge or set None"
+        raise DisplayError(
+            f"{run.name} has only {flow.size} falling step(s) in {kind} (needs {MIN_POINTS}){hint}",
+            code="E700",
+        )
+    rows = [
+        pd.DataFrame(
+            {
+                "source": "simulated",
+                "time": mid_times[skip + idx],
+                "discharge": flow,
+                "recession_rate": rate,
+                "recharge": step_r,
+            }
+        )
+    ]
+    if kind == "constant_head" and station is not None:
+        raise DisplayError(
+            f"the outflow of {run.name} leaves by its fixed heads, no gauge measures it: "
+            "leave station out, or ask for outflow = 'discharge'",
+            code="E700",
+        )
+    if kind == "discharge":
+        obs_q = _observed_discharge(run, bounds, station)
+        if obs_q is not None:
+            o_flow, o_rate, o_r, o_idx = recession_cloud(
+                obs_q[skip:], times_s[skip:], r_slice, max_recharge_m_s=limit
+            )
+            if o_flow.size:
+                rows.append(
+                    pd.DataFrame(
+                        {
+                            "source": "observed",
+                            "time": mid_times[skip + o_idx],
+                            "discharge": o_flow,
+                            "recession_rate": o_rate,
+                            "recharge": o_r,
+                        }
+                    )
+                )
+    table = pd.concat(rows, ignore_index=True)
+    table.attrs["outflow"] = kind
+    table.attrs["filtered"] = recharge is not None and max_recharge is not None
+    return table
+
+
+def recession(
+    run: Run,
+    *,
+    station: Station = None,
+    outflow: Outflow = "auto",
+    max_recharge: MaxRecharge = 0.0,
+    skip: Skip = 0,
+    stream_length: StreamLength = None,
+    sides: Sides = None,
+    width: theme.Width = "medium",
+) -> Figure:
+    """Recession rate `-dQ/dt` against discharge `Q` on log-log axes (Brutsaert and Nieber 1977).
+
+    Plots dry-period falling limbs (`recharge <= max_recharge`) for simulated (blue) and observed
+    (dark grey) discharge with their power-law fits, the 5% lower envelope of the simulated cloud,
+    the three theoretical slopes (`b = 3` early, `3/2` late, `1` linear) through the simulated
+    median, and the Boussinesq late-time line from the run's K, Sy, area and stream length.
+    """
+    table = recession_table(
+        run, station=station, outflow=outflow, max_recharge=max_recharge, skip=skip
+    )
+    kind = str(table.attrs.get("outflow", "discharge"))
+    fig, axes = theme.new_figure(width, 0.78)
+    ax = axes[0, 0]
+
+    for role in ("observed", "simulated"):
+        sub = table[table["source"] == role]
+        if sub.empty:
+            continue
+        flow, rate_si = sub["discharge"].to_numpy(float), sub["recession_rate"].to_numpy(float)
+        colour = theme.COLOURS[role]
+        ax.scatter(
+            flow, rate_si * SECONDS_PER_DAY, s=9, color=colour, alpha=0.55, linewidths=0, zorder=3
+        )
+        fit = fit_recession(flow, rate_si)
+        if fit is None:
+            continue
+        a_si, slope, a_env_si = fit
+        grid = np.geomspace(flow.min(), flow.max(), 40)
+        ax.plot(
+            grid, a_si * SECONDS_PER_DAY * grid**slope, color=colour, linewidth=theme.DATA_LINE,
+            label=f"{role}, b = {slope:.2f} ({flow.size})", zorder=4,
+        )  # fmt: skip
+        if role == "simulated":
+            ax.plot(
+                grid, a_env_si * SECONDS_PER_DAY * grid**slope, color=colour, linestyle="-.",
+                linewidth=0.9, alpha=0.85, label=f"lower envelope ({ENVELOPE_QUANTILE:.0%})", zorder=4,
+            )  # fmt: skip
+
+    sim = table[table["source"] == "simulated"]
+    s_flow, s_rate = (
+        sim["discharge"].to_numpy(float),
+        sim["recession_rate"].to_numpy(float) * SECONDS_PER_DAY,
+    )
+    all_rate = table["recession_rate"].to_numpy(float) * SECONDS_PER_DAY
+    y_lo, y_hi = 0.4 * float(all_rate.min()), 2.5 * float(all_rate.max())
+    anchor_q, anchor_r = float(np.median(s_flow)), float(np.median(s_rate))
+    grid = np.geomspace(s_flow.min(), s_flow.max(), 60)
+    for slope, dashes, text in REFERENCE_SLOPES:
+        y = anchor_r * (grid / anchor_q) ** slope
+        inside = (y >= y_lo) & (y <= y_hi)
+        if inside.sum() >= 2:
+            ax.plot(
+                grid[inside],
+                y[inside],
+                linestyle=dashes,
+                color=theme.COLOURS["reference"],
+                linewidth=0.8,
+                label=text,
+                zorder=2,
+            )
+
+    a_si, used_sides, missing = _theoretical_line_of_run(run, kind, stream_length, sides)
+    if a_si is not None:
+        a_day = a_si * SECONDS_PER_DAY**0.5
+        ax.plot(
+            grid, a_si * SECONDS_PER_DAY * grid**1.5, color=theme.COLOURS["other"], linestyle="--",
+            linewidth=theme.DATA_LINE, zorder=2,
+            label=f"Brutsaert-Nieber ({used_sides} bank{'s' if used_sides == 2 else ''})\na = {a_day:.2e} {A_UNIT}",
+        )  # fmt: skip
+    else:
+        theme.note(ax, f"No theoretical line: missing {', '.join(missing)}.", x=0.02, y=0.98)
+
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    flow_unit = shown("discharge").unit
+    xlabel = (
+        f"Fixed-head outflow ({flow_unit})" if kind == "constant_head" else shown("discharge").title
+    )
+    theme.dress(ax, xlabel=xlabel, ylabel=r"Recession rate, $-dQ/dt$ (m$^3$ s$^{-1}$ day$^{-1}$)")
+    ax.tick_params(which="minor", labelsize=theme.SMALL)
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_minor_locator(LogLocator(subs=(2.0, 5.0)))
+        axis.set_minor_formatter(LogFormatterSciNotation(minor_thresholds=(2.0, 2.0)))
+    note = "all falling steps"
+    if table.attrs["filtered"]:
+        note = f"recharge $\\leq$ {max_recharge:g} mm day$^{{-1}}$"
+    theme.title(ax, "Baseflow recession", note)
+    ax.legend(
+        loc="lower center", bbox_to_anchor=(0.5, 1.07), ncol=2, fontsize=theme.SMALL, frameon=False
+    )
+    return theme.signed(fig, run)
+
+
+# -- run readers ------------------------------------------------------------------------------
+
+
+def _simulated_outflow(
+    run: Run,
+    outflow: str,
+    times_s: np.ndarray,
+    recharge: np.ndarray | None,
+    limit: float | None,
+    skip: int,
+) -> tuple[str, np.ndarray]:
+    if outflow == "constant_head":
+        return "constant_head", _budget_outflow(run, "budget_constant_head")
+    try:
+        q_stream: np.ndarray | None = run.series("discharge", "catchment").to_numpy(dtype=float)
+    except NotFoundError:
+        q_stream = None
+    if outflow == "discharge":
+        if q_stream is None:
+            raise DisplayError(f"{run.name} has no discharge series", code="E700")
+        return "discharge", q_stream
+    if q_stream is not None:
+        flow, _, _, _ = recession_cloud(q_stream[skip:], times_s, recharge, max_recharge_m_s=limit)
+        if flow.size >= MIN_POINTS:
+            return "discharge", q_stream
+    try:
+        chd = _budget_outflow(run, "budget_constant_head")
+    except DisplayError:
+        chd = None
+    if chd is not None and np.any(chd > 0.0):
+        return "constant_head", chd
+    if q_stream is not None:
+        return "discharge", q_stream
+    raise DisplayError(
+        f"{run.name} has neither discharge series nor constant-head outflow", code="E700"
+    )
+
+
+def _budget_outflow(run: Run, term: str) -> np.ndarray:
+    if "budgets" not in run.tables():
+        raise DisplayError(f"{run.name} has no budgets table for {term}", code="E700")
+    rows = catchment_rows(run.table("budgets"))
+    sub = rows[rows["term"] == term].sort_values("timestep")
+    if sub.empty:
+        raise DisplayError(f"{run.name} has no {term} rows in budgets", code="E700")
+    return sub["flux_out"].to_numpy(dtype=float)
+
+
+def _recharge_rate(run: Run, n_steps: int) -> np.ndarray | None:
+    try:
+        found = catchment_recharge(run)
+    except HmpError:  # no budget: every falling step is kept, as the title says
+        return None
+    return found if len(found) == n_steps else None
+
+
+def _observed_discharge(run: Run, bounds: np.ndarray, station: str | None) -> np.ndarray | None:
+    """The record on the periods of the run, None when it keeps none and no station was asked."""
+    try:
+        record = record_of(run, "discharge", station)
+        seconds = bounds.astype("datetime64[s]")
+        return observed_on(seconds[:, 0], seconds[:, 1], "discharge", record, None).values
+    except HmpError:
+        if station is not None:
+            raise
+        return None
+
+
+def _theoretical_line_of_run(
+    run: Run, kind: str, stream_length: float | None, sides: int | None
+) -> tuple[float | None, int, list[str]]:
+    k = _zone_mean(run, "hydraulic_conductivity")
+    sy = _zone_mean(run, "specific_yield")
+    area = zone_area(run)
+    length, auto_sides = _stream_geometry(run, kind, stream_length)
+    used_sides = auto_sides if sides is None else sides
+    missing = [
+        label
+        for label, ok in (
+            ("hydraulic conductivity", k is not None),
+            ("specific yield", sy is not None),
+            ("aquifer area", area > 0.0),
+            ("stream length", length is not None),
+        )
+        if not ok
+    ]
+    if missing:
+        return None, used_sides, missing
+    return (
+        brutsaert_nieber_coefficient(k=k, sy=sy, stream_length=length, area=area, sides=used_sides),
+        used_sides,
+        [],
+    )
+
+
+def _zone_mean(run: Run, name: str) -> float | None:
+    """The mean of a property over the active cells of the catchment, None when it is not positive."""
+    try:
+        values = np.asarray(run.field(name).values, dtype=float)
+    except NotFoundError:
+        return None
+    active = (np.asarray(run.field("cell_activity").values) > 0) & zone_cells(run)
+    kept = values[active & np.isfinite(values)]
+    return float(np.mean(kept)) if kept.size and np.mean(kept) > 0.0 else None
+
+
+def _stream_geometry(run: Run, kind: str, stream_length: float | None) -> tuple[float | None, int]:
+    if stream_length is not None and stream_length <= 0.0:
+        raise DisplayError(f"stream_length = {stream_length:g} m, give a length", code="E700")
+    # A 1-D hillslope strip that drains into a fixed head on one end has one bank, as wide as it is.
+    if kind == "constant_head":
+        grid = run.grid()
+        if grid.shape is not None and 1 in grid.shape:
+            width = float(np.ptp(grid.vertices[:, :2], axis=0).min())
+            return width if stream_length is None else float(stream_length), 1
+    if stream_length is not None:
+        return float(stream_length), 2
+    for name in NETWORK_TABLES:
+        if name in run.tables():
+            frame = run.table(name)
+            if len(frame):
+                return float(frame.geometry.length.sum()), 2
+    return None, 2
+
+
+FIGURES = {"recession": recession}
+"""The figures of this family."""

@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from hydromodpy.call import Call
+from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import load
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.errors import DataError, PipelineError
@@ -41,7 +42,7 @@ def replay(first: Run, call: Call | None = None) -> tuple[Run, dict[str, float]]
     call = call or Call.local(project.root)
     check_inputs(provenance["inputs"], Path(call.root))
     named = project.run.model_copy(update={"name": f"{first.name}_replay"})
-    project = project.model_copy(update={"run": named, "export": []})
+    project = project.model_copy(update={"run": named, "export": [], "figures": FiguresOptions()})
     chain = provenance["chain"]
     previous = None if chain is None else before(first)
     parents = provenance["parents"]

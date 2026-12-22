@@ -12,6 +12,7 @@ from hydromodpy.calibration.method import Answer, Method, Score
 from hydromodpy.calibration.parameters import Parameter, Space
 from hydromodpy.calibration.search import Search, search
 from hydromodpy.errors import CalibrationError
+from hydromodpy.pipeline.search import sample_of
 
 UNIT = {"x": Parameter(0.0, 1.0)}
 
@@ -163,3 +164,5 @@ def test_the_chain_walks_on_narrow_bounds() -> None:
     parameters = {"Ss": Parameter(1e-6, 1e-4)}
     found = search(cost, parameters, method="da_mh_gp", max_trials=80, n_init=8, chain_length=60)
     assert len(np.unique(found.sample()["Ss"])) > 5
+    kept = sample_of(found)
+    assert [one["Ss"] for one in kept] == found.sample()["Ss"].tolist()  # fewer than KEPT_DRAWS

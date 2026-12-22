@@ -1,0 +1,546 @@
+"""Series of a run along time, beside what was measured.
+
+A value of the run covers a whole period, so it is drawn as a step from the start to the end of the
+period. A measure is averaged over the same periods before it is compared (`runs/score.py`), so the
+dots are the numbers the scores read. A run without dates is drawn in days since its start.
+
+`series` reads any variable of the table `timeseries` at one station or several, or a field of the
+run reduced over the catchment: summed when it is a flow per cell, averaged over its area otherwise,
+and shown as a rate over the area of the zone (mm/day), the way a map shows a flow per cell over the
+area of its cell. With a `station`, a field is read at the cell of that station, the one `Run.score`
+reads there, with its record; without one, no record is drawn beside a field.
+`network_expansion` reads the share of the catchment whose cells flow, the definition the network score
+of `runs/network.py` uses.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal
+
+import numpy as np
+import pandas as pd
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+
+from hydromodpy.budget import catchment_rows
+from hydromodpy.errors import ConfigError, DisplayError, NotFoundError, ResultsError
+from hydromodpy.fields import FIELDS, SERIES
+from hydromodpy.runs.network import flowing_of_run
+from hydromodpy.runs.run import Run
+from hydromodpy.runs.score import (
+    CATCHMENT,
+    STATES,
+    ground_of_run,
+    how_of,
+    observed_on,
+    outputs_of_run,
+    place_of,
+    record_of,
+    simulated,
+    steps_in,
+)
+
+from . import theme
+from .quantities import KNOWN, Shown, shown
+from .zones import zone_area, zone_cells
+
+DAY_S = 86400.0
+
+Stations = Annotated[
+    str | Sequence[str] | None, "gauge the run is compared with, several give one panel each"
+]
+LineScale = Annotated[Literal["linear", "log"], "scale of the values"]
+Variable = Annotated[str, "a variable of the table `timeseries`, or a field of the run", KNOWN]
+Period = Annotated[tuple[str, str] | None, "two days, both included, that cut the steps"]
+
+SCORES = ("nse", "kge", "pbias")
+"""The scores written on a hydrograph, as in most papers: the squared error, the balance of
+correlation, spread and mean (Gupta et al. 2009), and the error on the total volume."""
+
+
+# -- the time axis ----------------------------------------------------------------------------
+
+
+def time_bounds_of(run: Run) -> tuple[np.ndarray, np.ndarray, bool]:
+    """The start and end of every saved step in seconds since 1970, and whether the run is dated."""
+    data = run.dataset()
+    if "time_bounds" not in data:
+        raise DisplayError(f"{run.name} saved no period, it has no time bounds", code="E700")
+    bounds = np.asarray(data["time_bounds"].values)
+    if bounds.dtype.kind == "M":
+        bounds = bounds.astype("datetime64[s]").astype(np.int64)
+    seconds = bounds.astype(np.int64)
+    return seconds[:, 0], seconds[:, 1], bool(data.attrs.get("dated", 1))
+
+
+def on_axis(starts: np.ndarray, ends: np.ndarray, dated: bool) -> tuple[np.ndarray, np.ndarray]:
+    """The time axis of a figure: dates for a dated run, days since its start otherwise."""
+    if dated:
+        return starts.astype("datetime64[s]"), ends.astype("datetime64[s]")
+    return (starts - starts[0]) / DAY_S, (ends - starts[0]) / DAY_S
+
+
+def middle_of(table: pd.DataFrame) -> np.ndarray:
+    """The middle of each period of a table, where a point value is drawn."""
+    return table["start"] + (table["end"] - table["start"]) / 2
+
+
+def value_columns(table: pd.DataFrame) -> list[str]:
+    """The columns of a table that hold a simulated series, one per station."""
+    return [
+        name
+        for name in table.columns
+        if name not in ("start", "end") and not name.startswith("observed:")
+    ]
+
+
+def checked_period(run: Run, period: Any) -> Any:
+    """The `period` option of a figure, checked: two days, the first not after the second.
+
+    A day that is not a date is refused the way `Run.period` refuses one.
+    """
+    if period is None:
+        return None
+    try:
+        first, last = period
+    except (TypeError, ValueError):
+        raise DisplayError(
+            f"period takes two days, (start, end), got {period!r}", code="E700"
+        ) from None
+    days = []
+    for day in (first, last):
+        try:
+            stamp = pd.Timestamp(day)
+        except (ValueError, TypeError):
+            stamp = None
+        if stamp is None or pd.isna(stamp):
+            raise ConfigError(
+                f"{run.name}: {day!r} is not a date (YYYY-MM-DD)", code="E101"
+            ) from None
+        days.append(stamp)
+    if days[0] > days[1]:
+        raise ConfigError(
+            f"{run.name}: the end {last!r} is before the start {first!r}, exchange them",
+            code="E101",
+        )
+    return first, last
+
+
+def refuse_one_steady_period(run: Run) -> None:
+    """Refuse a run of one steady period: each of its series is one number, read in `budgets`."""
+    data = run.dataset()
+    if "period_steady" in data:
+        steady = np.asarray(data["period_steady"].values)
+        if steady.size and bool(steady.all()):
+            raise DisplayError(
+                f"{run.name} has one steady period, so its series are one number each: read them "
+                "in the table budgets of the run",
+                code="E700",
+            )
+
+
+# -- the numbers: the tables ------------------------------------------------------------------
+
+
+def series_table(
+    run: Run, variable: str, station: Stations = None, period: tuple | None = None
+) -> pd.DataFrame:
+    """The series of a variable of a run, one row per saved step, in SI.
+
+    Columns: `start` and `end` of the step on the axis of the figure (dates, or days since the start
+    of a run without dates), one column per station with the simulated values, and
+    `observed:<station>` when the run keeps a record of the variable at that station. A variable of
+    the table `timeseries` is read at its stations. A field of `FIELDS` is reduced over the catchment
+    by `catchment_series` and stays in SI: a flow per cell summed over the zone is in m3/s. With a
+    `station`, a field is read at the cell of that station (the one `Run.score` reads) under a
+    column of its name. `period` keeps the steps between two days, both included. The attribute
+    `area` is the one a field was read over, in m2: of the zone, or of the cell of the station.
+    """
+    shown(variable)  # refuses an unknown variable
+    refuse_one_steady_period(run)
+    period = checked_period(run, period)
+    starts, ends, dated = time_bounds_of(run)
+    starts_at, ends_at = starts.astype("datetime64[s]"), ends.astype("datetime64[s]")
+    kept = steps_in(starts_at, ends_at, how_of(variable), period)
+    if period is not None and not kept.any():
+        raise DisplayError(
+            f"no step of {run.name} falls between {period[0]} and {period[1]}", code="E700"
+        )
+    axis_start, axis_end = on_axis(starts, ends, dated)
+    table = pd.DataFrame({"start": axis_start[kept], "end": axis_end[kept]})
+    table.attrs["dated"] = dated
+    if variable in SERIES:
+        frame, gauges = run.table("timeseries"), _gauges_of(run, variable)
+        for name in _stations_of(run, variable, station):
+            rows = frame[frame["variable"] == variable].sort_values("timestep")
+            kept_at = rows["station_id"].astype(str)
+            # a gauge that is no station of the solver measures the discharge of the catchment
+            rows = rows[kept_at == (name if (kept_at == name).any() else CATCHMENT)]
+            table[name] = rows["value"].to_numpy(dtype=float)[kept]
+            # a catchment with several gauges is drawn alone, unless one of them is named
+            alone = len(gauges) == 1 and (name == CATCHMENT or name.startswith("lake:"))
+            if dated and (name in gauges or alone):
+                measured = _record_on(run, variable, name, starts_at, ends_at, period)
+                if measured is not None:
+                    table[f"observed:{name}"] = measured[kept]
+    elif station is None:
+        table[variable] = catchment_series(run, variable)[kept]
+        table.attrs["area"] = zone_area(run)
+    else:
+        if not isinstance(station, str):
+            raise DisplayError(
+                f"a field is drawn at one station, got {len(station)} names", code="E700"
+            )
+        measured, values, cell = _at_station(run, variable, station, period, starts_at, ends_at)
+        table[str(station)] = values[kept]
+        table.attrs["area"] = float(run.grid().area[cell])
+        if measured is not None:
+            table[f"observed:{str(station)}"] = measured[kept]
+    return table
+
+
+def shown_factor(table: pd.DataFrame, how: Shown) -> float:
+    """SI to the unit of the figure: a flow per cell is a rate over the area it was summed over, as
+    `maps.in_shown_unit` divides the flow of a cell by the area of its cell."""
+    return how.factor / table.attrs["area"] if how.per_area else how.factor
+
+
+def catchment_series(run: Run, variable: str) -> np.ndarray:
+    """A field of a run reduced over the catchment, one value per saved step, in SI.
+
+    A flow per cell (m3/s, `reduction="sum"`) is summed over the layers and the cells that drain to
+    the outlet, as the table `budgets` does. Any other field is the mean over the same cells,
+    weighted by their area, so a mask gives the share of the catchment it covers.
+    """
+    field = run.field(variable)
+    if "time" not in field.dims:
+        raise DisplayError(
+            f"{variable} does not vary in time, a series cannot show it: draw a map of it",
+            code="E700",
+        )
+    if "face" not in field.dims:
+        raise DisplayError(
+            f"{variable} has no value per cell, a series cannot show it: draw a map of it",
+            code="E700",
+        )
+    values = np.asarray(field.values, dtype=float)
+    cells = zone_cells(run)
+    space = tuple(range(1, values.ndim))  # the layers and the cells of the field
+    if FIELDS[variable].reduction == "sum":
+        return np.nansum(values * cells, axis=space)
+    area = np.asarray(run.field("cell_area").values, dtype=float).reshape(-1)
+    weights = np.broadcast_to(area * cells, values.shape[1:])
+    held = np.isfinite(values)
+    total = np.nansum(np.where(held, values, 0.0) * weights, axis=space)
+    return total / np.nansum(np.where(held, weights, 0.0), axis=space)
+
+
+def hydrograph_table(run: Run, station: str | None = None) -> pd.DataFrame:
+    """The discharge at the outlet and its measure, m3/s, and the recharge of the catchment, m/s.
+
+    One row per period, with its `start` and its `end` on the axis of the figure (dates, or days
+    since the start of a run without dates). `observed` is absent when the run keeps no discharge
+    record, has no dates to put a record on, or the record does not overlap the run.
+    """
+    if station is not None and "records" not in run.tables():
+        raise NotFoundError(f"{run.name} keeps no record, so none of {station}", code="E002")
+    starts, ends, dated = time_bounds_of(run)
+    axis_start, axis_end = on_axis(starts, ends, dated)
+    table = pd.DataFrame({"start": axis_start, "end": axis_end})
+    table.attrs["dated"] = dated
+    table["discharge"] = run.series("discharge", CATCHMENT).to_numpy()
+    table["recharge"] = catchment_recharge(run)
+    if dated:
+        measured = _record_on(
+            run,
+            "discharge",
+            station,
+            starts.astype("datetime64[s]"),
+            ends.astype("datetime64[s]"),
+            None,
+        )
+        if measured is not None:
+            table["observed"] = measured
+    return table
+
+
+def expansion_table(run: Run) -> pd.DataFrame:
+    """The share of the area of the catchment whose cells flow, one row per saved step.
+
+    A cell flows when the release routed down to it reaches the visible flow of
+    `runs/network_options.py` (1 L/s), the rule the network score reads. Columns: `start` and `end`
+    on the axis of the figure, and `share` in [0, 1].
+    """
+    starts, ends, dated = time_bounds_of(run)
+    axis_start, axis_end = on_axis(starts, ends, dated)
+    flowing, _ = flowing_of_run(run)
+    area = np.asarray(run.field("cell_area").values, dtype=float).reshape(-1) * zone_cells(run)
+    table = pd.DataFrame(
+        {"start": axis_start, "end": axis_end, "share": flowing @ area / area.sum()}
+    )
+    table.attrs["dated"] = dated
+    return table
+
+
+def _gauges_of(run: Run, variable: str) -> list[str]:
+    """The stations whose record of a variable the run keeps."""
+    if "records" not in run.tables():
+        return []
+    frame = run.table("records")
+    kept = frame["variable"] == STATES.get(variable, variable)
+    return sorted(frame.loc[kept, "station_id"].astype(str).unique())
+
+
+def _stations_of(run: Run, variable: str, station: Stations) -> list[str]:
+    """The stations a series is read at, checked against the table `timeseries`."""
+    frame = run.table("timeseries") if "timeseries" in run.tables() else None
+    known = (
+        []
+        if frame is None
+        else sorted(frame.loc[frame["variable"] == variable, "station_id"].astype(str).unique())
+    )
+    if station is None:
+        if len(known) != 1:
+            raise NotFoundError(
+                f"{variable} at which station? {run.name} has {', '.join(known) or 'no station'}",
+                code="E002",
+            )
+        return known
+    names = [station] if isinstance(station, str) else [str(one) for one in station]
+    if not names:
+        raise DisplayError("station takes one name or several, got none", code="E700")
+    # the discharge of the catchment is compared with any gauge
+    named = _gauges_of(run, variable) if variable == "discharge" and known else []
+    missing = [name for name in names if name not in (*known, *named)]
+    if missing:
+        raise NotFoundError(
+            f"{run.name} has no {variable} at {', '.join(missing)}, it has it at "
+            f"{', '.join([*known, *named])}",
+            code="E002",
+        )
+    return names
+
+
+def _record_on(
+    run: Run, variable: str, station: str | None, starts: np.ndarray, ends: np.ndarray, period
+) -> np.ndarray | None:
+    """The record of a variable on the steps of a run, None when the run keeps none of the variable,
+    or when the record does not overlap the steps (the simulated curve is then drawn alone).
+
+    The record of the catchment is the one of its single gauge and the one of a lake the one of its
+    single lake, whatever the names they carry, as `Run.score` reads them.
+    """
+    name = None if station is None else str(station)
+    if name is not None and (name == CATCHMENT or name.startswith("lake:")):
+        name = None
+    frame = run.table("records") if "records" in run.tables() else None
+    kind = STATES.get(variable, variable)
+    if frame is None or not bool((frame["variable"] == kind).any()):
+        return None  # the run keeps no record of the variable
+    record = record_of(run, variable, name)  # refuses a station the run has not
+    try:
+        return observed_on(starts, ends, variable, record, period).values
+    except ResultsError:
+        return None  # the record does not overlap the steps of the run
+
+
+def _at_station(
+    run: Run, variable: str, station: str, period, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray | None, np.ndarray, int]:
+    """A field at the cell of a station, the one `Run.score` reads there, its record on the steps when
+    the run keeps one that overlaps them, and the cell."""
+    place = place_of(ground_of_run(run), variable, station, _position_of(run, station))
+    values = simulated(outputs_of_run(run), variable, place)
+    held = station in _gauges_of(run, variable)
+    measured = _record_on(run, variable, station, starts, ends, period) if held else None
+    return measured, values, place.cell[1]
+
+
+def _position_of(run: Run, station: str) -> tuple[float, float]:
+    """Where a gauge or a followed point of the run stands, m."""
+    known: list[str] = []
+    for name in ("records", "stations"):
+        if name not in run.tables():
+            continue
+        rows = run.table(name)
+        found = rows[rows["station_id"].astype(str) == station]
+        if len(found):
+            return float(found["x"].iloc[0]), float(found["y"].iloc[0])
+        known += [one for one in rows["station_id"].astype(str).unique() if one not in known]
+    raise NotFoundError(
+        f"{run.name} has no station {station}, it has {', '.join(known) or 'none'}", code="E002"
+    )
+
+
+# -- the figures ------------------------------------------------------------------------------
+
+
+def series(
+    run: Run,
+    variable: Variable,
+    *,
+    station: Stations = None,
+    scale: LineScale = "linear",
+    observed: Annotated[bool, "draw the record of the run beside the simulated series"] = True,
+    period: Period = None,
+    width: theme.Width = "double",
+) -> Figure:
+    """One panel per station: a variable of the table `timeseries`, or a field of the run.
+
+    A field is reduced over the catchment, and a flow per cell is shown as a rate over the area of
+    the zone, in mm/day, the way a map shows it per cell; with a `station` it is read at the cell of
+    that station, with its record. Several stations give one panel each, one above the other, on the
+    same time axis. The axis is in days when the run has no dates.
+    """
+    table = series_table(run, variable, station, period)
+    how = shown(variable)
+    names = value_columns(table)
+    factor = shown_factor(table, how)
+    colours = [theme.COLOURS["simulated"]] if len(names) == 1 else theme.colours(len(names))
+    fig, axes = theme.new_figure(width, 0.4, len(names), sharex=True)
+    for ax, name, colour in zip(axes[:, 0], names, colours, strict=True):
+        steps(ax, table, table[name] * factor, colour, label="simulated")
+        key = f"observed:{name}"
+        if observed and key in table:
+            ax.plot(
+                middle_of(table),
+                table[key] * factor,
+                ".",
+                color=theme.COLOURS["observed"],
+                markersize=4,
+                label="observed",
+            )
+        ax.set_yscale(scale)
+        theme.dress(ax, ylabel=how.title)
+        theme.title(ax, right=str(name))
+        theme.legend(ax)
+    if not table.attrs.get("dated", True):
+        _days_axis(axes[-1, 0])
+    return theme.signed(fig, run)
+
+
+def hydrograph(
+    run: Run,
+    *,
+    station: Annotated[
+        str | None, "the gauge whose record is drawn, the single one of the run when unset"
+    ] = None,
+    scale: LineScale = "linear",
+    width: theme.Width = "double",
+) -> Figure:
+    """The recharge of the catchment above its discharge, with the measured discharge and its scores."""
+    refuse_one_steady_period(run)
+    table = hydrograph_table(run, station)
+    fig, axes = theme.new_figure(
+        width, 0.36, 2, sharex=True, gridspec_kw={"height_ratios": [1, 2.2]}
+    )
+    above, below = axes[:, 0]
+    recharge, flow = shown("recharge_rate"), shown("discharge")
+    steps(above, table, table["recharge"] * recharge.factor, theme.COLOURS["recharge"], fill=True)
+    theme.dress(above, ylabel=f"Recharge\n({recharge.unit})")
+    # the gauge may stand above the outlet, whose discharge is the simulated one
+    outlet, gauge = (
+        ("simulated", "observed")
+        if station is None
+        else ("simulated at the outlet", f"observed at {station}")
+    )
+    steps(below, table, table["discharge"], theme.COLOURS["simulated"], label=outlet)
+    if "observed" in table:
+        below.plot(
+            middle_of(table), table["observed"], ".", color=theme.COLOURS["observed"], markersize=4,
+            label=gauge,
+        )  # fmt: skip
+        found = {name: run.score("discharge", name, station) for name in SCORES}
+        theme.title(below, right=score_text(found))
+    below.set_yscale(scale)
+    theme.dress(below, ylabel=flow.title)
+    if not table.attrs.get("dated", True):
+        _days_axis(below)
+    theme.legend(below, ncols=2)
+    return theme.signed(fig, run)
+
+
+def network_expansion(
+    run: Run,
+    *,
+    station: Annotated[
+        str | None, "the station whose discharge feeds the network, the outlet when unset"
+    ] = None,
+    scale: LineScale = "linear",
+    width: theme.Width = "double",
+) -> Figure:
+    """The share of the catchment whose cells flow, above the discharge at `station`.
+
+    The top panel shows how the simulated stream network grows and shrinks; the one below the
+    discharge that feeds it, with its record when the run keeps one.
+    """
+    if station is not None and not isinstance(station, str):
+        raise DisplayError(
+            f"network_expansion takes one station, got {len(station)} names", code="E700"
+        )
+    share = expansion_table(run)
+    flow = series_table(run, "discharge", station if station is not None else CATCHMENT)
+    name = value_columns(flow)[0]
+    fig, axes = theme.new_figure(
+        width, 0.36, 2, sharex=True, gridspec_kw={"height_ratios": [1, 2.2]}
+    )
+    above, below = axes[:, 0]
+    steps(above, share, share["share"] * 100.0, theme.COLOURS["streams"], fill=True)
+    theme.dress(above, ylabel="Flowing cells\n(% of the catchment)")
+    steps(below, flow, flow[name], theme.COLOURS["simulated"], label="simulated")
+    key = f"observed:{name}"
+    if key in flow:
+        below.plot(
+            middle_of(flow), flow[key], ".", color=theme.COLOURS["observed"], markersize=4,
+            label="observed",
+        )  # fmt: skip
+    below.set_yscale(scale)
+    theme.dress(below, ylabel=shown("discharge").title)
+    theme.title(below, right=str(name))
+    theme.legend(below)
+    if not share.attrs.get("dated", True):
+        _days_axis(below)
+    return theme.signed(fig, run)
+
+
+# -- the drawing ------------------------------------------------------------------------------
+
+
+def _days_axis(ax: Axes) -> None:
+    """The x axis of a run without dates: plain days since its start, no offset text."""
+    ax.set_xlabel("day of the run", fontsize=theme.TEXT)
+    ax.ticklabel_format(axis="x", style="plain", useOffset=False, scilimits=(-99, 99))
+
+
+def steps(
+    ax: Axes, table: pd.DataFrame, values: pd.Series, colour: str, *, fill: bool = False, **line
+) -> None:
+    """A value per period, held from the start to the end of the period."""
+    edges = np.append(table["start"].to_numpy(), table["end"].to_numpy()[-1])
+    ax.stairs(values, edges, color=colour, fill=fill, linewidth=theme.DATA_LINE, baseline=0 if fill else None, **line)  # fmt: skip
+
+
+def score_text(found: dict[str, float]) -> str:
+    """The scores of one line of a figure, PBIAS in percent."""
+    return "   ".join(
+        f"{name.upper()} {value:.2f} %" if name == "pbias" else f"{name.upper()} {value:.2f}"
+        for name, value in found.items()
+    )
+
+
+def catchment_recharge(run: Run) -> np.ndarray:
+    """The recharge the solver reads over the catchment, m/s, one value per period."""
+    rows = catchment_rows(run.table("budgets"))
+    rows = rows[rows["term"] == "budget_recharge"].sort_values("timestep")
+    if rows.empty:
+        raise DisplayError(
+            f"{run.name} kept no budget_recharge row in its table budgets, so the recharge cannot "
+            "be drawn: look at the budget of the run",
+            code="E700",
+        )
+    return (rows["flux_in"] - rows["flux_out"]).to_numpy(dtype=float) / zone_area(run)
+
+
+FIGURES = {"hydrograph": hydrograph, "network_expansion": network_expansion, "series": series}
+"""The figures of this family."""

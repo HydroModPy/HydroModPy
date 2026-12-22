@@ -113,12 +113,13 @@ def test_freeze_copies_the_dict():
     assert dict(view) == {"a": 1}
 
 
-def test_the_seven_groups_are_named():
+def test_the_groups_are_named():
     assert sorted(registry.GROUPS) == [
         "calibration.evaluator",
         "calibration.optimizer",
         "data.source",
         "export.format",
+        "figure",
         "mesh.engine",
         "solver",
         "terrain.engine",

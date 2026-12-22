@@ -85,7 +85,7 @@ def outputs_of_run(run: Run) -> Outputs:
     """What a score reads of a run folder."""
     data = run.dataset()
     bounds = np.asarray(data["time_bounds"].values) if "time_bounds" in data else None
-    dated = bounds is not None and bool(data["time"].attrs.get("dated", True))
+    dated = bounds is not None and bool(data.attrs.get("dated", True))
     starts, ends = bounds.astype("datetime64[s]").T if dated else (None, None)
     return Outputs(run.name, starts, ends, lambda name: run.field(name).values, run.table)
 
@@ -178,12 +178,12 @@ def ground_of_run(run: Run) -> Ground:
         np.asarray(run.field("cell_activity").values) > 0,
         np.asarray(data["descent_receiver"].values, dtype=np.int64) if descends else None,
         np.asarray(data["descent_surface"].values, dtype=float) if descends else None,
-        _catchment_of(data),
+        catchment_of(data),
         routed="stream_reaches" in run.tables() or "lake:" in "".join(_stations(run)),
     )
 
 
-def _catchment_of(data: Any) -> np.ndarray | None:
+def catchment_of(data: Any) -> np.ndarray | None:
     """The cells that drain to the outlet of a run, None when it has no delineated catchment."""
     if "descent_basin" not in data or data["descent_basin"].attrs["basin_rule"] == "largest_basin":
         return None
@@ -438,17 +438,16 @@ def place_of(
     return cell_place(ground, str(station), at, layer)
 
 
-def score_run(
+def compared(
     run: Run,
-    variable: str = "discharge",
-    metric: str | Callable = "nse",
+    variable: str,
     station: str | None = None,
     observed: pd.Series | None = None,
     period: Any = None,
     at: tuple[float, float] | None = None,
     snap: float | None = None,
-) -> float:
-    """The score of a run on one variable, see `Run.score`."""
+) -> tuple[Observed, np.ndarray]:
+    """The measure of a variable and its simulated values on the steps of a run, see `Run.score`."""
     outputs = outputs_of_run(run)
     inside = at is not None or snap is not None
     if observed is None:
@@ -462,8 +461,23 @@ def score_run(
         station = _lake_of(run, station)
     place = place_of(ground_of_run(run), variable, station, at, inside=inside, snap=snap)
     measured = observed_on(outputs.starts, outputs.ends, variable, observed, period)
+    return measured, simulated(outputs, variable, place)
+
+
+def score_run(
+    run: Run,
+    variable: str = "discharge",
+    metric: str | Callable = "nse",
+    station: str | None = None,
+    observed: pd.Series | None = None,
+    period: Any = None,
+    at: tuple[float, float] | None = None,
+    snap: float | None = None,
+) -> float:
+    """The score of a run on one variable, see `Run.score`."""
+    measured, values = compared(run, variable, station, observed, period, at, snap)
     refuse_metric(metric, variable, measured.step_days)
-    return score_pairs(metric, measured.against(simulated(outputs, variable, place)))
+    return score_pairs(metric, measured.against(values))
 
 
 def _stations(run: Run) -> list[str]:

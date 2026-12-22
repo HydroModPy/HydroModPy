@@ -48,6 +48,7 @@ from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.write import project_text, tables_of
 from hydromodpy.errors import ConfigError, NotFoundError, UsageError
 from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
+from hydromodpy.pipeline.figures import draw_asked, draw_run
 from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
 from hydromodpy.pipeline.run import parents_named, record_solved
 from hydromodpy.pipeline.search import Group, Stage, search_group
@@ -64,6 +65,7 @@ from hydromodpy.pipeline.trial import (
 from hydromodpy.runs.folder import now, stem_of
 from hydromodpy.runs.identity import packages, source_digest
 from hydromodpy.runs.run import Run
+from hydromodpy.runs.run import open as open_run
 from hydromodpy.scoring import source_of_metric
 
 
@@ -118,6 +120,7 @@ def calibrate(
     journal = open_journal(Path(call.root), name, question, force=force)
     if isinstance(journal, Session):
         if _same_files(journal.document):
+            _draw(project, journal)
             return journal
         journal = open_journal(Path(call.root), name, question, force=True)
     call = dataclasses.replace(call, stop_flag=call.stop_flag or stop_flag_of(journal.path))
@@ -139,7 +142,20 @@ def calibrate(
         if clock.totals:
             profile_table(clock).to_parquet(journal.path / "profile.parquet")
             call.clock.merge(clock)
-    return open_session(journal.path)
+    session = open_session(journal.path)
+    _draw(project, session)
+    return session
+
+
+def _draw(project: ProjectBase, session: Session) -> None:
+    """The figures of the runs a session kept, then the ones of the session."""
+    if not project.figures.draw:
+        return
+    kept = [session.path.parent.parent / "runs" / name for name in session.runs()]
+    for folder in kept:
+        if folder.is_dir():  # a run of a former session may have been removed since
+            draw_run(project.figures, open_run(folder))
+    draw_asked(project.figures, "session", session, session.path / "figures")
 
 
 def options_of(project: ProjectBase) -> CalibrationOptions:
@@ -579,7 +595,9 @@ def promote(
     prepared = prepare_model(prepare_inputs(project, call or Call.local(project.root)))
     about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
     about["fitted"] = next(r["fitted"] for r in session.document["phases"] if r["name"] == phase)
-    return record_solved(prepared, None, {"trial": about})
+    done = record_solved(prepared, None, {"trial": about})
+    draw_run(project.figures, done)
+    return done
 
 
 def double_uses(options: CalibrationOptions, sources: list[Mapping[str, Any]]) -> list[str]:

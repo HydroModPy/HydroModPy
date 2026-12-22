@@ -35,6 +35,7 @@ from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
 from hydromodpy.pipeline.data import DataStep
 from hydromodpy.pipeline.estimates import recharge_reports
+from hydromodpy.pipeline.figures import draw_run
 from hydromodpy.pipeline.ground import ground_reports
 from hydromodpy.pipeline.prepare import (
     Prepared,
@@ -118,6 +119,7 @@ def run(
     resume: bool = False,
     on_step: Callable[[StepView], None] | None = None,
     forcing: Callable | None = None,
+    draw: bool = True,
 ) -> Run:
     """Play a project and give its run, under `runs/` of `call.root`.
 
@@ -127,6 +129,7 @@ def run(
     `on_step` sees each step of the flow as it ends. `forcing` sets the recharge, the wells or the
     lake runoff at the start of each step (`solvers/forcing.py`), and what it set is kept too.
     A project cut in windows gives its last window, and `Run.chain` gives them all.
+    `draw=False` leaves the figures of the project to the caller.
     """
     call = shared_time(call or Call.local(project.root))
     asked = Asked(model, force, resume, on_step, forcing)
@@ -135,9 +138,11 @@ def run(
     else:
         done = _play_windows(project, call, asked)
     for request in project.export:
-        parts = [part for part in done.chain() if reaches(part, request)]
+        parts = [part for part in done.chain() if reaches(part, request.time, request.period)]
         for part in parts or [done]:
             export(part, request, call)
+    if draw:
+        draw_run(project.figures, done)
     return done
 
 
@@ -152,14 +157,14 @@ def record_solved(
     """The run of a project whose Model is built and whose flow is solved, a trial for instance.
 
     Everything but the solve is the one of `run`: the claim, the key, the results, the transports,
-    the seal. `facts` go in the seal and `scores` in the table `metrics`. Without `solved`, the flow
+    the seal. The caller draws the figures. `facts` go in the seal and `scores` in the table `metrics`. Without `solved`, the flow
     is solved.
     """
     project = prepared.project
     asked = Asked(None, force, resume=False, solved=solved, facts=facts, scores=scores)
     done, _ = _play(project, prepared.call, asked, project.run.name, prepared=prepared)
     for request in project.export:
-        if reaches(done, request):
+        if reaches(done, request.time, request.period):
             export(done, request, prepared.call)
     return done
 

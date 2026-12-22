@@ -42,7 +42,7 @@ DEFAULT_YEAR_QUORUM = 0.5
 """Share of the scored years a cell must meet the extent rule in, to enter the
 climatological mask."""
 
-DEFAULT_SEPAGE_THRESHOLD = 1.0e-4
+DEFAULT_SEEPAGE_THRESHOLD = 1.0e-4
 """Default fraction of the mean basin recharge a releasing cell must exceed to seed a
 stream: tau_s(n) = ratio * R_mean * a_n, a specific flux in m3/s."""
 
@@ -118,7 +118,7 @@ class NetworkOptions(Options):
         "cell", description="Weights of the mean descent distances: one per cell, or per m2."
     )
     seepage_threshold: float = Field(
-        DEFAULT_SEPAGE_THRESHOLD,
+        DEFAULT_SEEPAGE_THRESHOLD,
         ge=0.0,
         description="Share of the mean recharge times the cell area a releasing cell must "
         "exceed to seed a stream: tau_s = ratio * R_mean * a_n, in m3/s. 0 is geometric.",

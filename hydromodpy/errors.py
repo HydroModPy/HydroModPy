@@ -10,6 +10,7 @@ it does not catch a class.
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Iterable
 from typing import Any, ClassVar
 
@@ -22,6 +23,15 @@ def _restore(cls: type, args: tuple[Any, ...], state: dict[str, Any]) -> Any:
     error.args = args
     error.__dict__.update(state)
     return error
+
+
+def nearest(name: str, known: Iterable[str]) -> str:
+    """The end of a refusal of an unknown name: `, did you mean a or b?`, or a short list of the known."""
+    known = sorted(known)
+    close = difflib.get_close_matches(name, known, n=3)
+    if close:
+        return f", did you mean {' or '.join(close)}?"
+    return f", use one of {', '.join(known)}" if 0 < len(known) <= 20 else ""
 
 
 class HmpError(Exception):

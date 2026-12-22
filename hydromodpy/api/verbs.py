@@ -17,9 +17,10 @@ import pandas as pd
 
 from hydromodpy.calibration.journal import Session, open_session
 from hydromodpy.call import Call, request_stop
-from hydromodpy.config.load import load, read_assignments
+from hydromodpy.config.load import load, read_assignments, value_of
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.errors import CalibrationError, NotFoundError, PipelineError, UsageError
+from hydromodpy.options import reads_text
 from hydromodpy.platform import host_name
 from hydromodpy.runs import run as reader
 from hydromodpy.runs.folder import now
@@ -384,6 +385,76 @@ def export(
     return [str(file) for file in write(found, given, call)]
 
 
+def subject_named(path: str | Path) -> Any:
+    """What a figure or a report is about: a run, a calibration session or a table of sites."""
+    given = Path(path).expanduser()
+    if (given / "session.json").is_file():
+        return open_session(given)
+    from hydromodpy.campaign.sites import TABLES, read_results
+
+    if given.suffix.lower() in TABLES and not given.is_dir():
+        return read_results(given)
+    return run_of(path)
+
+
+def figure(
+    subject: Annotated[
+        str | None, "run, folder of a calibration session, or result table of a campaign"
+    ] = None,
+    name: Annotated[str | None, "name of the figure, the list of them when unset"] = None,
+    *,
+    set: Annotated[list[str], "option=value of the figure, may be repeated"] = (),  # noqa: A002
+    format: Annotated[list[str], "png, svg or pdf, may be repeated"] = ("png",),  # noqa: A002
+    file: Annotated[str | None, "file without its extension, figures/<name> when unset"] = None,
+) -> Any:
+    """Draw a figure of a run, a calibration or a campaign, or list the ones there are."""
+    from hydromodpy.figures.request import SAVED_AS, catalogue, draw, options_class, write
+
+    if name is None:
+        return catalogue(None if subject is None else subject_named(subject))
+    if unknown := sorted({*format} - {*SAVED_AS}):
+        raise UsageError(f"no format {unknown[0]}, use one of {', '.join(SAVED_AS)}", code="E001")
+    options, known = {}, options_class(name).model_fields
+    for text in set:
+        key, equal, right = text.partition("=")
+        if not equal:
+            raise UsageError(f"--set {text!r} has no '=', write option=value", code="E001")
+        key, value = key.strip(), value_of(right)
+        text_only = key in known and reads_text(known[key].annotation)
+        options[key] = right.strip() if text_only and not isinstance(value, str) else value
+    found = subject_named(subject)
+    if file is None and not hasattr(found, "path"):
+        raise UsageError("a table has no folder, give --file", code="E001")
+    path = Path(file).expanduser() if file else found.path / "figures" / name
+    return [str(one) for one in write(draw(name, found, options), path, format)]
+
+
+def report(
+    subject: Annotated[str, "run, folder of a calibration session, or result table of a campaign"],
+    file: Annotated[str | None, "page to write, figures/report.html of the folder if unset"] = None,
+    *,
+    figure: Annotated[list[str], "figure of the page, may be repeated"] = (),
+) -> dict[str, Any]:
+    """Write the report of a run, a calibration or a campaign: one HTML page with its figures."""
+    from hydromodpy.figures.report import report as write
+
+    return {"report": str(write(subject_named(subject), file, figures=figure or None))}
+
+
+def overview(
+    project: Project,
+    *,
+    overlay: Overlays = (),
+    set: Sets = (),  # noqa: A002
+    folder: Annotated[str | None, "folder of the page, overview/<site> when unset"] = None,
+    call: Call | None = None,
+) -> dict[str, Any]:
+    """Show what is known of a site before any solve: its maps, its records and its stations."""
+    from hydromodpy.pipeline.overview import overview as write
+
+    return {"overview": str(write(project_of(project, overlay, set), call, folder))}
+
+
 def publish(
     runs: Annotated[list[str], "runs to publish together"],
     target: Annotated[str, "folder or archive to write"],
@@ -589,6 +660,9 @@ VERBS = {
     "show": show,
     "compare": compare,
     "query": query,
+    "figure": figure,
+    "report": report,
+    "overview": overview,
     "export": export,
     "publish": publish,
     "privacy": privacy,

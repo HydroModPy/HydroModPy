@@ -12,7 +12,7 @@ from hydromodpy.runs.export import check, export
 from tests.unit.run_folders import make_run
 
 BEFORE_ANY_RUN = [
-    ({"variable": "hed"}, ConfigError, "E101", "did you mean 'head'"),
+    ({"variable": "hed"}, ConfigError, "E101", "did you mean head"),
     ({"variable": "head", "format": "json"}, ConfigError, "E101", "unknown format 'json'"),
     ({"variable": "head", "format": "rocrate"}, ConfigError, "E101", "publish"),
     ({"variable": "head", "file": "out.xyz"}, ConfigError, "E101", "no format writes a .xyz"),

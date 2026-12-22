@@ -25,6 +25,7 @@ from hydromodpy.runs.zarr_store import Study
 from hydromodpy.solvers import DEFAULT_SOLVER, known_solvers, options_class
 from hydromodpy.terrain.site import SiteOptions
 
+from .figures import FiguresOptions
 from .sites import SitesOptions
 
 
@@ -89,7 +90,10 @@ def project_class() -> type[ProjectBase]:
             Field(default_factory=dict, description="Solutes and particles carried by the flow."),
         ),
         calibration=(CalibrationOptions | None, Field(None, description="Parameters to fit.")),
-        figures=(dict, Field(default_factory=dict, description="Figures of the run.")),
+        figures=(
+            FiguresOptions,
+            Field(default_factory=FiguresOptions, description="Figures drawn at the end."),
+        ),
         export=(
             list[ExportOptions],
             Field(default_factory=list, description="Files written at the end of the run."),
