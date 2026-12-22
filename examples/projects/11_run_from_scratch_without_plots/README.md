@@ -34,11 +34,12 @@ catchment. The water balance closes to 2e-4 %.
 
 ## The particles
 
-PRT tracks forward only. One particle starts at mid-height of the water column of each cell of the box and travels with
-the flow until it leaves the aquifer, most of them in a seepage cell. The porosity is 1 %, so the
-times are short. Of the 9344 particles, 92 leave at once. Half of the 9252 others leave within
-1.7 years and nine in ten within 9 years. The mean, 6.3 years, says little here: a few particles
-cross flat ground where the water hardly moves and take up to 308 years.
+PRT tracks forward only. One particle starts in the top layer under each cell of the box,
+drops to the water table where that layer is dry, and travels with the flow until it leaves the aquifer by the top face of a seepage cell.
+The porosity is 1 %, so the times are short. Half of the 9344 particles leave within 0.8 year,
+nine in ten within 3 years and the last one after 23 years. The mean is 1.2 years. Weighted
+by the recharge of each cell it is 1.3 years, the time the recharge needs to renew the water of
+the aquifer.
 
 ## What a run writes
 

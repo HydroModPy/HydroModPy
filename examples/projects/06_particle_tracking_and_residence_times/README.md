@@ -25,13 +25,13 @@ and 6.2e-10 m/s in the last. The water table ranges from 1117 to 2216 m, 34.4 m 
 on average, and seeps in 14.5 % of the cells of the box. The discharge at the outlet is 4199
 m3/day and the water balance closes to 5.7e-06 %.
 
-PRT tracks forward only: one particle starts at the top of each cell and travels with the flow
-until it leaves the aquifer, most of them in a seepage cell. Its travel time is the time its
-water needs to go from the cell where it entered to the stream. Of the 3432 particles, 18 leave
-their cell at once. Of the 3414 others, half have a travel time under 3.0 years, nine in ten
-under 12 years, and 3 are still in the aquifer after 10000 years. The deep paths under the crests are long and the shallow ones short, so the
-travel times spread over four decades and their distribution departs from the exponential law of
-a homogeneous aquifer, drawn as a dashed line by `figures/residence_times`.
+PRT tracks forward only: one particle starts in the top layer under each cell, drops to the
+water table where that layer is dry, and travels with the flow until it leaves the aquifer by the top face of a seepage cell. Its travel
+time is the time its water needs to go from the cell where it entered to the stream. Of the 3432
+particles, half have a travel time under 0.8 year, nine in ten under 8 years, and 3 are still in
+the aquifer after 10000 years. The deep paths under the crests are long and the shallow ones
+short, so the travel times spread over seven decades and their distribution departs from the
+exponential law of a homogeneous aquifer, drawn as a dashed line by `figures/residence_times`.
 
 `runs/lasset_example_06/` holds the run: `fields.zarr`, `tables/` (including `particle_tracks`),
 `figures/` (the card of the catchment, the ground, the water table and its depth, the section,
@@ -47,4 +47,4 @@ the thickness, the base depth and the K of each of the ten layers. It runs `proj
 the run (`run.field`, `run.series`, `run.table`), draws five figures with `hmp.figures.*` and
 counts the travel times from `hmp.figures.residence_times_table`. It ends with one change by
 hand, `dataclasses.replace(model, K=...)` with the surface K in every layer: without the decay the
-longest travel time falls from 10000 to 91 years but the median rises from 3.0 to 7.8 years.
+longest travel time falls from 10000 to 90 years but the median rises from 0.8 to 6.8 years.

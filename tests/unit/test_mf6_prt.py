@@ -119,8 +119,9 @@ def test_the_residence_time_to_a_drain_follows_the_closed_form(scratch):
     """t = n H / R ln(L / x), Dupuit with a constant thickness, uniform recharge, a divide at x = 0.
 
     The head stays above the top of the 10 m aquifer, so the cell is confined and its
-    thickness is exactly H = 10 m; the drain sits in the last cell and PRT stops the particle
-    at its face, x = 390 m, so L = 390 m here. The mesh integrates the log cell by cell, which
+    thickness is exactly H = 10 m; the drain sits in the last cell, whose side is at
+    x = 390 m, so L = 390 m there. In that cell the particle rises to the top face, where the
+    drain takes its water. The mesh integrates the log cell by cell, which
     costs about 1e-6 relative at dx = 10 m and x = 205 m; the tolerance is 1e-3.
     """
     ncol, days = 40, 2000.0
@@ -137,11 +138,38 @@ def test_the_residence_time_to_a_drain_follows_the_closed_form(scratch):
     arr = _track_arrays(store)
     x, t, status = arr["x"], arr["time"], arr["status"]
     last = int(np.sum(np.isfinite(t[0])) - 1)
-    assert status[0, last] == 5.0  # terminated
-    assert abs(x[0, last] - 390.0) < 1.0e-6  # the face of the drain cell
-    travel = t[0, last] - t[0, 0]  # days
+    assert status[0, last] == 2.0  # at a face of the boundary, the top of the drain cell
+    assert arr["z"][0, last] == pytest.approx(10.0, abs=1.0e-6)
+    enters = int(np.flatnonzero(np.abs(x[0] - 390.0) < 1.0e-6)[0])
+    travel = t[0, enters] - t[0, 0]  # days
     closed = N * 10.0 / R * np.log(390.0 / 205.0) / 86400.0  # days
     assert abs(travel - closed) / closed < 1.0e-3
+
+
+@pytest.mark.parametrize("ncol", [40, 80])
+def test_the_mean_travel_time_to_a_seepage_face_is_the_volume_over_the_flow(ncol, scratch):
+    """Mean age = n V / Q = n H / R, one particle per cell entering with a uniform recharge.
+
+    Drains cover the lower half of the hillslope and each takes a part of the water that
+    passes under it. The heads stay above the top of the 10 m aquifer, so V = H L exactly.
+    One particle per cell samples the ages, which costs 1 to 2 % here; the tolerance is 3 %.
+    With the drains spread inside their cells the mean is 3.3 and 5.4 times this value.
+    """
+    R = 1.0e-8  # m/s
+    model = small_model(
+        ncol=ncol,
+        nlay=4,
+        recharge=R,
+        time=time_axis((10.0,), steady=True),
+        boundaries=(drain(np.arange(ncol // 2, ncol), 10.0, 2.0e-6),),
+        initial=HeadRule("custom", 12.0),
+    )
+    closure = {"outer_dvclose": 1.0e-6, "inner_dvclose": 1.0e-7}
+    store, _ = prt_tracks(model, {"porosity": N, "local_z": 1.0}, scratch, **closure)
+    tracks = store.tables["particle_tracks"].groupby("particle")
+    age = tracks["time"].max() - tracks["time"].min()  # s
+    assert age.size == ncol
+    assert age.mean() == pytest.approx(N * 10.0 / R, rel=0.03)
 
 
 def test_the_default_release_is_once_at_time_zero(scratch):

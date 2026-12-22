@@ -387,6 +387,19 @@ each stress period. Fixed heads and injection wells bring water in at concentrat
 model to the same flow by a `GWF6-PRT6` exchange. The particles are released once, at the
 start of the run.
 
+The recharge enters by the top face of its cell, and the drains and the evaporation leave by it
+(`IFLOWFACE = -1`), so a particle that reaches a seepage face leaves with the water. MODPATH takes
+the same terms at the same face. The mean travel time from the water table of a steady aquifer,
+weighted by the recharge, is then $n V / Q$, with $V$ the saturated volume, $n$ the porosity and
+$Q$ the recharge flow. A small drained hillslope gives this value within 2 % when the particles
+start at the top of their cell, with {toml}`local_z|transport.<name>.local_z` at 1. The default is
+the middle of the cell. It gives 1.1 to 1.2 times this value on the hillslope and 1.01 times on
+example 11.
+
+Without the face, PRT spreads a drain inside its cell and lets the particle pass under it: the
+same hillslope gives 3 times this value on 40 cells and 18 times on 160 cells. A well, a river
+reach and a lake still take their water inside the cell.
+
 ### MODFLOW-NWT: MODPATH and MT3DMS
 
 MODPATH follows particles forward or backward in the heads and the budget of the NWT run. A

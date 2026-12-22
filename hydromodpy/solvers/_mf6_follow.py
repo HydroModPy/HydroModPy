@@ -7,8 +7,9 @@ the time of the flow again, and it is exact: the transport sees every step of th
 ones cut by the adaptive time step too, and no budget file of several GB is written.
 
 The input files of the flow are copied and not one is written again, only `mfsim.nam`, which
-names the models. A run whose forcings were set by a function plays them again from the file
-where they were recorded, so the transport moves in the flow that the user saw.
+names the models, and for the particles the face that the rain and the seepage cross. A run whose
+forcings were set by a function plays them again from the file where they were recorded, so the
+transport moves in the flow that the user saw.
 Reference: Langevin et al. (2022), USGS TM 6-A61, for GWT and its exchange.
 """
 
@@ -18,12 +19,16 @@ import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, execute, forcing, time_limit, work_folder
 from hydromodpy.solvers import mf6 as flow_solver
+
+TOP_FACE = -1
+"""IFLOWFACE of the top face of a cell (MODFLOW 6 input guide, PRT)."""
 
 
 @contextmanager
@@ -49,6 +54,35 @@ def followed(flow: Sim, call: Call, tag: str) -> Iterator[tuple[object, dict]]:
             )
         flow_solver.write_all_digits(simulation)
         yield simulation, flow_solver.disv_arguments(flow.model)
+
+
+def cross_the_top_face(folder: Path) -> None:
+    """Make the recharge, the drains and the evaporation of a copied flow cross the top face.
+
+    PRT spreads the flow of a package inside its cell unless the auxiliary IFLOWFACE names a
+    face. A drain spread inside a cell is a weak sink: the particle goes on under the seepage
+    face that takes its water, and the travel times come out too long. At the top face the
+    particle leaves with the seepage, and the mean travel time from the water table of a steady
+    aquifer is n V / Q, as it must be. MODPATH takes the same three terms at the same face. The heads do not
+    change, no equation of the flow reads the auxiliary.
+    """
+    for path in sorted(folder.iterdir()):
+        if path.suffix not in (".drn", ".rcha", ".evta"):
+            continue
+        lines, block = [], ""
+        for line in path.read_text().splitlines():
+            words = line.lower().split()
+            if words[:1] == ["end"]:
+                if block == "period" and path.suffix != ".drn":  # after irch or ievt, read first
+                    lines += ["  iflowface", f"    CONSTANT  {TOP_FACE}"]
+                block = ""
+            is_row = block == "period" and path.suffix == ".drn" and words
+            lines.append(f"{line} {TOP_FACE}" if is_row else line)
+            if words[:1] == ["begin"]:
+                block = words[1]
+                if block == "options":
+                    lines.append("  AUXILIARY  IFLOWFACE")
+        path.write_text("\n".join(lines) + "\n")
 
 
 def write_beside(simulation, model, solution, exchange) -> None:

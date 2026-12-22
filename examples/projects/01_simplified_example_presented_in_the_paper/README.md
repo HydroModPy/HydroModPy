@@ -29,8 +29,8 @@ fields as GeoTIFF, one line per particle, the budget as CSV).
 The water table runs from 45.5 to 138.9 m, the discharge at the outlet is 24431 m3/day (0.283 m3/s),
 the water balance error is -0.0005 %, and 10 % of the catchment seeps. The gauge reads 0.72 mm/day
 on average over 1990-2019. The five layers read K from 2e-5 m/s at the top to 4.3e-6 m/s at the base;
-half the recharge lowers the top of the water table from 138.9 to 133.6 m. 9343 particles left the
-aquifer, median travel time 1.2 years.
+half the recharge lowers the top of the water table from 138.9 to 133.6 m. The 9344 particles left
+the aquifer, median travel time 0.5 year.
 
 ## The same model without a TOML
 

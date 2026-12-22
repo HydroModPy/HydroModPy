@@ -77,6 +77,7 @@ Most results match HydroModPy 2. These differ, because the computation was wrong
 | Solute mass leaving by seepage | Taken from the layer the water comes from, and summed in kg |
 | MODPATH start points | A forward particle starts at the water table |
 | `travel_time` | The time of the particle released in each cell, no longer a mean of the paths below it |
+| Travel times of MODFLOW 6 PRT | A particle leaves by the ground with the water of the drain. It passed under it before, so the times were too long: on example 11 the mean goes from 6.3 to 1.2 years, and the volume over the flow is 1.3 years |
 | Mean residence time | Weighted by recharge, the particles still in the aquifer are counted apart |
 | Lake budget | The exchange through the bed is counted once, and the outflow has its sign |
 | `aquifer_to_lake` | Read from the budget. It was wrong when a bank stood above the lake stage |

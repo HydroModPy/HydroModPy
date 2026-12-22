@@ -17,8 +17,12 @@ cell. A cell whose head is below its bottom is dry and holds no water to follow,
 `dry_tracking_method` says what happens to a particle there: `drop` lets it fall to the water
 table and go on, `stop` ends its track, `stay` keeps it in place until the cell is wet again. A
 particle leaves from the top active layer. Where that layer is dry, `drop` brings it to the
-water and the two others keep it at its release point. A weak sink is a cell that takes
-less water than it receives: PRT lets the particle through.
+water and the two others keep it at its release point.
+
+The recharge enters by the top face of its cell, and the drains and the evaporation leave by it,
+so a particle that rises to a seepage face ends there. A well, a river reach or a lake takes its
+water inside the cell. When it takes less than the cell receives it is a weak sink, and PRT lets
+the particle through.
 
 The track file holds one row per recorded position, with two codes of the solver. `ireason`
 says why the row was written: 0 the release, 1 the entry in another cell, 2 the end of a time
@@ -228,6 +232,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         )
         _mf6_follow.write_beside(simulation, prt, ems, exchange)
         folder = Path(str(simulation.simulation_data.mfpath.get_sim_path()))
+        _mf6_follow.cross_the_top_face(folder)
         native = {
             "name": name,
             "flow": flow,

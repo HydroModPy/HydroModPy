@@ -37,7 +37,7 @@ and 56 mg/L at the end of October, because the old water decays. The second wet 
 it to 49 mg/L at the end of December.
 
 The travel time of a particle is the time its water needs to reach a stream from the cell where
-it entered. Half of the particles leave within 0.74 year and nine in ten within 2.3 years, so
+it entered. Half of the particles leave within 0.44 year and nine in ten within 1.8 years, so
 most of the water that feeds the streams is young.
 
 ## What a run writes

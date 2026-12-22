@@ -206,6 +206,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - The flow frequency of a network score covers the period of the score.
 - Without a delineated catchment, the runoff share of an inner gauge is over the active cells.
 - MODFLOW 6 with two layers or more: the vertical flow follows the real thickness of the top layer. Heads and exchanges move where that thickness varies.
+- Travel times of MODFLOW 6 PRT were too long wherever a drain takes a part of the water of a cell. The recharge, the drains and the evaporation now cross the top face of their cell, as with MODPATH, so a particle leaves with the seepage. Example 11 goes from a mean of 6.3 to 1.2 years, for a pore volume over the flow of 1.3 years, and example 06 from a median of 3.0 to 0.8 years. Heads and budgets do not move.
 - Boussinesq with the PETSc closures: the budget holds the water dry cells lack as `budget_dry_deficit`, so it closes on the water really pumped, and the run warns.
 - Linear reservoir with only steady periods: no storage flux, and the stored depth is the one of the mean recharge of the period.
 
