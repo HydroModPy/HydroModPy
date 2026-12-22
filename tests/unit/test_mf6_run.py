@@ -14,6 +14,7 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
+from hydromodpy.runs.zarr_store import FolderStore
 from hydromodpy.solvers import _mf6_read, _mf6_run, forcing, mf6
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis
@@ -372,3 +373,18 @@ def test_no_process_is_left_when_the_reader_stops_early_with_a_forcing(scratch, 
     steps.close()
     session.close()
     assert started[0].poll() is not None
+
+
+def test_a_mesh_of_one_cell_has_no_face_and_its_run_is_stored(scratch):
+    """A closed box is a legal model: its face flow is an empty array, in memory and on the disk."""
+    model = small_model(ncol=1, time=time_axis((1.0,) * 2), recharge=0.0)
+    sim = mf6.run(built(model, scratch))
+    memory = MemoryStore()
+    folder = FolderStore(
+        scratch / "run", "id", n_cells=1, n_layers=1, precision="exact", footer={}, defaults={}
+    )
+    (scratch / "run").mkdir()
+    for store in (memory, folder):
+        _mf6_read.write(sim, store)
+    assert memory.fields["face_flow"].shape == (2, 0)
+    assert folder.root()["face_flow"].shape == (2, 0)

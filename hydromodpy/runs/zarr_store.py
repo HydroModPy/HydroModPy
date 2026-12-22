@@ -61,7 +61,7 @@ FINAL_STATE_SCHEMA = "hydromodpy.final_state.v1"
 
 def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
     """Chunks of about 1 MiB: whole time steps when one fits, else a slice of cells."""
-    n_t, rest = shape[0], shape[1:]
+    n_t, rest = shape[0], tuple(max(1, size) for size in shape[1:])  # no face in a mesh of one cell
     per_step = int(np.prod(rest)) * itemsize
     if per_step <= CHUNK_BYTES:
         return (max(1, min(n_t, CHUNK_BYTES // max(per_step, 1))), *rest)

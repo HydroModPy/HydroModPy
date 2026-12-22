@@ -179,6 +179,8 @@ def mean_of(sim: Sim, name: str) -> np.ndarray:
             code="E406",
         )
     shape = (means.seconds.size, *means.shapes[name])
+    if 0 in shape:
+        return np.zeros(shape)  # a grid of one cell has no face, and an empty file cannot be mapped
     path = Path(sim.folder) / MEANS_FOLDER / f"{name}.f64"
     return np.memmap(path, dtype=np.float64, mode="r", shape=shape)
 
