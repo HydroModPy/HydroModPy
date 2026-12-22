@@ -394,7 +394,7 @@ def _groundwater_1d(
         + np.diag(-alpha * np.ones(nx - 3), 1)
         + np.diag(-alpha * np.ones(nx - 3), -1)
     )
-    heads = np.empty((nt, nx))
+    heads = np.zeros((nt, nx))  # the two ends stay at zero
     heads[0] = steady
     for k in range(1, nt):
         rhs = heads[k - 1][inner].copy()

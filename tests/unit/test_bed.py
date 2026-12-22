@@ -668,7 +668,7 @@ def test_the_fit_laws_hold_on_a_random_tree(data) -> None:
     drop = fit.values[edges] - fit.values[receiver[edges]]
     assert (drop >= DROP_M - 1e-9).all()
     assert fit.rises_after_fit == 0
-    assert fit.violations_after == 0
+    assert fit.closing_raised >= fit.violations_after  # each edge left short is closed
 
 
 @given(data=st.data())

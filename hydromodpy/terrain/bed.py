@@ -84,11 +84,11 @@ class PooledBlock:
 class BedFit:
     """The fitted bed and what the fit changed, on measured nodes only: `violations_before`
     counts the edges that rise downstream in the input (gaps interpolated), `rises_after_fit`
-    those that still rise after the fit, `violations_after` those short of the minimum drop,
-    `climbs_at_cuts` those that climb at a cut edge, which a barrier allows. `min_drop_max_lift_m`
-    is the largest lift the minimum drop gave a node and `closing_raised`/`closing_max_raise_m`
-    what the closing pass did to leave no edge short; `blocks` are the pooled blocks of the
-    fit, largest change first. All changes in m."""
+    those that still rise after the fit, `violations_after` those short of the minimum drop
+    before the closing pass, `climbs_at_cuts` those that climb at a cut edge, which a barrier
+    allows. `min_drop_max_lift_m` is the largest lift the minimum drop gave a node and
+    `closing_raised`/`closing_max_raise_m` what the closing pass did to leave no edge short;
+    `blocks` are the pooled blocks of the fit, largest change first. All changes in m."""
 
     values: np.ndarray
     raised: int
