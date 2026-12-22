@@ -1,4 +1,4 @@
-"""Property laws for `hydromodpy/terrain/{network,reaches,corrections}.py` and `mesh/sizing.py`.
+"""Property laws for `hydromodpy/terrain/{network,reaches,corrections,hand}.py` and `mesh/sizing.py`.
 
 Each law checks a topological, geometric, or physical invariant: closure axioms and sign/scale
 structure of `terrain/network.py`, downstream-increasing numbering and drainage growth in
@@ -22,10 +22,10 @@ from hydromodpy.mesh.sizing import (
     OutsideCoarsening,
     SizeTerm,
     build_size_field,
-    height_above_stream,
 )
 from hydromodpy.terrain.corrections import Channel, Crossings, notch
 from hydromodpy.terrain.dem import Raster
+from hydromodpy.terrain.hand import height_above_stream
 from hydromodpy.terrain.network import (
     build_network_geometry,
     build_simulated_network,

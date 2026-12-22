@@ -18,7 +18,7 @@ from hydromodpy.model.transfers import (
     dam_foot_reach,
     drainage_transfers,
     outlet_transfers,
-    sfr_to_lake_transfers,
+    stream_to_lake_transfers,
 )
 
 N = 16
@@ -93,16 +93,16 @@ def test_a_drain_chain_that_leaves_the_model_keeps_a_plain_drain():
     assert rows == []
 
 
-def _sfr_to_lake(outlet_xy, keepout, snap=1.5):
-    return sfr_to_lake_transfers(
+def _stream_to_lake(outlet_xy, keepout, snap=1.5):
+    return stream_to_lake_transfers(
         reach_cell=np.array([5, 6, 12], dtype=np.int64),
         terminal=np.array([True, False, False]),
-        terminal_lake=np.array([1, -1, -1], dtype=np.int64),
+        terminal_lake=np.array([0, -1, -1], dtype=np.int64),
         has_downstream=np.array([True, False, False]),
         centroids=CENTRES,
-        lake_cells_by_number={0: [10, 11]},
+        lake_cells=[[10, 11]],
         outlet_xy=outlet_xy,
-        outflow_to_lake=1,
+        outflow_to_lake=0,
         rule="FACTOR",
         value=1.0,
         feeder_snap_m=snap,
@@ -112,10 +112,10 @@ def _sfr_to_lake(outlet_xy, keepout, snap=1.5):
 
 
 def test_terminal_and_snapped_bare_outlets_feed_the_lake():
-    # Reach 0 is terminal to lake 1; bare reach 1 sits 1.0 m from the shore (within the 1.5 m
+    # Reach 0 is terminal to lake 0; bare reach 1 sits 1.0 m from the shore (within the 1.5 m
     # snap) and snaps to the nearest lake cell; bare reach 2 sits 2.0 m away and stays out.
     # Order: the bare snapped outlets first, then the terminals.
-    rows = _sfr_to_lake((0.5, -1000.0), keepout=1000.0)
+    rows = _stream_to_lake((0.5, -1000.0), keepout=1000.0)
     assert _rows(rows) == [
         ("reach", 1, "lake", 0, "FACTOR", 1.0),
         ("reach", 0, "lake", 0, "FACTOR", 1.0),
@@ -125,18 +125,18 @@ def test_terminal_and_snapped_bare_outlets_feed_the_lake():
 def test_a_terminal_next_to_the_outlet_is_the_discharge_reach():
     # The outlet sits on cell 5 (the terminal's cell) with a 0.5 m keepout: the terminal is
     # skipped, the bare reach 1 (1.0 m away) still snaps.
-    rows = _sfr_to_lake((1.5, 2.5), keepout=0.5)
+    rows = _stream_to_lake((1.5, 2.5), keepout=0.5)
     assert _rows(rows) == [("reach", 1, "lake", 0, "FACTOR", 1.0)]
 
 
 def test_a_standalone_network_without_lake_emits_nothing():
-    rows = sfr_to_lake_transfers(
+    rows = stream_to_lake_transfers(
         reach_cell=np.array([5], dtype=np.int64),
         terminal=np.array([False]),
         terminal_lake=np.array([-1], dtype=np.int64),
         has_downstream=np.array([False]),
         centroids=CENTRES,
-        lake_cells_by_number={},
+        lake_cells=[],
         outlet_xy=None,
         outflow_to_lake=None,
         rule="FACTOR",
@@ -167,15 +167,15 @@ def test_several_bare_outlets_without_a_terminal_flag_are_refused():
     # the one outlet rule of the network: two dead ends and no terminal flag cannot pick
     # the feeding reach for outflow_to_lake
     with pytest.raises(ConfigError, match="outlets"):
-        sfr_to_lake_transfers(
+        stream_to_lake_transfers(
             reach_cell=np.array([5, 6], dtype=np.int64),
             terminal=np.array([False, False]),
             terminal_lake=np.array([-1, -1], dtype=np.int64),
             has_downstream=np.array([False, False]),
             centroids=CENTRES,
-            lake_cells_by_number={0: [10]},
+            lake_cells=[[10]],
             outlet_xy=None,
-            outflow_to_lake=1,
+            outflow_to_lake=0,
             rule="FACTOR",
             value=1.0,
             feeder_snap_m=300.0,
@@ -206,15 +206,15 @@ def chain_of_reaches(cells, terminal_lake):
 
 def test_the_spillway_water_goes_to_the_reach_on_the_dam_foot():
     below_the_dam = chain_of_reaches([5, 6, 7], terminal_lake=-1)
-    assert dam_foot_reach("dam", 1, 6, [below_the_dam]) == 1
+    assert dam_foot_reach("dam", 0, 6, [below_the_dam]) == 1
     # a second reservoir downstream may take the water, the lake itself may not
-    into_lake_2 = chain_of_reaches([5, 6, 7], terminal_lake=2)
-    assert dam_foot_reach("dam", 1, 6, [into_lake_2]) == 1
+    into_lake_1 = chain_of_reaches([5, 6, 7], terminal_lake=1)
+    assert dam_foot_reach("dam", 0, 6, [into_lake_1]) == 1
     with pytest.raises(ConfigError, match="flows back to the lake"):
-        dam_foot_reach("dam", 2, 6, [into_lake_2])
+        dam_foot_reach("dam", 1, 6, [into_lake_1])
 
 
 @pytest.mark.parametrize("foot", [9, None])
 def test_a_dam_foot_without_a_reach_is_refused(foot):
     with pytest.raises(ConfigError, match="finds no reach on the dam foot"):
-        dam_foot_reach("dam", 1, foot, [chain_of_reaches([5, 6, 7], terminal_lake=-1)])
+        dam_foot_reach("dam", 0, foot, [chain_of_reaches([5, 6, 7], terminal_lake=-1)])

@@ -38,7 +38,7 @@ from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain, FixedHead, by_precedence
-from hydromodpy.model.column import modflow_column
+from hydromodpy.model.column import layered_column
 from hydromodpy.model.column import top_active_layer as column_top_active_layer
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import SteadyStart, start_heads, steady_forcing
@@ -67,7 +67,7 @@ SUPPORTS = frozenset(
 
 BOUNDARY_TYPES = (FixedHead, Drain)
 MESHES = frozenset({"regular"})
-COLUMN = modflow_column
+COLUMN = layered_column
 MODEL_NAME = "model"
 MUTABLE = frozenset()
 WRITES = tuple(

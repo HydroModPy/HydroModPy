@@ -91,7 +91,7 @@ def test_a_reach_entering_a_lake_is_terminal_and_numbered():
     network = build(lake_mask=lake)
     terminal = [r for r in network.reaches if r.is_terminal_to_lake]
     assert len(terminal) == 1
-    assert terminal[0].terminal_lake == 1
+    assert terminal[0].terminal_lake == 0
     assert terminal[0].downstream == ()
     # no reach line enters the lake footprint
     for reach in network.reaches:
@@ -106,7 +106,7 @@ def test_a_link_crossing_a_lake_splits_into_inflow_and_tailwater():
     network = build(lake_mask=mid_lake)
     terminal = [r for r in network.reaches if r.is_terminal_to_lake]
     assert len(terminal) == 1
-    assert terminal[0].terminal_lake == 1
+    assert terminal[0].terminal_lake == 0
     # 4 reaches: link 1, link 3, upper link 2 (into lake), lower link 2 (below lake)
     assert len(network.reaches) == 4
     tailwater = [r for r in network.reaches if cell_of(r.line.coords[0]) == (4, 7)]

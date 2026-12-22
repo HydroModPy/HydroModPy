@@ -43,7 +43,7 @@ class ReachNetwork:
     """One resolved network, per-reach arrays in ifno order, SI.
 
     `cell`/`layer` hold -1 where the reach has no aquifer cell. `terminal` flags the
-    shoreline reaches, `terminal_lake` their 1-based lake (-1 bare). `up_*`/`down_*` are
+    shoreline reaches, `terminal_lake` the lake they end in, from 0 (-1 bare). `up_*`/`down_*` are
     the CSR connections in ifno. Forcings are (nper, n) arrays, None when not declared.
     Diversion i takes water from reach `diversion_source[i]` to its downstream connection
     `diversion_target[i]` by the MF6 rule `diversion_rule[i]`; `diversion_flow` is (nper, k),
@@ -65,7 +65,7 @@ class ReachNetwork:
     area_km2: np.ndarray  # (n,)
     headwater: np.ndarray  # (n,) bool
     terminal: np.ndarray  # (n,) bool
-    terminal_lake: np.ndarray  # (n,) int64, 1-based, -1 none
+    terminal_lake: np.ndarray  # (n,) int64, from 0, -1 none
     up_ptr: np.ndarray  # (n+1,) int64
     up_val: np.ndarray  # int64
     down_ptr: np.ndarray
@@ -303,7 +303,7 @@ def resolve_trace_network(
     name: str,
     location: str,
     lake_cell2d: frozenset[int] = frozenset(),
-    lake_number_of: dict[int, int] | None = None,
+    lake_of_cell: dict[int, int] | None = None,
     descent: Descent | None = None,
     spillway_cells: tuple[int, ...] = (),
 ) -> ReachNetwork:
@@ -314,7 +314,7 @@ def resolve_trace_network(
     `terminal_lake`. A parent stopped on a lake cell flags its last kept sub-reach terminal
     to that lake.
     """
-    lake_number_of = lake_number_of or {}
+    lake_of_cell = lake_of_cell or {}
     parents = sorted(parents, key=lambda reach: int(reach.ifno))
     if not parents:
         raise ConfigError(f"{location} reach_trace holds no reach.", code="E101")
@@ -360,7 +360,7 @@ def resolve_trace_network(
         cut_lake: int | None = None
         for cell2d, seg_length, mid_distance in segments:
             if lake_cell2d and int(cell2d) in lake_cell2d:
-                cut_lake = lake_number_of.get(int(cell2d))
+                cut_lake = lake_of_cell.get(int(cell2d))
                 break
             cellid: tuple[int, int] | None = None
             if connected:
@@ -387,7 +387,7 @@ def resolve_trace_network(
             if cut_lake is not None:
                 in_lake_lake_of[ifno] = cut_lake
             elif segments:
-                in_lake_lake_of[ifno] = lake_number_of.get(int(segments[0][0]))
+                in_lake_lake_of[ifno] = lake_of_cell.get(int(segments[0][0]))
             continue
         first_sub[ifno] = base
         last_sub[ifno] = len(nodes) - 1
@@ -432,7 +432,7 @@ def resolve_trace_network(
             grid,
             column,
             descent,
-            lake_number_of=lake_number_of,
+            lake_of_cell=lake_of_cell,
             spillway_cells=spillway_cells,
         )
         if not nodes:
@@ -870,7 +870,7 @@ def resolve_network(
     name: str,
     location: str,
     lake_cell2d: frozenset[int] = frozenset(),
-    lake_number_of: dict[int, int] | None = None,
+    lake_of_cell: dict[int, int] | None = None,
     descent: Descent | None = None,
     spillway_cells: tuple[int, ...] = (),
 ) -> ReachNetwork:
@@ -890,7 +890,7 @@ def resolve_network(
             name=name,
             location=location,
             lake_cell2d=lake_cell2d,
-            lake_number_of=lake_number_of,
+            lake_of_cell=lake_of_cell,
             descent=descent,
             spillway_cells=spillway_cells,
         )

@@ -1,16 +1,32 @@
-"""The target cell size of a graded mesh on the DEM grid, and what draws it.
+"""How fine the mesh is at each place: the target cell size in m, on the DEM grid.
 
-Each refinement target is a term: a size on a region, then a ramp outward whose slope
-never exceeds `max_slope`, so the field is Lipschitz with that slope (Persson 2006, mesh
-size functions). The field is the minimum of the background and of every term, clipped
-between the DEM pixel and the outside size. Distances come from an exact Euclidean
-distance transform between pixel centres. A region is a geometry, burnt with every
-pixel it touches, or a `PixelRegion`, the pixels a threshold selected.
+The size is `h0`, the cell size of `[mesh]`, where nothing asks for less. A river, a lake shore,
+a dam, a zone or a narrow gap between two lines asks for a smaller size on a region. Each is a
+term: the size on the region, which then grows with the distance d to it,
+
+    h(x) = min( background(x), min over the terms of [ size + slope * d(x) ] )
+
+The slope never exceeds `max_slope`, so two neighbouring cells never differ too much (Persson
+2006, mesh size functions). The size is kept between the DEM pixel, because the ground is not
+known any finer, and the size outside the catchment, where `outside_factor` coarsens it. The
+engines `triangle` and `voronoi` follow this field. The regular grid does not read it.
+
+The file has one section per question, and each can be read alone:
+
+    the size field          how the terms become one size at each pixel     build_size_field
+    rivers, lakes, walls    the terms the options ask for                   refinement_terms
+    gaps between lines      enough cells between two close lines            line_gap_terms
+    zones of the user       `[[mesh.zones]]`, by polygon, height or run     refinement_regions
+    structures of a lake    its walls, the sill to the next lake, its dam   lake_structures
+    shores to follow        the lake outline without arms under a cell      shore_rings
+
+Distances and sizes are in m. They come from an exact Euclidean distance transform between
+pixel centres. A region is a geometry, which marks every pixel it touches, or a
+`PixelRegion`, the pixels a threshold selected.
 """
 
 from __future__ import annotations
 
-import heapq
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,7 +46,9 @@ from hydromodpy.mesh.inputs import (
 )
 from hydromodpy.mesh.linework import CLEANUP_PIXEL_SHARE, kink_pieces
 from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
-from hydromodpy.terrain.engine import D8_WBT
+from hydromodpy.terrain.hand import height_above_stream
+
+# --- the size field ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, eq=False)
@@ -84,7 +102,12 @@ def build_size_field(
     outside: OutsideCoarsening | None,
     max_slope: float,
 ) -> SizeField:
-    """`h = clip(min(background, terms), h_floor, factor * h0)` on `grid`."""
+    """The size field of the head of the file, kept between `h_floor` and `factor * h0`.
+
+    Outside the catchment the background grows from `h0` to `factor * h0` over the transition,
+    which is lengthened when it would be steeper than `max_slope`. A term of ramp `ramp_m` reaches
+    `h0` at that distance, or further when `max_slope` holds it back.
+    """
     factor = 1.0 if outside is None else float(outside.factor)
     values = np.full((grid.nrow, grid.ncol), float(h0))
     if outside is not None and factor > 1.0:
@@ -106,34 +129,8 @@ def build_size_field(
     return _size_field(values, grid)
 
 
-def floor_notes(terms: Sequence[SizeTerm], h0: float, h_floor: float) -> tuple[str, ...]:
-    """One note per term that asks a size finer than the floor, which clips it."""
-    return tuple(
-        f"size term {term.name!r} asks {term.size_m:.2f} m, finer than the {h_floor:.2f} m "
-        f"floor (DEM pixel): the cells there are {h_floor:.2f} m at best"
-        for term in terms
-        if term.size_m < h0 and term.size_m < h_floor
-    )
-
-
-def _size_field(values: np.ndarray, grid: RasterGrid) -> SizeField:
-    values = np.array(values, dtype="<f8", copy=True, order="C")
-    if values.shape != (grid.nrow, grid.ncol):
-        raise MeshError(
-            f"size field values have shape {values.shape}, the grid is "
-            f"{(grid.nrow, grid.ncol)}: build them on the grid of the DEM",
-            code="E303",
-        )
-    if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
-        raise MeshError(
-            "size field values must be finite and above 0 m: check the cell sizes of [mesh]",
-            code="E303",
-        )
-    values.setflags(write=False)
-    return SizeField(values=values, grid=grid)
-
-
 def _distance_to(region: object, grid: RasterGrid) -> np.ndarray | None:
+    """The distance in m of each pixel centre to `region`, None when it touches no pixel."""
     from rasterio.features import rasterize
     from scipy.ndimage import distance_transform_edt
 
@@ -161,35 +158,35 @@ def _distance_to(region: object, grid: RasterGrid) -> np.ndarray | None:
     return distance_transform_edt(~mask, sampling=(grid.dy, grid.dx))
 
 
-def river_size_m(options: MeshOptions, pixel: float) -> float:
-    """Cell size along the rivers: `rivers.cell_size`, else the pixel, never finer."""
-    size = options.rivers.cell_size if options.rivers is not None else None
-    return max(size or pixel, pixel)
-
-
-def river_band_m(options: MeshOptions, h0: float) -> float:
-    """Distance over which the size grows back from a river: `rivers.band`, else `2 * h0`."""
-    band = options.rivers.band if options.rivers is not None else None
-    return band if band is not None else 2.0 * h0
-
-
-def river_terms(
-    options: MeshOptions, families: Sequence[LineFamily], h0: float, pixel: float
-) -> list[SizeTerm]:
-    """The term of the rivers, none when no river family is planned."""
-    import shapely
-
-    rivers = next((family for family in families if family.name == "rivers"), None)
-    if rivers is None:
-        return []
-    return [
-        SizeTerm(
-            name="rivers",
-            region=shapely.multilinestrings(rivers.lines),
-            size_m=river_size_m(options, pixel),
-            ramp_m=river_band_m(options, h0),
+def _size_field(values: np.ndarray, grid: RasterGrid) -> SizeField:
+    """The field of the checked values: one per pixel, finite and above 0 m."""
+    values = np.array(values, dtype="<f8", copy=True, order="C")
+    if values.shape != (grid.nrow, grid.ncol):
+        raise MeshError(
+            f"size field values have shape {values.shape}, the grid is "
+            f"{(grid.nrow, grid.ncol)}: build them on the grid of the DEM",
+            code="E303",
         )
-    ]
+    if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
+        raise MeshError(
+            "size field values must be finite and above 0 m: check the cell sizes of [mesh]",
+            code="E303",
+        )
+    values.setflags(write=False)
+    return SizeField(values=values, grid=grid)
+
+
+def floor_notes(terms: Sequence[SizeTerm], h0: float, h_floor: float) -> tuple[str, ...]:
+    """One note per term that asks a size finer than the floor, which clips it."""
+    return tuple(
+        f"size term {term.name!r} asks {term.size_m:.2f} m, finer than the {h_floor:.2f} m "
+        f"floor (DEM pixel): the cells there are {h_floor:.2f} m at best"
+        for term in terms
+        if term.size_m < h0 and term.size_m < h_floor
+    )
+
+
+# --- rivers, lakes, walls: the terms the options ask for --------------------------------------
 
 
 def refinement_terms(
@@ -231,6 +228,37 @@ def refinement_terms(
     return terms
 
 
+def river_terms(
+    options: MeshOptions, families: Sequence[LineFamily], h0: float, pixel: float
+) -> list[SizeTerm]:
+    """The term of the rivers, none when no river family is planned."""
+    import shapely
+
+    rivers = next((family for family in families if family.name == "rivers"), None)
+    if rivers is None:
+        return []
+    return [
+        SizeTerm(
+            name="rivers",
+            region=shapely.multilinestrings(rivers.lines),
+            size_m=river_size_m(options, pixel),
+            ramp_m=river_band_m(options, h0),
+        )
+    ]
+
+
+def river_size_m(options: MeshOptions, pixel: float) -> float:
+    """Cell size along the rivers: `rivers.cell_size`, else the pixel, never finer."""
+    size = options.rivers.cell_size if options.rivers is not None else None
+    return max(size or pixel, pixel)
+
+
+def river_band_m(options: MeshOptions, h0: float) -> float:
+    """Distance over which the size grows back from a river: `rivers.band`, else `2 * h0`."""
+    band = options.rivers.band if options.rivers is not None else None
+    return band if band is not None else 2.0 * h0
+
+
 def barrier_corner_terms(families: Sequence[LineFamily], h0: float, pixel: float) -> list[SizeTerm]:
     """One term per barrier line with a stretch between two corners shorter than `h0`."""
     import shapely
@@ -257,6 +285,26 @@ def outside_coarsening(options: MeshOptions, inputs: MeshInputs) -> OutsideCoars
     )
 
 
+# --- gaps between lines -----------------------------------------------------------------------
+
+
+# A point of the same line, or of a line it touches, counts as across a gap only when
+# the way along the lines is more than this many times the straight distance.
+GAP_DETOUR = 2.0
+
+# Ratio of two size levels: a gap size is rounded down to its level, so a gap holds
+# between `cells_across` and 1.19 times as many cells, or fewer where that takes cells under
+# the DEM pixel.
+GAP_LEVEL_RATIO = 2.0**0.25
+
+# The gap lines are simplified at this share of the pixel first: a pixel staircase
+# holds many short segments and a gap is only read to the pixel.
+_SIMPLIFY_SHARE = 0.25
+
+# Samples per tree query, which bounds the memory of the pair blocks.
+_BLOCK = 20_000
+
+
 def line_gap_terms(
     options: MeshOptions, families: Sequence[LineFamily], domain, h0: float, pixel: float
 ) -> list[SizeTerm]:
@@ -274,40 +322,16 @@ def line_gap_terms(
     )
 
 
-def gap_notes(terms: Sequence[SizeTerm], gap_cells: float) -> tuple[str, ...]:
-    """One note when the size follows a gap: how many chords, down to which size."""
-    import shapely
-
-    if not terms:
-        return ()
-    chords = sum(len(shapely.get_parts(term.region)) for term in terms)
-    finest = min(term.size_m for term in terms)
-    return (
-        f"gaps: the cell size follows {chords} gaps between face lines or the domain "
-        f"outline, {gap_cells:g} cells across, down to {finest:.1f} m",
-    )
-
-
-# A point of the same line, or of a line it touches, counts as across a gap only when
-# the way along the lines is more than this many times the straight distance.
-GAP_DETOUR = 2.0
-
-# Ratio of two size levels: a gap size is rounded down to its level, so a gap holds
-# between `cells_across` and 1.19 times as many cells.
-GAP_LEVEL_RATIO = 2.0**0.25
-
-# The gap lines are simplified at this share of the pixel first: a pixel staircase
-# holds many short segments and a gap is only read to the pixel.
-_SIMPLIFY_SHARE = 0.25
-
-# Samples per tree query, which bounds the memory of the pair blocks.
-_BLOCK = 20_000
-
-
 def gap_terms(
     lines: Sequence, *, domain, h0: float, pixel: float, cells_across: float, touch: float
 ) -> list[SizeTerm]:
-    """The size terms of the gaps between `lines` and the rings of `domain`."""
+    """The size terms of the gaps between `lines` and the rings of `domain`.
+
+    A point is taken every half pixel along each line. Its gap is the distance to the nearest
+    other line, or to a far part of its own line. The size there is the gap over `cells_across`,
+    never under a pixel, laid on the chord that crosses the gap. The sizes are grouped by
+    levels, one term per level. `touch` is the distance in m under which two lines touch.
+    """
     import shapely
 
     rings = polygon_rings(domain)
@@ -324,6 +348,7 @@ def gap_terms(
     shapely.prepare(room)
     gap = np.full(len(samples), np.inf)
     far = np.zeros((len(samples), 2))
+    # the nearest line across, one block of points at a time
     for start in range(0, len(samples), _BLOCK):
         block = slice(start, start + _BLOCK)
         pairs = tree.query(shapely.points(samples[block]), predicate="dwithin", distance=radius)
@@ -337,6 +362,7 @@ def gap_terms(
         chosen = order[np.unique(index[order], return_index=True)[1]]
         gap[index[chosen]] = distance[chosen]
         far[index[chosen]] = nearest[chosen]
+    # the size of each point, and one term per level of size
     sizes = np.maximum(gap / cells_across, pixel)
     refined = np.flatnonzero(sizes < h0)
     if refined.size == 0:
@@ -358,6 +384,7 @@ def gap_terms(
 
 
 def _distinct(lines: list, touch: float) -> list:
+    """The lines without the ones that lie along an earlier line, within `touch` m."""
     kept: list = []
     for line in lines:
         if not any(
@@ -382,6 +409,7 @@ class _Segments:
 
 
 def _segments(lines: Sequence) -> _Segments:
+    """The segments of all the lines, laid end to end, without the ones of zero length."""
     import shapely
 
     starts, ends, owner, arc = [], [], [], []
@@ -407,24 +435,8 @@ def _segments(lines: Sequence) -> _Segments:
     )
 
 
-def _touching_places(lines: Sequence, touch: float) -> Callable:
-    places: dict[tuple[int, int], object] = {}
-
-    def place(first: int, second: int):
-        key = (min(first, second), max(first, second))
-        if key not in places:
-            one, two = (lines[index] for index in key)
-            found = None
-            if one.distance(two) <= touch:
-                found = one.intersection(two.buffer(touch))
-                found = None if found.is_empty else found
-            places[key] = found
-        return places[key]
-
-    return place
-
-
 def _samples(lines: Sequence, step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A point at least every `step` m along each line: its place, its line and its arc length."""
     import shapely
 
     points, owner, arcs = [], [], []
@@ -454,6 +466,11 @@ class _Pairs:
 def _pairs(
     points: np.ndarray, line: np.ndarray, arc: np.ndarray, segment: np.ndarray, segments: _Segments
 ) -> _Pairs:
+    """Each point with a segment near it: the nearest point of the segment and how far it is.
+
+    `along` is the way from one to the other along the line, for a segment of the same line. On a
+    closed line it is the shorter of the two ways.
+    """
     start = segments.start[segment]
     step = segments.end[segment] - start
     span = np.einsum("ij,ij->i", step, step)
@@ -471,9 +488,37 @@ def _pairs(
     )
 
 
+def _touching_places(lines: Sequence, touch: float) -> Callable:
+    """A function that gives where two lines touch, None when they are more than `touch` m apart.
+
+    Each pair of lines is worked out once.
+    """
+    places: dict[tuple[int, int], object] = {}
+
+    def place(first: int, second: int):
+        key = (min(first, second), max(first, second))
+        if key not in places:
+            one, two = (lines[index] for index in key)
+            found = None
+            if one.distance(two) <= touch:
+                found = one.intersection(two.buffer(touch))
+                found = None if found.is_empty else found
+            places[key] = found
+        return places[key]
+
+    return place
+
+
 def _across(
     pairs: _Pairs, sample: np.ndarray, touch: float, place_of: Callable, room
 ) -> np.ndarray:
+    """The rows of `pairs` that look at each other across a gap, and not along one same line.
+
+    Two points on one line, or on two lines that touch, are close to each other near a bend or a
+    junction, where there is no gap. They count only when the way along the lines is more than
+    `GAP_DETOUR` times the straight distance. On two lines, that way goes straight to the place
+    where they touch, then straight to the other point. The chord must also stay in the domain (`room`).
+    """
     import shapely
 
     apart = pairs.distance > touch
@@ -483,10 +528,12 @@ def _across(
     for first, second in np.unique(links[apart & ~same], axis=0):
         if place_of(int(first), int(second)) is not None:
             touching |= (links[:, 0] == first) & (links[:, 1] == second)
+    # on one same line, or on two lines that do not touch
     plain = apart & ((same & (pairs.along > GAP_DETOUR * pairs.distance)) | (~same & ~touching))
     rows = np.flatnonzero(plain)
     chords = shapely.linestrings(np.stack([pairs.points[rows], pairs.nearest[rows]], axis=1))
     found = rows[shapely.covers(room, chords)]
+    # on two lines that touch, only where it can beat the nearest found above
     best = np.full(sample.max() + 1, np.inf)
     np.minimum.at(best, sample[found], pairs.distance[found])
     near = np.flatnonzero(apart & touching & (pairs.distance < best[sample]))
@@ -502,6 +549,27 @@ def _across(
     chords = shapely.linestrings(np.stack([pairs.points[rows], pairs.nearest[rows]], axis=1))
     near = rows[shapely.covers(room, chords)]
     return np.concatenate([found, near])
+
+
+def gap_notes(terms: Sequence[SizeTerm], gap_cells: float) -> tuple[str, ...]:
+    """One note when the size follows a gap: at how many points, down to which size."""
+    import shapely
+
+    if not terms:
+        return ()
+    chords = sum(len(shapely.get_parts(term.region)) for term in terms)
+    finest = min(term.size_m for term in terms)
+    return (
+        f"gaps: the cell size follows the gaps between face lines or the domain outline, at "
+        f"{chords} points, {gap_cells:g} cells across, down to {finest:.1f} m",
+    )
+
+
+# --- zones of the user ------------------------------------------------------------------------
+
+
+# A seepage rate of one m/s reads better in mm/d, the unit of the field it comes from.
+MM_PER_DAY_PER_M_PER_S = 1000.0 * 86400.0
 
 
 @dataclass(frozen=True)
@@ -533,20 +601,6 @@ class RunField:
             return np.isfinite(maximum) & (maximum > above)
 
 
-# A seepage rate of one m/s reads better in mm/d, the unit of the field it comes from.
-MM_PER_DAY_PER_M_PER_S = 1000.0 * 86400.0
-
-
-def _zone_label(zone: ZoneOptions) -> str:
-    """The zone in a few words, for a note of the plan."""
-    if zone.above_stream is not None:
-        return f"height above the stream below {zone.above_stream:g} m"
-    side, value = ("below", zone.below) if zone.below is not None else ("above", zone.above)
-    unit = "m" if zone.field == "water_table_depth" else "mm/d"
-    shown = value if unit == "m" else value * MM_PER_DAY_PER_M_PER_S
-    return f"{zone.field} {side} {shown:g} {unit} in run {zone.run}"
-
-
 def refinement_regions(
     zones: Sequence[ZoneOptions],
     grid: RasterGrid,
@@ -558,11 +612,8 @@ def refinement_regions(
 
     A `polygon` zone reads its vector layer, an `above_stream` zone the pixels of the DEM
     low above the traced rivers, a `run` zone the cells of the run where its field passes
-    the threshold, outlined in polygons.
+    the threshold, outlined in polygons. Without a DEM an `above_stream` zone is left out.
     """
-    import geopandas as gpd
-    import shapely
-
     regions: list[ZoneRegion] = []
     notes: list[str] = []
     height: np.ndarray | None = None
@@ -573,50 +624,92 @@ def refinement_regions(
                 continue
             if height is None:
                 height = _height_from_streams(dem, streams, grid)
-            with np.errstate(invalid="ignore"):
-                mask = np.isfinite(height) & (height < zone.above_stream)
-            label = _zone_label(zone)
-            if not mask.any():
-                notes.append(f"zone {label} selects no pixel: it refines nothing")
-            regions.append(ZoneRegion(PixelRegion(mask, grid), float(zone.cell_size), width))
-            continue
-        if zone.run is not None:
-            region, note = _run_zone(zone, run_fields or {}, width)
-            regions.append(region)
-            notes.extend(note)
-            continue
-        frame = gpd.read_file(zone.polygon)
-        frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
-        if frame.empty:
-            raise MeshError(
-                f"[[mesh.zones]] polygon = {zone.polygon} has no usable geometry: fix the layer",
-                code="E303",
-            )
-        if frame.crs is None:
-            notes.append(f"zone {zone.polygon} has no CRS, read in the project CRS")
-        elif grid.crs is not None:
-            frame = frame.to_crs(grid.crs)
-        parts = [
+            region, note = _low_ground_zone(zone, height, grid)
+        elif zone.run is not None:
+            region, note = _run_zone(zone, run_fields or {})
+        else:
+            region, note = _polygon_zone(zone, grid, width)
+        regions.append(ZoneRegion(region, float(zone.cell_size), width))
+        notes.extend(note)
+    return tuple(regions), tuple(notes)
+
+
+def _polygon_zone(zone: ZoneOptions, grid: RasterGrid, width: float):
+    """The polygons of the layer of the zone. A line or a point is widened by `width` m."""
+    import geopandas as gpd
+    import shapely
+
+    notes: tuple[str, ...] = ()
+    frame = gpd.read_file(zone.polygon)
+    frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
+    if frame.empty:
+        raise MeshError(
+            f"[[mesh.zones]] polygon = {zone.polygon} has no usable geometry: fix the layer",
+            code="E303",
+        )
+    if frame.crs is None:
+        notes = (f"zone {zone.polygon} has no CRS, read in the project CRS",)
+    elif grid.crs is not None:
+        frame = frame.to_crs(grid.crs)
+    region = shapely.union_all(
+        [
             geometry
             if geometry.geom_type in ("Polygon", "MultiPolygon")
             else geometry.buffer(width)
             for geometry in frame.geometry
         ]
-        region = shapely.union_all(parts)
-        if region.is_empty:
-            raise MeshError(
-                f"[[mesh.zones]] polygon = {zone.polygon} gives an empty region: fix the layer",
-                code="E303",
-            )
-        regions.append(ZoneRegion(region, float(zone.cell_size), width))
-    return tuple(regions), tuple(notes)
+    )
+    if region.is_empty:
+        raise MeshError(
+            f"[[mesh.zones]] polygon = {zone.polygon} gives an empty region: fix the layer",
+            code="E303",
+        )
+    return region, notes
+
+
+def _low_ground_zone(
+    zone: ZoneOptions, height: np.ndarray, grid: RasterGrid
+) -> tuple[PixelRegion, tuple[str, ...]]:
+    """The pixels less than `above_stream` m above the stream they drain to."""
+    with np.errstate(invalid="ignore"):
+        mask = np.isfinite(height) & (height < zone.above_stream)
+    label = _zone_label(zone)
+    notes = () if mask.any() else (f"zone {label} selects no pixel: it refines nothing",)
+    return PixelRegion(mask, grid), notes
+
+
+def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: RasterGrid) -> np.ndarray:
+    """The height in m of each pixel above the stream it drains to, NaN where it reaches none."""
+    if not streams:
+        raise MeshError(
+            "[[mesh.zones]] above_stream measures the ground against the river network "
+            "traced from the DEM, and none was traced: enable the river network with a threshold",
+            code="E303",
+        )
+    return height_above_stream(dem, stream_pixels(streams, grid), grid.dx, grid.dy)
+
+
+def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
+    """The pixels of `grid` the stream `lines` run through, row 0 at the north."""
+    from rasterio.features import rasterize
+
+    shapes = [(line, 1) for line in lines if not line.is_empty]
+    if not shapes:
+        return np.zeros((grid.nrow, grid.ncol), dtype=bool)
+    return rasterize(
+        shapes,
+        out_shape=(grid.nrow, grid.ncol),
+        transform=grid_transform(grid),
+        fill=0,
+        all_touched=False,
+        dtype="uint8",
+    ).astype(bool)
 
 
 def _run_zone(
     zone: ZoneOptions,
     run_fields: Mapping[tuple[str, str], RunField],
-    ramp: float,
-) -> tuple[ZoneRegion, tuple[str, ...]]:
+):
     """The cells of the run where its field passes the threshold, outlined in polygons.
 
     The minimum over time says whether the field ever went below `below`, the maximum
@@ -642,145 +735,20 @@ def _run_zone(
     region = shapely.union_all(chosen) if chosen else shapely.Polygon()
     label = _zone_label(zone)
     notes = () if chosen else (f"zone {label} selects no cell: it refines nothing",)
-    return ZoneRegion(region, float(zone.cell_size), ramp), notes
+    return region, notes
 
 
-def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: RasterGrid) -> np.ndarray:
-    if not streams:
-        raise MeshError(
-            "[[mesh.zones]] above_stream measures the ground against the river network "
-            "traced from the DEM, and none was traced: enable the river network with a threshold",
-            code="E303",
-        )
-    return height_above_stream(dem, stream_pixels(streams, grid), grid.dx, grid.dy)
+def _zone_label(zone: ZoneOptions) -> str:
+    """The zone in a few words, for a note of the plan."""
+    if zone.above_stream is not None:
+        return f"height above the stream below {zone.above_stream:g} m"
+    side, value = ("below", zone.below) if zone.below is not None else ("above", zone.above)
+    unit = "m" if zone.field == "water_table_depth" else "mm/d"
+    shown = value if unit == "m" else value * MM_PER_DAY_PER_M_PER_S
+    return f"{zone.field} {side} {shown:g} {unit} in run {zone.run}"
 
 
-# The eight D8 offsets in row-major order, the order in which a tie goes to the first.
-_EIGHT = tuple(sorted(D8_WBT.values()))
-
-# A flooded pixel is raised this many metres (1 mm) above the level it is reached from,
-# so the priority flood never stalls on a flat.
-_FILL_EPSILON_M = 1.0e-3
-
-
-def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
-    """The pixels of `grid` the stream `lines` run through, row 0 at the north."""
-    from rasterio.features import rasterize
-
-    shapes = [(line, 1) for line in lines if not line.is_empty]
-    if not shapes:
-        return np.zeros((grid.nrow, grid.ncol), dtype=bool)
-    return rasterize(
-        shapes,
-        out_shape=(grid.nrow, grid.ncol),
-        transform=grid_transform(grid),
-        fill=0,
-        all_touched=False,
-        dtype="uint8",
-    ).astype(bool)
-
-
-def height_above_stream(
-    elevation: np.ndarray, streams: np.ndarray, dx: float, dy: float
-) -> np.ndarray:
-    """The height in m of each pixel above the first stream pixel it drains to.
-
-    This is the height above the nearest drainage of Nobre et al. (2011). A pixel drains
-    along the steepest descent of a copy of the DEM whose depressions are filled by a
-    priority flood (Barnes, Lehman and Mulla 2014) seeded on the stream pixels and on the
-    edge of the valid pixels. The heights are read on the DEM itself, and a pixel below
-    the stream it drains to gets 0. `elevation` is row 0 north, NaN or below -9000 where it
-    has none. A pixel that reaches no stream, or has no elevation, is NaN.
-    """
-    from scipy.ndimage import binary_dilation
-
-    z = np.asarray(elevation, dtype=float)
-    stream = np.asarray(streams, dtype=bool)
-    if z.ndim != 2 or stream.shape != z.shape:
-        raise MeshError(
-            f"the elevation {z.shape} and the stream pixels {stream.shape} differ in shape: "
-            "give both on the grid of the DEM",
-            code="E303",
-        )
-    valid = np.isfinite(z) & (z > -9000.0)
-    stream = stream & valid
-    if not stream.any():
-        raise MeshError(
-            "no stream pixel lies on the DEM, so the height above it is undefined: "
-            "check the traced river network",
-            code="E303",
-        )
-    edge = (
-        valid
-        & binary_dilation(
-            np.pad(~valid, 1, constant_values=True), structure=np.ones((3, 3), dtype=bool)
-        )[1:-1, 1:-1]
-    )
-    filled = _filled(z, valid, stream | edge)
-    receiver = _steepest_receiver(filled, valid, float(dx), float(dy))
-    root = _first_stream(receiver, stream.ravel())
-    reached = np.flatnonzero(valid.ravel() & stream.ravel()[root])
-    height = np.full(z.size, np.nan)
-    flat = z.ravel()
-    height[reached] = np.maximum(flat[reached] - flat[root[reached]], 0.0)
-    return height.reshape(z.shape)
-
-
-def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray) -> np.ndarray:
-    nrow, ncol = z.shape
-    width = ncol + 2
-    padded = np.zeros((nrow + 2, width))
-    padded[1:-1, 1:-1] = np.where(valid, z, 0.0)
-    level = padded.ravel().tolist()
-    closed_mask = np.ones((nrow + 2, width), dtype=bool)
-    closed_mask[1:-1, 1:-1] = ~valid
-    closed = bytearray(closed_mask.ravel().astype(np.uint8).tobytes())
-    seed_mask = np.zeros((nrow + 2, width), dtype=bool)
-    seed_mask[1:-1, 1:-1] = seeds
-    heap = []
-    for index in np.flatnonzero(seed_mask).tolist():
-        heap.append((level[index], index))
-        closed[index] = 1
-    heapq.heapify(heap)
-    offsets = [dr * width + dc for dr, dc in _EIGHT]
-    pop, push = heapq.heappop, heapq.heappush
-    while heap:
-        height, index = pop(heap)
-        for offset in offsets:
-            neighbour = index + offset
-            if closed[neighbour]:
-                continue
-            closed[neighbour] = 1
-            if level[neighbour] <= height:
-                level[neighbour] = height + _FILL_EPSILON_M
-            push(heap, (level[neighbour], neighbour))
-    return np.asarray(level).reshape(nrow + 2, width)[1:-1, 1:-1]
-
-
-def _steepest_receiver(filled: np.ndarray, valid: np.ndarray, dx: float, dy: float) -> np.ndarray:
-    nrow, ncol = filled.shape
-    surface = np.where(valid, filled, np.inf)
-    padded = np.pad(surface, 1, constant_values=np.inf)
-    index = np.arange(nrow * ncol).reshape(nrow, ncol)
-    receiver = np.full((nrow, ncol), -1, dtype=np.int64)
-    best = np.zeros((nrow, ncol))
-    for dr, dc in _EIGHT:
-        neighbour = padded[1 + dr : 1 + dr + nrow, 1 + dc : 1 + dc + ncol]
-        with np.errstate(invalid="ignore"):
-            slope = (surface - neighbour) / math.hypot(dr * dy, dc * dx)
-        steeper = valid & (slope > best)
-        receiver[steeper] = index[steeper] + dr * ncol + dc
-        best[steeper] = slope[steeper]
-    return receiver.ravel()
-
-
-def _first_stream(receiver: np.ndarray, stream: np.ndarray) -> np.ndarray:
-    step = np.where(stream | (receiver < 0), np.arange(receiver.size), receiver)
-    while True:
-        jumped = step[step]
-        if np.array_equal(jumped, step):
-            return step
-        step = jumped
+# --- structures of a lake: walls, sills and dams ----------------------------------------------
 
 
 # Smallest cell size of a sill, in m.
@@ -791,6 +759,9 @@ SILL_SIZE_PER_GAP = 0.4
 
 # Dilation of each lake for its sill zone, as a multiple of the gap, at least the dam size.
 SILL_MARGIN_PER_GAP = 1.5
+
+# Tolerance of the sill outlines, as a share of the sill cell, too small to move a node.
+_SILL_SIMPLIFY_SHARE = 0.1
 
 
 @dataclass(frozen=True)
@@ -815,7 +786,12 @@ def lake_structures(
     outlet,
     lake: LakesOptions | None,
 ) -> tuple[LakeStructure, ...]:
-    """The structures to refine, none without a `[mesh.lakes]` table."""
+    """The structures to refine, none without a `[mesh.lakes]` table.
+
+    A cutoff wall takes `dam_cell_size`. For each pair of lakes, the land between them (the sill)
+    takes a share of the gap, so it holds a few cells, and `dam_cell_size` at most. The outlet takes a disk of
+    `dam_cell_size`, unless a wall already refines it.
+    """
     if lake is None:
         return ()
     dam_cell_size = float(lake.dam_cell_size)
@@ -823,7 +799,7 @@ def lake_structures(
     wall_width = float(lake.hfb_buffer if lake.hfb_buffer is not None else 2.0 * lake.dam_buffer)
     kept_walls = {lake_id: line for lake_id, line in walls.items() if not line.is_empty}
     structures = [
-        LakeStructure("voile", lake_id, line, dam_cell_size, wall_width)
+        LakeStructure("cutoff_wall", lake_id, line, dam_cell_size, wall_width)
         for lake_id, line in kept_walls.items()
     ]
     for (first_id, first), (second_id, second) in combinations(footprints.items(), 2):
@@ -848,10 +824,6 @@ def lake_structures(
     return tuple(structures)
 
 
-# Tolerance of the sill outlines, as a share of the sill cell, too small to move a node.
-_SILL_SIMPLIFY_SHARE = 0.1
-
-
 def sill_zone(first, second, margin: float, sill_size: float):
     """The overlap of the two lakes dilated by `margin`, from simplified outlines."""
     tolerance = _SILL_SIMPLIFY_SHARE * float(sill_size)
@@ -861,6 +833,9 @@ def sill_zone(first, second, margin: float, sill_size: float):
     ]
     zone = dilated[0].intersection(dilated[1])
     return zone.simplify(tolerance, preserve_topology=True)
+
+
+# --- shores the mesh follows ------------------------------------------------------------------
 
 
 # Radius of the opening and closing of a lake, as a share of its largest shore cell.
@@ -896,18 +871,18 @@ def shore_rings(
 ) -> FollowedShores:
     """The outlines of `lakes` that a generated Voronoi mesh follows.
 
-    The mesh lays one mirror pair of generators on each segment of a face line, about one
-    cell long. Where two stretches of shore come closer than about a cell, the pairs
-    yield and the shore is followed in part. Each lake is opened, closed and opened
+    The Voronoi engine puts a pair of cell centres on each segment of a face line, one on each
+    side as in a mirror, and a segment is about one cell long. Where two stretches of shore come
+    closer than about a cell, pairs are dropped and the shore is followed in part. Each lake is opened, closed and opened
     again by `LAKE_SHORE_SHARE` times the largest cell size along its shore, so arms,
     necks and gaps narrower than twice that radius go. Only the changes larger than a
     rounded corner are kept. Near a barrier line laid on the shore the outline is the
-    lake's own. A later lake closer to an earlier one than twice the radius gives up
-    the strip next to it. Land a river runs on stays land, a radius wide on each side. A
+    lake's own. Where two lakes come closer than about a cell, the later one
+    gives up the strip next to the other. Land a river runs on stays land, a radius wide on each side. A
     lake whose smoothed outline vanishes keeps its own.
 
     `size_at` maps points (k, 2) to the local cell size in m. `finest` is the finest
-    size of the field, the sample spacing along the shores.
+    size of the field: the shores are sampled every quarter of it.
     """
     import shapely
 
@@ -916,11 +891,8 @@ def shore_rings(
     on_land = shapely.union_all(list(rivers)) if rivers else None
     shaped = []
     for lake, radius in zip(lakes, radii, strict=True):
-        rivers = None
-        if on_land is not None:
-            outside = on_land.difference(lake)
-            rivers = None if outside.is_empty else outside
-        shaped.append(_smoothed(lake, radius, barriers, rivers))
+        around = None if on_land is None else on_land.difference(lake)
+        shaped.append(_smoothed(lake, radius, barriers, around))
     for later in range(len(shaped)):
         for earlier in range(later):
             shaped[later] = _apart(shaped[later], shaped[earlier], size_at, radius=radii[later])
@@ -951,6 +923,7 @@ def _shore_size(lake, size_at: Callable[[np.ndarray], np.ndarray], step: float) 
 
 
 def _smoothed(lake, radius: float, barriers: Sequence, rivers):
+    """One lake without what is narrower than twice `radius`, the river banks around it kept."""
     simple = lake.simplify(_SHORE_SIMPLIFY_SHARE * radius, preserve_topology=True)
     shaped = _opened(_closed(_opened(simple, radius), radius), radius)
     if rivers is not None and not rivers.is_empty:
@@ -960,7 +933,20 @@ def _smoothed(lake, radius: float, barriers: Sequence, rivers):
     return _without_crumbs(kept, radius)
 
 
+def _opened(geometry, radius: float):
+    """Shrunk by `radius` then grown back: an arm narrower than twice `radius` goes."""
+    eroded = geometry.buffer(-radius, quad_segs=_QUAD_SEGS)
+    return _polygonal(eroded.buffer(radius, quad_segs=_QUAD_SEGS))
+
+
+def _closed(geometry, radius: float):
+    """Grown by `radius` then shrunk back: a gap narrower than twice `radius` fills."""
+    grown = geometry.buffer(radius, quad_segs=_QUAD_SEGS)
+    return _polygonal(grown.buffer(-radius, quad_segs=_QUAD_SEGS))
+
+
 def _changes_that_count(lake, shaped, radius: float):
+    """The lake with only the changes of `shaped` larger than a rounded corner."""
     import shapely
 
     if shaped.is_empty:
@@ -974,17 +960,8 @@ def _changes_that_count(lake, shaped, radius: float):
     return _polygonal(kept.union(shapely.union_all(taken_in)) if taken_in else kept)
 
 
-def _opened(geometry, radius: float):
-    eroded = geometry.buffer(-radius, quad_segs=_QUAD_SEGS)
-    return _polygonal(eroded.buffer(radius, quad_segs=_QUAD_SEGS))
-
-
-def _closed(geometry, radius: float):
-    grown = geometry.buffer(radius, quad_segs=_QUAD_SEGS)
-    return _polygonal(grown.buffer(-radius, quad_segs=_QUAD_SEGS))
-
-
 def _parts_apart(geometry, radius: float):
+    """The parts of a lake at least twice `radius` apart: the smaller part gives up the strip."""
     import shapely
     from shapely.geometry import Polygon
 
@@ -1001,6 +978,7 @@ def _parts_apart(geometry, radius: float):
 
 
 def _apart(later, earlier, size_at: Callable[[np.ndarray], np.ndarray], *, radius: float):
+    """The `later` lake without the strip closer than about a cell to the `earlier` one."""
     from shapely.ops import nearest_points
 
     if later.is_empty or earlier.is_empty:
@@ -1014,6 +992,7 @@ def _apart(later, earlier, size_at: Callable[[np.ndarray], np.ndarray], *, radiu
 
 
 def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence):
+    """`shaped` with the outline of the lake itself, within `radius` of a wall laid on the shore."""
     import shapely
     from shapely.geometry import LineString
 
@@ -1034,6 +1013,7 @@ def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence):
 
 
 def _without_crumbs(geometry, radius: float):
+    """The geometry without its parts and its holes smaller than the square of `radius`."""
     import shapely
     from shapely.geometry import Polygon
 
@@ -1048,6 +1028,7 @@ def _without_crumbs(geometry, radius: float):
 
 
 def _polygonal(geometry):
+    """The polygons of a geometry, without the lines and points an intersection can leave."""
     import shapely
     from shapely.geometry import MultiPolygon, Polygon
 

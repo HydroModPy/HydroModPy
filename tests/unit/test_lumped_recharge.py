@@ -17,7 +17,7 @@ from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.grid import Grid
 from hydromodpy.model import ModelOptions, build
-from hydromodpy.model.column import modflow_column
+from hydromodpy.model.column import layered_column
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.pipeline.run import run
 from hydromodpy.solvers import SOLVERS, solve
@@ -67,7 +67,7 @@ def _build(loaded: Loaded | None = None, **options):
     grid, site = _catchment()
     loaded = {} if loaded is None else {"recharge": loaded}
     return build(
-        ModelOptions(K="1e-4 m/s", **options), TIME, grid, site, modflow_column, loaded=loaded
+        ModelOptions(K="1e-4 m/s", **options), TIME, grid, site, layered_column, loaded=loaded
     )
 
 

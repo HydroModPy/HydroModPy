@@ -24,7 +24,11 @@ MOVER_RULES = ("FACTOR", "UPTO", "EXCESS", "THRESHOLD")
 
 @dataclass(frozen=True)
 class Transfer:
-    """One transfer: from a feature of `from_kind` to a feature of `to_kind`, 0-based ids."""
+    """One transfer: from a feature of `from_kind` to a feature of `to_kind`, counted from 0.
+
+    A lake gives its water by an outlet, so `from_id` is then the number of the outlet over all
+    the lakes (`Outlet.index`). `to_id` is the lake, or the reach.
+    """
 
     from_kind: str
     from_id: int
@@ -57,7 +61,7 @@ def outlet_transfers(outlets: Sequence, *, location: str = "") -> tuple[Transfer
     """The mover rows of the lake outlets, from plain tuples.
 
     Each tuple is (outlet id, receiver kind, receiver id, rule, value) of one lake, in the
-    outlet order of that lake; the source is the lake itself.
+    outlet order of that lake.
     """
     return tuple(
         _checked(
@@ -68,12 +72,12 @@ def outlet_transfers(outlets: Sequence, *, location: str = "") -> tuple[Transfer
     )
 
 
-def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequence) -> int:
-    """The 0-based reach on the dam foot cell `foot` of a lake, which takes its spillway water.
+def dam_foot_reach(lake_id: str, lake: int, foot: int | None, networks: Sequence) -> int:
+    """The reach on the dam foot cell `foot` of a lake, which takes its spillway water.
 
-    `number` is the 1-based number of the lake. The nearest reach is never a guess for a
-    missing one, because it can be a tributary of the lake. A reach whose water comes back
-    to the same lake is refused, the overflow would circulate around the loop.
+    `lake` is the place of the lake in `[model.lakes]`, from 0. The nearest reach is never a
+    guess for a missing one, because it can be a tributary of the lake. A reach whose water
+    comes back to the same lake is refused, the overflow would circulate around the loop.
     """
     where = f"model.lakes.{lake_id} outlet mover downstream_reach"
     for network in networks:
@@ -87,7 +91,7 @@ def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequen
             if here in seen:
                 continue
             seen.add(here)
-            if network.terminal[here] and network.terminal_lake[here] == number:
+            if network.terminal[here] and network.terminal_lake[here] == lake:
                 raise ConfigError(
                     f"{where} finds reach {reach + 1}, whose water flows back to the lake; "
                     "give the point under the dam with mover.discharge_at",
@@ -102,14 +106,14 @@ def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequen
     )
 
 
-def sfr_to_lake_transfers(
+def stream_to_lake_transfers(
     *,
     reach_cell: np.ndarray,
     terminal: np.ndarray,
     terminal_lake: np.ndarray,
     has_downstream: np.ndarray,
     centroids: np.ndarray,
-    lake_cells_by_number: dict[int, Sequence[int]],
+    lake_cells: Sequence[Sequence[int]],
     outlet_xy: tuple[float, float] | None,
     outflow_to_lake: int | None,
     rule: str,
@@ -123,13 +127,14 @@ def sfr_to_lake_transfers(
     Every shoreline-terminal reach hands its outflow to its own lake; a bare dead end within
     `feeder_snap_m` of a shoreline snaps to the nearest lake cell; a terminal closer than
     `keepout_m` to the model outlet is the below-dam discharge reach and stays out.
+    `terminal_lake` and `outflow_to_lake` count the lakes from 0, in the order of `lake_cells`.
     """
     reach_cell = np.asarray(reach_cell, dtype=np.int64)
     terminal = np.asarray(terminal, dtype=bool)
     terminal_lake = np.asarray(terminal_lake, dtype=np.int64)
     has_downstream = np.asarray(has_downstream, dtype=bool)
     n = reach_cell.size
-    lake_points = [(int(c), int(num)) for num, cells in lake_cells_by_number.items() for c in cells]
+    lake_points = [(int(c), lake) for lake, cells in enumerate(lake_cells) for c in cells]
     lake_xy = (
         np.asarray([centroids[c] for c, _ in lake_points], dtype=float) if lake_points else None
     )
@@ -161,10 +166,10 @@ def sfr_to_lake_transfers(
         if near_outlet(reach_cell[i]):
             continue
         tagged = int(terminal_lake[i])
-        receiver = tagged if tagged > 0 else outflow_to_lake
+        receiver = tagged if tagged >= 0 else outflow_to_lake
         if receiver is None:
             continue
-        records.append(Transfer("reach", i, "lake", receiver - 1, mvrtype, value))
+        records.append(Transfer("reach", i, "lake", receiver, mvrtype, value))
     return [_checked(record, location=location) for record in records]
 
 
@@ -175,8 +180,8 @@ def drainage_transfers(
     basin: np.ndarray,
     face_adjacency: Sequence[set[int]],
     mesh_top: np.ndarray,
-    reach_cell_to_ifno: dict[int, int],
-    lake_cell_to_number: dict[int, int],
+    reach_of_cell: dict[int, int],
+    lake_of_cell: dict[int, int],
 ) -> list[Transfer]:
     """Route every basin drain cell to the first reach or lake cell its descent meets.
 
@@ -189,8 +194,8 @@ def drainage_transfers(
     stopping = np.where(
         np.asarray(constant_head, dtype=bool), -1, np.asarray(receiver, dtype=np.int64)
     )
-    lake_cell_to_number = {int(k): int(v) for k, v in lake_cell_to_number.items()}
-    if not reach_cell_to_ifno and not lake_cell_to_number:
+    lake_of_cell = {int(k): int(v) for k, v in lake_of_cell.items()}
+    if not reach_of_cell and not lake_of_cell:
         return []
     keep = np.flatnonzero(np.asarray(basin, dtype=bool)[drn_cells])
     top = np.asarray(mesh_top, dtype=float).reshape(-1)
@@ -199,7 +204,7 @@ def drainage_transfers(
         if nxt in face_adjacency[cell]:
             return None
         flanks = face_adjacency[cell] & face_adjacency[nxt]
-        if len(flanks) < 2 or not all(flank in reach_cell_to_ifno for flank in flanks):
+        if len(flanks) < 2 or not all(flank in reach_of_cell for flank in flanks):
             return None
         return min(flanks, key=lambda flank: (float(top[flank]), flank))
 
@@ -214,11 +219,11 @@ def drainage_transfers(
             if cell in target_of:
                 result = target_of[cell]
                 break
-            if cell in lake_cell_to_number:
-                result = ("lake", lake_cell_to_number[cell])
+            if cell in lake_of_cell:
+                result = ("lake", lake_of_cell[cell])
                 break
-            if cell in reach_cell_to_ifno:
-                result = ("reach", reach_cell_to_ifno[cell])
+            if cell in reach_of_cell:
+                result = ("reach", reach_of_cell[cell])
                 break
             if cell in seen:
                 raise ConfigError(
@@ -230,10 +235,10 @@ def drainage_transfers(
             nxt = int(stopping[cell])
             if nxt < 0:
                 break
-            if nxt not in reach_cell_to_ifno and nxt not in lake_cell_to_number:
+            if nxt not in reach_of_cell and nxt not in lake_of_cell:
                 flank = crossed_reach(cell, nxt)
                 if flank is not None:
-                    result = ("reach", reach_cell_to_ifno[flank])
+                    result = ("reach", reach_of_cell[flank])
                     break
             cell = nxt
         for visited in path:

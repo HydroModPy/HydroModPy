@@ -171,7 +171,7 @@ def test_carve_puts_the_flat_bed_at_the_occupied_layer_bottom():
     bed = beds["lac"]
     assert bed.bed_by_cell == {1: 2.0}
     assert bed.occupied_by_cell == {1: 1}
-    assert not bed.marnage
+    assert not bed.moving_shore
     np.testing.assert_allclose(carved.top, column.top)
     np.testing.assert_allclose(carved.botm[:, 1], [2.0, -10.0])
     np.testing.assert_allclose(carved.botm[:, 0], column.botm[:, 0])

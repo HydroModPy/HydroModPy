@@ -468,7 +468,7 @@ def test_exposed_band_runoff_reaches_the_record_or_is_refused():
         area_by_cell={1: 100.0},
         occupied_layers=1,
         occupied_by_cell={},
-        marnage=True,
+        moving_shore=True,
         abacus_stage=None,
         abacus_sarea=None,
         diagnostics={},

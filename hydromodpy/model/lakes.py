@@ -194,7 +194,7 @@ def _vertical_connection(
         top_active = top_active_layer(idomain)
         if int(top_active[cell_id]) < 0:
             raise SolverError(
-                f"Lake {int(lake_index)} (marnage): column {int(cell_id)} has no active layer; "
+                f"Lake {int(lake_index)} (moving shore): column {int(cell_id)} has no active layer; "
                 "keep the lake polygon inside the active domain.",
                 code="E405",
             )
@@ -752,7 +752,7 @@ def lake_records(
             _refuse_chd_connections(lake_id, conn.conn_layer, conn.conn_cell, chd_cells)
         stage, volume, sarea = lake_table(lake_id, abacus.get(lake_id))
         start_stage = float(options.initial_stage)
-        band = bool(bed is not None and bed.marnage and bed_cfg.exposed_band_runoff)
+        band = bool(bed is not None and bed.moving_shore and bed_cfg.exposed_band_runoff)
         if band and runoff_rate is None:
             raise ConfigError(
                 f"model.lakes.{lake_id} sets bed.exposed_band_runoff but the run has no catchment "

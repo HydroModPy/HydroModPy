@@ -25,7 +25,7 @@ from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, UsageError
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model, ModelOptions, build
-from hydromodpy.model.column import modflow_column
+from hydromodpy.model.column import layered_column
 from hydromodpy.model.initial import restart_heads
 from hydromodpy.model.soil import SoilProduct, soil_of
 from hydromodpy.pipeline.data import DataStep, data_of
@@ -230,7 +230,7 @@ def model_of(
         time_of(project.run),
         grid,
         site,
-        module_of(project.solver.name).COLUMN or modflow_column,
+        module_of(project.solver.name).COLUMN or layered_column,
         loaded=step.loaded,
         surfaces=surfaces_of(options, step.loaded, site),
         folder=call.root,

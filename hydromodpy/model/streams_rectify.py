@@ -32,13 +32,13 @@ def rectify_reaches(
     column: Column,
     descent: Descent,
     *,
-    lake_number_of: dict[int, int],
+    lake_of_cell: dict[int, int],
     spillway_cells: tuple[int, ...] = (),
 ) -> tuple[list[dict], list[tuple[int, int]]]:
     """The reaches and the (upstream, downstream) links of the channel on the mesh.
 
     `traced` are the reaches cut on the cells, in downstream order within each traced line;
-    their cells are where the paths start. `lake_number_of` gives the lake of each lake cell.
+    their cells are where the paths start. `lake_of_cell` gives the lake of each lake cell.
     `spillway_cells` are the dam-toe cells: the channel is drawn up to each of them.
     """
     starts: dict[int, dict] = {}
@@ -61,7 +61,7 @@ def rectify_reaches(
             below = int(receiver[cell])
             # A dam toe shares a face with its lake, but the dam parts them.
             shore = () if cell in toes else neighbours(grid, cell)
-            lake = _lake_reached(column, shore, below, lake_number_of)
+            lake = _lake_reached(column, shore, below, lake_of_cell)
             if lake is not None:
                 downstream[cell], lake_of[cell] = None, lake
                 break
@@ -84,7 +84,7 @@ def rectify_reaches(
     for toe in toes:
         cell, path = toe, {}
         while cell >= 0 and cell not in downstream and cell not in path:
-            if cell in lake_number_of or not active[cell]:
+            if cell in lake_of_cell or not active[cell]:
                 path = {}
                 break
             path[cell] = int(receiver[cell]) if receiver[cell] >= 0 else None
@@ -98,7 +98,7 @@ def rectify_reaches(
 
 
 def _lake_reached(
-    column: Column, shore: np.ndarray | tuple, below: int, lake_number_of: dict[int, int]
+    column: Column, shore: np.ndarray | tuple, below: int, lake_of_cell: dict[int, int]
 ) -> int | None:
     """The lake a channel cell hands its water to, None away from the lakes.
 
@@ -107,10 +107,10 @@ def _lake_reached(
     lower neighbour takes the water. A quad mesh descent can also step into a lake across a
     corner, from the cell to `below`.
     """
-    lakes = [int(nb) for nb in shore if int(nb) in lake_number_of]
+    lakes = [int(nb) for nb in shore if int(nb) in lake_of_cell]
     if lakes:
-        return lake_number_of[min(lakes, key=lambda nb: (column.top[nb], nb))]
-    return lake_number_of.get(below)
+        return lake_of_cell[min(lakes, key=lambda nb: (column.top[nb], nb))]
+    return lake_of_cell.get(below)
 
 
 def _upstream_of(downstream: dict[int, int | None]) -> dict[int, list[int]]:

@@ -7,7 +7,7 @@ A solver is a module with eight names, nine for a flow, and three to five functi
     SUPPORTS = frozenset({...})         # trait names the solver accepts
     BOUNDARY_TYPES = (FixedHead, Drain)     # of a flow: the classes of `model.boundaries` it reads
     MESHES = frozenset({"regular"})     # mesh engines it reads
-    COLUMN = modflow_column             # the rule that places the column of the Model
+    COLUMN = layered_column             # the rule that places the column of the Model
     MUTABLE = frozenset({"K", "Sy"})    # Model fields a rerun may change, empty = no rerun
     WRITES = ("head", "drain")          # names of FIELDS it writes
     class Options(Options): ...         # its section, with the key that names it

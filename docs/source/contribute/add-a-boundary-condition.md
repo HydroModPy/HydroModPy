@@ -2,7 +2,7 @@
 
 A boundary of the Model is a small frozen dataclass of cells and values, held in
 `model.boundaries`. A solver reads the classes it knows. For MODFLOW 6, the dict
-`BOUNDARY_PACKAGES` at the end of `hydromodpy/solvers/mf6.py` gives the writer of each class.
+`BOUNDARY_PACKAGES` of `hydromodpy/solvers/mf6.py` gives the writer of each class.
 
 ## Try it from a script
 

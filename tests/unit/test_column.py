@@ -17,7 +17,7 @@ from hydromodpy.model.column import (
     bottom_under_lowered_top,
     centre_column,
     check_grid_matches_dem,
-    modflow_column,
+    layered_column,
     top_active_layer,
 )
 from hydromodpy.model.properties import RULES
@@ -144,12 +144,12 @@ def _three_cells(offset: float) -> Grid:
 
 def test_unstructured_column_lowers_crossing_cells():
     domain = ColumnOptions(thickness=2.0)
-    column = modflow_column(_three_cells(3.0), SITE, domain)
+    column = layered_column(_three_cells(3.0), SITE, domain)
     # Cell 0 is crossed by the river: takes min DEM pixel (50.015) and keeps 2 m column.
     np.testing.assert_allclose(column.top, [50.015, 52.842, -9999.0], atol=1e-12)
     np.testing.assert_allclose(column.botm[0], [48.015, 50.842, -9999.0], atol=1e-12)
     np.testing.assert_array_equal(column.idomain, [[1, 1, 0]])
-    plain = modflow_column(_three_cells(0.0), SITE, domain)
+    plain = layered_column(_three_cells(0.0), SITE, domain)
     assert plain.top[0] > column.top[0]
 
 
@@ -182,11 +182,11 @@ def test_top_active_layer():
     decay=st.floats(min_value=1.1, max_value=2.5),
 )
 @settings(max_examples=40)
-def test_property_modflow_column_thicknesses_sum_to_ground_minus_bottom(thickness, nlay, decay):
+def test_property_layered_column_thicknesses_sum_to_ground_minus_bottom(thickness, nlay, decay):
     """On every active cell, layer thicknesses are positive and sum to ground - botm[-1]."""
     grid = _three_cells(0.0)
     domain = ColumnOptions(thickness=thickness, layers={"n": nlay, "growth": decay})
-    col = modflow_column(grid, SITE, domain)
+    col = layered_column(grid, SITE, domain)
     active_cols = (col.idomain > 0).all(axis=0)
     assert active_cols.any()
     thick = col.thickness[:, active_cols]

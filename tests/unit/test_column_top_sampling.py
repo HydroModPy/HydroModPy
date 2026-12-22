@@ -7,7 +7,7 @@ import pytest
 
 from hydromodpy.grid import Grid
 from hydromodpy.model import surface
-from hydromodpy.model.column import ColumnOptions, modflow_column
+from hydromodpy.model.column import ColumnOptions, layered_column
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.streams import LINKS_FULL
 
@@ -62,7 +62,7 @@ def blocks(dem: np.ndarray) -> np.ndarray:
 @pytest.mark.parametrize("regular", [True, False])
 def test_channel_cells_take_the_lowest_channel_pixel_and_the_others_the_median(regular):
     dem = valley()
-    top = modflow_column(square_grid(NCELL, regular), site_of(dem), ZONAL).top
+    top = layered_column(square_grid(NCELL, regular), site_of(dem), ZONAL).top
     channel = np.arange(NCELL * NCELL) % NCELL == CHANNEL // BLOCK
     on_thalweg = np.where(np.arange(SIDE) == CHANNEL, dem, np.inf)
     np.testing.assert_array_equal(top[channel], blocks(on_thalweg).min(axis=1)[channel])
@@ -74,7 +74,7 @@ def test_channel_cells_take_the_lowest_channel_pixel_and_the_others_the_median(r
 def test_a_zonal_top_is_never_above_the_highest_pixel_of_its_cell(regular, stat):
     dem = valley()
     options = ColumnOptions(top={"statistic": stat})
-    column = modflow_column(square_grid(NCELL, regular), site_of(dem), options)
+    column = layered_column(square_grid(NCELL, regular), site_of(dem), options)
     assert np.all(column.top <= blocks(dem).max(axis=1))
 
 
@@ -85,7 +85,7 @@ def test_the_mean_of_a_plane_is_the_plane_at_the_cell_centre(regular):
     grid = square_grid(NCELL, regular)
     options = ColumnOptions(top={"statistic": "mean", "channel": "none"})
     site = site_of(100.0 + 0.02 * xx - 0.01 * yy, streams=False)
-    column = modflow_column(grid, site, options)
+    column = layered_column(grid, site, options)
     plane = 100.0 + 0.02 * grid.centres[:, 0] - 0.01 * grid.centres[:, 1]
     np.testing.assert_allclose(column.top, plane, rtol=1e-12)
 
@@ -100,26 +100,26 @@ def test_the_centroid_mode_samples_the_dem_and_ignores_the_streams():
         False: surface.sample_bilinear(dem, frame, *polygons.centres.T),
     }
     for regular, top in expected.items():
-        column = modflow_column(square_grid(NCELL, regular), site, DOMAIN)
+        column = layered_column(square_grid(NCELL, regular), site, DOMAIN)
         np.testing.assert_array_equal(column.top, top)
 
 
 def test_a_regular_grid_of_dem_pixels_keeps_the_dem():
     dem = valley()
-    column = modflow_column(square_grid(SIDE), site_of(dem), ZONAL)
+    column = layered_column(square_grid(SIDE), site_of(dem), ZONAL)
     np.testing.assert_array_equal(column.top, dem.ravel())
 
 
 def test_a_grid_of_single_pixel_cells_warns_and_keeps_the_resample():
     site = site_of(valley())
     with pytest.warns(UserWarning, match="fewer than 2 DEM pixels"):
-        column = modflow_column(square_grid(32), site, ZONAL)
-    np.testing.assert_array_equal(column.top, modflow_column(square_grid(32), site, DOMAIN).top)
+        column = layered_column(square_grid(32), site, ZONAL)
+    np.testing.assert_array_equal(column.top, layered_column(square_grid(32), site, DOMAIN).top)
 
 
 def test_without_a_stream_network_every_cell_is_hillslope():
     dem = valley()
     site = site_of(dem, streams=False)
     with pytest.warns(UserWarning, match="no stream network"):
-        column = modflow_column(square_grid(NCELL), site, ZONAL)
+        column = layered_column(square_grid(NCELL), site, ZONAL)
     np.testing.assert_array_equal(column.top, np.median(blocks(dem), axis=1))

@@ -50,7 +50,7 @@ class Reach:
     `ifno` is the 0-based downstream-increasing index, `upstream` and `downstream` hold
     connected `ifno` values, `rlen` is length (m), `rtp` is outlet streambed top (m), `rgrd`
     is floored slope (m/m), `area_km2` is outlet drainage area (km2), and `terminal_lake` is
-    the 1-based lake index when `is_terminal_to_lake` is True.
+    the lake a reach ends in, from 0 in the order of `lakes`, when `is_terminal_to_lake` is True.
     """
 
     ifno: int
@@ -261,20 +261,20 @@ def _downstream_target(
     lake: np.ndarray | None,
     lake_label: np.ndarray | None,
 ) -> tuple[int | None, bool, int | None]:
-    """Determine `(downstream_link, is_terminal_to_lake, lake_number)` for one link outlet."""
+    """Determine `(downstream_link, is_terminal_to_lake, lake_index)` for one link outlet."""
     next_cell = _downstream_cell(outlet[0], outlet[1], d8)
     is_lake = bool(lake is not None and next_cell is not None and lake[next_cell])
     if truncation_lake_cell is not None or is_lake:
         lake_cell = truncation_lake_cell if truncation_lake_cell is not None else next_cell
-        number = None if lake_label is None or lake_cell is None else int(lake_label[lake_cell])
-        return None, True, number
+        index = None if lake_label is None or lake_cell is None else int(lake_label[lake_cell]) - 1
+        return None, True, index
     if next_cell is not None and int(link_id[next_cell]) > 0 and int(link_id[next_cell]) != link:
         return int(link_id[next_cell]), False, None
     # Immediate receiver is a non-stream gap cell; follow D8 until a stream link or lake.
     kind, target = _trace_downstream_target(outlet, d8, link_id, lake, link)
     if kind == "lake":
-        number = None if lake_label is None else int(lake_label[target])
-        return None, True, number
+        index = None if lake_label is None else int(lake_label[target]) - 1
+        return None, True, index
     if kind == "link":
         return int(link_id[target]), False, None
     return None, False, None
@@ -332,7 +332,7 @@ def _link_reaches(
             min_slope=min_slope,
             cell_area_km2=cell_area_km2,
         )
-        down, to_lake, lake_number = _downstream_target(
+        down, to_lake, lake_index = _downstream_target(
             link,
             outlet,
             truncation_lake_cell,
@@ -343,8 +343,8 @@ def _link_reaches(
         )
         downstream_link[link] = down
         terminal_to_lake[link] = to_lake
-        if lake_number is not None:
-            terminal_lake_of[link] = lake_number
+        if lake_index is not None:
+            terminal_lake_of[link] = lake_index
     return info, downstream_link, terminal_to_lake, terminal_lake_of
 
 
@@ -460,7 +460,8 @@ def reach_network(
 
     `link_id` marks stream cells (> 0), `d8` holds Whitebox D8 pointer codes, `acc` is
     upstream accumulation in cells, `top_dem` is model top elevation (m), `dem_res_m` is
-    pixel side (m), and `lake_mask` labels lakes 1..k (0 elsewhere; boolean reads as lake 1).
+    pixel side (m), and `lake_mask` labels the lakes 1..k, 0 off the lakes (a boolean mask is
+    one lake). The reaches count them from 0, so label 1 is lake 0.
     """
     if link_id.shape != d8.shape or link_id.shape != top_dem.shape:
         raise TerrainError(
@@ -527,8 +528,9 @@ def reach_traces(
     """Build one `ReachNetwork` per entry in `networks` from aligned full-DEM rasters.
 
     `links`, `pointer`, `accumulation` (cells), `top` (m) and optional `strahler` must share
-    the exact shape and affine transform of the full DEM. `lakes` are burned 1..k in sequence
-    order; `watershed` restricts stream links to the modelled catchment.
+    the exact shape and affine transform of the full DEM. `terminal_lake` of a reach
+    is a place in `lakes`, where None is a lake without an outline. `watershed` restricts the
+    stream links to the modelled catchment.
     """
     from affine import Affine
 
@@ -545,12 +547,12 @@ def reach_traces(
     shape = links.shape
 
     lake_mask = None
-    polygons = [polygon for polygon in lakes if polygon is not None]
-    if polygons:
+    outlined = [(polygon, i + 1) for i, polygon in enumerate(lakes) if polygon is not None]
+    if outlined:
         from rasterio import features
 
         lake_mask = features.rasterize(
-            ((polygon, index) for index, polygon in enumerate(polygons, start=1)),
+            outlined,
             out_shape=shape,
             transform=transform,
             fill=0,

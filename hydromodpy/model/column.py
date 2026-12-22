@@ -9,7 +9,7 @@ perched on a bank and letting the bottom track downward when the remaining colum
 The top of a cell may instead reduce every DEM pixel it covers (`[model.top]`),
 with one statistic on the channel pixels and one on the hillslope pixels.
 
-Solvers pick `modflow_column` (multi-layer, any mesh) or `centre_column` (one-layer
+Solvers pick `layered_column` (multi-layer, any mesh) or `centre_column` (one-layer
 depth-averaged formulation).
 """
 
@@ -319,7 +319,7 @@ def _surfaces_on_cells(
     return top, bottom, {name: surface.sample_bilinear(v, frame, x, y) for name, v in bases.items()}
 
 
-def modflow_column(
+def layered_column(
     grid: Grid, site: Site, options: ColumnOptions, maps: Mapping[str, np.ndarray] | None = None
 ) -> Column:
     """Build the layered `Column` (m) on any mesh; inactive cells get nodata and `idomain = 0`.

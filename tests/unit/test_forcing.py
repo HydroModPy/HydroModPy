@@ -111,7 +111,7 @@ def lake_model(band: bool = False, mode: str = "inline", periods=((5.0,), (5.0,)
         area_by_cell=dict.fromkeys(CELLS, 100.0),
         occupied_layers=1,
         occupied_by_cell={},
-        marnage=True,
+        moving_shore=True,
         abacus_stage=None,
         abacus_sarea=None,
         diagnostics={},

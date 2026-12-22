@@ -23,13 +23,13 @@ from hydromodpy.mesh.sizing import (
     ZoneRegion,
     build_size_field,
     gap_terms,
-    height_above_stream,
     lake_structures,
     refinement_regions,
     refinement_terms,
     shore_rings,
     stream_pixels,
 )
+from hydromodpy.terrain.hand import height_above_stream
 
 
 def grid(nrow: int, ncol: int, pixel: float, xmin: float = 0.0, ymin: float = 0.0) -> RasterGrid:
@@ -271,9 +271,9 @@ def test_the_outlet_disk_follows_dam_outlet_disk():
     wall = LineString([(300.0, 5000.0), (400.0, 5000.0)])
     lake = LakesOptions(dam_cell_size=60.0, dam_buffer=130.0)
     near = lake_structures({"r": wall}, {"r": box(0, 0, 1000, 600)}, Point(400.0, 5000.0), lake)
-    assert [s.label for s in near] == ["voile:r"]  # the wall reaches the outlet: no disk
+    assert [s.label for s in near] == ["cutoff_wall:r"]  # the wall reaches the outlet: no disk
     far = lake_structures({"r": wall}, {"r": box(0, 0, 1000, 600)}, Point(100.0, 100.0), lake)
-    assert [s.label for s in far] == ["voile:r", "dam_outlet"]
+    assert [s.label for s in far] == ["cutoff_wall:r", "dam_outlet"]
 
 
 def test_shores_leave_out_a_water_arm_narrower_than_twice_the_radius():

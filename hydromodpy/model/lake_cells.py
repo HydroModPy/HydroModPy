@@ -252,7 +252,7 @@ def _drop_cutoff_wall_downstream_cells(
         if behind.all():
             raise ConfigError(
                 f"cutoff wall for lake '{lake_id}' classifies every cell as downstream "
-                "of the voile; check the trace orientation and position.",
+                "of the cutoff wall; check the trace orientation and position.",
                 code="E101",
             )
         if not behind.any():

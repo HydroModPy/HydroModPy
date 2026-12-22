@@ -96,7 +96,7 @@ def draining_lake(band: bool) -> Model:
         area_by_cell=dict.fromkeys(CELLS, AREA),
         occupied_layers=1,
         occupied_by_cell={},
-        marnage=True,
+        moving_shore=True,
         abacus_stage=None,
         abacus_sarea=None,
         diagnostics={},

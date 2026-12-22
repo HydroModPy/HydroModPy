@@ -38,7 +38,7 @@ does not repeat them. It says which options HydroModPy writes.
 |---|---|---|---|---|
 | {toml}`solver.name` | `modflow6` | `modflow_nwt` | `boussinesq` | `linear_reservoir` |
 | Mesh ({toml}`mesh.engine`) | `regular`, `triangle`, `voronoi` | the `regular` engine only (DIS) | the `triangle` engine only | the `catchment` engine, one cell |
-| Column | `modflow_column`, layers of {toml}`model.layers` | same | `centre_column`, one layer | none |
+| Column | `layered_column`, layers of {toml}`model.layers` | same | `centre_column`, one layer | none |
 | Time | backward Euler, equal steps in a period | backward Euler, equal steps in a period | backward Euler, `run.substeps` steps per transient period | exact on each piece of constant rate |
 | Transport | GWT and PRT | MODPATH and MT3DMS | refused | refused |
 

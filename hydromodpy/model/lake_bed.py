@@ -5,7 +5,7 @@ inside the cell polygon), with a bilinear sample at the vertex mean when too few
 qualify, then reconciled to the abacus by area-weighted quantile mapping, so the carved
 bed reproduces the stage-area curve of [data] lake_abacus. The carve re-grades
 each lake column around the bed: fixed-area puts the bed at the bottom of the deepest
-occupied layer, marnage keeps the cell active with its top on the bed. The carved bed is
+occupied layer, a moving shore keeps the cell active with its top on the bed. The carved bed is
 what the MF6 LAK package reads as `belev` of the VERTICAL connections and the bank band
 of the HORIZONTAL ones (Langevin et al. 2017, mf6io.pdf, LAK CONNECTIONDATA).
 """
@@ -34,13 +34,13 @@ the hypsometry, so every carved bed elevation shifts."""
 @dataclass(frozen=True)
 class LakeBed:
     """The bed carved into the columns of one lake. `bed_by_cell` is the carved bed (after
-    the min_thickness clamp), in m; `occupied_by_cell` is empty for a marnage lake."""
+    the min_thickness clamp), in m; `occupied_by_cell` is empty for a lake with a moving shore."""
 
     bed_by_cell: dict[int, float]
     area_by_cell: dict[int, float]
     occupied_layers: int
     occupied_by_cell: dict[int, int]
-    marnage: bool
+    moving_shore: bool
     abacus_stage: list[float] | None
     abacus_sarea: list[float] | None
     diagnostics: dict[str, float]
@@ -363,7 +363,7 @@ def regrade_column_active_top(
     min_thickness: float,
     stage_max: float | None = None,
 ) -> tuple[float, np.ndarray]:
-    """Re-grade one marnage column: the cell stays active, its top becomes the bed."""
+    """Re-grade one column of a moving shore: the cell stays active, its top becomes the bed."""
     botm_col = np.asarray(botm_col, dtype=float)
     nlay = botm_col.size
     base = float(botm_col[-1])
@@ -517,7 +517,7 @@ def carve_lake_bed(
             area_by_cell=area_by_cell,
             occupied_layers=occ,
             occupied_by_cell=occupied_by_cell,
-            marnage=dynamic_area,
+            moving_shore=dynamic_area,
             abacus_stage=stage_col,
             abacus_sarea=sarea_col,
             diagnostics=diag,

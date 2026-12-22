@@ -16,7 +16,7 @@ from hydromodpy.errors import ConfigError, DataError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model import ModelOptions, build
 from hydromodpy.model.boundaries import Drain, FixedHead
-from hydromodpy.model.column import Column, modflow_column
+from hydromodpy.model.column import Column, layered_column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.lakes import LakeOptions, lake_records
 from hydromodpy.model.model import lake_series_of
@@ -118,7 +118,7 @@ def test_build_assembles_consistent_frozen_model():
         recharge={"value": 1.0, "unit": "mm/day"},
     )
     time = _three_period_time()
-    model = build(options, time, grid, site, modflow_column)
+    model = build(options, time, grid, site, layered_column)
 
     assert model.thickness == 20.0
     assert model.K.shape == (2, 3) and np.all(model.K == 1e-4)
@@ -155,7 +155,7 @@ def test_build_refuses_a_transient_flow_without_specific_yield():
     )
     loaded = {"maps": Loaded("maps", files=(Path("carte_Sy_2024.tif"),), rasters=(sy,))}
     with pytest.raises(SolverError) as excinfo:
-        build(options, _three_period_time(), grid, site, modflow_column, loaded=loaded)
+        build(options, _three_period_time(), grid, site, layered_column, loaded=loaded)
     assert excinfo.value.code == "E405"
 
 
@@ -171,7 +171,7 @@ def test_build_without_params_leaves_k_none():
         nodata=-9999.0,
         outline=None,
     )
-    model = build(ModelOptions(), _three_period_time(), grid, site, modflow_column)
+    model = build(ModelOptions(), _three_period_time(), grid, site, layered_column)
     assert model.K is None and model.K33 is None and model.params == {}
 
 

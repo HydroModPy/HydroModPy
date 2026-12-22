@@ -141,7 +141,7 @@ def quad_channel(
         grid,
         column,
         SimpleNamespace(stopping_receiver=receiver),
-        lake_number_of=lakes or {},
+        lake_of_cell=lakes or {},
         spillway_cells=toes,
     )
     return {reach["cellid"][1]: reach for reach in reaches}
@@ -186,13 +186,11 @@ def test_a_lake_on_the_way_takes_the_channel_on_its_shore():
         for cell in open_channel.cell
         if int(cell) != lake
     ]
-    reaches, links = rectify_reaches(
-        starts, options, GRID, COLUMN, descent, lake_number_of={lake: 1}
-    )
+    reaches, links = rectify_reaches(starts, options, GRID, COLUMN, descent, lake_of_cell={lake: 0})
     cells = [reach["cellid"][1] for reach in reaches]
     assert lake not in cells
     shore = [i for i, reach in enumerate(reaches) if reach["is_terminal_to_lake"]]
-    assert shore and {reaches[i]["terminal_lake"] for i in shore} == {1}
+    assert shore and {reaches[i]["terminal_lake"] for i in shore} == {0}
     assert not set(shore) & {up for up, _ in links}  # a shore reach hands all to the lake
 
 
