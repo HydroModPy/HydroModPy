@@ -18,7 +18,7 @@ import pytest
 from hydromodpy.errors import SolverError
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import _mf6_follow, _mf6_read, forcing, mf6
+from hydromodpy.solvers import TRANSPORTS, _mf6_follow, _mf6_read, forcing, mf6, solve
 from tests.unit.test_forcing import lake_model
 from tests.unit.test_mf6_build import SIDE, built, drain, small_model, time_axis
 
@@ -274,3 +274,26 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
     finally:
         session.close()
     np.testing.assert_array_equal(np.array(second), np.array([v.head for v in first]))
+
+
+@pytest.mark.parametrize("applied", [None, 4.44e-7], ids=["model_recharge", "forced"])
+@pytest.mark.parametrize("transport", ["modflow6", "modflow6_prt"])
+def test_a_transport_replays_the_steps_the_adaptive_step_cut(applied, transport, scratch):
+    """The flow is solved again with the transport: the same cuts, the same heads to the bit."""
+    import flopy
+
+    recharge = np.repeat(np.array([1e-8, 1e-6, 1e-8])[:, None], 5, axis=1)
+    model = small_model(time=time_axis((1.0,) * 3), boundaries=(drain(range(5), 9.0, 1e-2),))
+    model = dataclasses.replace(model, recharge=recharge)
+    flow = mf6.run(
+        built(model, scratch, mf6_ats=True, mf6_outer_maximum=5, output_level="step"),
+        forcing=None if applied is None else lambda step: {"recharge": applied},
+    )
+    assert flow.native["means"].step_ends.size > 3  # some steps were cut
+    options = TRANSPORTS[transport].Options(porosity=0.2)
+    followed = solve(model, transport, options, flow.call, upstream=(flow,))
+    first, second = (
+        flopy.utils.HeadFile(next(sim.folder.glob("*.hds"))) for sim in (flow, followed)
+    )
+    np.testing.assert_array_equal(second.get_times(), first.get_times())
+    np.testing.assert_array_equal(second.get_alldata(), first.get_alldata())
