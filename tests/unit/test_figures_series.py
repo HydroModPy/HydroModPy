@@ -378,8 +378,8 @@ def test_series_refuses_a_run_with_one_steady_period(run, tmp_path):
         timeseries.series(steady, "discharge")
 
 
-def test_expansion_table(run):
-    table = timeseries.expansion_table(run)
+def test_network_expansion_table(run):
+    table = timeseries.network_expansion_table(run)
     # cells 0..4 + t flow (each routes at least the visible discharge), the catchment is 0..9
     expected = np.minimum(5.0 + np.arange(12), 10.0) / 10.0
     np.testing.assert_allclose(table["share"], expected)

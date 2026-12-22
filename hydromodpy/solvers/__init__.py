@@ -49,7 +49,7 @@ import os
 import shutil
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,6 +143,10 @@ def time_limit(options: BaseModel, call: Call) -> float | None:
     return min(given) if given else None
 
 
+LAST_LINES = 8
+"""Lines of the output of a program that failed in its error: they hold its own error report."""
+
+
 def execute(
     args: list[str],
     folder: Path,
@@ -150,8 +154,11 @@ def execute(
     limit_s: float | None,
     label: str,
     last_words: str = "normal termination",
+    exit_codes: Mapping[int, str] = MappingProxyType({}),
 ) -> str:
     """Run a solver binary in its folder and return its output, refused without its `last_words`.
+
+    `exit_codes` gives the error code of the exit codes that do not mean E401, no convergence.
 
     The binary runs in its own process group, so a stop of the call, the time limit or
     Ctrl-C kills it with its children. `FORT_BUFFERED` is set for the child only.
@@ -164,7 +171,7 @@ def execute(
     exe = Path(args[0])
     if not exe.is_file():
         raise SolverError(
-            f"the {label} binary {exe} is missing, install it in {exe.parent}", code="E403"
+            f"the {label} binary {exe} is missing, run `hmp install-binaries`", code="E403"
         )
     proc = subprocess.Popen(
         [str(a) for a in args],
@@ -197,10 +204,16 @@ def execute(
         kill_process_tree(proc.pid)
         proc.communicate()
         raise
-    if last_words not in text.lower():
-        tail = " ".join(text.strip().splitlines()[-3:])
+    if proc.returncode < 0:
         raise SolverError(
-            f"{label} did not end normally ({tail}), read the listing in {folder}", code="E401"
+            f"{label} was ended by signal {-proc.returncode} in {folder}, look for a lack of memory",
+            code="E403",
+        )
+    if last_words not in text.lower():
+        tail = " ".join(" ".join(text.strip().splitlines()[-LAST_LINES:]).split())
+        raise SolverError(
+            f"{label} did not end normally ({tail}), read the listing in {folder}",
+            code=exit_codes.get(proc.returncode, "E401"),
         )
     return text
 
@@ -299,6 +312,20 @@ def check_storage(model: Model) -> None:
     )
 
 
+def check_uptake(model: Model, solver: ModuleType) -> None:
+    """Refuse (E407) an uptake the flow solver would drop: a negative recharge gives one too."""
+    asked = model.evaporation is not None and bool(np.any(model.evaporation.rate > 0.0))
+    if not asked or "etp" in solver.SUPPORTS:
+        return
+    others = sorted(n for n, module in known_solvers().items() if "etp" in module.SUPPORTS)
+    raise SolverError(
+        f"{name_of(solver)} takes no water from the aquifer by evapotranspiration, and this model asks "
+        "for some, as a negative recharge does: correct the record, or run "
+        f"{' or '.join(others)}",
+        code="E407",
+    )
+
+
 def refuse_the_flow(transport: str, requires: tuple, flow: str, writes: tuple[str, ...]) -> None:
     """Refuse (E407) a flow a transport cannot follow: another solver, or a field it lacks.
 
@@ -377,6 +404,8 @@ def solve(
         _check_upstream(s, name_of(s), upstream)
     if "properties" in s.SUPPORTS:
         check_storage(model)
+    if s.KIND == "flow":
+        check_uptake(model, s)
     sim = None
     if (
         previous is not None

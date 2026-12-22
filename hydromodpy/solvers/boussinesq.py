@@ -386,8 +386,8 @@ def _check(result: SolveResult) -> None:
 def _storage_release(nat: dict) -> np.ndarray:
     """Storage term (nper, n) in m3/s, positive when a cell releases water.
 
-    A steady period has none. On a fixed-head cell the storage change is already part of the
-    constant-head flux.
+    A steady period has none, and a fixed-head cell neither: its flux is what crosses its faces,
+    as in MODFLOW 6.
     """
     volume = storage_volume(nat["mesh"], np.vstack([nat["start"], nat["heads"]]))
     release = -np.diff(volume, axis=0) / nat["lengths"][:, None]
@@ -721,6 +721,10 @@ def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
         (
             model.column.botm.shape[0] != 1,
             "boussinesq has one layer; give [model] layers = 1 or use MODFLOW",
+        ),
+        (
+            bool(np.any(np.asarray(model.time.tsmult) != 1.0)),
+            "boussinesq takes equal steps; give every period a tsmult of 1",
         ),
         (bool(model.lakes), "boussinesq has no lakes; drop them or use MODFLOW"),
         (bool(model.transfers), "boussinesq has no transfers; drop them or use MODFLOW"),

@@ -42,7 +42,6 @@ def overview(project: ProjectBase, call: CallArg = None, folder: Folder = None) 
     call = call or Call.local(project.root)
     prepared, refused = _prepared(project, call)
     site, data = prepared.site, prepared.step.loaded
-    site = replace(site, name=project.site.name or site.name)
     root = Path(folder) if folder is not None else Path(call.root) / "overview" / site.name
     root.mkdir(parents=True, exist_ok=True)
     sections, missing = [], dict(refused)

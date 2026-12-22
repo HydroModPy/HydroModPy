@@ -312,6 +312,7 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         nper=int(per.size),
         perlen=per,
         nstp=np.asarray(t.nstp, dtype=np.int64),
+        tsmult=np.asarray(t.tsmult, dtype=float),
         steady=np.asarray(t.steady, dtype=bool),
         start_datetime=start,
     )
@@ -602,6 +603,9 @@ def _dis_readback(sim: Sim, nlay: int, n: int):
     name = str(sim.native["sim_name"])
     m = flopy.modflow.Modflow.load(
         f"{name}.nam",
+        exe_name=str(
+            bin_dir() / binary_name("mfnwt")
+        ),  # flopy warns of a missing mf2005 without it
         model_ws=str(sim.folder),
         load_only=["DIS", "BAS6"],
         check=False,

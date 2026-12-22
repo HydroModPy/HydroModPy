@@ -178,7 +178,10 @@ def small_model(nlay: int = 1, well_layer: int = 0) -> Model:
 
 
 def _closure(assembly, mesh: bq.Mesh, step: Step, head: np.ndarray, dt: float | None) -> float:
-    """Global mass-balance gap (m3/s): sources - sinks - Dirichlet outflow - storage change."""
+    """Global mass-balance gap (m3/s): sources - sinks - Dirichlet outflow - storage change.
+
+    A fixed-head cell stores nothing in the balance: its outflow is what crosses its faces.
+    """
     area = mesh.area
     sources = float((area * assembly.recharge).sum() + assembly.wells.sum())
     sinks = float(assembly.drain_flux.sum() + (area * assembly.excess_rate).sum())
@@ -187,18 +190,19 @@ def _closure(assembly, mesh: bq.Mesh, step: Step, head: np.ndarray, dt: float | 
     if dt is not None:
         vol = area * mesh.Sy * np.maximum(head - mesh.z_bot, 0.0)
         vol_prev = area * mesh.Sy * np.maximum(step.head_prev - mesh.z_bot, 0.0)
-        storage = float((vol - vol_prev).sum() / dt)
+        free = ~np.isfinite(step.prescribed)
+        storage = float((vol - vol_prev)[free].sum() / dt)
     return sources - sinks - dirichlet - storage
 
 
 _ENGINES = [
-    name
+    pytest.param(name, marks=pytest.mark.petsc) if name == "petsc" else name
     for name in sorted(bq.NEWTON_ENGINES)
     if name != "petsc" or importlib.util.find_spec("petsc4py") is not None
 ]
 
 
-@pytest.mark.parametrize("engine", _ENGINES, ids=_ENGINES)
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_steady_1d_dupuit_matches_closed_form_and_engines_agree(engine: str) -> None:
     """1D unconfined flow with recharge matches h^2 = h0^2 + R (L^2 - x^2) / K within the bar."""
     k_val, r_val, h0 = 1.0e-4, 2.0e-8, 5.0

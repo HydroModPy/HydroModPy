@@ -197,6 +197,7 @@ def assemble(mesh: Mesh, step: Step, head: np.ndarray, seepage: bool = True) -> 
     storage = 0.0
     if step.dt is not None:
         storage = (storage_volume(mesh, imposed) - storage_volume(mesh, step.head_prev)) / step.dt
+        storage = np.where(fixed, 0.0, storage)  # a held cell gives what crosses its faces
     balance = storage + lateral + drain + mesh.area * (excess - recharge) - wells
     return Assembly(
         solver_residual=np.where(fixed, head - step.prescribed, balance),

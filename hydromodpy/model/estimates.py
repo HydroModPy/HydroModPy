@@ -549,21 +549,36 @@ class WtfOptions(Options):
     """[model.recharge_estimates.wtf] water-table fluctuation parameters."""
 
     specific_yield: float = Field(..., gt=0.0, le=0.5, description="Specific yield, -.")
-    correction: Literal["recession", "none"] = "recession"
+    correction: Literal["recession", "none"] = Field(
+        "recession",
+        description="recession adds the fall the water table would have had without rain.",
+    )
 
 
 class RechargeEstimatesOptions(Options):
     """[model.recharge_estimates] independent recharge estimation settings."""
 
-    methods: list[str] | Literal["all"] = "all"
-    chapman_maxwell: ChapmanMaxwellOptions = Field(default_factory=ChapmanMaxwellOptions)
-    eckhardt: EckhardtOptions = Field(default_factory=EckhardtOptions)
+    methods: list[str] | Literal["all"] = Field(
+        "all",
+        description="Estimates to make from the records. all leaves wtf out without its yield.",
+    )
+    chapman_maxwell: ChapmanMaxwellOptions = Field(
+        default_factory=ChapmanMaxwellOptions, description="Baseflow filter of Chapman and Maxwell."
+    )
+    eckhardt: EckhardtOptions = Field(
+        default_factory=EckhardtOptions, description="Baseflow filter of Eckhardt."
+    )
     wtf: WtfOptions | None = Field(None, description="Water table fluctuation, needs a yield.")
-    soil_methods: list[str] | Literal["all"] = Field(default_factory=list)
+    soil_methods: list[str] | Literal["all"] = Field(
+        default_factory=list, description="Soil balances to compare with the recharge of the run."
+    )
     soil: SoilOptions | None = Field(
         None, description="Soil column of `soil_methods`, the one of [model.soil] when unset."
     )
-    compare_loaded: bool = False
+    compare_loaded: bool = Field(
+        False,
+        description="Load [data.recharge] beside the soil balance of the run, to compare them.",
+    )
 
     @field_validator("methods")
     @classmethod

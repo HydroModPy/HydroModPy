@@ -44,11 +44,19 @@ class ModelOptions(ColumnOptions, PropertyOptions):
     drain: Annotated[DrainOptions | None, BeforeValidator(drain_or_none)] = Field(
         None, description="Drainage at the ground: true, a conductance, or a table."
     )
-    wells: dict[str, WellOptions] = Field(default_factory=dict)
-    streams: dict[str, ReachNetworkOptions] = Field(default_factory=dict)
-    lakes: dict[str, LakeOptions] = Field(default_factory=dict)
-    barriers: dict[str, BarrierOptions] = Field(default_factory=dict)
-    initial: InitialOptions = Field(default_factory=lambda: InitialOptions(at="top"))
+    wells: dict[str, WellOptions] = Field(default_factory=dict, description="Wells, by name.")
+    streams: dict[str, ReachNetworkOptions] = Field(
+        default_factory=dict, description="Stream networks whose flow is routed, by name."
+    )
+    lakes: dict[str, LakeOptions] = Field(
+        default_factory=dict, description="Lakes with a level of their own, by name."
+    )
+    barriers: dict[str, BarrierOptions] = Field(
+        default_factory=dict, description="Walls and faults that hold the flow back, by name."
+    )
+    initial: InitialOptions = Field(
+        default_factory=lambda: InitialOptions(at="top"), description="Head the run starts from."
+    )
     recharge_estimates: RechargeEstimatesOptions | None = Field(
         None, description="Recharge read from the records, compared with the one of the model."
     )

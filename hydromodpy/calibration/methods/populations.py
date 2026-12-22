@@ -21,9 +21,9 @@ from ..parameters import Space
 class CmaEsOptions(Options):
     """CMA-ES in the unit cube of the bounds, from the `cma` package."""
 
-    sigma0: float = Field(0.25, gt=0)  # step size in the unit cube
-    popsize: int = Field(6, ge=2)  # points per generation
-    restarts: int = Field(0, ge=0)  # fresh strategies when one stops before the budget
+    sigma0: float = Field(0.25, gt=0, description="Step size in the unit cube")
+    popsize: int = Field(6, ge=2, description="Points per generation")
+    restarts: int = Field(0, ge=0, description="Fresh strategies when one stops before the budget")
 
 
 def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget: int) -> Proposals:
@@ -108,8 +108,12 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
 class DeOptions(Options):
     """Differential evolution, best1bin with dithering as in Storn and Price (1997)."""
 
-    popsize: int = Field(15, ge=1)  # times the number of parameters, less on a small budget
-    tol: float = Field(0.01, ge=0)  # relative spread of the costs at which it stops
+    popsize: int = Field(
+        15,
+        ge=1,
+        description="Points per generation, times the number of parameters, less on a small budget",
+    )
+    tol: float = Field(0.01, ge=0, description="Relative spread of the costs at which it stops")
 
 
 RECOMBINATION = 0.7

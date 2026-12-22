@@ -1720,6 +1720,7 @@ key	solver.inner_maximum
 key	solver.inner_rclose	
 key	solver.iphdry	
 key	solver.lak_forcing_mode	
+key	solver.lak_implicit	
 key	solver.linear_acceleration	
 key	solver.link	
 key	solver.linmeth	

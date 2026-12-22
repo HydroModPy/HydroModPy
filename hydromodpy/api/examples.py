@@ -7,6 +7,7 @@ the folder of a checkout, or the address of an archive.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -19,6 +20,12 @@ from hydromodpy.platform import cache_dir, env
 PROJECT_FILE = "project.toml"
 STARTER = Path(__file__).with_name("starter.toml")
 """The project file `hmp init` writes. It runs offline, in a few seconds, on a synthetic site."""
+
+SHARED = "../../data/"
+"""How an example names a file the examples share."""
+
+WRITTEN = (".hmp", "runs", "sessions", "campaigns", "summary", "__pycache__")
+"""What playing an example leaves in its folder, no part of a copy."""
 
 RELEASES = "https://github.com/HydroModPy/HydroModPy/archive/refs/tags/v{version}.tar.gz"
 
@@ -100,12 +107,34 @@ def describe(name: str, call: Call | None = None) -> dict:
 
 
 def install(name: str, folder: Path, call: Call | None = None) -> Path:
-    """Copy an example in `folder`, under its name. Never over an existing folder."""
+    """Copy an example in `folder`, under its name. Never over an existing folder.
+
+    The examples share the files of `examples/data`. The copy takes the ones it names in a `data`
+    folder of its own, so it plays from anywhere.
+    """
     target = Path(folder).expanduser() / name
     if target.exists():
         raise StoreError(f"{target} exists, give another folder", code="E804")
-    shutil.copytree(_example(name, call), target)
+    source_folder = _example(name, call)
+    shutil.copytree(source_folder, target, ignore=shutil.ignore_patterns(*WRITTEN))
+    for file in sorted(p for p in target.rglob("*") if p.suffix in (".toml", ".py", ".csv")):
+        text = file.read_text(encoding="utf-8")
+        for named in set(re.findall(rf"{re.escape(SHARED)}([\w./-]+)", text)):
+            _copy_data(
+                source_folder / SHARED / named.rstrip("."), target / "data" / named.rstrip(".")
+            )
+        file.write_text(text.replace(SHARED, "data/"), encoding="utf-8")
     return target
+
+
+def _copy_data(file: Path, target: Path) -> None:
+    """Copy a shared file with the ones read beside it: the parts of a shapefile, the stations."""
+    if file.is_dir():
+        shutil.copytree(file, target, dirs_exist_ok=True)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for one in {*file.parent.glob(f"{file.stem}.*"), *file.parent.glob("*_LOC.*")}:
+        shutil.copy2(one, target.parent / one.name)
 
 
 def starter(folder: Path) -> Path:

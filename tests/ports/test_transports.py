@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import logging
+import os
+import signal
 import types
 from pathlib import Path
 
 import numpy as np
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
@@ -29,6 +32,17 @@ from tests.refusals.test_transports import small_model
 from tests.small_project import small
 
 NAMES = sorted(TRANSPORTS)
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids a transport solve to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
+
 
 SOLUTE_UNIT = "kg s-1"
 """The unit of the solute rows of the mass_balance table, kg/s."""
@@ -108,10 +122,34 @@ def test_the_contract_holds(name):
 
 
 @pytest.mark.parametrize("name", NAMES)
+def test_options_forbids_extra_keys_describes_fields_and_refuses_bad_porosity(name):
+    options = TRANSPORTS[name].Options
+    assert issubclass(options, BaseModel)
+    assert options.model_config.get("extra") == "forbid"
+    with pytest.raises(ValidationError):
+        options.model_validate({"no_such_key_xyz": 1})
+    for field_name, info in options.model_fields.items():
+        if field_name != "solver":
+            assert info.description and info.description.strip(), f"{name}.{field_name}"
+    with pytest.raises(ValidationError):
+        options.model_validate({"porosity": 0.0})
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_transport_refuses_to_run_without_an_upstream_flow(name, scratch):
+    with pytest.raises(SolverError) as caught:
+        solve(small_strip(), name, transport_options(name), Call.local(scratch / "tr"))
+    assert caught.value.code == "E407"
+
+
+@pytest.mark.parametrize("name", NAMES)
 def test_solve_then_read_writes_exactly_the_declared_results(name, scratch):
+    import flopy  # noqa: F401
+
     model = small_strip()
     flow = solved_flow(model, name, scratch)
     before_flow = folder_digest(flow.folder)
+    before_state = _process_state()
     sim = solve(
         model,
         name,
@@ -127,6 +165,7 @@ def test_solve_then_read_writes_exactly_the_declared_results(name, scratch):
     read(flow, store)
     before = set(store.fields) | set(store.tables)
     read(sim, store)
+    assert _process_state() == before_state
 
     added = stored_new_keys(store, before)
     # the flow wrote the water rows of mass_balance already, so only the fields are new

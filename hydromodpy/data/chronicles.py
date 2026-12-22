@@ -189,6 +189,16 @@ def _location_parts(loc_file: Path) -> tuple[Path, ...]:
     return tuple(p for p in (loc_file.with_suffix(e) for e in SHAPEFILE_PARTS) if p.is_file())
 
 
+def files_beside(path: Path, variable: str) -> tuple[Path, ...]:
+    """The location file a single chronicle is read with, empty for any other file."""
+    if path.suffix.lower() != ".csv":
+        return ()
+    try:
+        return _location_parts(_location_file(path.parent, variable))
+    except NotFoundError:
+        return ()  # a table of another kind, which is read alone
+
+
 def read_places(loc_file: Path, spec: FileOptions) -> list[Place]:
     """The stations of a location file. A vector file gives its geometry and its own CRS."""
     import pandas as pd

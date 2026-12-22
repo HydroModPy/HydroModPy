@@ -360,6 +360,10 @@ def test_the_slurm_script_reads_the_project_as_it_was_given(scratch, capsys):
     assert main(["campaign", str(file), "--slurm", "--set", "study.title='a b'"]) == 0
     line = (scratch / "campaign.slurm").read_text().splitlines()[-1]
     assert "study.title=" in line and shlex.split(line)[4:5] == ["study.title='a b'"]
+    asked = ["campaign", str(file), "--slurm", "--cpus", "4", "--data-root", str(scratch / "in")]
+    assert main(asked) == 0
+    text = (scratch / "campaign.slurm").read_text()
+    assert "--cpus-per-task=4" in text and f"--data-root {scratch / 'in'}" in text
 
 
 @pytest.mark.parametrize(

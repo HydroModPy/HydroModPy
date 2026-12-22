@@ -99,7 +99,11 @@ class GeologyData(DataSection):
         Annotated[
             GeologyFile | GeologyUrl | GeologyBrgm1m | GeologyBrgm50k, Field(discriminator="source")
         ]
-    ] = Field(default_factory=lambda: [GeologyBrgm1m()], min_length=1)
+    ] = Field(
+        default_factory=lambda: [GeologyBrgm1m()],
+        min_length=1,
+        description="Where the geological map comes from. Unset: the BRGM map of France at 1:1 000 000.",
+    )
     samples: int = Field(
         8, ge=2, description="Points per side of a cell that measure a raster map."
     )

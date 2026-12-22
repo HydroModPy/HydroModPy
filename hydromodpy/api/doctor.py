@@ -12,9 +12,15 @@ import sys
 from importlib.metadata import PackageNotFoundError, requires, version
 from pathlib import Path
 
-from hydromodpy.api.binaries import RELEASE, programs
+from hydromodpy.api.binaries import programs
 from hydromodpy.errors import HmpError
-from hydromodpy.platform import bin_dir, binary_version, cache_dir, proj_layout_minor
+from hydromodpy.platform import (
+    BINARIES_RELEASE,
+    bin_dir,
+    binary_version,
+    cache_dir,
+    proj_layout_minor,
+)
 
 FREE_BYTES = 1024**3
 """Disk below which a run may fail to write its fields."""
@@ -59,7 +65,7 @@ def _binaries() -> list[dict]:
     release = json.loads(manifest.read_text("utf-8"))["release"] if manifest.is_file() else None
     rows = [
         _row("executables", "ok", f"release {release} in {folder}")
-        if release == RELEASE
+        if release == BINARIES_RELEASE
         else _row("executables", "warn", f"release {release or 'unknown'}", f"{INSTALL} --force")
     ]
     for name, path in found.items():

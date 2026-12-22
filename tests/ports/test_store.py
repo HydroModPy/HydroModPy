@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import signal
+
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import BaseModel, ValidationError
 
-from hydromodpy.runs.zarr_store import FolderStore
-from hydromodpy.store import MemoryStore
+from hydromodpy.errors import ResultsError, UnknownFieldError
+from hydromodpy.runs.zarr_store import FolderStore, Study
+from hydromodpy.store import MemoryStore, Store
+
+STORE_METHODS = ("write_time", "write_field", "write_array", "write_state", "write_table")
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids a store write to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
+
 
 N_CELLS = 3
 TIME = np.array([86400, 172800, 259200], dtype=np.int64)
@@ -173,3 +192,48 @@ def test_a_table_written_twice_keeps_both_rows_in_memory_and_the_last_on_a_key(s
     frame = pd.read_parquet(scratch / "tables" / "budgets.parquet")
     assert len(frame) == 2
     assert frame["flux_in"].tolist() == [9.0, 9.0]
+
+
+@pytest.mark.parametrize("cls", [MemoryStore, FolderStore])
+def test_each_store_declares_every_method_of_the_port(cls):
+    for method in STORE_METHODS:
+        assert callable(getattr(cls, method, None)), f"{cls.__name__}.{method}"
+    assert all(hasattr(Store, method) for method in STORE_METHODS)
+
+
+def test_study_options_forbids_extra_keys_and_describes_every_field():
+    assert issubclass(Study, BaseModel)
+    assert Study.model_config.get("extra") == "forbid"
+    for field_name, info in Study.model_fields.items():
+        assert info.description and info.description.strip(), field_name
+    with pytest.raises(ValidationError):
+        Study.model_validate({"no_such_key_xyz": 1})
+
+
+@pytest.mark.parametrize("kind", ["memory", "folder"])
+def test_a_store_refuses_unknown_fields_tables_and_columns_and_leaves_process_state_alone(
+    kind, scratch
+):
+    import pyarrow  # noqa: F401
+    import zarr  # noqa: F401
+
+    store = (
+        MemoryStore()
+        if kind == "memory"
+        else FolderStore(scratch, "s1", n_cells=N_CELLS, n_layers=1)
+    )
+    before = _process_state()
+    write(store)
+    assert _process_state() == before
+
+    with pytest.raises(UnknownFieldError) as bad_field:
+        store.write_field("no_such_field", np.zeros((1, 1, N_CELLS)))
+    assert bad_field.value.code == "E901"
+
+    with pytest.raises(ResultsError) as bad_table:
+        store.write_table("no_such_table", pd.DataFrame({"a": [1]}))
+    assert bad_table.value.code == "E901"
+
+    with pytest.raises(ResultsError) as bad_column:
+        store.write_table("budgets", pd.DataFrame({"bogus": [1]}))
+    assert bad_column.value.code == "E901"

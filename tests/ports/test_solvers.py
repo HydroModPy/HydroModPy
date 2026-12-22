@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
+import os
+import signal
 import time
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from hydromodpy.call import Call
-from hydromodpy.errors import SolverError
+from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.pipeline.run import binaries_of, run
 from hydromodpy.platform import bin_dir, binary_version
@@ -18,6 +21,16 @@ from hydromodpy.store import TABLES
 from tests.small_project import TEXT, small, small_file
 
 NAMES = sorted(SOLVERS)
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids a solver run to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
 
 
 def test_the_solvers_are_known():
@@ -34,8 +47,57 @@ def test_options_is_a_pydantic_class_that_forbids_extra_keys(name):
     options = SOLVERS[name].Options
     assert issubclass(options, BaseModel)
     assert options.model_config.get("extra") == "forbid"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         options.model_validate({"no_such_key_xyz": 1})
+    # Every non-discriminator field describes itself (the tag field `name` lacks one in v2).
+    for field_name, info in options.model_fields.items():
+        if field_name != "name":
+            assert info.description and info.description.strip(), f"{name}.{field_name}"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_options_refuses_an_out_of_bounds_time_limit(name):
+    extra = {"time_constant": "30 days"} if name == "linear_reservoir" else {}
+    with pytest.raises(ValidationError):
+        SOLVERS[name].Options.model_validate({"time_limit": -1.0} | extra)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_solver_refuses_a_mesh_it_does_not_support(name, scratch):
+    unsupported = next(
+        m for m in ("catchment", "regular", "triangle") if m not in SOLVERS[name].MESHES
+    )
+    if name == "linear_reservoir":
+        small_file(scratch, TEXT.partition("[model]")[0] + '[model]\nrecharge = "1 mm/day"\n')
+    sets = [f'solver.name="{name}"', f'mesh.engine="{unsupported}"']
+    if name == "linear_reservoir":
+        sets.append('solver.time_constant="30 days"')
+    with pytest.raises(ConfigError) as caught:
+        run(small(scratch, *sets))
+    assert caught.value.code == "E101"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_solver_completes_one_small_run_and_leaves_process_state_alone(name, scratch):
+    import flopy  # noqa: F401
+    import geopandas  # noqa: F401
+    import rasterio  # noqa: F401
+    import xarray  # noqa: F401
+    import zarr  # noqa: F401
+
+    if name == "linear_reservoir":
+        small_file(scratch, TEXT.partition("[model]")[0] + '[model]\nrecharge = "1 mm/day"\n')
+    sets = [f'solver.name="{name}"']
+    if name == "linear_reservoir":
+        sets += ['solver.time_constant="30 days"', 'mesh.engine="catchment"']
+    if name == "boussinesq":
+        sets += ['mesh.engine="triangle"', 'mesh.cell_size="250 m"']
+    project = small(scratch, *sets)
+    before = _process_state()
+    done = run(project)
+    assert _process_state() == before
+    assert done.status == "completed"
+    assert done.problems() == []
 
 
 @pytest.mark.parametrize("name", NAMES)

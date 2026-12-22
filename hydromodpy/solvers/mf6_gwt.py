@@ -21,9 +21,10 @@ dispersion to the physical one: an upstream weighting of the advection spreads a
 up to `v dx / 2` over a cell of size dx, and the implicit step by `v^2 dt / 2` over a step of
 length dt. The numerical dispersion therefore depends on the mesh and on the time step of
 the flow, not only on `disp_long`: for v = 1e-5 m/s, a cell of 20 m gives 1e-4 m and a step of
-one day gives 4.3e-3 m. A cell that dries holds no water: no flow crosses it and its stored
-concentration is NaN, as the head of the flow is. Water that leaves by a drain leaves at the
-concentration of its cell.
+one day gives 4.3e-3 m. A cell without a head has no concentration either, both are NaN. With
+the Newton option a dry cell keeps a head, under its bottom, so it keeps a concentration too, the
+one of its last water: read the concentration where the head is above the bottom of the cell.
+Water that leaves by a drain leaves at the concentration of its cell.
 
 Only the recharge brings the solute: its concentration is `recharge_concentration`, one value
 per stress period, written in an SPCA file that the SSM package reads. The solute is named by
@@ -311,7 +312,7 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
 
 def _write_concentration(sim: Sim, store, flow: Sim) -> None:
-    """The concentration (T, nlay, n) of the ucn file, NaN in an inactive or a dry cell."""
+    """The concentration (T, nlay, n) of the ucn file, NaN in a cell without a head."""
     import flopy
 
     nlay, n = sim.model.column.botm.shape

@@ -22,11 +22,12 @@ from hydromodpy.calibration.options import ParameterOptions
 from hydromodpy.calibration.parameters import Parameter, Space
 from hydromodpy.calibration.search import Search, search
 from hydromodpy.calibration.sharing import shared
+from hydromodpy.calibration.targets import NetworkTarget, check_the_exits
 from hydromodpy.config.load import load, read
 from hydromodpy.errors import CalibrationError, ConfigError, DataError, ResultsError
 from hydromodpy.pipeline.calibrate import calibrate, options_of, plan, promote
 from hydromodpy.pipeline.trial import bounds_in_si, si_at
-from tests.small_project import TEXT, small_file, write_record
+from tests.small_project import TEXT, small, small_file, write_record
 
 DAYS = pd.date_range("2001-01-01", "2001-12-31")
 Q = pd.Series(0.01 + 0.001 * np.sin(np.arange(365) / 30), DAYS)
@@ -491,6 +492,64 @@ def test_an_empty_observed_network_is_refused(scratch):
     )
     with pytest.raises(DataError, match="E201.*every hydrography source answered no reach"):
         plan(project)
+
+
+@pytest.mark.parametrize(
+    "key, change, part",
+    [
+        ("model.K", "", None),
+        ("model.K", 'model.drain.conductance = "1e-3 m2/s"', r"\[model.drain\]"),
+        ("model.K.factor", 'model.drain.conductance = "1e-3 m2/s"', r"\[model.drain\]"),
+        ("model.K", "model.drain.conductance = 0.0", None),
+        ("model.Sy", 'model.drain.conductance = "1e-3 m2/s"', None),
+        ("model.drain.conductance", 'model.drain.conductance = "1e-3 m2/s"', None),
+        ("model.K", "model.streams.main = { bed_K = 1e-5 }", r"\[model.streams\]"),
+        ("model.K", "model.streams.main = { bed_K = 0.0 }", None),
+        ("model.K", "model.streams.main = { connected_to_aquifer = false }", None),
+        (
+            "model.K",
+            "model.lakes.pond = { initial_stage = 20.0, bed_leakance = 1e-7 }",
+            r"\[model.lakes\]",
+        ),
+        ("model.K", "model.lakes.pond = { initial_stage = 20.0, bed_leakance = 0.0 }", None),
+    ],
+)
+def test_k_is_not_fitted_on_the_streams_beside_a_fixed_exit(key, change, part, scratch):
+    """The streams give K over the recharge, only while the conductance of the exits follows K."""
+    lake = ['data.lake_geometry = "lakes.shp"'] if "lakes" in change else []
+    project = small(scratch, *([change] if change else []), *lake)
+    targets = {"streams": NetworkTarget()}
+    if part is None:
+        said = check_the_exits(targets, [key], project.model)
+        assert bool(said) == (key == "model.Sy")
+        return
+    with pytest.raises(CalibrationError, match="E601.*" + part):
+        check_the_exits(targets, [key], project.model)
+
+
+def test_a_phase_only_narrows_the_bounds_of_a_parameter(scratch):
+    text = (
+        '[calibration.targets.level]\nobserved=[1.0]\nvariable="head"\ncell=[0,5,8]\nmetric="rmse"\n'
+        '[[calibration.phases]]\nname="one"\nparameters=["K"]\ntargets=["level"]\n'
+        'bounds={ K = ["1e-7 m/s", "1e-4 m/s"] }\n'
+    )
+    with pytest.raises(ConfigError, match="E101.*phase one looks for K between 1e-07 and 0.0001"):
+        plan(loaded(scratch, CAL_HEAD + text))
+
+
+def test_a_phase_beside_a_fixed_exit_is_refused_before_the_first_one(scratch):
+    """The second phase means nothing, so the first one is not played for hours before it."""
+    phases = (
+        '[calibration.targets.level]\nobserved=[1.0]\nvariable="head"\ncell=[0,5,8]\nmetric="rmse"\n'
+        '[calibration.targets.streams]\nobserved="data.hydrography"\nmetric="distance_gap"\n'
+        '[[calibration.phases]]\nname="one"\nparameters=["K"]\ntargets=["level"]\n'
+        '[[calibration.phases]]\nname="two"\nparameters=["K"]\ntargets=["streams"]\n'
+    )
+    loaded(scratch, CAL_HEAD + phases)
+    project = small(scratch, 'model.drain.conductance = "1e-3 m2/s"')
+    with pytest.raises(CalibrationError, match=r"E601.*\[model.drain\]"):
+        calibrate(project)
+    assert not list(scratch.glob("sessions/*"))
 
 
 # -- the pipeline and the campaign -------------------------------------------------------------------------

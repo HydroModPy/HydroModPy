@@ -6,6 +6,8 @@
     hmp.runs.open("runs/demo").table("budgets")         # an older run
     hmp.figures.hydrograph(run)                         # a matplotlib Figure
 
+A script may write the tables of the project itself, `hmp.config.from_dict({"site": ...})`.
+
 One step at a time, with your own hands on the Model between two:
 
     prepared = hmp.prepare(project)                     # site, data, mesh and Model
@@ -22,6 +24,7 @@ from importlib import import_module
 FACADE = {
     "run": "hydromodpy.pipeline.run",
     "prepare": "hydromodpy.pipeline.prepare",
+    "solver_of": "hydromodpy.pipeline.prepare",
     "calibrate": "hydromodpy.pipeline.calibrate",
     "spinup": "hydromodpy.pipeline.spinup",
     "replay": "hydromodpy.pipeline.replay",

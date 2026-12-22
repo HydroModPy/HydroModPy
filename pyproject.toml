@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hydromodpy"
 version = "2.0.3.dev0"
-description = "A Python toolbox for deploying catchment-scale shallow groundwater models"
+description = "Catchment-scale shallow groundwater models, as functions a script calls"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "EPL-2.0"
@@ -28,11 +28,9 @@ keywords = [
     "watershed",
     "modeling",
     "catchment",
-    "queryable-results",
 ]
-# Linux x86_64 is the supported platform. macOS and Windows are best effort until
-# their CI is green. whitebox-workflows 1.3.5 ships wheels for manylinux_2_35
-# x86_64, macOS arm64 and win_amd64 only.
+# Linux x86_64 is the supported platform. macOS and Windows are best effort.
+# whitebox-workflows 1.3.5 ships wheels for manylinux x86_64, macOS arm64 and win_amd64 only.
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -45,26 +43,31 @@ classifiers = [
     "Topic :: Scientific/Engineering :: GIS",
 ]
 
+# Every line below is imported somewhere in hydromodpy/ (checked by scanning the
+# imports of the tree against this list). The heavy or optional ones sit in
+# extras: cma and cmaes in `calibration`, gmsh in `mesh`,
+# petsc4py in `petsc`, paramiko in `sftp`.
 dependencies = [
-    "flopy>=3.10.0,<4",
+    "affine>=3.0,<4",  # the transform of terrain/lakes.py and terrain/reaches.py
+    "argcomplete>=3.5,<4",  # shell completion of the hmp command line
+    # DuckDB 2 refuses to reopen a deleted index path this process still holds.
+    "duckdb>=1.5.2,<2",
+    "filelock>=3.13,<5",  # the locks of the data cache
+    "flopy>=3.12.0,<4",
     "geopandas>=1.1.3,<2",
-    "imageio>=2.37.3,<3",
     "matplotlib>=3.10.8,<4",
     "meshio>=5.3.5,<6",
-    "netCDF4>=1.7.4,<2",
+    "netCDF4>=1.7.4,<2",  # xarray writes the netcdf exports and reads the climate files with it
     "numpy>=2.4.4,<3",
     "packaging>=24.2",
     # Stays below 3: the stored-session read-back returns NaN where it returned
-    # None (tests/regression/frozen_runs), measured on pandas 3.1.0 on 2026-11-03.
+    # None, measured on pandas 3.1.0 on 2026-11-03.
     "pandas>=2.3.3,<3",
     # 13.0.0 is the first version with the 2026 security fixes.
     "Pillow>=13.0.0,<14",
-    # Optuna 5 changes the TPE defaults (constant liar), so a calibration result moves.
-    "optuna>=4.8.0,<5",
-    # Plotly 7 embeds slider frames differently: only one image is left in the HTML.
-    "plotly>=6.7.0,<7",
-    "py7zr>=1.0,<2",
+    "py7zr>=1.0,<2",  # the 7z archives of data/dem.py and data/landcover.py
     "pyarrow>=23.0.1,<27",
+    "pydantic>=2.13.3,<3",
     "pyproj>=3.7.2,<4",
     "rasterio>=1.4.3,<2",
     "requests>=2.32.5,<3",
@@ -72,56 +75,39 @@ dependencies = [
     "scikit-learn>=1.8.0,<2",
     "scipy>=1.17.1,<2",
     "shapely>=2.1,<3",
-    "threadpoolctl>=3.2,<4",
+    "tomlkit>=0.14.0,<1",
+    # whitebox-workflows 2 dropped the `compress` argument of write_raster.
     "whitebox-workflows==1.3.5",
+    "xmipy>=1.5",  # libmf6, the default runner of MODFLOW 6
     "xarray>=2026.4.0,<2027",
     "xugrid>=0.15.2,<1",
-    "pydantic>=2.13.3,<3",
-    # DuckDB 2 refuses to reopen a deleted index path this process still holds.
-    "duckdb>=1.5.2,<2",
-    "dask>=2026.3.0,<2027",
-    "rich>=13.9.4,<16",
     "zarr>=3.1.6,<4",
-    "zstandard>=0.25.0,<1",
-    "tomlkit>=0.14.0,<1",
-    "tomli-w>=1.2.0,<2",
-    "universal_pathlib>=0.2,<1",
-    "pandera>=0.31.1,<1",
-    "platformdirs>=4,<5",
-    "filelock>=3.13,<5",
-    "argcomplete>=3.5,<4",
+    # Optuna 5 changes the TPE defaults (constant liar), so a calibration result moves.
+    "optuna>=4.8.0,<5",
+    # Plotly 7 embeds slider frames differently: only one image is left in the HTML.
+    "plotly>=6.7.0,<7",
 ]
 
 [project.optional-dependencies]
+# Population-based optimizers of hydromodpy/calibration/methods.
 calibration = ["cma>=4.4.4,<5", "cmaes>=0.12.0,<1"]
+# The gmsh engine of hydromodpy/mesh.
 mesh = ["gmsh>=4.15.2,<5"]
-metrics = ["psutil"]
-mf6api = [
-    "modflowapi>=0.2",
-    "xmipy>=1.5",
-]
-# pystac checks a STAC item of the annex view, so it serves only a checkout.
-fair = ["pystac>=1.10,<2"]
+# PETSc and petsc4py come from conda-forge in practice; this extra marks the
+# Boussinesq engine = "petsc" for a pip install that has PETSc already.
+petsc = ["petsc4py>=3.22,<4"]
+# The sftp delivery of runs/publish.
 sftp = ["paramiko>=3.4,<5"]
-# Every functional extra. The test, docs, ide and dev extras are for contributors.
-all = ["hydromodpy[calibration,mesh,mf6api,fair,metrics,sftp]"]
+# Every functional extra, the way a container installs them.
+all = ["hydromodpy[calibration,mesh,sftp]"]
 test = [
     # pytest 9.2 failed the CI when it came out, on 2026-11-05.
     "pytest<9.2",
     "pytest-xdist",
     "pytest-timeout",
     "pytest-cov",
-    "coverage[toml]>=7.10",
-    "pyyaml",
-    "jsonschema>=4.23",
-    "pyinstrument>=5.0,<6",
     "hypothesis>=6.100,<7",
-    # The conformance tests of the RO-Crate and STAC exports validate with these.
-    "rocrate>=0.10,<1",
-    "stac-validator>=3.5,<5",
 ]
-performance = ["pytest-benchmark>=5.0,<6"]
-profiling = ["pyinstrument>=5.0,<6"]
 docs = [
     "sphinx>=9.0,<9.1",
     "myst-parser>=5.1,<6",
@@ -137,16 +123,8 @@ docs = [
     "sphinxext-rediraffe",
     "pagefind[bin]>=1.5",
 ]
-ide = [
-    "ipykernel",
-    "ipython",
-    "jupyterlab>=4.0",
-    "pyside6",
-    "spyder>=6.0",
-    "spyder-kernels",
-]
 dev = [
-    # The same version as the pre-commit hook and main-ci.yml.
+    # The same version as the pre-commit hook and ci.yml.
     "ruff==0.17.6",
     "pre-commit>=4.0",
     "mypy>=1.13",
@@ -157,18 +135,16 @@ dev = [
 hmp = "hydromodpy.cli.main:main"
 hydromodpy = "hydromodpy.cli.main:main"
 
-# Eight entry-point groups are the out-of-tree plugin surface, listed in
-# hydromodpy/registry.py GROUPS. registry.with_plugins(group, builtin) adds the
-# entry points of `hydromodpy.<group>` to a built-in registry dict and freezes it.
-# A name this build already ships is refused. hydromodpy_annex/pyproject.toml
-# declares two export formats this way.
+# The out-of-tree plugin surface is the entry-point groups of
+# hydromodpy/registry.py GROUPS: registry.with_plugins(group, builtin) adds the
+# entry points of `hydromodpy.<group>` to a built-in registry dict and freezes
+# it. This build ships none itself; hydromodpy_annex declares two export formats.
 
 [project.urls]
 Homepage = "https://docs.hydromodpy.fr/"
 Documentation = "https://docs.hydromodpy.fr/"
 Repository = "https://github.com/HydroModPy/HydroModPy"
 Issues = "https://github.com/HydroModPy/HydroModPy/issues"
-"Google Group" = "https://groups.google.com/g/hydromodpy"
 
 [tool.setuptools]
 include-package-data = true
@@ -186,10 +162,7 @@ parallel = true
 # Measure every Python child a test starts: scenario and pool worker.
 patch = ["subprocess"]
 omit = [
-    "examples/*",
-    "validation_cases/*",
     "hydromodpy_annex/*",
-    "docs/*",
 ]
 
 [tool.coverage.report]
@@ -206,7 +179,7 @@ exclude_lines = [
 ]
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Ruff - unified linter + formatter (replaces black, isort, flake8, pyupgrade…)
+# Ruff - unified linter + formatter
 # ──────────────────────────────────────────────────────────────────────────────
 [tool.ruff]
 target-version = "py311"
@@ -221,8 +194,6 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-# Classic starter set - the six rule groups most Python projects enable.
-# Extend later (C4, SIM, NPY, RUF, D, ANN…) once the core is clean.
 select = [
     "E",     # pycodestyle errors
     "W",     # pycodestyle warnings
@@ -246,9 +217,7 @@ ignore = [
 # Tests can use idiomatic pytest patterns: bare pytest.raises(Exception),
 # zip without strict=, kept assignments for readability, etc.
 "tests/**/*.py" = ["E402", "F401", "B011", "B017", "B905", "F841"]
-# evaluation/ metric scripts do the same repo-root sys.path bootstrap.
-"evaluation/**" = ["E402"]
-# Annex: peripheral code, minimal linting.
+# Annex: peripheral code, installed from a checkout, minimal linting.
 "hydromodpy_annex/**" = ["E402", "F401", "B006", "B007"]
 # Validation scripts: lenient, they're not production code.
 "validation_cases/**" = ["E402", "F401", "B007", "B905"]
@@ -258,16 +227,14 @@ ignore = [
 known-first-party = ["hydromodpy", "hydromodpy_annex"]
 
 [tool.ruff.lint.flake8-type-checking]
-# Tell ruff that pydantic's BaseModel is inspected at runtime, so forward
-# references to annotated types (e.g. `"HydrographyConfig | None"`) inside
-# pydantic models must be resolvable - avoids a wave of false-positive F821s
-# when the real import sits under `if TYPE_CHECKING:`.
+# pydantic's BaseModel is inspected at runtime, so forward references inside
+# pydantic models must be resolvable - avoids false-positive F821s when the
+# real import sits under `if TYPE_CHECKING:`.
 runtime-evaluated-base-classes = [
     "pydantic.BaseModel",
 ]
 
 [tool.ruff.format]
-# Mirrors black's defaults: double quotes, 4-space indent, trailing commas.
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
@@ -280,9 +247,8 @@ docstring-code-line-length = 80
 exclude = ["examples/projects/**"]
 
 [tool.mypy]
-# Baseline non-blocking type-check. Tighten incrementally as the codebase
-# grows type coverage. The main CI gate keeps mypy advisory so failures are
-# visible without blocking merges.
+# Baseline non-blocking type-check. The main CI gate keeps mypy advisory so
+# failures are visible without blocking merges.
 python_version = "3.11"
 ignore_missing_imports = true
 follow_imports = "silent"
@@ -294,12 +260,14 @@ exclude = [
     "hydromodpy_annex/",
     "examples/projects/",
     "tests/",
+    "validation_cases/",
 ]
 
 [[tool.mypy.overrides]]
 module = [
     "flopy.*",
     "rasterio.*",
+    "affine.*",
     "shapely.*",
     "geopandas.*",
     "pyproj.*",
@@ -309,13 +277,20 @@ module = [
     "whitebox_workflows.*",
     "gmsh.*",
     "cma.*",
+    "cmaes.*",
     "optuna.*",
     "duckdb.*",
     "zarr.*",
-    "dask.*",
     "tomlkit.*",
-    "tomli_w.*",
-    "imageio.*",
+    "meshio.*",
+    "py7zr.*",
+    "plotly.*",
+    "sklearn.*",
+    "xmipy.*",
+    "paramiko.*",
+    "petsc4py.*",
+    "filelock.*",
+    "argcomplete.*",
 ]
 ignore_missing_imports = true
 follow_imports = "skip"

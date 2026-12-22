@@ -8,13 +8,41 @@ rasterio, geopandas, meshio, pandas, gmsh) and compared to the values of the run
 
 from __future__ import annotations
 
+import logging
+import os
+import signal
+from importlib import metadata
+
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import BaseModel, ValidationError
 
+from hydromodpy import registry
+from hydromodpy.errors import ConfigError
 from hydromodpy.runs import FORMATS, formats
-from hydromodpy.runs.export import export
+from hydromodpy.runs.export import ExportOptions, check, export
+from hydromodpy.runs.formats import Format
 from tests.unit.run_folders import N_CELLS, make_run, triangle_grid_of
+
+SAMPLE_VARIABLE = {
+    "field": "head",
+    "series": "discharge",
+    "table": "budgets",
+    "mesh": "mesh",
+    "run": "run",
+}
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids an export format to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
+
 
 EXPECTED_HEAD = 100.0 + np.arange(N_CELLS)  # layer 0, first period; NaN on cells 16-19
 EXPECTED_HEAD[16:] = np.nan
@@ -39,9 +67,43 @@ def test_the_registry_holds_one_format_per_name_with_str_keys():
     }
     for name, writer in FORMATS.items():
         assert isinstance(name, str) and name
+        assert isinstance(writer, Format)
         assert writer.suffix.startswith(".")
         assert writer.writes and writer.instants in ("one", "many")
+        assert isinstance(writer.reprojects, tuple)
+        assert isinstance(writer.together, bool)
+        assert isinstance(writer.help, str) and writer.help.strip()
         assert callable(writer.function)
+
+
+def test_export_options_forbids_extra_keys_describes_fields_and_refuses_bad_resolution():
+    assert issubclass(ExportOptions, BaseModel)
+    assert ExportOptions.model_config.get("extra") == "forbid"
+    for field_name, info in ExportOptions.model_fields.items():
+        assert info.description and info.description.strip(), field_name
+    with pytest.raises(ValidationError):
+        ExportOptions.model_validate({"variable": "head", "no_such_key_xyz": 1})
+    with pytest.raises(ValidationError):
+        ExportOptions.model_validate({"variable": "head", "resolution": -1.0})
+
+
+@pytest.mark.parametrize("name", sorted(FORMATS))
+def test_a_format_refuses_a_kind_it_does_not_hold(name):
+    unsupported = next(k for k in SAMPLE_VARIABLE if k not in FORMATS[name].writes)
+    with pytest.raises(ConfigError) as caught:
+        check({"variable": SAMPLE_VARIABLE[unsupported], "format": name})
+    assert caught.value.code == "E101"
+
+
+def test_an_external_format_is_served(monkeypatch):
+    ep = metadata.EntryPoint(
+        "outside_fmt", "hydromodpy.runs.formats:FORMATS", "hydromodpy.export.format"
+    )
+    monkeypatch.setattr(registry, "entry_points", lambda group: [ep])
+    served = registry.with_plugins("export.format", formats.FORMATS)
+    assert "outside_fmt" in served
+    with pytest.raises(TypeError):
+        served["other"] = formats.FORMATS["csv"]
 
 
 def _read_netcdf(path, run):
@@ -154,6 +216,13 @@ def test_the_mesh_reads_back_in_msh(tmp_path):
 
 
 def test_every_format_writes_under_the_exports_of_the_run(run):
+    import geopandas  # noqa: F401
+    import meshio  # noqa: F401
+    import netCDF4  # noqa: F401
+    import rasterio  # noqa: F401
+    import xugrid  # noqa: F401
+
+    before = _process_state()
     for name in sorted(FORMATS):
         if name in FIELD_READERS:
             request = {"variable": "head", "layer": 0, "time": "first", "format": name}
@@ -167,4 +236,5 @@ def test_every_format_writes_under_the_exports_of_the_run(run):
             continue
         for path in export(run, request):
             assert path.is_relative_to(run.path / "exports")
+    assert _process_state() == before
     assert run.problems() == []

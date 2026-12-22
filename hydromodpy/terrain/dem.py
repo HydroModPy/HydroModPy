@@ -170,6 +170,8 @@ class Site:
     rasters: dict[str, Raster] = field(default_factory=dict)  # the clipped rasters of the domain
     network: object | None = None  # GeoDataFrame of the stream network drawn from the DEM
     metadata: dict[str, str] = field(default_factory=dict)  # the geographic step record
+    files: tuple[Path, ...] = ()  # the files the DEM was read from
+    provenance: tuple = ()  # where each of them comes from, the entries of `data.source`
 
     @property
     def shape(self) -> tuple[int, int]:

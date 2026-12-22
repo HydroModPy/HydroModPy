@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from hydromodpy.config.load import read, read_assignments
+from hydromodpy.config.explain import explain
+from hydromodpy.config.load import from_dict, load, read, read_assignments
 from hydromodpy.errors import ConfigError
 
 BASE = """
@@ -98,3 +99,28 @@ def test_a_word_is_no_path_of_the_folder_that_writes_it(scratch):
     for word, read_as in (("seepage_clip", "seepage_clip"), ("cells.tif", "shared/cells.tif")):
         base.write_text(f'[transport.p]\nsolver = "modpath"\nrelease = "{word}"\n')
         assert read(file).values["transport"]["p"]["release"] == read_as
+
+
+def test_tables_written_in_python_make_the_project_of_the_same_file(scratch):
+    tables = {"site": {"name": "one"}, "model": {"K": "1e-5 m/s", "thickness": "20 m"}}
+    path = scratch / "project.toml"
+    path.write_text('[site]\nname = "one"\n[model]\nK = "1e-5 m/s"\nthickness = "20 m"\n')
+    written, read = from_dict(tables, scratch), load(path)
+    assert written.model_dump() == read.model_dump()
+    assert written.root == read.root
+    with pytest.raises(ConfigError, match="model.thicknes: no such key"):
+        from_dict({"site": {"name": "one"}, "model": {"thicknes": "20 m"}}, scratch)
+
+
+def test_a_default_that_depends_on_the_class_is_told_for_each(scratch):
+    assert explain("solver.complexity")["default"] == "complex (modflow6), moderate (modflow_nwt)"
+    path = scratch / "project.toml"
+    path.write_text('[site]\nname = "one"\n[solver]\nname = "modflow_nwt"\n')
+    assert explain("solver.complexity", load(path))["default"] == "moderate"
+
+
+def test_a_project_keeps_its_tables_when_the_script_changes_its_own(scratch):
+    tables = {"site": {"name": "one"}, "model": {"K": 1e-5}}
+    project = from_dict(tables, scratch)
+    tables["model"]["K"] = 1e-3
+    assert project.document.values["model"]["K"] == 1e-5

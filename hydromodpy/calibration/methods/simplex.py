@@ -36,10 +36,19 @@ FIRST_STEP = 0.1
 class SimplexOptions(Options):
     """When the simplex stops: its sides and the spread of its costs are both under a tolerance."""
 
-    tolerance: float | None = Field(None, gt=0)  # relative on a log scale, else a share of bounds
-    # largest side, on the scale of the search. Unset: 1e-4, or a thousandth of narrower bounds
-    xatol: float | None = Field(None, gt=0)
-    fatol: float = Field(1e-4, ge=0)  # largest difference of cost
+    tolerance: float | None = Field(
+        None,
+        gt=0,
+        description="Largest side at which the search stops, relative on a log "
+        "scale, else a share of the bounds",
+    )
+    xatol: float | None = Field(
+        None,
+        gt=0,
+        description="Largest side, on the scale of the search. Unset, 1e-4, or a thousandth of "
+        "narrower bounds",
+    )
+    fatol: float = Field(1e-4, ge=0, description="Largest difference of cost")
 
 
 def _sides_allowed(space: Space, options: SimplexOptions) -> np.ndarray:

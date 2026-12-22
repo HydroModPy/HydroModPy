@@ -7,11 +7,20 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
+from pydantic.fields import FieldInfo
+
 from hydromodpy.config.load import document_at, read_toml
 from hydromodpy.config.schema import ProjectBase, project_class
 from hydromodpy.config.write import toml_text
 from hydromodpy.errors import NotFoundError, nearest
-from hydromodpy.options import Options, class_of, classes_of, entry_annotation, field_at
+from hydromodpy.options import (
+    Options,
+    class_of,
+    classes_of,
+    description_of,
+    entry_annotation,
+    field_at,
+)
 from hydromodpy.runs.changes import Changes, changes
 
 FORMS = {bool: "true or false", int: "integer", float: "number", str: "text", Path: "path"}
@@ -50,28 +59,63 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
         raise NotFoundError(f"no key {key!r} in a project file{hint}", code="E002")
     out: dict[str, Any] = {
         "key": key,
-        "description": found.description or "",
+        "description": description_of(found),
         "form": _forms_of(keys, tables) or _form(found.annotation),
         "required": found.is_required(),
-        "default": None if found.is_required() else found.get_default(call_default_factory=True),
+        "default": _defaults_of(keys, tables) or _default(found),
     }
     if document is not None:
         out["value"] = document_at(document, keys)
         out["origin"] = document.origins.get(keys, "default")
     cls = class_of(found.annotation, document_at(document, keys) if document else None)
     if cls is not None:
-        out["keys"] = {n: f.description or "" for n, f in cls.model_fields.items()}
+        out["keys"] = {n: description_of(f) for n, f in cls.model_fields.items()}
         out["description"] = out["description"] or (cls.__doc__ or "").strip().splitlines()[0]
     return out
 
 
-def _forms_of(keys: tuple[str, ...], tables: Any) -> str:
-    """The forms of a key that several classes of a union share: every name of `solver.name`."""
+def _shared(keys: tuple[str, ...], tables: Any) -> dict[type[Options], FieldInfo]:
+    """The classes of a union that have the key, with their field."""
     above = field_at(project_class(), keys[:-1], tables) if len(keys) > 1 else None
     if above is None or entry_annotation(above.annotation, dict) is not None:
-        return ""
-    known = [c.model_fields.get(keys[-1]) for c in classes_of(above.annotation)]
-    return " or ".join(dict.fromkeys(_form(k.annotation) for k in known if k is not None))
+        return {}
+    known = {c: c.model_fields.get(keys[-1]) for c in classes_of(above.annotation)}
+    return {c: field for c, field in known.items() if field is not None}
+
+
+def _forms_of(keys: tuple[str, ...], tables: Any) -> str:
+    """The forms of a key that several classes of a union share: every name of `solver.name`."""
+    known = _shared(keys, tables).values()
+    return " or ".join(dict.fromkeys(_form(k.annotation) for k in known))
+
+
+def _defaults_of(keys: tuple[str, ...], tables: Any) -> str | None:
+    """The default of each class of a union when they differ, None when one default holds.
+
+    A project file that writes the table picks the class, so its default is the one that holds.
+    """
+    table = tables
+    for key in keys[:-1]:
+        table = table.get(key) if isinstance(table, Mapping) else None
+    if table is not None:
+        return None
+    named = {}
+    for cls, field in _shared(keys, tables).items():
+        fixed = [f.annotation for f in cls.model_fields.values() if _is_fixed(f.annotation)]
+        if fixed and not _is_fixed(field.annotation):
+            named[get_args(fixed[0])[0]] = _default(field)
+    if len({repr(value) for value in named.values()}) < 2:
+        return None
+    return ", ".join(f"{'none' if v is None else v} ({name})" for name, v in named.items())
+
+
+def _is_fixed(annotation: Any) -> bool:
+    """Whether a field takes one word only, the one that names its class."""
+    return get_origin(annotation) is Literal and len(get_args(annotation)) == 1
+
+
+def _default(field: FieldInfo) -> Any:
+    return None if field.is_required() else field.get_default(call_default_factory=True)
 
 
 def every_key(cls: type[Options] | None = None, above: str = "", seen: tuple = ()) -> list[str]:

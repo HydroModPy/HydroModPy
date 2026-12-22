@@ -378,8 +378,11 @@ def _sentence(document: Document, error: Mapping[str, Any]) -> str:
     message = error["msg"].removeprefix("Value error, ")
     if error["type"] == "extra_forbidden":
         *parents, key = keys
-        above = field_at(project_class(), tuple(parents), document.values)
+        listed = [isinstance(document_at(document, parents[:i]), list) for i in range(len(parents))]
+        names = tuple(p for p, rank in zip(parents, listed, strict=True) if not rank)
+        above = field_at(project_class(), names, document.values)
         annotation = above.annotation if above is not None else project_class()
+        annotation = entry_annotation(annotation, list) or annotation
         cls = class_of(annotation, document_at(document, parents))
         known = list(cls.model_fields) if cls is not None else []
         message = f"no such key{nearest(key, known)}"
@@ -387,10 +390,13 @@ def _sentence(document: Document, error: Mapping[str, Any]) -> str:
 
 
 def document_at(document: Document, keys: list[str] | Path_) -> Any:
-    """The value at a path of keys, None when a part is absent."""
+    """The value at a path of keys, None when a part is absent. A number is a rank in a list."""
     at: Any = document.values
     for key in keys:
-        at = at.get(key) if isinstance(at, Mapping) else None
+        if isinstance(at, list) and key.isdigit() and int(key) < len(at):
+            at = at[int(key)]
+        else:
+            at = at.get(key) if isinstance(at, Mapping) else None
     return at
 
 
@@ -404,6 +410,14 @@ def project_of(document: Document) -> ProjectBase:
         more = f"; and {len(lines) - SHOWN_ERRORS} more" if len(lines) > SHOWN_ERRORS else ""
         raise ConfigError("; ".join(lines[:SHOWN_ERRORS]) + more, code="E101") from None
     return check(project.placed(document))
+
+
+def from_dict(tables: Mapping[str, Any], root: Path | str = ".") -> ProjectBase:
+    """The Project of tables written in Python, the ones a project file would hold.
+
+    `root` is the folder of the project: its runs go there and a relative path is read from it.
+    """
+    return project_of(Document(Path(root).expanduser().resolve(), copy.deepcopy(dict(tables)), {}))
 
 
 def load(path: Path | str, overlays: tuple = (), set: Mapping[str, Any] | None = None) -> BaseModel:  # noqa: A002

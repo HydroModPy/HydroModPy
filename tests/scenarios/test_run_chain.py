@@ -73,6 +73,29 @@ def test_the_same_project_is_not_solved_twice(scratch):
     assert run(small(scratch, "model.K=2e-4")).name == "small_v3"
 
 
+def test_a_run_solved_elsewhere_now_is_refused_and_leaves_no_folder(scratch):
+    refused = []
+
+    def ask_again(view):
+        with pytest.raises(PipelineError, match="E507") as caught:
+            run(small(scratch))
+        refused.append(caught.value)
+
+    first = run(small(scratch), on_step=ask_again)
+    assert refused and first.status == "completed"
+    assert [p.name for p in (scratch / "runs").iterdir()] == ["small"]
+
+
+def test_a_failed_solve_names_the_folder_where_its_files_are_now(scratch):
+    """The work folder it was solved in is moved into the run, so its path would lead nowhere."""
+    with pytest.raises(SolverError, match="read the listing in") as caught:
+        run(small(scratch, "solver.outer_maximum=1", "solver.outer_dvclose=1e-12"))
+    kept = scratch / "runs" / "small" / "solver" / "model"
+    assert str(kept) in str(caught.value)
+    assert str(kept) in open_run(scratch / "runs" / "small").outcome()["error"]
+    assert (kept / "mfsim.lst").is_file()
+
+
 def test_a_crashed_run_is_resumed_in_its_folder(scratch):
     project = small(scratch)
 

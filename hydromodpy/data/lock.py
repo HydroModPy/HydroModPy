@@ -212,6 +212,7 @@ def data_user_files(
     data: Any, project_root: Path, data_root: Path | None = None
 ) -> list[LockedInput]:
     """Every existing user file declared in a loaded `[data]` section, pinned relative to `project_root`."""
+    from .chronicles import files_beside
     from .source import INPUT_PATHS, input_path
 
     root = Path(project_root).resolve()
@@ -226,7 +227,7 @@ def data_user_files(
         targets = (
             [p for p in sorted(resolved.iterdir()) if p.is_file() and not p.name.endswith(".json")]
             if resolved.is_dir()
-            else ([resolved] if resolved.is_file() else [])
+            else ([resolved, *files_beside(resolved, variable)] if resolved.is_file() else [])
         )
         for path in targets:
             key = (variable, path)

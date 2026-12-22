@@ -189,13 +189,17 @@ def _send(
     *,
     pinned: bool = False,
     follow: bool = True,
+    redirected: bool = False,
     backoff: float = BACKOFF_S,
     retries: int = RETRIES,
     timeout: float | None = None,
     **kw: Any,
 ):
-    """Send a request, following redirects by hand with the guards of every hop."""
-    guard_url(call, url, pinned=pinned)
+    """Send a request, following redirects by hand with the guards of every hop.
+
+    `redirected` says that a server gave this URL: it may then carry the signature of a store.
+    """
+    guard_url(call, url, pinned=pinned, check_signatures=not redirected)
     kw["timeout"] = timeout if timeout is not None else call.bounds.timeout_s
     current = url
     for hop in range(MAX_HOPS + 1):
@@ -330,7 +334,14 @@ def resolve(call: Call, url: str, *, pinned: bool = False, backoff: float = BACK
         current, etag, modified, length = url, None, None, None
         for hop in range(MAX_HOPS + 1):
             resp = _send(
-                session, call, "HEAD", current, pinned=pinned, follow=False, backoff=backoff
+                session,
+                call,
+                "HEAD",
+                current,
+                pinned=pinned,
+                follow=False,
+                redirected=hop > 0,
+                backoff=backoff,
             )
             etag = resp.headers.get("ETag") or etag
             modified = resp.headers.get("Last-Modified") or modified
@@ -369,13 +380,14 @@ def download(
             final.url,
             pinned=bool(sha256),
             follow=False,
+            redirected=final.url != url,
             stream=True,
             backoff=backoff,
         )
         try:
             if not 200 <= resp.status_code < 300:
                 raise DataError(
-                    f"HTTP GET {final.url} failed: status {resp.status_code}. Check the URL",
+                    f"HTTP GET {url} failed: status {resp.status_code}. Check the URL",
                     code="E205",
                 )
             digest, total = hashlib.sha256(), 0

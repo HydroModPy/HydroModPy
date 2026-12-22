@@ -7,6 +7,8 @@ refusals raise `TerrainError` with their code from `prepare_network` or `score_r
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -21,17 +23,7 @@ from tests.scenarios.test_network_score import _ground, _hillslope, _monthly_bou
 
 
 def _ground_with_catchment(polygon) -> NetworkGround:
-    ground = _ground(_hillslope())
-    return NetworkGround(
-        grid=ground.grid,
-        altitude=ground.altitude,
-        area=ground.area,
-        active=ground.active,
-        open_water=ground.open_water,
-        outlet_face=ground.outlet_face,
-        catchment=polygon,
-        mean_recharge=ground.mean_recharge,
-    )
+    return replace(_ground(_hillslope()), catchment=polygon)
 
 
 def _lines(*parts, crs="EPSG:2154") -> gpd.GeoDataFrame:
@@ -115,6 +107,27 @@ def test_the_heads_rule_draws_the_map_from_its_free_ends():
     traced = prepared.geometry.observed
     assert traced[2] and traced[3] and traced[4]  # cell 2 down to the outlet 4
     assert not traced[0] and not traced[1]
+
+
+HEADS = {"drawn_by": "heads", "heads_min_area": "0.0001 km2"}
+
+
+def test_the_foot_of_a_dam_is_a_head_of_the_map():
+    """The stream under a dam has no free end, so its first cell is given by the descent."""
+    ground = replace(_ground(_hillslope()), dam_foot=np.array([1]))
+    prepared = prepare_network(ground, EAST, NetworkOptions(**HEADS))
+    assert prepared.geometry.observed.tolist() == [False, True, True, True, True]
+    assert score_release(prepared, _release(), None).components["n_forced_heads"] == 1.0
+
+
+def test_a_head_that_lands_nowhere_is_said_and_counted():
+    """Both ends of the west line drain 300 m2 and are lost, so only the east one is drawn."""
+    two = _lines([(18.0, 5.0), (22.0, 5.0)], [(36.0, 5.0), (44.0, 5.0)])
+    options = NetworkOptions(drawn_by="heads", heads_min_area="0.00035 km2", heads_radius="6 m")
+    prepared = prepare_network(_ground(_hillslope()), two, options)
+    assert prepared.geometry.observed.tolist() == [False, False, True, True, True]
+    assert any("landed on no cell draining at least 0.00035 km2" in t for t in prepared.verdict)
+    assert score_release(prepared, _release(), None).components["n_heads_lost"] == 2.0
 
 
 def _mask(cells) -> np.ndarray:

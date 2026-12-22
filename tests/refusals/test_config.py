@@ -17,6 +17,20 @@ ROWS = [
         SITE + "[site]\nbogus = 1\n", (), "E101", "site.bogus: no such key", id="unknown_key"
     ),
     pytest.param(
+        SITE + '[[data.dem.sources]]\nsource = "file"\npath = "a.tif"\npatth = 1\n',
+        (),
+        "E101",
+        "data.dem.sources.0.patth: no such key, did you mean path?",
+        id="unknown_key_of_a_list",
+    ),
+    pytest.param(
+        SITE + "[model.wells.1]\nrate = 1\nrat = 1\n",
+        (),
+        "E101",
+        "model.wells.1.rat: no such key, did you mean rate",
+        id="unknown_key_of_a_table_named_by_a_number",
+    ),
+    pytest.param(
         SITE + '[site]\nconditioning = "banana"\n',
         (),
         "E101",

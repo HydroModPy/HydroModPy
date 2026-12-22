@@ -23,7 +23,9 @@ from ..parameters import Space
 class OptunaOptions(Options):
     """An Optuna study in `minimize`, one trial asked at a time."""
 
-    sampler: Literal["tpe", "random", "cmaes", "nsga"] = "tpe"
+    sampler: Literal["tpe", "random", "cmaes", "nsga"] = Field(
+        "tpe", description="Sampler of the study, by the name Optuna gives it"
+    )
 
 
 def optuna(
@@ -91,13 +93,17 @@ def optuna(
 class GpMappingOptions(Options):
     """A Gaussian process of the cost, refined where it still promises an improvement."""
 
-    n_init: int = Field(10, ge=1)  # points of the first design, a Latin hypercube
-    ei_tol: float = Field(1e-6, ge=0)  # promised improvement under which a round counts as flat
-    ei_patience: int = Field(3, ge=1)  # flat rounds in a row before the search stops
-    xi: float = Field(0.0, ge=0)  # exploration margin of the expected improvement
-    kappa: float = Field(0.0, ge=0)  # when not zero, the acquisition is the LCB mu - kappa sigma
-    alpha: float = Field(1e-6, gt=0)  # noise floor of the regressor
-    batch_size: int = Field(1, ge=1)  # points proposed per round, from the same fit
+    n_init: int = Field(10, ge=1, description="Points of the first design, a Latin hypercube")
+    ei_tol: float = Field(
+        1e-6, ge=0, description="Promised improvement under which a round counts as flat"
+    )
+    ei_patience: int = Field(3, ge=1, description="Flat rounds in a row before the search stops")
+    xi: float = Field(0.0, ge=0, description="Exploration margin of the expected improvement")
+    kappa: float = Field(
+        0.0, ge=0, description="When not zero, the acquisition is the LCB mu - kappa sigma"
+    )
+    alpha: float = Field(1e-6, gt=0, description="Noise floor of the regressor")
+    batch_size: int = Field(1, ge=1, description="Points proposed per round, from the same fit")
 
 
 ACQ_RESTARTS = 5

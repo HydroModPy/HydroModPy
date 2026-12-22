@@ -231,18 +231,22 @@ def write_points(store: FolderStore, prepared: Prepared, sim: Sim) -> None:
         store.write_table("timeseries", series_rows(name, "groundwater_level", stamps, heads))
 
 
-def keep_solver(folder: RunFolder, work: Path | None, *, keep: bool, label: str = "") -> None:
-    """Move the work folder of a solver to `solver/<name>` of the run, or delete it.
+def keep_solver(
+    folder: RunFolder, work: Path | None, *, keep: bool, label: str = ""
+) -> Path | None:
+    """Move the work folder of a solver to `solver/<name>` of the run, or delete it. Give where it is.
 
     The `label` of a transport is added to the name, because two solutes share it.
     """
     if work is None or not Path(work).exists():
-        return
+        return None
+    target = None
     if keep:
         target = folder.path / "solver" / "_".join(filter(None, (Path(work).name, label)))
         target.parent.mkdir(exist_ok=True)
         shutil.move(str(work), str(target))
     shutil.rmtree(Path(work).parent, ignore_errors=True)
+    return target
 
 
 def write_profile(folder: RunFolder, clock: Clock) -> None:

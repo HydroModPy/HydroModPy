@@ -40,7 +40,7 @@ from hydromodpy.calibration.parameters import Parameter, Space
 from hydromodpy.calibration.report import report_of
 from hydromodpy.calibration.search import Search
 from hydromodpy.calibration.sharing import is_shared, shared
-from hydromodpy.calibration.targets import MEAN_RECHARGE
+from hydromodpy.calibration.targets import MEAN_RECHARGE, check_the_exits
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock, StopRequested, profile_table, stop_flag_of
 from hydromodpy.config.load import laid_over, project_of, read
@@ -115,6 +115,7 @@ def calibrate(
     given = {name: value for name, value in given.items() if value is not None}
     options, steps = asked_of(project, until, given)
     cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
+    _check_every_phase(options, steps, cases)
     name = options.name or f"{project.run.name}_calibration"
     question = _asked(options, steps, cases, Path(call.root))
     journal = open_journal(Path(call.root), name, question, force=force)
@@ -145,6 +146,21 @@ def calibrate(
     session = open_session(journal.path)
     _draw(project, session)
     return session
+
+
+def _check_every_phase(
+    options: CalibrationOptions, steps: list[PhaseOptions], cases: Mapping[str, SiteProject]
+) -> None:
+    """Refuse a phase that cannot mean anything before the first one is played."""
+    for phase in steps:
+        targets = {name: options.targets[name] for name in phase.targets}
+        if not any(target.kind == "network" for target in targets.values()):
+            continue
+        keys = [_key_of(options, name) for name in phase.parameters]
+        for case in cases.values():
+            check_the_exits(
+                targets, keys, project_of(phase_document(case.project, phase, {})).model
+            )
 
 
 def _draw(project: ProjectBase, session: Session) -> None:
@@ -471,6 +487,14 @@ def parameters_of(
                 code="E101",
             )
         low, high = bounds_in_si(document, key, bounds)
+        if name in phase.bounds and own[name].bounds is not None:
+            least, most = bounds_in_si(document, key, own[name].bounds)
+            if low < least or high > most:
+                raise ConfigError(
+                    f"the phase {phase.name} looks for {name} between {low:g} and {high:g}, outside "
+                    f"its bounds {least:g} and {most:g}: a phase narrows them",
+                    code="E101",
+                )
         start = own[name].start
         if start is not None:
             start = bounds_in_si(document, key, (start, start))[0]

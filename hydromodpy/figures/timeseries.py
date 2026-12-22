@@ -265,7 +265,7 @@ def hydrograph_table(run: Run, station: str | None = None) -> pd.DataFrame:
     return table
 
 
-def expansion_table(run: Run) -> pd.DataFrame:
+def network_expansion_table(run: Run) -> pd.DataFrame:
     """The share of the area of the catchment whose cells flow, one row per saved step.
 
     A cell flows when the release routed down to it reaches the visible flow of
@@ -479,7 +479,7 @@ def network_expansion(
         raise DisplayError(
             f"network_expansion takes one station, got {len(station)} names", code="E700"
         )
-    share = expansion_table(run)
+    share = network_expansion_table(run)
     flow = series_table(run, "discharge", station if station is not None else CATCHMENT)
     name = value_columns(flow)[0]
     fig, axes = theme.new_figure(

@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from hydromodpy.errors import StoreError
 from hydromodpy.io import read_document, sha256_file, sha256_value, write_document
+from hydromodpy.platform import container_image
 from hydromodpy.registry import GROUPS, entry_points
 from hydromodpy.solvers import PACKAGES
 from hydromodpy.store import FORMAT
@@ -259,6 +260,8 @@ def write_provenance(folder: Path, document: Mapping[str, Any]) -> None:
         "packages": packages(),
         "plugins": plugins_installed(),
     }
+    if image := container_image():
+        own["image"] = image
     write_document(folder / "provenance.json", own | dict(document), PROVENANCE, str(FORMAT))
 
 

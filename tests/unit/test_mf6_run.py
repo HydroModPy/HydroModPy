@@ -107,6 +107,8 @@ def test_the_adaptive_step_cuts_a_step_that_fails_with_both_runners(scratch):
     for runner in RUNNERS:
         sim = built(model, scratch, ats=True, runner=runner, **FEW_ITERATIONS)
         runs.append(mf6.run(sim))
+    retries = [(s.folder / "mfsim.lst").read_text().count("will be retried") for s in runs]
+    assert retries[0] == retries[1] > 0
     api, exe = (sim.native["means"] for sim in runs)
     assert api.step_ends.size > model.time.ends.size
     np.testing.assert_allclose(api.step_ends, exe.step_ends, rtol=1e-12)
@@ -179,7 +181,7 @@ def test_an_input_modflow_refuses_says_why(scratch):
 
 def test_a_missing_library_is_refused(scratch, monkeypatch):
     monkeypatch.setattr(_mf6_run, "bin_dir", lambda: scratch)
-    with pytest.raises(SolverError, match="is missing, install it") as refusal:
+    with pytest.raises(SolverError, match="is missing, run") as refusal:
         mf6.run(built(small_model(), scratch))
     assert refusal.value.code == "E403"
 
@@ -211,13 +213,13 @@ def test_the_profile_of_modflow_goes_to_the_clock(scratch, runner):
     paths = [path for path, _, _ in tree]
     assert paths[0] == "Run" and "Run/Initialize" in paths
     assert all(path.rpartition("/")[0] in paths for path in paths[1:])
-    assert "solve/mf6/Run" in sim.call.clock.totals
+    assert "mf6/Run" in sim.call.clock.totals
 
 
 def test_add_profile_hands_the_tree_to_the_clock():
     clock = Clock()
     _mf6_run.add_profile(clock, [("Run", 1.0, 1), ("Run/Solve", 0.5, 4)])
-    assert clock.totals["solve/mf6/Run/Solve"][:2] == [4, 0.5]
+    assert clock.totals["mf6/Run/Solve"][:2] == [4, 0.5]
 
 
 def test_no_process_is_left_when_the_reader_stops_early(scratch, monkeypatch):
@@ -394,3 +396,17 @@ def test_a_mesh_of_one_cell_has_no_face_and_its_run_is_stored(scratch):
         _mf6_read.write(sim, store)
     assert memory.fields["connection_flow"].shape == (2, 0)
     assert folder.root()["connection_flow"].shape == (2, 0)
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_another_version_of_modflow_is_refused_or_named(scratch, monkeypatch, runner):
+    """libmf6 of another version is refused, because its memory may differ; mf6 only warns."""
+    monkeypatch.setattr(_mf6_run, "MODFLOW_VERSION", "6.0.0")
+    sim = built(small_model(), scratch, runner=runner)
+    if runner == "subprocess":
+        with pytest.warns(UserWarning, match="is MODFLOW 6 .*, HydroModPy is tried with 6.0.0"):
+            mf6.run(sim)
+        return
+    with pytest.raises(SolverError, match='runner = "subprocess"') as refusal:
+        mf6.run(sim)
+    assert refusal.value.code == "E403"

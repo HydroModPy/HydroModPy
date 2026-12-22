@@ -25,6 +25,7 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
+import geopandas
 import numpy as np
 import pandas as pd
 import pytest
@@ -594,3 +595,18 @@ class warnings_as_errors:
 
     def __exit__(self, *exc):
         return self._catch.__exit__(*exc)
+
+
+def test_the_paths_export_as_one_line_per_particle(scratch) -> None:
+    """The last two never moved: one position, or the same one twice, is no line."""
+    rows = _records("bw", 0, [0, 1, 2], [0.0, 1.0e6, 3.0e6], 5)
+    rows += _records("bw", 1, [4], [0.0], 7)
+    rows += _records("bw", 2, [4, 4], [0.0, 0.0], 7)
+    run = particles_run(scratch, _frame(rows, "bw"))
+    [path] = run.export("pathlines")
+    lines = geopandas.read_file(path)
+    assert path.suffix == ".gpkg"
+    assert lines["particle"].tolist() == [0]
+    assert lines["travel_time"].tolist() == [3.0e6]
+    assert lines["status"].tolist() == [5]
+    assert len(lines.geometry[0].coords) == 3

@@ -59,6 +59,7 @@ from hydromodpy.terrain.delineate import CATCHMENT_TABLES, STORED_RASTERS
 from hydromodpy.terrain.streams import NETWORK_TABLES
 
 if TYPE_CHECKING:
+    import geopandas as gpd
     import xarray as xr
 
 EXPORTS_DIR = "exports"  # the folder of a run that holds its exports, never sealed
@@ -70,8 +71,9 @@ MESH = "mesh"  # the mesh itself, for the msh format
 RUN = "run"  # the run itself, for the metadata formats of the annex
 RASTER_PREFIX = "terrain/"
 DEFAULT_NODATA = -9999.0  # the usual no-data value of a GIS raster
-LAYERS = (*CATCHMENT_TABLES, *NETWORK_TABLES.values())
-"""The GeoParquet tables of a run that are exported as layers."""
+PATHLINES = "pathlines"
+LAYERS = (*CATCHMENT_TABLES, *NETWORK_TABLES.values(), PATHLINES)
+"""What is exported as a layer: the GeoParquet tables of a run, and one line per particle."""
 DEFAULTS = {
     "field": "netcdf",
     "series": "csv",
@@ -678,7 +680,7 @@ def _reduce_one(
     if kind == "raster":
         return _read_raster(run, name)
     if kind == "layer":
-        return Reduced("layer", name, run.table(name))
+        return Reduced("layer", name, _pathlines(run) if name == PATHLINES else run.table(name))
     if kind == "table":
         return Reduced("table", name, _rows_of(run, options, name, selection))
     if kind == "series":
@@ -710,6 +712,25 @@ def _rows_of(run: Run, options: ExportOptions, name: str, selection: Selection) 
         kept = np.isin(period, selection.indices) & (seconds >= selection.bounds[0, 0])
         return frame[kept]
     raise _refused(f"the table {name} has no dates: drop time and period")
+
+
+def _pathlines(run: Run) -> gpd.GeoDataFrame:
+    """One line per particle of `particle_tracks`, with its travel time [s] and its last status.
+
+    A particle that never moved has no line, so it is left out.
+    """
+    import geopandas as gpd
+    import shapely
+
+    rows = run.table("particle_tracks").sort_values(["transport", "particle", "step"])
+    by = rows.groupby(["transport", "particle"])
+    rows = rows[by["step"].transform("size") > 1]
+    by = rows.groupby(["transport", "particle"])
+    frame = by.agg(first=("time", "first"), last=("time", "last"), status=("status", "last"))
+    frame["travel_time"] = frame.pop("last") - frame.pop("first")
+    lines = shapely.linestrings(rows[["x", "y", "z"]].to_numpy(), indices=by.ngroup().to_numpy())
+    moved = (by[["x", "y", "z"]].max() > by[["x", "y", "z"]].min()).any(axis=1).to_numpy()
+    return gpd.GeoDataFrame(frame[moved].reset_index(), geometry=lines[moved], crs=run.grid().crs)
 
 
 def _zone_path(zones: ZoneOptions, root: Path) -> Path:

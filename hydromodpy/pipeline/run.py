@@ -29,7 +29,7 @@ import pandas as pd
 from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
-from hydromodpy.errors import PipelineError, SolverError
+from hydromodpy.errors import HmpError, PipelineError, SolverError
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
@@ -247,7 +247,12 @@ def _play(
             twin = None
         else:
             answer = asked.facts.get("calibration")
-            twin = same_solution(folder, project.run.keep_solver_files, answer)
+            try:
+                twin = same_solution(folder, project.run.keep_solver_files, answer)
+            except PipelineError:  # another process solves it now, this folder holds nothing yet
+                if not asked.resume:
+                    withdraw(folder)
+                raise
         if twin is not None and not asked.resume:
             withdraw(folder)
             return open_folder(twin), prepared
@@ -262,7 +267,9 @@ def _play(
     except BaseException as error:
         for work, label in works:
             # a failed run keeps the files of its solvers, the listing says why it failed
-            keep_solver(folder, work, keep=True, label=label)
+            kept = keep_solver(folder, work, keep=True, label=label)
+            if kept is not None and isinstance(error, HmpError):
+                error.message = error.message.replace(str(work), str(kept))
         if folder.path.is_dir():
             write_profile(folder, call.clock)
             fail(folder, error)

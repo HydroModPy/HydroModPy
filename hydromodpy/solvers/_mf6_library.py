@@ -29,7 +29,8 @@ standard output, `(kstp, kper, dt, time, head, flows)`: kstp and kper from 0, dt
 s, head in m on every cell of the grid (NaN where inactive) or None. `flows` has the names
 and the content of the budget file of MODFLOW 6: m3/s per cell (positive enters the
 aquifer), `FLOW-JA-FACE` in m3/s per connection, `DATA-SAT` the saturated fraction and
-`DATA-SPDIS` the specific discharge (3, n) in m/s.
+`DATA-SPDIS` the specific discharge (3, n) in m/s. `LAK-ROWS` is the flow of each lake
+connection, m3/s in the order of the LAK package, read whenever the model has a lake.
 Reference: Langevin et al. (2017), USGS TM 6-A55; Hughes et al. (2022) for the interface.
 """
 
@@ -45,6 +46,9 @@ import numpy as np
 
 DIVERGED = 3
 """Exit code when a time step did not converge."""
+
+UNTRIED = 4
+"""Exit code when the library is not the version of MODFLOW 6 these reads were tried with."""
 
 SAME_TIME = 1.0e-9
 """Relative difference of two times that are one: a sum of many cut steps rounds its end."""
@@ -88,7 +92,10 @@ def steps(
     cell_of = value("DIS/NODEUSER") - 1 if n_nodes < n_cells else np.arange(n_cells)
 
     def on_grid(values: np.ndarray, empty: float = 0.0) -> np.ndarray:
-        """Values per active node, placed on the cells of the grid."""
+        """Values per active node, placed on the cells of the grid.
+
+        `X` holds one more row per lake with the IMPLICIT option, after the ones of the nodes.
+        """
         grid = np.full((*values.shape[:-1], n_cells), empty)
         grid[..., cell_of] = values
         return grid
@@ -105,9 +112,14 @@ def steps(
     packages = {
         name.split("/")[1]: str(value(f"{name.split('/')[1]}/PACKAGE_TYPE")[0]).strip().upper()
         for name in sorted(known)
-        if name.startswith(f"{model}/") and name.endswith("/SIMVALS")
+        if name.startswith(f"{model}/") and name.endswith("/NBOUND")
     }
+    packages.pop("CSUB", None)  # MODFLOW 6 holds an empty one in every model
+    for package in packages:  # its flow would be missing from the water balance, without a word
+        if f"{model}/{package}/SIMVALS" not in known:
+            raise RuntimeError(f"libmf6 gives no flow (SIMVALS) for the package {package}")
 
+    has_storage = f"{model}/STO/SS" in known
     stages_address = f"{model}/LAK/XNEWPAK" if f"{model}/LAK/XNEWPAK" in known else None
 
     def write_answer(answer: dict) -> None:
@@ -133,8 +145,10 @@ def steps(
                 out[kind] = out.get(kind, 0.0) + summed(package, "SIMVALS")
             if kind == "DRN" and wanted("DRN-TO-MVR") and value(f"{package}/IMOVER")[0]:
                 out["DRN-TO-MVR"] = summed(package, "SIMTOMVR")
+            if kind == "LAK":
+                out["LAK-ROWS"] = value(f"{package}/SIMVALS")[: int(value(f"{package}/NBOUND")[0])]
         for label, name in (("STO-SS", "STO/STRGSS"), ("STO-SY", "STO/STRGSY")):
-            if wanted(label) and f"{model}/{name}" in known:
+            if wanted(label) and has_storage:
                 out[label] = on_grid(value(name))
         if wanted("FLOW-JA-FACE"):
             out["FLOW-JA-FACE"] = value("FLOWJA")
@@ -146,6 +160,8 @@ def steps(
 
     end = mf6.get_end_time()
     solutions = [name for name in known if re.fullmatch(r"SLN_\d+/ICNVG", name)]
+    if not solutions:  # without it a step that failed would pass for a solved one
+        raise RuntimeError("libmf6 has no SLN_1/ICNVG, the convergence of a step cannot be read")
     while mf6.get_current_time() < end * (1.0 - SAME_TIME):
         if ask is None and not bands:
             mf6.update()
@@ -157,7 +173,7 @@ def steps(
             dt = float(scalar("TDIS/DELT"))
             period = int(scalar("TDIS/KPER")) - 1
             if ask is not None:
-                head = on_grid(value("X"), np.nan)
+                head = on_grid(value("X")[: cell_of.size], np.nan)
                 stages = (
                     mf6.get_value(stages_address) if stages_address is not None else np.zeros(0)
                 )
@@ -179,7 +195,7 @@ def steps(
             print(f"no convergence in period {kper + 1}, step {kstp + 1}, at {time} s")
             mf6.finalize()  # closes the listing
             raise SystemExit(DIVERGED)
-        head = on_grid(value("X"), np.nan) if with_head else None
+        head = on_grid(value("X")[: cell_of.size], np.nan) if with_head else None
         yield kstp, kper, float(scalar("TDIS/DELT")), time, head, flows()
 
 
@@ -191,6 +207,10 @@ def main(job: dict) -> None:
     results = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     mf6 = XmiWrapper(job["library"], working_directory=job["folder"])
+    version = mf6.get_version().strip()
+    if version != job["version"]:  # the names of its variables change between versions
+        print(version)
+        raise SystemExit(UNTRIED)
     mf6.initialize()
     bands = []
     if job["bands"] is not None:

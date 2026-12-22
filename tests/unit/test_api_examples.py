@@ -103,6 +103,17 @@ def test_install_copies_an_example(scratch):
     assert (target / "README.md").is_file()
 
 
+def test_the_copy_of_an_example_holds_the_shared_files_it_names(scratch):
+    """The project reads `../../data` in the repository, and its own `data` once copied."""
+    target = examples.install("04_streamflow_intermittence_in_transient", scratch)
+    names = {path.name for path in (target / "data").rglob("*")}
+    assert {"DEM_armorican_massif.tif", "runoff_custom_LOC.csv"} <= names
+    assert not any("../../data" in f.read_text() for f in target.glob("*.[tp][oy]*"))
+    project = load(target / "project.toml")
+    paths = [one.path for one in project.data.dem.sources + project.data.runoff.sources]
+    assert all((target / path).is_file() for path in paths)
+
+
 def test_install_never_over_an_existing_folder(scratch):
     examples.install("01_simplified_example_presented_in_the_paper", scratch)
     with pytest.raises(StoreError, match="E804"):

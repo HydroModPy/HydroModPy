@@ -14,21 +14,18 @@ from pathlib import Path
 
 from hydromodpy.call import Call
 from hydromodpy.data.http import download
+from hydromodpy.errors import SolverError
 from hydromodpy.io import write_document
-from hydromodpy.platform import bin_dir, make_executable
-
-RELEASE = "23.0"
-"""The release of the USGS repository of executables."""
+from hydromodpy.platform import BINARIES_RELEASE, bin_dir, make_executable
 
 ADDRESS = "https://github.com/MODFLOW-ORG/executables/releases/download/{release}/{system}.zip"
 
 ARCHIVES = {
-    "linux": "610bb1918e3f9d9b7d0124de158b65281e42a086205c3adf342324ca7d067adb",
-    "mac": "2a8c31084e20d4d0318fbb2e54cedee6799fda2205b796af6c18e7732acde14b",
-    "macarm": "a075ea618d38d8cdf32d5ecd4f354f173950239639a86391dbf4236b68c0e6d2",
-    "win64": "83f95eaf5c2492b0471d621de960893a1576d4ba6db80195d789dd28503df7d2",
+    "linux": "28212cd1800ccf7667effab15eea901732ab90a595188c28a03b501857c23df0",
+    "macarm": "dad34521b5447d7454be3721331799c9f03f762c2af3be2dee1998766f328b09",
+    "win64": "5eb7ca672c9a7eac602272f0371ea8d9e0f8088d4d6a59f81db586627f756d96",
 }
-"""System -> SHA-256 of its archive."""
+"""System -> SHA-256 of its archive in `BINARIES_RELEASE`. The USGS builds none for an Intel Mac."""
 
 MANIFEST = "hydromodpy.binaries"
 
@@ -37,8 +34,14 @@ def system_of() -> str:
     """The archive this machine takes."""
     if sys.platform.startswith("win"):
         return "win64"
+    if sys.platform == "darwin" and platform.machine() != "arm64":
+        raise SolverError(
+            f"the USGS release {BINARIES_RELEASE} has no executables for an Intel Mac; "
+            "build MODFLOW 6 and set HMP_BIN to its folder",
+            code="E403",
+        )
     if sys.platform == "darwin":
-        return "macarm" if platform.machine() == "arm64" else "mac"
+        return "macarm"
     return "linux"
 
 
@@ -63,7 +66,7 @@ def install(call: Call | None = None, *, force: bool = False) -> dict[str, Path]
     archive = folder / f".{system}.zip"
     download(
         call or Call.local(folder),
-        ADDRESS.format(release=RELEASE, system=system),
+        ADDRESS.format(release=BINARIES_RELEASE, system=system),
         archive,
         ARCHIVES[system],
     )
@@ -80,5 +83,5 @@ def install(call: Call | None = None, *, force: bool = False) -> dict[str, Path]
                 make_executable(fresh).replace(folder / name)
     finally:
         archive.unlink()
-    write_document(folder / ".manifest.json", {"release": RELEASE}, MANIFEST, "1")
+    write_document(folder / ".manifest.json", {"release": BINARIES_RELEASE}, MANIFEST, "1")
     return programs(folder)

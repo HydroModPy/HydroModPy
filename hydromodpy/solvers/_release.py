@@ -154,8 +154,8 @@ def packagedata(model: Model, cells: np.ndarray, local_z: float) -> list[tuple]:
     """The PRP packagedata rows: (index, (layer, cell), x, y, local_z, name) per release cell.
 
     The point is the cell centre, in its top active layer. A cell of three vertices is the
-    exception: PRT 6.6.3 splits a cell into sub-triangles that all meet at the centre, and a
-    point exactly there is on the edge of each of them, which the solver refuses ("initial
+    exception: PRT splits a cell into sub-triangles that all meet at the centre, and a point
+    exactly there is on the edge of each of them, which MODFLOW 6.8.2 still refuses ("initial
     triangle not found"); the point then moves inside one sub-triangle.
     """
     grid = model.grid

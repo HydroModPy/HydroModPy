@@ -132,6 +132,7 @@ def campaign(
     slurm: Annotated[bool, "play nothing, write campaign.slurm, one task per case"] = False,
     partition: Annotated[str | None, "partition of the Slurm array"] = None,
     time: Annotated[str, "time of a Slurm task"] = "01:00:00",
+    cpus: Annotated[int, "processors of a Slurm task"] = 1,
     memory: Annotated[str, "memory of a Slurm task"] = "4 GB",
     call: Call | None = None,
 ) -> Any:
@@ -146,7 +147,9 @@ def campaign(
             file=project_file(project).name,
             partition=partition,
             time=time,
+            cpus=cpus,
             memory=memory,
+            data_root=call.data_root if call and call.data_root != loaded.root else None,
             overlay=overlay,
             set=set,
         )

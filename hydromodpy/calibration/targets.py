@@ -22,19 +22,21 @@ the record, or one cell for a mapped stream.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from hydromodpy.budget import RELEASE_TERMS
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import CalibrationError
 from hydromodpy.model import Model
+from hydromodpy.model.dated import Series
 from hydromodpy.model.descent import catchment_cells
+from hydromodpy.model.properties import CONDUCTIVITY_IDS
 from hydromodpy.options import Options
 from hydromodpy.registry import with_plugins
 from hydromodpy.runs.network import ground_of_model as network_ground
@@ -491,6 +493,51 @@ class NetworkTarget(NetworkOptions, TargetOptions):
     metric: Literal["distance_gap", "distance_mean"] = Field(
         "distance_gap", description="What is made small: the gap, with its sign, or the distance."
     )
+
+
+def fixed_exit(model: BaseModel) -> str | None:
+    """The part of [model] whose conductance does not follow K, None when every exit does."""
+    fixed = None if model.drain is None else model.drain.conductance
+    if fixed is not None and not (fixed.constant and _is_zero(fixed)):
+        return "[model.drain]"
+    if any(o.connected_to_aquifer and o.bed_K > 0.0 for o in model.streams.values()):
+        return "[model.streams]"
+    return "[model.lakes]" if any(o.bed_leakance > 0.0 for o in model.lakes.values()) else None
+
+
+def _is_zero(series: Series) -> bool:
+    """Whether a constant conductance is zero, which reads as one that follows K."""
+    return read_si(series.value, "diffusivity") == 0.0  # zero in any unit
+
+
+def check_the_exits(
+    targets: Mapping[str, TargetOptions], keys: Collection[str], model: BaseModel
+) -> list[str]:
+    """Refuse to look for K on a stream network when an exit of the aquifer keeps its conductance.
+
+    The streams tell the ratio of K to the recharge, as long as the conductance of the exits
+    follows K. With a fixed one the search still ends on a number, which means nothing. When
+    another parameter moves, the result depends on the conductance, so this is only said.
+    """
+    names = [name for name, target in targets.items() if isinstance(target, NetworkTarget)]
+    exit_ = fixed_exit(model) if names else None
+    if exit_ is None:
+        return []
+    of_k = tuple(f"model.{name}" for name in CONDUCTIVITY_IDS)
+    if any(".".join(key.split(".")[:2]) in of_k for key in keys):
+        remedy = (
+            "remove the conductance, which then follows K"
+            if "drain" in exit_
+            else "fit K on another target, or remove the section"
+        )
+        raise CalibrationError(
+            f"target {names[0]}: the streams give the ratio of K to the recharge, and the "
+            f"conductance of {exit_} does not follow the K this search moves: {remedy}",
+            code="E601",
+        )
+    if "model.drain.conductance" in keys:
+        return []  # the search moves this conductance
+    return [f"{names[0]}: the result depends on the fixed conductance of {exit_}"]
 
 
 @dataclass(frozen=True)

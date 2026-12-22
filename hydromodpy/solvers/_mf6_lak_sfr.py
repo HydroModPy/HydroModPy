@@ -413,11 +413,18 @@ def _lak_outlet_rows(outlets: Sequence) -> list[list]:
 
 
 def _add_lak(
-    gwf, model: Model, name: str, transfers: Sequence, *, mode: str, ts6_min_periods: int
+    gwf,
+    model: Model,
+    name: str,
+    transfers: Sequence,
+    *,
+    mode: str,
+    ts6_min_periods: int,
+    implicit: bool,
 ) -> dict:
     """The LAK package, its laktab tables, its OBS6 file and its TS6 file.
 
-    Returns what the reader of the run needs to name the observations.
+    Returns what the reader of the run needs to name the observations and the connections.
     """
     import flopy
 
@@ -458,6 +465,8 @@ def _add_lak(
         args["perioddata"] = perioddata
     if has_mover:
         args["mover"] = True
+    if implicit:
+        args["implicit"] = True
     lak = flopy.mf6.ModflowGwflak(gwf, pname="LAK", **args)
     if ts_series:
         attach_time_series(lak, ts_series, filename=f"{name}.lak.ts")
@@ -474,7 +483,12 @@ def _add_lak(
         continuous={(obs_file, "binary"): obslist},
     )
     walls = {str(lake.id): faces for lake in lakes if (faces := _cutoff_wall_faces(model, lake))}
-    return {"obs_file": obs_file, "entries": entries, "cutoff_walls": walls}
+    # one flag per connection, in the order of the package: does it cross the bed of the lake
+    beds = {
+        str(lake.id): [str(kind).strip().upper() == "VERTICAL" for kind in lake.conn_kind]
+        for lake in lakes
+    }
+    return {"obs_file": obs_file, "entries": entries, "connections": beds, "cutoff_walls": walls}
 
 
 def _add_sfr(
@@ -610,8 +624,8 @@ def _add_mvr(gwf, rows: Sequence) -> None:
 
 
 def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):
-    """The LAK OBS6 records and the entry that names each one: per-lake scalars, per-connection
-    and per-outlet rows."""
+    """The LAK OBS6 records and the entry that names each one: per-lake scalars and
+    per-outlet rows."""
     obslist: list[tuple] = []
     entries: list[dict] = []
     for index, lake in enumerate(lakes):
@@ -625,17 +639,6 @@ def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):
             name = f"{tag}_from_mvr"
             obslist.append((name, "from-mvr", (index,)))
             entries.append({"obsname": name, "lake_id": lake_id, "quantity": "from_mvr"})
-        for iconn in range(int(lake.conn_layer.size)):
-            name = f"{tag}_lak_{iconn}"
-            obslist.append((name, "lak", (index,), (iconn,)))
-            entries.append(
-                {
-                    "obsname": name,
-                    "lake_id": lake_id,
-                    "quantity": "lak_connection",
-                    "under_dam": str(lake.conn_kind[iconn]).strip().upper() == "VERTICAL",
-                }
-            )
     for outlet in outlets:
         lake_id = str(lakes[int(outlet.lake)].id)
         tag = safe_lake_tag(lake_id)
@@ -762,7 +765,13 @@ def add_packages(gwf, model: Model, name: str, options) -> dict:
     meta = {}
     if model.lakes:
         meta[f"{name}.lak.meta.json"] = _add_lak(
-            gwf, model, name, transfers, mode=mode, ts6_min_periods=ts6_min_periods
+            gwf,
+            model,
+            name,
+            transfers,
+            mode=mode,
+            ts6_min_periods=ts6_min_periods,
+            implicit=options.lak_implicit,
         )
     sfr = _add_sfr(gwf, model, name, transfers, mode=mode, ts6_min_periods=ts6_min_periods)
     if sfr is not None:

@@ -203,7 +203,7 @@ def _complementarity_guess(
 def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """vi_obstacle: one bounded solve, or equal sub-steps of a transient step.
 
-    With `vi_substep_on_failure` the number of sub-steps doubles until the step converges.
+    With `vi_retry` the number of sub-steps doubles until the step converges.
     """
     if step.dt is None:
         fixed = fixed_cells(step)

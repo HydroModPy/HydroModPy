@@ -589,6 +589,26 @@ def write_all_digits(sim) -> None:
     sim.simulation_data.float_characters = FLOAT_WIDTH
 
 
+def refuse_implicit_lakes(model: Model, options: Options) -> None:
+    """Refuse what MODFLOW 6 cannot solve with the option IMPLICIT of its LAK package.
+
+    The matrix is not symmetric, so the conjugate gradient (CG) does not apply, and a lake
+    without a connection to the aquifer has no equation.
+    """
+    cg = ims_complexity(options, xt3d=xt3d_enabled(model, options)) == "SIMPLE"
+    if options.linear_acceleration == "cg" or (options.linear_acceleration is None and cg):
+        raise SolverError(
+            'lak_implicit makes the matrix asymmetric, set linear_acceleration = "bicgstab"',
+            code="E405",
+        )
+    if alone := [lake.id for lake in model.lakes if lake.conn_cell.size == 0]:
+        raise SolverError(
+            f"lak_implicit needs a connection to the aquifer, lake {alone[0]} has none; "
+            "remove lak_implicit",
+            code="E405",
+        )
+
+
 def assemble(
     model: Model, options: Options, call: Call, folder: Path, name: str, heads_only: bool = False
 ) -> Sim:
@@ -610,6 +630,8 @@ def assemble(
             'do; use runner = "api" or set exposed_band_runoff = false',
             code="E407",
         )
+    if options.lak_implicit and model.lakes:
+        refuse_implicit_lakes(model, options)
     folder.mkdir(parents=True, exist_ok=True)
     with STRUCTURE_LOCK:
         MFStructure()
@@ -1225,6 +1247,10 @@ class Options(OptionsBase):
     ats_dtmin: float = Field(60.0, gt=0, description="Least adaptive step, s.")
     lak_forcing_mode: Literal["auto", "inline", "ts6"] = Field(
         "auto", description="LAK and SFR forcings: inline rows or TS6 files."
+    )
+    lak_implicit: bool = Field(
+        False,
+        description="Solve the lake stages in the matrix of the heads (LAK IMPLICIT), not by turns.",
     )
     ts6_min_periods: int = Field(120, gt=0, description="Periods above which auto writes TS6.")
     time_limit: Duration | None = Field(

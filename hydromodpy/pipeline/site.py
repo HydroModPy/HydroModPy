@@ -13,7 +13,7 @@ from pathlib import Path
 
 from hydromodpy.call import Call, OutOfBounds, require_path
 from hydromodpy.data import SOURCES
-from hydromodpy.data.dem import DemRgeAlti
+from hydromodpy.data.dem import DemLoaded, DemRgeAlti
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, NotFoundError
 from hydromodpy.registry import with_plugins
@@ -58,8 +58,8 @@ def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tu
     return (x - h, y - h, x + h, y + h), DOWNLOAD_CRS
 
 
-def dem_of(data, site: SiteOptions, call: Call) -> tuple[Raster, str] | None:
-    """The DEM raster of the first source of [data.dem] and its state, None without the section."""
+def dem_of(data, site: SiteOptions, call: Call) -> DemLoaded | None:
+    """What the first source of [data.dem] gives, None without the section."""
     if data.dem is None:
         return None
     spec = data.dem.sources[0]
@@ -69,8 +69,7 @@ def dem_of(data, site: SiteOptions, call: Call) -> tuple[Raster, str] | None:
     if spec.source not in ("file", "url"):
         bbox, crs = dem_extent(site, spec.source, resolution_m)
     request = Request(variable="dem", folder=call.data_root / "data" / "dem", bbox=bbox, crs=crs)
-    loaded = with_plugins("data.source", SOURCES)[f"dem_{spec.source}"](spec, request, call)
-    return loaded.rasters[0], loaded.state
+    return with_plugins("data.source", SOURCES)[f"dem_{spec.source}"](spec, request, call)
 
 
 def project_file(path: Path | str, call: Call, key: str) -> Path:
@@ -126,7 +125,10 @@ def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Si
 def site_of(site: SiteOptions, data, call: Call) -> Site:
     """The site of the run, its terrain products kept in the product store of the project."""
     site = with_polygon_file(site, call)
-    dem, state = None, "raw"
-    if site.synthetic is None:
-        dem, state = dem_of(data, site, call) or (None, "raw")
-    return site_on(site, dem, state, call)
+    dem = None if site.synthetic is not None else dem_of(data, site, call)
+    if dem is None:
+        built = site_on(site, None, "raw", call)
+    else:
+        built = site_on(site, dem.rasters[0], dem.state, call)
+        built = replace(built, files=dem.files, provenance=dem.provenance)
+    return replace(built, name=site.name or built.name)

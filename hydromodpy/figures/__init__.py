@@ -87,10 +87,10 @@ from .sites import (
     sites_map_table,
 )
 from .timeseries import (
-    expansion_table,
     hydrograph,
     hydrograph_table,
     network_expansion,
+    network_expansion_table,
     series,
     series_table,
 )
@@ -134,7 +134,7 @@ __all__ = [
     "duration_curve",
     "ensemble_band",
     "ensemble_band_table",
-    "expansion_table",
+    "network_expansion_table",
     "fitted_series",
     "fitted_series_table",
     "flow_directions",

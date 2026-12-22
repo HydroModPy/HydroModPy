@@ -571,6 +571,22 @@ def test_a_private_address_is_refused_unless_the_host_is_named(wire, monkeypatch
     http.guard_url(call("intranet.example"), "https://intranet.example/x")
 
 
+def test_a_download_follows_a_server_to_a_signed_address(wire, scratch):
+    """GitHub sends the reader of a release file to a store whose address carries a signature."""
+    sent, queue = wire
+    signed = "https://store.example/f?sig=abc&se=2027"
+    queue += [Reply(302, headers={"Location": signed}), Reply(200), Reply(200, b"zip")]
+    http.download(call(), "https://a.example/f", scratch / "f.zip")
+    assert (scratch / "f.zip").read_bytes() == b"zip"
+    assert [s[:2] for s in sent] == [
+        ("HEAD", "https://a.example/f"),
+        ("HEAD", signed),
+        ("GET", signed),
+    ]
+    with pytest.raises(ConfigError, match="signature parameter 'sig'"):
+        http.download(call(), signed, scratch / "g.zip")
+
+
 def test_a_download_is_hashed_ceilinged_and_atomic(wire, scratch):
     import hashlib
 

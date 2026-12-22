@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -342,14 +342,25 @@ def env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
 
 
+def container_image() -> dict[str, str]:
+    """The tag and the digest of the container image, empty outside a container."""
+    found = {"tag": env("HMP_IMAGE_TAG"), "digest": env("HMP_IMAGE_DIGEST")}
+    return {name: value for name, value in found.items() if value}
+
+
 def cache_dir() -> Path:
     """The cache of the library: downloads and the data cache."""
     return Path(env("HMP_CACHE_DIR") or Path.home() / ".cache" / "hydromodpy-cible").expanduser()
 
 
+BINARIES_RELEASE = "30.0"
+"""The release of the USGS executables the solvers run. It holds MODFLOW 6.8.2."""
+
+
 def bin_dir() -> Path:
-    """The folder of the solver binaries. Read only."""
-    return Path(env("HMP_BIN") or Path.home() / ".cache" / "hydromodpy" / "bin").expanduser()
+    """The folder of the solver binaries. Each release has its own, so an update breaks no run."""
+    own = Path.home() / ".cache" / "hydromodpy-cible" / f"bin-{BINARIES_RELEASE}"
+    return Path(env("HMP_BIN") or own).expanduser()
 
 
 def binary_name(stem: str, *, library: bool = False, system: str | None = None) -> str:
@@ -433,7 +444,7 @@ def proj_layout_minor(db: Path) -> int | None:
 
     keys = ("DATABASE.LAYOUT.VERSION.MAJOR", "DATABASE.LAYOUT.VERSION.MINOR")
     try:
-        with sqlite3.connect(str(db)) as connection:
+        with closing(sqlite3.connect(str(db))) as connection:
             columns = [row[1] for row in connection.execute("pragma table_info(metadata)")]
             column = "key" if "key" in columns else "name" if "name" in columns else None
             if column is None:
@@ -530,13 +541,13 @@ LIBRARY_SUFFIX = {"win": "dll", "linux": "so", "darwin": "dylib"}
 """Suffix of a shared library on each system."""
 
 ENVIRONMENT: dict[str, str] = {
-    "HMP_CACHE_DIR": "Cache of the target, default ~/.cache/hydromodpy-cible",
-    "HMP_BIN": "Folder of the solver binaries, default ~/.cache/hydromodpy/bin",
+    "HMP_CACHE_DIR": "Cache of HydroModPy, default ~/.cache/hydromodpy-cible",
+    "HMP_BIN": f"Folder of the solver binaries, default ~/.cache/hydromodpy-cible/bin-{BINARIES_RELEASE}",
     "HMP_EXAMPLES_SOURCE": "Where the examples come from: a checkout folder, a file:// or https:// archive, "
     "default the archive of this release",
     "HMP_TEST_SCRATCH_ROOT": "Scratch root of the tests, a folder on disk",
-    "HMP_REQUIRE_BINARIES": "A test whose solver binary is absent fails instead of skipping",
-    "HMP_REQUIRE_WINDOWS": "A test marked windows fails instead of skipping on another system",
+    "HMP_IMAGE_TAG": "Tag of the container image, set in the image, written in the provenance of a run",
+    "HMP_IMAGE_DIGEST": "Digest of the image, sha256:..., given to the container when it starts",
     "PROJ_DATA": "PROJ database folder, set once by bootstrap_proj",
     "PROJ_LIB": "Older name of PROJ_DATA, set once by bootstrap_proj",
 }

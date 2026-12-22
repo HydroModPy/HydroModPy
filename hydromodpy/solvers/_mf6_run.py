@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import threading
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from time import monotonic
@@ -30,6 +31,7 @@ from hydromodpy.platform import bin_dir, binary_name, group_options, kill_proces
 from hydromodpy.solvers import _mf6_library, execute
 from hydromodpy.solvers._mf6_read import (
     COMPONENTS,
+    LAKE_CONNECTION_FLOW,
     SPECIFIC_DISCHARGE_FIELDS,
     Step,
     component,
@@ -40,8 +42,13 @@ from hydromodpy.store import SENTINEL
 FACE_FLOW = "FLOW-JA-FACE"
 SATURATION = "DATA-SAT"
 SPECIFIC_DISCHARGE = "DATA-SPDIS"
-NOT_A_TERM = (FACE_FLOW, SATURATION, SPECIFIC_DISCHARGE)
+LAKE_ROWS = "LAK-ROWS"
+NOT_A_TERM = (FACE_FLOW, SATURATION, SPECIFIC_DISCHARGE, LAKE_ROWS)
 """Records of the budget that are not a term of the water balance of a cell."""
+
+MODFLOW_VERSION = "6.8.2"
+"""The MODFLOW 6 HydroModPy is tried with. libmf6 names its variables as this version does, so another
+one is refused; the mf6 program reads and writes documented files, so another one only warns."""
 
 INPUT_STOP = 2
 """Exit code of MODFLOW 6 when it refuses an input."""
@@ -66,6 +73,8 @@ def _step(shape, kstp, kper, dt, time, head, flows: dict[str, np.ndarray]) -> St
     others = {}
     if FACE_FLOW in flows:
         others["connection_flow"] = flows[FACE_FLOW]
+    if LAKE_ROWS in flows:
+        others[LAKE_CONNECTION_FLOW] = flows[LAKE_ROWS]
     if SATURATION in flows:
         others["saturated_fraction"] = flows[SATURATION].reshape(shape)
     if SPECIFIC_DISCHARGE in flows:
@@ -135,7 +144,7 @@ def library_steps(
     library = bin_dir() / binary_name("libmf6", library=True)
     if not library.is_file():
         raise SolverError(
-            f"the MODFLOW 6 library {library} is missing, install it in {library.parent}",
+            f"the MODFLOW 6 library {library} is missing, run `hmp install-binaries`",
             code="E403",
         )
     band_file = None
@@ -144,6 +153,7 @@ def library_steps(
         Path(band_file).write_text(json.dumps(bands), encoding="utf-8")
     job = {
         "library": str(library),
+        "version": MODFLOW_VERSION,
         "folder": str(folder),
         "model": model_name,
         "labels": _labels(keep),
@@ -203,6 +213,12 @@ def library_steps(
             f"MODFLOW 6 ran over {limit_s} s, raise [solver] time_limit or the seconds of the call",
             code="E402",
         )
+    if code == _mf6_library.UNTRIED:
+        raise SolverError(
+            f"{library} is MODFLOW 6 {_tail(errors)}, HydroModPy reads the memory of {MODFLOW_VERSION}; "
+            'run `hmp install-binaries`, or set [solver] runner = "subprocess"',
+            code="E403",
+        )
     if code == _mf6_library.DIVERGED:
         raise SolverError(
             f"MODFLOW 6 found {_tail(errors)}; read the listing in {folder}", code="E401"
@@ -213,6 +229,10 @@ def library_steps(
             f"{_tail(folder / 'mfsim.stdout')} {_tail(errors)}",
             code="E405" if code == INPUT_STOP else "E403",
         )
+
+
+_VERSION = re.compile(r"VERSION\s+(\d+(?:\.\d+)+)")
+"""The version in the banner the mf6 program prints."""
 
 
 def _tail(path: Path) -> str:
@@ -241,7 +261,14 @@ def binary_steps(
     """
     import flopy
 
-    execute([exe], folder, call, limit_s, "MODFLOW 6")
+    said = execute([exe], folder, call, limit_s, "MODFLOW 6", exit_codes={INPUT_STOP: "E405"})
+    version = _VERSION.search(said)
+    if version is None or version[1] != MODFLOW_VERSION:
+        warnings.warn(
+            f"{exe} is MODFLOW 6 {'of an unknown version' if version is None else version[1]}, "
+            f"HydroModPy is tried with {MODFLOW_VERSION}",
+            stacklevel=2,
+        )
     labels = _labels(keep)
     n_cells = shape[0] * shape[1]
     saved = {}
@@ -255,11 +282,13 @@ def binary_steps(
         for stamp, time in zip(budget.get_kstpkper(), budget.get_times(), strict=True):
             flows = {}
             for label in records:
-                if labels is None or label in labels:
+                if labels is None or label in labels or label == "LAK":
                     found = budget.get_data(kstpkper=stamp, text=label)
                     grids = [_flat(record, label, n_cells) for record in found]
                     # a package without a row in this period has no record
                     flows[label] = np.sum(grids, axis=0) if grids else np.zeros(n_cells)
+                    if label == "LAK":
+                        flows[LAKE_ROWS] = found[0]["q"].astype(float)  # one row per connection
             kstp, kper = (int(k) for k in stamp)
             yield _step(shape, kstp, kper, time - start, time, saved.get((kstp, kper)), flows)
             start = time
@@ -302,7 +331,7 @@ def profile_tree(listing: Path) -> list[tuple[str, float, int]]:
     return rows
 
 
-def add_profile(clock, tree: list[tuple[str, float, int]], prefix: str = "solve/mf6") -> None:
-    """Add the timing tree of MODFLOW 6 to the clock of the call."""
+def add_profile(clock, tree: list[tuple[str, float, int]], prefix: str = "mf6") -> None:
+    """Add the timing tree of MODFLOW 6 to the clock of the call, under the span that runs."""
     for path, seconds, calls in tree:
         clock.add(f"{prefix}/{path}", seconds, calls)

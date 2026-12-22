@@ -33,6 +33,7 @@ from hydromodpy.calibration.targets import (
     Ready,
     Scene,
     TargetOptions,
+    check_the_exits,
     is_signed,
     prepare,
     score,
@@ -259,6 +260,8 @@ def prepare_case(
 ) -> Brief:
     """Make once what the trials of a phase share, write it in `place`, and say what it holds."""
     project = project_of(document)
+    targets = {name: options.targets[name] for name in phase.targets}
+    doubts = check_the_exits(targets, keys.values(), project.model)
     call = dataclasses.replace(call, work=bench.folder)
     window = project.run.model_dump(mode="json", include={"start", "end"})
     estimates = project.model.recharge_estimates
@@ -267,8 +270,6 @@ def prepare_case(
     if digest not in bench.inputs:
         _newest(bench.inputs, digest, prepare_inputs(project, call), INPUTS_KEPT)
     prepared = prepare_model(dataclasses.replace(bench.inputs[digest], project=project, call=call))
-    names = list(phase.targets)
-    targets = {name: options.targets[name] for name in names}
     weights = (
         dict(phase.targets)
         if isinstance(phase.targets, dict)
@@ -307,7 +308,8 @@ def prepare_case(
         {name: target.table() for name, target in ready.targets.items()},
         {name: _compared(ready, name) for name in ready.targets},
         _sources(prepared),
-        [
+        doubts
+        + [
             f"{name}: {text}"
             for name, target in ready.targets.items()
             for text in getattr(target, "doubts", ())

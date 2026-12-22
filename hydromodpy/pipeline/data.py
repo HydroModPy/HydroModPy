@@ -118,7 +118,10 @@ def data_of(config, site: Site, call: Call) -> DataStep:
         if variable == "dem":
             # the site step already loaded the DEM: its raster is recorded as is
             loaded["dem"] = Loaded(
-                "dem", rasters=(Raster(site.dem, site.transform, site.crs, site.nodata),)
+                "dem",
+                rasters=(Raster(site.dem, site.transform, site.crs, site.nodata),),
+                files=site.files,
+                provenance=site.provenance,
             )
             continue
         if isinstance(section, PetData | RechargeData) and not section.sources:

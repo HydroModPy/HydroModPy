@@ -2,20 +2,35 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import signal
+from datetime import datetime
 from importlib import metadata
 
 import numpy as np
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from hydromodpy import registry
 from hydromodpy.call import Call
-from hydromodpy.data import SECTIONS, SOURCES
+from hydromodpy.data import SECTIONS, SOURCES, stations
 from hydromodpy.data.dem import DemData
 from hydromodpy.data.source import Request, input_path
-from hydromodpy.errors import ConfigError
+from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.products import write_raster
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids a data source to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
+
 
 # The keys of the v2 registry (REF data/source/registry.py, _BUILTIN_PATHS), 89 in 32 sections.
 KINDS_OF_A_FILE_OR_A_URL = (
@@ -40,6 +55,10 @@ def test_a_section_forbids_extra_keys(section):
     cls = SECTIONS[section]
     assert issubclass(cls, BaseModel)
     assert cls.model_config.get("extra") == "forbid"
+    for field_name, info in cls.model_fields.items():
+        assert info.description and info.description.strip(), f"{section}.{field_name}"
+    with pytest.raises(ValidationError):
+        cls.model_validate({"no_such_key_xyz": 1})
 
 
 def tiny_dem(path):
@@ -49,6 +68,8 @@ def tiny_dem(path):
 
 
 def test_a_file_of_the_data_root_is_read_offline(scratch):
+    import rasterio  # noqa: F401
+
     folder = scratch / "data" / "dem"
     folder.mkdir(parents=True)
     z = tiny_dem(folder / "dem.tif")
@@ -57,9 +78,87 @@ def test_a_file_of_the_data_root_is_read_offline(scratch):
         {"sources": [{"source": "file", "path": "data:data/dem/dem.tif"}]}
     )
     request = Request(variable="dem", folder=folder)
+    before = _process_state()
     loaded = SOURCES["dem_file"](spec.sources[0], request, call)
+    assert _process_state() == before
     assert np.array_equal(loaded.rasters[0].values, z)
     assert loaded.state == "raw"
+
+
+def test_a_missing_file_and_a_blocked_network_source_are_refused(scratch):
+    spec = DemData.model_validate({"sources": [{"source": "file", "path": "data:missing.tif"}]})
+    with pytest.raises(DataError) as missing:
+        SOURCES["dem_file"](
+            spec.sources[0], Request(variable="dem", folder=scratch), Call.bounded(scratch)
+        )
+    assert missing.value.code == "E200"
+
+    spec_hb = stations.DischargeHubeau(source="hubeau", stations=["J000000001"], product="QmM")
+    req_hb = Request(
+        variable="discharge",
+        folder=scratch / "discharge",
+        start=datetime(2020, 1, 1),
+        end=datetime(2020, 1, 2),
+    )
+    with pytest.raises(ConfigError) as blocked:
+        SOURCES["discharge_hubeau"](spec_hb, req_hb, Call.bounded(scratch))
+    assert blocked.value.code == "E107"
+
+
+def test_a_network_source_plays_a_recorded_answer_offline(scratch, monkeypatch):
+    import requests
+
+    class Reply:
+        def __init__(self, payload):
+            self.status_code, self.payload, self.headers = 200, payload, {}
+
+        def json(self):
+            return self.payload
+
+        def close(self):
+            pass
+
+    def fake_request(self, method, url, **kw):
+        if url.endswith("/stations"):
+            return Reply(
+                {
+                    "data": [
+                        {
+                            "code_station": "J000000001",
+                            "longitude_station": -1.2,
+                            "latitude_station": 48.4,
+                        }
+                    ]
+                }
+            )
+        if url.endswith("/obs_elab"):
+            return Reply(
+                {
+                    "data": [
+                        {
+                            "code_station": "J000000001",
+                            "date_obs_elab": "2020-01-01",
+                            "resultat_obs_elab": 5000.0,
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(f"unexpected url {url}")
+
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+    call = Call.bounded(scratch, hosts=("hubeau.eaufrance.fr",))
+    spec = stations.DischargeHubeau(source="hubeau", stations=["J000000001"], product="QmM")
+    req = Request(
+        variable="discharge",
+        folder=scratch / "discharge",
+        start=datetime(2020, 1, 1),
+        end=datetime(2020, 1, 2),
+    )
+    before = _process_state()
+    (rec,) = SOURCES["discharge_hubeau"](spec, req, call).records
+    assert _process_state() == before
+    assert rec.values.tolist() == [5.0]
+    assert (rec.variable, rec.unit) == ("discharge", "m3/s")
 
 
 @pytest.mark.parametrize("given", ["data:../x.tif", "data:", "workspace:dem.tif"])

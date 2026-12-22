@@ -1,40 +1,37 @@
 """The MODFLOW-NWT solver on the regular Dupuit strip: laws, end to end.
 
-The strip is the analytical case `dupuit_fixed_head_1d` (400 x 50 m, K = 1e-4 m/s, held
-heads 10 m west and 5 m east): the exact Dupuit profile is
-h(x) = sqrt(hw^2 + (he^2 - hw^2) (x - xw) / (xe - xw)). One test solves it with NWT and
-with MODFLOW 6 and checks the two agree within 1 cm; one checks the steady budget of
-the NWT run closes; one runs the whole pipeline on a small NWT project.
+The strip is the validation case `dupuit_fixed_head_1d` (400 x 50 m, K = 1e-4 m/s, held
+heads 10 m west and 5 m east). One test solves it with NWT and with MODFLOW 6 and checks the
+two agree within 1 cm; one checks the steady budget of the NWT run closes; one runs the whole
+pipeline on a small NWT project. The validation grid compares the heads to the exact profile.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
-
-from cases.dupuit_fixed_head_1d import CASE, exact  # noqa: E402
-from flow_helpers import solver_binary  # noqa: E402
-from grid import NWT_TOLERANCES  # noqa: E402
-
-from hydromodpy.call import Call  # noqa: E402
-from hydromodpy.config.load import load  # noqa: E402
-from hydromodpy.pipeline.run import run  # noqa: E402
-from hydromodpy.solvers import mf6, nwt, solve  # noqa: E402
+from hydromodpy.call import Call
+from hydromodpy.config.load import load
+from hydromodpy.pipeline.run import run
+from hydromodpy.platform import bin_dir, binary_name
+from hydromodpy.solvers import mf6, nwt, solve
+from validation_cases.cases import dupuit_fixed_head_1d
+from validation_cases.grid import CLOSURE
 
 H_M = 10.0  # the reference cell size of the case, m
 
 
+def solver_binary(stem: str):
+    return bin_dir() / binary_name(stem)
+
+
 def dupuit_model():
-    return CASE.build(H_M, "regular")
+    return dupuit_fixed_head_1d.build(H_M, "regular")
 
 
 def nwt_options() -> nwt.Options:
-    return nwt.Options(**NWT_TOLERANCES)
+    return nwt.Options(**CLOSURE["modflow_nwt"])
 
 
 def mf6_options() -> mf6.Options:
@@ -76,23 +73,6 @@ def test_the_steady_nwt_budget_closes(scratch):
         net = sum(terms[term][stamp].sum() for term in order)
         gross = sum(abs(terms[term][stamp]).sum() for term in order)
         assert abs(net) <= 1e-3 * gross, f"stamp {stamp}: net {net:.3e} m3/s over gross {gross:.3e}"
-
-
-@pytest.mark.skipif(not solver_binary("mfnwt").is_file(), reason="mfnwt binary is missing")
-def test_the_nwt_heads_match_the_dupuit_closed_form(scratch):
-    from flow_helpers import boundary_sides
-
-    model = dupuit_model()
-    sim = solve(model, "modflow_nwt", nwt_options(), Call.local(scratch / "nwt"))
-    grid = model.grid
-    centres = np.asarray(grid.centres, dtype=float)
-    sides = boundary_sides(grid)
-    # the heads are posed at the centres of the held boundary cells
-    west_x = float(np.mean(centres[sides["west"], 0]))
-    east_x = float(np.mean(centres[sides["east"], 0]))
-    reference = exact(centres[:, 0], np.array([0.0]), west_x, east_x)[0]
-    max_error = float(np.max(np.abs(final_head(sim) - reference)))
-    assert max_error <= 0.016, f"max error against the closed form {max_error:.4f} m"
 
 
 def small_steady_start_model():

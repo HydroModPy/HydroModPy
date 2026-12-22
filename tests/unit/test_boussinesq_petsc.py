@@ -37,9 +37,14 @@ DUPUIT_BAR_MAX_M = 2.2e-4
 ENGINE_PARITY_M = 1.0e-3
 
 HAS_PETSC = importlib.util.find_spec("petsc4py") is not None
-needs_petsc = pytest.mark.skipif(
+without_petsc = pytest.mark.skipif(
     not HAS_PETSC, reason="petsc4py not installed; run under hmp_petsc"
 )
+
+
+def needs_petsc(test):
+    """Mark `petsc`, which the nightly workflow selects, and skip where it is missing."""
+    return pytest.mark.petsc(without_petsc(test))
 
 
 def _dupuit_strip(

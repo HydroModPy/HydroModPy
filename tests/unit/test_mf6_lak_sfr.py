@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
@@ -183,21 +184,22 @@ def sfr_model(factor: float | None) -> Model:
     return base_model(grid, plain_column(grid), rivers=(net,), transfers=transfers)
 
 
-def solve_model(model: Model, scratch: Path, forcing_mode: str = "auto"):
+def solve_model(model: Model, scratch: Path, forcing_mode: str = "auto", **options):
     """Solve with the target modflow6 solver on a lenient IMS, return the Sim."""
     from hydromodpy.call import Call
     from hydromodpy.solvers import solve
 
-    options = Options(
-        complexity="simple",
-        outer_dvclose=1e-8,
-        inner_dvclose=1e-9,
-        linear_acceleration="bicgstab",
-        outer_maximum=100,
-        inner_maximum=100,
-        newton=False,
-        lak_forcing_mode=forcing_mode,
-    )
+    asked = {
+        "complexity": "simple",
+        "outer_dvclose": 1e-8,
+        "inner_dvclose": 1e-9,
+        "linear_acceleration": "bicgstab",
+        "outer_maximum": 100,
+        "inner_maximum": 100,
+        "newton": False,
+        "lak_forcing_mode": forcing_mode,
+    }
+    options = Options(**(asked | options))
     return solve(model, "modflow6", options, Call.local(scratch / "m"))
 
 
@@ -313,12 +315,13 @@ def test_band_runoff_sheds_the_emerged_area(surface, stage, cells, areas, rechar
 
 def test_band_runoff_never_grows_with_the_stage():
     """The higher the lake stage, the smaller the emerged band, so the less runoff."""
-    from hypothesis import given
+    from hypothesis import given, settings
     from hypothesis import strategies as st
 
     surfaces = st.lists(st.floats(0.0, 20.0, width=64), min_size=6, max_size=6)
     areas = st.lists(st.floats(1.0, 100.0, width=64), min_size=6, max_size=6)
 
+    @settings(deadline=None)
     @given(surface=surfaces, area=areas)
     def law(surface, area):
         surface = np.asarray(surface)
@@ -463,15 +466,19 @@ def test_a_release_is_the_rate_of_its_outlet(scratch: Path, rates, written):
 @pytest.mark.mf6
 @pytest.mark.binary
 @pytest.mark.allow_subprocess
+@pytest.mark.parametrize("runner", ["api", "subprocess"])
 @pytest.mark.parametrize("forcing_mode", ["inline", "ts6"])
-def test_a_lake_releases_what_each_period_says(scratch: Path, forcing_mode: str):
+def test_a_lake_releases_what_each_period_says(scratch: Path, forcing_mode: str, runner: str):
     lake = replace(releasing_lake([-1.0e-4, -2.0e-4]), start_stage=9.0)
     grid = row_grid()
     column = apply_lake_mask(plain_column(grid), {"l0": [4]}, occupied_layers=1)
-    sim = solve_model(base_model(grid, column, lakes=(lake,)), scratch, forcing_mode)
+    time = replace(two_periods(), nstp=np.full(2, 3, dtype=np.int64))
+    model = base_model(grid, column, lakes=(lake,), time=time)
+    sim = solve_model(model, scratch, forcing_mode, runner=runner)
     with (sim.folder / "model.lak.budget.csv").open(newline="") as fh:
         rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(fh)]
-    assert [row["EXT-OUTFLOW_OUT"] for row in rows] == pytest.approx([1.0e-4, 2.0e-4])
+    released = [row["EXT-OUTFLOW_OUT"] for row in rows]
+    assert released == pytest.approx([1.0e-4] * 3 + [2.0e-4] * 3)
 
 
 # --- the records, read back from flopy by column name ---------------------------------------
@@ -643,8 +650,8 @@ def test_the_observation_entries_carry_what_the_reader_reads(scratch: Path):
         "withdrawal",
         "lake_storage",
     ]
-    connection = next(e for e in lak_meta["entries"] if e["quantity"] == "lak_connection")
-    assert connection["under_dam"] is True  # VERTICAL connection
+    assert set(lak_meta["connections"]) == {str(lake.id)}
+    assert lak_meta["connections"][str(lake.id)][0] is True  # VERTICAL connection
     assert any(e["quantity"] == "outlet" for e in lak_meta["entries"])
     sfr_meta = out["meta"]["m.sfr.meta.json"]
     assert sfr_meta["obs_file"] == "m.sfr.obs.bin"
@@ -699,7 +706,7 @@ def test_the_budget_of_a_leaking_and_spilling_lake_closes(scratch: Path):
     volume.insert(0, float(np.interp(lake.start_stage, lake.table_stage, lake.table_volume)))
     area = float(lake.table_sarea[0])
     stage = [float(row[header.index("L0_STAGE")]) for row in obs]
-    through_bed = [float(row[header.index("L0_LAK_0")]) for row in obs]
+    through_bed = -mf6_read.lake_series(sim)["lake:l0", "lake_bed_vertical_exchange"]
     cell_area, half_cell, k33 = 100.0, 2.5, model.K33[1, 4]
     bed_in_series = 1.0 / (1.0 / (1.0e-5 * cell_area) + half_cell / (k33 * cell_area))
     assert len(rows) == 2
@@ -719,6 +726,141 @@ def test_the_budget_of_a_leaking_and_spilling_lake_closes(scratch: Path):
         assert through_bed[k] == pytest.approx(bed_in_series * (stage[k] - head_below), rel=1e-4)
         dv_dt = (volume[k + 1] - volume[k]) / STEP_S
         assert gained - lost == pytest.approx(dv_dt, abs=1e-6 * lost)
+
+
+@pytest.mark.mf6
+@pytest.mark.binary
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize("runner", ["api", "subprocess"])
+def test_the_lake_solved_in_the_matrix_has_the_stage_of_the_default(scratch: Path, runner: str):
+    from hydromodpy.solvers import _mf6_read as mf6_read
+
+    by_turns, in_matrix = (
+        mf6_read.lake_series(
+            solve_model(
+                spilling_lake_model(), scratch / name, runner=runner, lak_implicit=name == "i"
+            )
+        )
+        for name in ("t", "i")
+    )
+    for name, atol in (("stage", 1e-6), ("aquifer_to_lake", 1e-9), ("outlet_outflow", 1e-9)):
+        there, here = by_turns["lake:l0", name], in_matrix["lake:l0", name]
+        np.testing.assert_allclose(here, there, atol=atol, rtol=1e-6)
+    listing = next((scratch / "i").rglob("model.lak")).read_text().lower()
+    assert "implicit" in listing
+
+
+@pytest.mark.mf6
+@pytest.mark.binary
+@pytest.mark.allow_subprocess
+def test_a_step_reads_the_heads_of_the_cells_with_the_lakes_in_the_matrix(scratch: Path):
+    """The matrix then holds one row per lake after the cells, which is no head of the aquifer."""
+    from hydromodpy.solvers import mf6
+
+    heads = []
+    for implicit in (False, True):
+        options = Options(
+            complexity="simple",
+            outer_dvclose=1e-8,
+            inner_dvclose=1e-9,
+            linear_acceleration="bicgstab",
+            outer_maximum=100,
+            inner_maximum=100,
+            newton=False,
+            lak_implicit=implicit,
+        )
+        sim = mf6.build(spilling_lake_model(), options, Call.local(scratch / str(implicit)))
+        seen = []
+        mf6.run(sim, on_step=lambda view: seen.append(np.array(view.head)), forcing=lambda s: {})  # noqa: B023
+        heads.append(np.stack(seen))
+    assert heads[0].shape[0] == 2
+    np.testing.assert_allclose(heads[1], heads[0], atol=1e-6)
+
+
+@pytest.mark.mf6
+@pytest.mark.binary
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize("runner", ["api", "subprocess"])
+def test_each_of_two_lakes_receives_the_flow_of_its_own_connections(scratch: Path, runner: str):
+    """The names are not in the order of the lakes, and each volume closes with its own flow."""
+    from hydromodpy.solvers import _mf6_read as mf6_read
+
+    grid, cells = row_grid(), {"zz": [4], "aa": [2]}
+    column = apply_lake_mask(plain_column(grid), cells, occupied_layers=1)
+    lakes = []
+    for index, (name, start) in enumerate((("zz", 6.0), ("aa", 7.0))):
+        layer, cell, kind, bedleak, belev, telev, length, width = lake_connections(
+            grid,
+            column,
+            lake_index=index,
+            lake_id=name,
+            cells=cells[name],
+            bedleak=1e-5,
+            occupied_layers=1,
+        )
+        lakes.append(
+            replace(
+                one_lake(),
+                id=name,
+                cells=np.array(cells[name]),
+                conn_layer=layer,
+                conn_cell=cell,
+                conn_kind=kind,
+                conn_bedleak=bedleak,
+                conn_belev=belev,
+                conn_telev=telev,
+                conn_len=length,
+                conn_width=width,
+                start_stage=start,
+            )
+        )
+    wet = replace(small_model().boundaries[0], head=np.full((2, 4), 9.0))
+    start = SolvedState(head=np.full((2, 9), 9.0), solver="modflow6")
+    model = base_model(grid, column, lakes=tuple(lakes), boundaries=(wet,), initial=start)
+    sim = solve_model(model, scratch, newton=True, runner=runner, outer_maximum=500)
+    series = mf6_read.lake_series(sim)
+    for lake in lakes:
+        first = np.interp(lake.start_stage, lake.table_stage, lake.table_volume)
+        volume = np.concatenate([[first], series[f"lake:{lake.id}", "lake_volume"]])
+        given = series[f"lake:{lake.id}", "aquifer_to_lake"]
+        np.testing.assert_allclose(given, np.diff(volume) / STEP_S, atol=1e-5 * given.max())
+    one, two = (series[f"lake:{name}", "aquifer_to_lake"] for name in cells)
+    assert np.abs(one - two).min() > 1e-3 * one.max()
+
+
+def test_lakes_in_the_matrix_refuse_the_conjugate_gradient(scratch: Path):
+    with pytest.raises(SolverError, match='set linear_acceleration = "bicgstab"') as refusal:
+        solve_model(spilling_lake_model(), scratch, lak_implicit=True, linear_acceleration="cg")
+    assert refusal.value.code == "E405"
+
+
+@pytest.mark.mf6
+@pytest.mark.binary
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize("runner", ["api", "subprocess"])
+def test_the_aquifer_feeds_a_low_lake_through_banks_above_its_stage(scratch: Path, runner: str):
+    """Water enters by the banks while the stage is below them: what the series say the aquifer
+    gives closes the volume of the lake. The `lak` observations of MODFLOW 6 give too much."""
+    from hydromodpy.solvers import _mf6_read as mf6_read
+
+    lake = one_lake()
+    banks = lake.conn_kind == "HORIZONTAL"
+    lake = replace(
+        lake,
+        start_stage=5.5,
+        conn_belev=np.where(banks, 7.0, lake.conn_belev),
+        forcings={"withdrawal": np.full(2, 5.0e-4)},
+    )
+    wet = replace(small_model().boundaries[0], head=np.full((2, 4), 9.0))
+    start = SolvedState(head=np.full((2, 9), 9.0), solver="modflow6")
+    model = small_model(lakes=(lake,), boundaries=(wet,), initial=start)
+    sim = solve_model(model, scratch, newton=True, runner=runner)
+    series = mf6_read.lake_series(sim)
+    assert (series["lake:l0", "stage"] < 7.0).all()
+    volume = np.concatenate([[50.0], series["lake:l0", "lake_volume"]])
+    given = series["lake:l0", "aquifer_to_lake"]
+    np.testing.assert_allclose(given - 5.0e-4, np.diff(volume) / STEP_S, atol=1e-6 * given.max())
+    assert (series["lake:l0", "lake_bed_vertical_exchange"] < 0.5 * given).all()
 
 
 @pytest.mark.mf6

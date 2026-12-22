@@ -196,8 +196,6 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
             stoptraveltime=options.stop_travel_time,
             dry_tracking_method=options.dry_tracking_method,
             exit_solve_tolerance=options.exit_solve_tolerance,
-            # 6.6.3 rejects the COORDINATE_CHECK_METHOD tag flopy writes by default
-            coordinate_check_method=None,
             nreleasepts=len(packagedata),
             nreleasetimes=len(releasetimes),
             packagedata=packagedata,

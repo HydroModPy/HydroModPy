@@ -152,11 +152,21 @@ class WellsOptions(Options):
 class Families(Options):
     """[mesh.families] which line families the mesh follows."""
 
-    rivers: Literal["cell", "none"] = "cell"
-    geology: Literal["face", "none"] = "face"
-    lakes: Literal["face", "none"] = "face"
-    barriers: Literal["face", "none"] = "face"
-    watershed_boundary: Literal["none", "face"] = "none"
+    rivers: Literal["cell", "none"] = Field(
+        "cell", description="Mapped streams: cells centred on them, or none."
+    )
+    geology: Literal["face", "none"] = Field(
+        "face", description="Geological contacts: cell sides along them, or none."
+    )
+    lakes: Literal["face", "none"] = Field(
+        "face", description="Lake shores: cell sides along them, or none."
+    )
+    barriers: Literal["face", "none"] = Field(
+        "face", description="Flow barriers: cell sides along them, or none."
+    )
+    watershed_boundary: Literal["none", "face"] = Field(
+        "none", description="Outline of the watershed: cell sides along it, or none."
+    )
 
 
 class MeshOptions(Options):

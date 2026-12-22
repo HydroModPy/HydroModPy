@@ -74,6 +74,7 @@ def _ground(grid: Grid) -> NetworkGround:
         outlet_face=n - 1,
         catchment=None,
         mean_recharge=1.0e-9,
+        dam_foot=np.empty(0, dtype=np.int64),
     )
 
 
@@ -167,7 +168,8 @@ def test_the_options_on_the_hillslope(options, release, observed, expected):
         extent = release.ndim == 2 and options.get("state") in ("maximal", "minimal", "auto")
         assert score.years == ((2001,) if extent else ())
     else:
-        assert score.mean == pytest.approx(0.5 * 50.0)
+        assert np.isnan(score.mean), "the mean offset of a network that is not there"
+        assert np.isnan(score.components["D_optim"])
 
 
 def test_the_verdict_names_the_distance_over_the_valid_length():

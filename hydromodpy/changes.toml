@@ -11,7 +11,7 @@
 # new = "water_table_altitude"    # absent when the name went away
 # factor = 1.0                    # new value = factor * old value, for another unit or another sign
 # function = "name"               # a function of FUNCTIONS in runs/changes.py, when a factor does not say it
-# note = "one sentence"           # for `hmp config upgrade`, when the user has something to decide
+# note = "one sentence"           # for `hmp config --upgrade`, when the user has something to decide
 #
 # [[defect]]
 # since = "3.0.0"                 # first and last versions of HydroModPy that write the wrong number

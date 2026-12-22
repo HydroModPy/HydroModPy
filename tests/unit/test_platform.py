@@ -204,7 +204,7 @@ def test_cache_dir(monkeypatch, scratch):
 
 def test_bin_dir(monkeypatch, scratch):
     monkeypatch.delenv("HMP_BIN", raising=False)
-    assert plat.bin_dir() == Path.home() / ".cache" / "hydromodpy" / "bin"
+    assert plat.bin_dir().name == f"bin-{plat.BINARIES_RELEASE}"  # one folder per release
     monkeypatch.setenv("HMP_BIN", str(scratch / "bin"))
     assert plat.bin_dir() == scratch / "bin"
 

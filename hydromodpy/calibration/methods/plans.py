@@ -30,7 +30,11 @@ from ..parameters import Space
 class GridOptions(Options):
     """A grid. Without `points`, as many along each parameter as the budget allows."""
 
-    points: int | dict[str, int] | None = None
+    points: int | dict[str, int] | None = Field(
+        None,
+        description="Points along each parameter, one number or one per parameter by name. "
+        "Unset, as many as the budget allows",
+    )
 
 
 GRID_POINTS = 5
@@ -84,7 +88,9 @@ def random_search(
 class LhsOptions(Options):
     """A Latin hypercube of `max_trials` points."""
 
-    spread: Literal["random-cd", "lloyd"] | None = None  # how the points are pushed apart
+    spread: Literal["random-cd", "lloyd"] | None = Field(
+        None, description="How the points are pushed apart. Unset, they stay as they are drawn"
+    )
 
 
 def _hypercube(n: int, size: int, spread: str | None, rng: np.random.Generator) -> np.ndarray:
@@ -108,9 +114,15 @@ def lhs(space: Space, options: LhsOptions, rng: np.random.Generator, budget: int
 class ZoomOptions(Options):
     """A Latin hypercube, then one per level in the zone the level before left."""
 
-    levels: list[int] = Field([24, 16], min_length=2)
-    margin: str = "5%"  # a cost this far from the best one stays in the zone, "5%" or "25 m"
-    spread: Literal["random-cd"] | None = None
+    levels: list[int] = Field(
+        [24, 16], min_length=2, description="Points of each level, the widest first"
+    )
+    margin: str = Field(
+        "5%", description="A cost this far from the best one stays in the zone, `5%` or `25 m`"
+    )
+    spread: Literal["random-cd"] | None = Field(
+        None, description="How the points are pushed apart. Unset, they stay as they are drawn"
+    )
 
 
 def lhs_zoom(

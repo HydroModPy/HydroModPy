@@ -66,7 +66,9 @@ class RechargeData(Section):
     """[data.recharge] sources or a weather formula, with optional factor and scenario."""
 
     variable: ClassVar[str] = "recharge"
-    sources: list[RechargeSeries] = Field(default_factory=list)  # type: ignore[assignment]
+    sources: list[RechargeSeries] = Field(
+        default_factory=list, description="Data sources of the recharge, the first one is read."
+    )  # type: ignore[assignment]
     formula: str | None = Field(
         None, description="Steady recharge from the weather. The name is checked by the model."
     )

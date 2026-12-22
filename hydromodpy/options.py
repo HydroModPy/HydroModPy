@@ -153,6 +153,15 @@ def reads_text(annotation: Any) -> bool:
     return bool(members := _members(annotation)) and all(m is str for m in members)
 
 
+def description_of(field: FieldInfo) -> str:
+    """What a field is, in words. A field with one word only is the one that picks its table."""
+    if field.description:
+        return field.description
+    annotation = field.annotation
+    fixed = get_origin(annotation) is Literal and len(get_args(annotation)) == 1
+    return "The word that picks this kind of table." if fixed else ""
+
+
 def field_at(annotation: Any, keys: tuple[str, ...], tables: Any = None) -> FieldInfo | None:
     """The field a dotted key names under a class, None when no class knows it.
 

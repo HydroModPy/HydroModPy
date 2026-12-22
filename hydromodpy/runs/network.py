@@ -60,7 +60,11 @@ from hydromodpy.terrain.network_extent import (
     flowing_steps,
     yearly_flow_counts,
 )
-from hydromodpy.terrain.network_heads import HeadsSettings, network_head_candidates
+from hydromodpy.terrain.network_heads import (
+    HeadsSettings,
+    head_indices,
+    network_head_candidates,
+)
 from hydromodpy.terrain.streams import cut_network, table_name
 from hydromodpy.time import lengths
 
@@ -93,7 +97,8 @@ class NetworkGround:
     `altitude` is the ground in m, `area` in m2, `active` the cells with an active layer,
     `open_water` the surface-water cells (None when there are none), `outlet_face` the cell
     the descent closes on (None without one), `catchment` the delineated polygon in the grid
-    CRS (None without one) and `mean_recharge` in m/s (NaN when unknown).
+    CRS (None without one), `mean_recharge` in m/s (NaN when unknown) and `dam_foot` the cells
+    under a dam where a stream starts again, which the map gives no free end.
     """
 
     grid: Grid
@@ -104,6 +109,7 @@ class NetworkGround:
     outlet_face: int | None
     catchment: object | None
     mean_recharge: float
+    dam_foot: np.ndarray
 
 
 def ground_of_run(run: Run) -> NetworkGround:
@@ -137,6 +143,7 @@ def ground_of_run(run: Run) -> NetworkGround:
         if "mean_recharge_m_s" in data.attrs
         else float("nan")
     )
+    feet = data["descent_dam_foot"].values if "descent_dam_foot" in data else ()
     return NetworkGround(
         grid=grid,
         altitude=altitude,
@@ -146,6 +153,7 @@ def ground_of_run(run: Run) -> NetworkGround:
         outlet_face=outlet_face,
         catchment=catchment,
         mean_recharge=recharge,
+        dam_foot=np.asarray(feet, dtype=np.int64),
     )
 
 
@@ -177,6 +185,7 @@ def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
     recharge = float("nan")
     if model.recharge is not None and model.time is not None:
         recharge = mean_rate(model.recharge, area, lengths(model.time), active & ~open_water)
+    feet = () if descent is None else descent.dam_foot
     return NetworkGround(
         grid=grid,
         altitude=altitude,
@@ -186,6 +195,7 @@ def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
         outlet_face=outlet_face,
         catchment=catchment,
         mean_recharge=recharge,
+        dam_foot=np.unique(np.asarray(feet, dtype=np.int64)),
     )
 
 
@@ -297,11 +307,7 @@ def prepare_network(
             geometry_crs=crs,
             cut_outline=polygon if polygon is not None and options.clip_to_catchment else None,
             cut_crs=grid.crs,
-            forced_cells=(
-                np.asarray([int(ground.outlet_face)], dtype=np.int64)
-                if ground.outlet_face is not None
-                else None
-            ),
+            forced_cells=ground.dam_foot,
         )
         settings = HeadsSettings(
             snap_radius_m=options.heads_radius, min_drained_area_m2=options.heads_min_area
@@ -377,6 +383,14 @@ def _geometry_verdict(geometry: NetworkGeometry) -> tuple[str, ...]:
             f"move the closure ratio by {gap:.3f} ({alpha:.3f} on the mesh against "
             f"{alpha_catchment:.3f} on the scored support); read the catchment one or clip the map"
         )
+    trace = geometry.heads
+    if trace is not None and trace.n_lost:
+        verdict.append(
+            f"{trace.n_lost} of {trace.head_cell.size} head(s) of the map landed on no cell "
+            f"draining at least {trace.settings.min_drained_area_m2 / 1.0e6:g} km2 within "
+            f"{trace.settings.snap_radius_m:g} m: the reaches under them are not drawn, so K reads "
+            "higher than this map says; widen heads_radius or lower heads_min_area"
+        )
     return tuple(verdict)
 
 
@@ -388,8 +402,8 @@ class NetworkScore:
     """The score of one release against the prepared mapped network.
 
     `signed` is D_so - D_os in m, negative or positive as `terrain/network.py` has it, and
-    minus the longest descent when the simulated network is empty, where `gap` and `mean`
-    are not finite. `gap` and `mean` are the `distance_gap` and `distance_mean` of
+    minus the longest descent when the simulated network is empty, where `mean` is not a
+    number. `gap` and `mean` are the `distance_gap` and `distance_mean` of
     `scoring.py`, `verdict` the warnings in words, `components` the trial components, `years`
     the scored complete calendar years and `frequency` the share of the timesteps each face
     flows, (face,).
@@ -495,9 +509,11 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
     return NetworkScore(
         signed=float(scored.signed_gap),
         gap=distance_gap(pair),
-        mean=distance_mean(pair),
+        # An empty network whose map lies all on the longest descent gives the pair (0, L_cap)
+        mean=distance_mean(pair) if scored.status == "ok" else float("nan"),
         verdict=prepared.verdict + _score_verdict(scored, prepared.validity),
-        components={key: float(value) for key, value in scored.components.items()},
+        components={key: float(value) for key, value in scored.components.items()}
+        | ({} if geometry.heads is None else head_indices(geometry.heads)),
         years=scored_years,
         frequency=np.asarray(frequency, dtype="float64"),
     )

@@ -266,8 +266,10 @@ def draw_cells(
     array = xugrid.UgridDataArray(xr.DataArray(drawn, dims=mesh.face_dimension), mesh)
     ax.set_facecolor(theme.PAPER)
     found = array.ugrid.plot(ax=ax, cmap=colours, norm=norm, add_colorbar=False, zorder=1)
-    if contours and np.unique(drawn[np.isfinite(drawn)]).size > 1:
-        lines = array.ugrid.plot.contour(
+    known = np.isfinite(drawn)
+    if contours and np.unique(drawn[known]).size > 1:
+        # the contours are drawn between the centres of the cells, and an empty one has no value
+        lines = array.isel({mesh.face_dimension: known}).ugrid.plot.contour(
             ax=ax, levels=10, colors="black", linewidths=0.4, add_colorbar=False, zorder=3
         )
         ax.clabel(lines, fontsize=5, fmt="%g")

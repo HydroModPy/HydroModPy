@@ -60,6 +60,9 @@ FLOW_UNIT = "m3 s-1"
 UNITS = {"stage": "m", "reach_depth": "m", "lake_volume": "m3", "lake_area": "m2"}
 """The observed states and their unit. Every other observation is a flow."""
 
+LAKE_CONNECTION_FLOW = "lake_connection_flow"
+"""The mean flow of each lake connection: `lake_series` reads it, the run does not keep it."""
+
 RAW_STATES = frozenset({"stage", "depth", "volume", "surface_area"})
 """MODFLOW 6 OBS6 quantity tags that are instantaneous states (sampled at interval end)."""
 
@@ -278,7 +281,7 @@ def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
         store.write_field("water_table_altitude", wt)
     wrote_connection = False
     for name, shape in means.shapes.items():
-        if kept(name):
+        if kept(name) and name != LAKE_CONNECTION_FLOW:
             flow = mean_of(sim, name)
             block = max(1, BLOCK_BYTES // (8 * int(np.prod(shape)) or 1))
             for first in range(0, flow.shape[0], block):
@@ -549,14 +552,17 @@ def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
         series[station, variable] = series.get((station, variable), 0.0) + values
 
     for entry, values in _observed(sim, "lak"):
-        station, quantity = f"lake:{entry['lake_id']}", entry["quantity"]
-        if quantity == "lak_connection":  # MODFLOW 6 counts it positive into the aquifer
-            add(station, "aquifer_to_lake", -values)
-            if entry["under_dam"]:
-                add(station, "lake_bed_vertical_exchange", -values)
-        else:
-            name = LAK_SERIES_NAMES.get(quantity, quantity)
-            add(station, name, -values if quantity in LEAVES_THE_LAKE else values)
+        name = LAK_SERIES_NAMES.get(entry["quantity"], entry["quantity"])
+        leaves = entry["quantity"] in LEAVES_THE_LAKE
+        add(f"lake:{entry['lake_id']}", name, -values if leaves else values)
+    if record:
+        # Not the `lak` observations: they count too much inflow through a side connection above
+        # the stage (MODFLOW 6 issue 3323). The flows of the budget are right.
+        into_lake = -mean_of(sim, LAKE_CONNECTION_FLOW)
+        for lake_id, vertical in record["connections"].items():
+            rows, into_lake = np.split(into_lake, [len(vertical)], axis=1)
+            add(f"lake:{lake_id}", "aquifer_to_lake", rows.sum(axis=1))
+            add(f"lake:{lake_id}", "lake_bed_vertical_exchange", rows[:, vertical].sum(axis=1))
     if record.get("cutoff_walls") and "connection_flow" in sim.native["means"].shapes:
         flow, faces = mean_of(sim, "connection_flow"), sim.native["means"].connections
         nlay, n = sim.model.column.botm.shape

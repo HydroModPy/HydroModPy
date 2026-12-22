@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -10,12 +11,13 @@ import pandas as pd
 import pytest
 import shapely
 import xarray as xr
+from matplotlib.contour import ContourSet
 from matplotlib.text import Text
 
 from hydromodpy.figures import theme
 from hydromodpy.figures.backdrop import OVERLAYS, backdrop_of, overlay
-from hydromodpy.figures.maps import period_name
-from hydromodpy.figures.quantities import written_unit
+from hydromodpy.figures.maps import draw_cells, period_name
+from hydromodpy.figures.quantities import shown, written_unit
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.regular import quad_grid
 
@@ -95,3 +97,15 @@ def test_every_overlay_is_drawn():
 def test_a_number_in_a_formula_is_no_power():
     assert written_unit("mg(NO3)/L") == "mg(NO$_3$) L$^{-1}$"
     assert written_unit("m3/s") == "m$^3$ s$^{-1}$"
+
+
+def test_contours_go_around_the_cells_without_a_value():
+    """An inactive cell and a dry one have no value to draw a contour through."""
+    grid = small_grid()
+    active = np.arange(grid.n_cells) > 1
+    values = np.where(np.arange(grid.n_cells) == 7, np.nan, grid.centres[:, 0])
+    back = dataclasses.replace(backdrop_of(grid, ground=grid.centres[:, 0]), active=active)
+    fig, axes = theme.new_figure()
+    draw_cells(axes[0, 0], back, values, shown("water_table_altitude"), None, contours=True)
+    fig.canvas.draw()
+    assert any(isinstance(child, ContourSet) for child in axes[0, 0].get_children())

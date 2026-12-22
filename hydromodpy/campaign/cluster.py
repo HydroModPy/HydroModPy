@@ -30,12 +30,14 @@ def script(
     partition: str | None = None,
     cpus: int = 1,
     memory: str = "4 GB",
+    data_root: Path | None = None,
     overlay: Sequence[str] = (),
     set: Sequence[str] = (),  # noqa: A002
 ) -> str:
     """Write `campaign.slurm` beside the project file `file`, and give its text.
 
-    `overlay` and `set` are the ones `project` was read with, so each task reads the same project.
+    `overlay` and `set` are the ones `project` was read with, so each task reads the same project,
+    and `data_root` is the data cache of the tasks when it is not the folder of the project.
     """
     campaign = campaign_of(project, Call.local(project.root))
     asked = {
@@ -46,7 +48,8 @@ def script(
         "cpus-per-task": cpus,
         "mem": memory.replace(" ", ""),  # Slurm reads 8GB, not 8 GB
     }
-    laid = [f"--overlay {shlex.quote(str(Path(path).resolve()))}" for path in overlay]
+    laid = [f"--data-root {shlex.quote(str(data_root))}"] if data_root is not None else []
+    laid += [f"--overlay {shlex.quote(str(Path(path).resolve()))}" for path in overlay]
     laid += [f"--set {shlex.quote(text)}" for text in set]
     command = " ".join(["hmp campaign", shlex.quote(file), *laid])
     lines = [

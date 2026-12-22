@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import signal
 from importlib import metadata
 
 import numpy as np
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from hydromodpy import registry
 from hydromodpy.call import Call
@@ -17,6 +21,16 @@ from hydromodpy.mesh.plan import plan
 
 NAMES = sorted(ENGINES)
 SIDE = 600.0
+
+
+def _process_state() -> dict[str, object]:
+    """What rule 15 forbids a mesh engine to alter in its process."""
+    return {
+        "cwd": os.getcwd(),
+        "environ": dict(os.environ),
+        "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
+        "root_handlers": list(logging.root.handlers),
+    }
 
 
 def square_plan(engine: str):
@@ -34,10 +48,28 @@ def test_the_four_engines_are_served():
     assert {"regular", "triangle", "voronoi", "catchment"} <= set(NAMES)
 
 
+def test_mesh_options_forbids_extra_keys_and_describes_every_field():
+    assert issubclass(MeshOptions, BaseModel)
+    assert MeshOptions.model_config.get("extra") == "forbid"
+    for field_name, info in MeshOptions.model_fields.items():
+        assert info.description and info.description.strip(), field_name
+    with pytest.raises(ValidationError):
+        MeshOptions.model_validate({"no_such_key_xyz": 1})
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_engine_refuses_a_non_positive_cell_size(name):
+    assert callable(ENGINES[name])
+    with pytest.raises(ValidationError):
+        MeshOptions(engine=name, cell_size=-10.0)
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_an_engine_covers_its_domain(name):
     options, mesh_plan = square_plan(name)
+    before = _process_state()
     grid = ENGINES[name](options, mesh_plan)
+    assert _process_state() == before
     assert isinstance(grid, Grid) and grid.engine == name
     assert grid.n_cells >= 1 and grid.centres.shape == (grid.n_cells, 2)
     areas = grid.area

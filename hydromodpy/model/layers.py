@@ -177,7 +177,7 @@ class SurfaceLayer(Options):
 
     choices = ({"thickness": (), "depth": (), "altitude": (), "map": ()},)
 
-    name: str
+    name: str = Field(description="Name of the layer, the one its properties are given under.")
     thickness: Length | None = Field(None, gt=0, description="Thickness under the layer above, m.")
     depth: Length | None = Field(None, gt=0, description="Depth of the base below the ground, m.")
     altitude: Length | None = Field(None, description="Altitude of the base, m.")

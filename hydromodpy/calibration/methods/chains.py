@@ -37,16 +37,29 @@ STEP_SHARE = 0.25
 class DaMhGpOptions(Options):
     """A delayed-acceptance Metropolis-Hastings chain screened by a GP."""
 
-    chain_length: int = Field(200, ge=1)  # states of the chain
-    burn_in: int = Field(20, ge=0)  # first states left out of the sample
-    # walk width, one number or one per parameter by name. Unset: 0.1, less on narrow bounds
-    step: float | dict[str, float] | None = None
-    n_init: int = Field(20, ge=2)  # points of the design that trains the first surrogate
-    retrain_every: int = Field(10, ge=1)  # new evaluations between two fits of the surrogate
-    # accuracy of the targets, the cost read as an RMSE and counted as one measurement
-    noise: float | None = Field(None, gt=0)
-    full_mh_prob: float = Field(0.0, ge=0, le=1)  # share of proposals that skip the surrogate
-    thin: int = Field(1, ge=1)  # keep every thin-th state of the sample
+    chain_length: int = Field(200, ge=1, description="States of the chain")
+    burn_in: int = Field(20, ge=0, description="First states left out of the sample")
+    step: float | dict[str, float] | None = Field(
+        None,
+        description="Width of a step of the walk, one number or one per parameter by name. "
+        "Unset, 0.1, less on narrow bounds",
+    )
+    n_init: int = Field(
+        20, ge=2, description="Points of the design that trains the first surrogate"
+    )
+    retrain_every: int = Field(
+        10, ge=1, description="New evaluations between two fits of the surrogate"
+    )
+    noise: float | None = Field(
+        None,
+        gt=0,
+        description="Accuracy of the targets, where the cost is read as an RMSE and counts as "
+        "one measurement",
+    )
+    full_mh_prob: float = Field(
+        0.0, ge=0, le=1, description="Share of proposals that skip the surrogate"
+    )
+    thin: int = Field(1, ge=1, description="Keep every thin-th state of the sample")
 
     @model_validator(mode="after")
     def _the_chain_outlives_its_burn_in(self) -> DaMhGpOptions:

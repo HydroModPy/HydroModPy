@@ -110,7 +110,9 @@ class SoluteOptions(Options):
         description='Decay rate with its unit: "0.5 1/day" at order 1, "1e-9 kg/m3/s" at order 0.',
     )
     scheme: Literal["upstream", "central", "TVD"] = Field(
-        "upstream", description="Advection: robust, least diffusive, or sharp fronts."
+        "upstream",
+        description="Advection: robust, least diffusive, or sharp fronts. On triangles only "
+        "upstream gains from a finer mesh.",
     )
 
     @field_validator("decay_rate", mode="before")

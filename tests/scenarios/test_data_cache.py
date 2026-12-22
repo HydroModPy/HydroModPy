@@ -7,10 +7,12 @@ call of the source function would be refused before it runs. Nothing opens the n
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from hydromodpy.call import Call
@@ -18,6 +20,8 @@ from hydromodpy.data import cache, lock
 from hydromodpy.data.source import FileOptions, Loaded, Record, Request, source
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.io import sha256_file
+from hydromodpy.pipeline.prepare import prepare
+from tests.small_project import TEXT, small, small_file, write_record
 
 BOX = (321284.0, 6800837.0, 336209.0, 6809762.0)
 START, END = datetime(2015, 1, 1), datetime(2020, 12, 31)
@@ -349,3 +353,36 @@ def test_the_headers_of_the_server_are_kept_in_the_sidecar(scratch):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_a_frozen_run_reads_one_chronicle_with_its_location_file(scratch):
+    """The key names one chronicle, the lockfile pins the file of the stations beside it too."""
+    days = pd.date_range("2001-01-01", "2001-12-31")
+    write_record(scratch, "discharge", "m3/s", {"Q1": (500.0, 500.0, pd.Series(0.01, days))})
+    named = '[{ source = "file", path = "discharge/discharge_file_Q1.csv", unit = "m3/s" }]'
+    project = small(scratch, f"data.discharge.sources = {named}")
+    pin = lock.lock_project(
+        lock.lockfile_path(scratch), None, data=project.data, project_root=scratch
+    )
+    pinned = {Path(item.path).name for item in lock.read_inputs(pin)}
+    assert pinned == {"discharge_file_Q1.csv", "discharge_file_LOC.csv"}
+    frozen = dataclasses.replace(Call.local(scratch), lock=pin)
+    assert len(prepare(project, frozen, until="data").step.loaded["discharge"].records) == 1
+
+
+def test_the_file_of_the_dem_is_an_input_of_the_run_with_its_source(scratch):
+    """A downloaded DEM is named by no key, so the site carries the file it was read from."""
+    import rasterio
+
+    heights = np.add.outer(np.zeros(20), np.linspace(50.0, 20.0, 20)).astype("float32")
+    shape = {"driver": "GTiff", "width": 20, "height": 20, "count": 1, "dtype": "float32"}
+    place = rasterio.transform.from_origin(0.0, 2000.0, 100.0, 100.0)
+    file = scratch / "dem.tif"
+    with rasterio.open(file, "w", crs="EPSG:2154", transform=place, nodata=-1.0, **shape) as tif:
+        tif.write(heights, 1)
+    synthetic = TEXT[TEXT.index("synthetic") : TEXT.index("[model]")]
+    text = TEXT.replace(synthetic, 'bbox = [400, 400, 1600, 1600]\nterrain_engine = "numpy_d8"\n\n')
+    small_file(scratch, text + '\n[data.dem]\nsources = [{ source = "file", path = "dem.tif" }]\n')
+    loaded = prepare(small(scratch), until="data").step.loaded["dem"]
+    assert [path.name for path in loaded.files] == ["dem.tif"]
+    assert [entry.source for entry in loaded.provenance] == ["dem_file"]

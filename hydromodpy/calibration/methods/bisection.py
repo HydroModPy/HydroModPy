@@ -35,8 +35,13 @@ CUTS = (Fraction(1, 2), Fraction(1, 4), Fraction(3, 4), Fraction(1, 8))
 class BisectionOptions(Options):
     """A sweep of the bounds, then halvings."""
 
-    tolerance: float = Field(0.01, gt=0)  # relative on a log scale, else a share of the bounds
-    sweep: int = Field(7, ge=2)  # evenly spaced points that look for the change of sign
+    tolerance: float = Field(
+        0.01,
+        gt=0,
+        description="Width of the bracket at which the search stops, relative on "
+        "a log scale, else a share of the bounds",
+    )
+    sweep: int = Field(7, ge=2, description="Evenly spaced points that look for the change of sign")
 
 
 def _wanted_width(space: Space, options: BisectionOptions) -> float:
