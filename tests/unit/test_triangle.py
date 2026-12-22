@@ -272,10 +272,49 @@ def test_a_plan_without_a_size_field_is_meshed_at_the_nominal_size():
         domain=box(x0, y0, x0 + 200, y0 + 200),
         grid=RasterGrid(x0, x0 + 200, y0, y0 + 200, 200, 200, 1, 1, None),
         nominal_size=50.0,
+        notes=("size clipped to the DEM pixel",),
     )
     grid = triangle(MeshOptions(engine="triangle"), plan)
     assert np.isclose(grid.area.sum(), 200.0**2)
     assert 0.5 * 200.0**2 / 50.0**2 < grid.n_cells < 2.0 * 200.0**2 / 50.0**2
+    assert "size clipped to the DEM pixel" in grid.notes
+
+
+@needs_gmsh
+def test_two_threads_triangulate_without_crashing():
+    import threading
+
+    x0, y0 = GEN_ORIGIN
+    plans = {
+        size: MeshPlan(
+            domain=box(x0, y0, x0 + size, y0 + size),
+            grid=RasterGrid(
+                x0, x0 + size, y0, y0 + size, 50.0, 50.0, int(size // 50), int(size // 50), None
+            ),
+            nominal_size=30.0,
+        )
+        for size in (600.0, 450.0)
+    }
+    options = MeshOptions(engine="triangle")
+    serial = {size: triangle(options, mesh_plan).n_cells for size, mesh_plan in plans.items()}
+    gate = threading.Barrier(2)
+    threaded: dict[float, int] = {}
+    errors: dict[float, BaseException] = {}
+
+    def work(size: float) -> None:
+        try:
+            gate.wait(timeout=30)
+            threaded[size] = triangle(options, plans[size]).n_cells
+        except BaseException as exc:  # noqa: BLE001
+            errors[size] = exc
+
+    threads = [threading.Thread(target=work, args=(size,)) for size in plans]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert errors == {}
+    assert threaded == serial
 
 
 # -- refusals -------------------------------------------------------------------------------------

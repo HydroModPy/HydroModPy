@@ -4,13 +4,14 @@ A generated triangulation embeds every family line as mesh edges, so the face fa
 are exact; the `rivers` cell family is the triangles on the left bank of each line, in
 order. Centres are the vertex means. `triangulate` is the public stage before the `Grid`
 is assembled; the Voronoi dual of a triangulation starts from it. gmsh is imported inside
-the generator and keeps one global state per process, so two generated triangulations
-must not run in two threads of one process.
+the generator and keeps one global state per process, so a lock serializes concurrent calls
+across threads.
 """
 
 from __future__ import annotations
 
 import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,9 @@ from hydromodpy.mesh.families import (
 from hydromodpy.mesh.inputs import BARRIERS, LineFamily, MeshPlan, SizeField
 from hydromodpy.mesh.linework import kink_pieces, resample_families
 from hydromodpy.mesh.options import MeshOptions
+
+_GMSH = threading.Lock()
+"""Serializes gmsh calls across threads because gmsh holds one global state per process."""
 
 ALGORITHMS: dict[str, int] = {"meshadapt": 1, "delaunay": 5, "frontal": 6}
 """gmsh `Mesh.Algorithm` number of each `[mesh.triangle] algorithm` value."""
@@ -142,9 +146,10 @@ def triangulate(options: MeshOptions, plan: MeshPlan) -> Triangulated:
     lookup = edge_lookup(vertices, triangles)
     if triangulation is None:
         families = _families_from_line_edges(plan, lookup, line_edges)
-        notes = (_generated_note(),)
+        notes = (_generated_note(), *plan.notes)
     else:
-        families, notes = _read_families(plan, grid, lookup)
+        families, read_notes = _read_families(plan, grid, lookup)
+        notes = (*read_notes, *plan.notes)
     sides = box_side_edges(grid, lookup)
     labelled = {family.name for family in families.families}
     return Triangulated(
@@ -433,14 +438,15 @@ def _generate(options: MeshOptions, plan: MeshPlan):
     lines = embedded_lines(options, plan)
     origin = _origin(plan.domain)
     graph = _node(plan.domain, lines, origin)
-    gmsh.initialize(interruptible=False)
-    try:
-        with tempfile.TemporaryDirectory(prefix="hmp_cdt_") as scratch:
-            vertices, triangles, line_edges = _mesh_with_gmsh(
-                gmsh, options, plan, graph, origin, Path(scratch)
-            )
-    finally:
-        gmsh.finalize()
+    with _GMSH:
+        gmsh.initialize(interruptible=False)
+        try:
+            with tempfile.TemporaryDirectory(prefix="hmp_cdt_") as scratch:
+                vertices, triangles, line_edges = _mesh_with_gmsh(
+                    gmsh, options, plan, graph, origin, Path(scratch)
+                )
+        finally:
+            gmsh.finalize()
     return vertices, triangles, lines, line_edges
 
 

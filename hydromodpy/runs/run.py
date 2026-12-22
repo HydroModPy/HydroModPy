@@ -245,7 +245,8 @@ class Run:
             return out
         found = self._stored_as(name, data)
         if solute is not None:
-            found = [v for v in found if v.endswith(f"_{solute_slug(solute)}")]
+            on_disk = self.changes.stored("field", name, self.format).name
+            found = [v for v in found if v == f"{on_disk}_{solute_slug(solute)}"]
         if len(found) > 1:
             solutes = ", ".join(str(data[v].attrs["solute"]) for v in found)
             raise NotFoundError(f"{name} of which solute? {solutes}", code="E002")

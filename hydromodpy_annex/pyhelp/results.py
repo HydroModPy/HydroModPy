@@ -296,8 +296,8 @@ def write_recharge(daily, path: str | Path, compress: int = 4, *, fill: str = "n
     path.parent.mkdir(parents=True, exist_ok=True)
     wkt = CRS.from_user_input(str(crs)).to_wkt()
     ds = daily[[name for name in DAILY_VARS if name in daily.data_vars]].copy()
-    ds.attrs = {}  # only the CRS and the GeoTransform go to the file, a `transform`
-    # attribute would make xarray expose the Dataset as a raster to its readers
+    ds.attrs = {}  # only the CRS goes to the file: the x and y coordinates place the cells, and the
+    # `transform` of the Dataset is the one of the whole DEM, not of the grid cut to the catchment
     if fill == "nearest":
         ds = _fill_nearest(ds)
     ds["spatial_ref"] = xr.DataArray(np.int32(0), attrs={"crs_wkt": wkt, "spatial_ref": wkt})
@@ -312,9 +312,6 @@ def write_recharge(daily, path: str | Path, compress: int = 4, *, fill: str = "n
             "complevel": int(compress),
             "_FillValue": np.float32(np.nan),
         }
-    transform = daily.attrs.get("transform")
-    if transform:
-        ds.attrs["GeoTransform"] = ", ".join(str(v) for v in transform)
     ds.attrs["crs"] = str(crs)
     ds.to_netcdf(path, encoding=encoding)
     return path

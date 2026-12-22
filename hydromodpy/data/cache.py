@@ -249,10 +249,6 @@ class Index:
     user_files: tuple[Path, ...] = ()
     orphans: tuple[Path, ...] = ()
 
-    def lines(self) -> list[str]:
-        """One sentence per sidecar that is no row and is no user file."""
-        return [f"{p}: its file is gone, so it is no row." for p in self.orphans]
-
     def select(
         self, variable: str | None = None, source: str | None = None, station_id: str | None = None
     ) -> list[Row]:
@@ -466,6 +462,19 @@ def find(
     row = max(candidates, key=_newest)
     _check_pinned(locked, index, row)
     return row
+
+
+def check_bytes(locked: LockedInputs | None, index: Index, row: Row) -> None:
+    """In a frozen run, refuse a row the lockfile does not pin or a file that changed since."""
+    if locked is None:
+        return
+    _check_pinned(locked, index, row)
+    if sha256_file(row.path) != row.sha256:
+        reject_frozen(
+            locked,
+            f"detected a SHA-256 mismatch for {key_of(row.variable, row.source, row.station_id)}: "
+            f"{row.path} changed after hydromodpy.lock pinned it. Restore the file",
+        )
 
 
 def is_stale(row: Row) -> bool:

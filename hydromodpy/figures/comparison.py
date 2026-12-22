@@ -28,9 +28,11 @@ from .timeseries import (
     DAY_S,
     SCORES,
     checked_period,
+    days_axis,
     on_axis,
     score_text,
     series_table,
+    simulated_label,
     time_bounds_of,
 )
 
@@ -63,6 +65,12 @@ class Comparison:
     dated: bool
     variable: str
     station: str | None
+    at_outlet: bool  # a named gauge compared with the discharge of the outlet
+
+    @property
+    def simulated_label(self) -> str:
+        """The legend of the simulated values."""
+        return "simulated at the outlet" if self.at_outlet else "simulated"
 
 
 def pairs_of(
@@ -94,7 +102,10 @@ def pairs_of(
     kept = np.isfinite(measured.values) & np.isfinite(values)
     starts, ends, dated = time_bounds_of(run)
     axis_start, axis_end = on_axis(starts, ends, dated)
-    return Comparison(pairs, kept, axis_start, axis_end, dated, variable, station)
+    at_outlet = (
+        variable == "discharge" and at is None and snap is None and station not in (None, CATCHMENT)
+    )
+    return Comparison(pairs, kept, axis_start, axis_end, dated, variable, station, at_outlet)
 
 
 def scores_of(comparison: Comparison) -> dict[str, float]:
@@ -133,12 +144,14 @@ def residuals(
         color=theme.COLOURS["simulated"],
         markersize=3,
         linewidth=theme.DATA_LINE,
-        label="simulated - observed",
+        label=f"{comparison.simulated_label} - observed",
     )
     along.axhline(0.0, color=theme.COLOURS["reference"], linewidth=theme.LINE)
     theme.dress(along, ylabel=f"Residual ({how.unit})" if how.unit else "Residual")
     theme.title(along, right=score_text(scores_of(comparison)))
     theme.legend(along)
+    if not comparison.dated:
+        days_axis(along)
     held = error[np.isfinite(error)]
     beside.hist(
         held,
@@ -184,7 +197,7 @@ def observed_against_simulated(
     theme.dress(
         ax,
         xlabel=f"Observed {how.title[0].lower()}{how.title[1:]}",
-        ylabel=f"Simulated {how.title[0].lower()}{how.title[1:]}",
+        ylabel=f"{comparison.simulated_label.capitalize()} {how.title[0].lower()}{how.title[1:]}",
     )
     theme.title(ax, right=score_text(scores_of(comparison)))
     theme.legend(ax)
@@ -211,7 +224,7 @@ def duration_curve(
     fig, axes = theme.new_figure(width, 0.6)
     ax = axes[0, 0]
     sources = (
-        (comparison.pairs.simulated, theme.COLOURS["simulated"], "simulated"),
+        (comparison.pairs.simulated, theme.COLOURS["simulated"], comparison.simulated_label),
         (comparison.pairs.observed, theme.COLOURS["observed"], "observed"),
     )
     for values, colour, label in sources:
@@ -263,7 +276,7 @@ def months(
     fig, axes = theme.new_figure(width, 0.6)
     ax = axes[0, 0]
     sources = (
-        (comparison.pairs.simulated, theme.COLOURS["simulated"], "simulated"),
+        (comparison.pairs.simulated, theme.COLOURS["simulated"], comparison.simulated_label),
         (comparison.pairs.observed, theme.COLOURS["observed"], "observed"),
     )
     for values, colour, label in sources:
@@ -342,15 +355,18 @@ def distribution(
             if column not in ("start", "end") and not column.startswith("observed:")
         )
         values = table[name].to_numpy(dtype=float)
-        pairs = pairs_of(run, variable, station=station).pairs if observed else None
-        if pairs is not None:
+        label = simulated_label(table, name)
+        comparison = pairs_of(run, variable, station=station) if observed else None
+        pairs = None if comparison is None else comparison.pairs
+        if comparison is not None:
             values = pairs.simulated  # both on the steps that hold a measure
+            label = comparison.simulated_label
         sources.append(
             (
                 values[np.isfinite(values)] * how.factor,
                 None,
                 theme.COLOURS["simulated"],
-                "simulated",
+                label,
                 False,
             )
         )

@@ -212,7 +212,25 @@ def _measured_on_steps(run, variable: str, station: str | None) -> pd.Series | N
         values = observed_on(starts_at, ends_at, variable, record).values
     except ResultsError:
         return None  # the record does not overlap the steps of the run
-    return pd.Series(values, index=pd.DatetimeIndex(ends_at))
+    return pd.Series(values, index=pd.DatetimeIndex(ends_at), name=record.name)
+
+
+def _common_record(records: list[pd.Series | None], dates: pd.Index) -> pd.Series | None:
+    """The measure every run reads, None when one has none or reads another station or value."""
+    if any(one is None for one in records):
+        return None
+    first = records[0]
+    on_first = first.set_axis(_naive(first.index)).reindex(_naive(dates))
+    for one in records[1:]:
+        on_one = one.set_axis(_naive(one.index)).reindex(_naive(dates))
+        if one.name != first.name or not np.allclose(on_one, on_first, equal_nan=True):
+            return None
+    return first
+
+
+def _naive(dates: pd.Index) -> pd.DatetimeIndex:
+    index = pd.DatetimeIndex(dates)
+    return index if index.tz is None else index.tz_localize(None)
 
 
 def ensemble_band_table(
@@ -225,15 +243,16 @@ def ensemble_band_table(
     """One row per date the runs share: the 10 %, 50 % and 90 % of the series of the runs of the table, and the measure, SI.
 
     Each row of the table names its run folder in its `run` column. A run without the series is
-    left out; the measure is the mean of the record of the first run that holds one over each of its
-    steps.
+    left out. The measure is the mean of the record over each step, given only when every run of the
+    band reads the same record at the same station: the gauge of one site says nothing of a band over
+    other sites.
     """
     shown(variable)  # refuses an unknown variable
     if "run" not in sites.columns:
         raise DisplayError(
             "the sites table has no 'run' column, it names no run folder", code="E700"
         )
-    columns, measured = {}, None
+    columns, records = {}, []
     for _, row in sites.iterrows():
         try:
             run = open_run(Path(runs) / str(row["run"]))
@@ -256,8 +275,7 @@ def ensemble_band_table(
             columns[str(row["run"])] = run.series(variable, station)
         except NotFoundError:
             continue
-        if measured is None:
-            measured = _measured_on_steps(run, variable, station)
+        records.append(_measured_on_steps(run, variable, station))
     if len(columns) < MIN_RUNS:
         raise DisplayError(
             f"only {len(columns)} of the {len(sites)} runs hold {variable!r} at "
@@ -275,6 +293,7 @@ def ensemble_band_table(
             "high": joined.quantile(0.9, axis=1).to_numpy(),
         }
     )
+    measured = _common_record(records, joined.index)
     if measured is not None:
         index = pd.DatetimeIndex(out["time"])
         if measured.index.tz is None and index.tz is not None:

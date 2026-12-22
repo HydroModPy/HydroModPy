@@ -26,7 +26,7 @@ from hydromodpy.api.verbs import run_of
 from hydromodpy.calibration.journal import lines_of, open_session
 from hydromodpy.call import StopRequested, request_stop
 from hydromodpy.config.load import load
-from hydromodpy.errors import CalibrationError
+from hydromodpy.errors import CalibrationError, TerrainError
 from hydromodpy.pipeline.calibrate import calibrate, promote
 from hydromodpy.pipeline.run import run
 from tests.small_project import TEXT, small, small_file, write_record
@@ -493,3 +493,27 @@ def test_a_trial_over_its_limit_fails_and_a_roomy_limit_changes_nothing(project,
     assert session.status == "completed"
     # the project a session keeps holds the limit too, and it is read again
     assert promote(session, trial=1).status == "completed"
+
+
+def test_a_period_without_a_year_is_refused_before_the_search(network):
+    root, _ = network
+    file = root / "season.toml"
+    file.write_text(
+        NET_TEXT
+        + """
+[data.hydrography]
+sources=[{ source = "file", path = "streams.gpkg" }]
+[calibration]
+name="season"
+method={ name = "grid", points = 2 }
+period=["2001-03-01", "2001-06-30"]
+[calibration.parameters.K]
+bounds=["1e-6 m/s","1e-3 m/s"]
+scale="log"
+[calibration.targets.streams]
+kind="network"
+observed="data.hydrography"
+"""
+    )
+    with pytest.raises(TerrainError, match="HMPY.E1002.*complete calendar years"):
+        calibrate(load(file), parallel=1)

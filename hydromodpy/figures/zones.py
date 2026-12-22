@@ -36,3 +36,12 @@ def zone_area(run: Run, zone: str = "catchment") -> float:
     """The area of the cells of a zone, m2."""
     area = np.asarray(run.field("cell_area").values, dtype=float).reshape(-1)
     return float(area[zone_cells(run, zone)].sum())
+
+
+def saturated_thickness(run: Run) -> np.ndarray:
+    """The water column of each cell and layer at the last saved period, m, (layer, face); 0 where
+    the cell is dry."""
+    head = run.field("head").isel(time=-1).values
+    head = np.where(np.isfinite(head), head, -np.inf)
+    top = np.minimum(head, run.field("layer_top").values)
+    return np.clip(top - run.field("layer_bottom").values, 0.0, None)

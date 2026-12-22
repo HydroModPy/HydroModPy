@@ -107,6 +107,7 @@ test = [
     "pytest-timeout",
     "pytest-cov",
     "hypothesis>=6.100,<7",
+    "jsonschema>=4.20,<5",
 ]
 docs = [
     "sphinx>=9.0,<9.1",

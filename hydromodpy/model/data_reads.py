@@ -21,8 +21,8 @@ def refuse_data_the_model_reads(model, data) -> str | None:
     if data.lake_geometry is None and model.lakes:
         return '[model.lakes] needs the lake footprints: write [data] lake_geometry = "lakes.shp"'
     ocean = model.boundaries.get("ocean")
-    if ocean is not None and ocean.level == "mean" and data.sea_level is None:
-        return 'boundaries.ocean level = "mean" reads a record: write [data] sea_level = "shom"'
+    if ocean is not None and ocean.level is not None and data.sea_level is None:
+        return f'boundaries.ocean level = "{ocean.level}" reads a record: write [data] sea_level = "shom"'
     if data.pet is not None and data.pet.formula is not None and data.temperature is None:
         return '[data] pet formula reads the temperature: write [data] temperature = "sim2"'
     return _missing_of_the_formula(data) or _missing_of_the_closure(data)

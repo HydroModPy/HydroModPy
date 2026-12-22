@@ -183,13 +183,13 @@ RETIRED_SOURCES = {
 
 
 class DemData(DataSection):
-    """[data.dem]: the sources of the DEM, tried in order."""
+    """[data.dem]: the source of the DEM."""
 
     variable: ClassVar[str] = "dem"
     retired_sources: ClassVar[Mapping[str, str]] = RETIRED_SOURCES
     sources: list[
         Annotated[DemFile | DemUrl | DemBdAlti | DemRgeAlti, Field(discriminator="source")]
-    ] = Field(min_length=1, description="At least one DEM source.")
+    ] = Field(min_length=1, max_length=1, description="Exactly one DEM source.")
 
 
 @dataclass(frozen=True)

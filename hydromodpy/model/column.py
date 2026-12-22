@@ -416,6 +416,8 @@ class TopOptions(Options):
     min_pixels: int = Field(3, ge=1, description="Pixels a statistic needs.")
     min_thickness: Length = Field(0.1, ge=0, description="Thickness kept under a lowered top, m.")
 
+    short_form = {"const": "cell_centre"}
+
     @classmethod
     def expand(cls, value: Any) -> Any:
         """`"cell_centre"` is the table without a statistic."""
@@ -446,6 +448,3 @@ class ColumnOptions(Options):
             rule.map for rule in (self.thickness, self.bottom) if rule is not None and rule.map
         ]
         return (*depth, *self.layers.map_names)
-
-
-COLUMNS = {"modflow_column": modflow_column, "centre_column": centre_column}

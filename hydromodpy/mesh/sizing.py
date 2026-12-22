@@ -511,8 +511,6 @@ class ZoneRegion:
     region: object  # shapely geometry or PixelRegion
     cell_size_m: float
     ramp_m: float
-    label: str = ""
-    source_run: str | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -580,7 +578,7 @@ def refinement_regions(
             label = _zone_label(zone)
             if not mask.any():
                 notes.append(f"zone {label} selects no pixel: it refines nothing")
-            regions.append(ZoneRegion(PixelRegion(mask, grid), float(zone.cell_size), width, label))
+            regions.append(ZoneRegion(PixelRegion(mask, grid), float(zone.cell_size), width))
             continue
         if zone.run is not None:
             region, note = _run_zone(zone, run_fields or {}, width)
@@ -610,7 +608,7 @@ def refinement_regions(
                 f"[[mesh.zones]] polygon = {zone.polygon} gives an empty region: fix the layer",
                 code="E303",
             )
-        regions.append(ZoneRegion(region, float(zone.cell_size), width, f"layer {zone.polygon}"))
+        regions.append(ZoneRegion(region, float(zone.cell_size), width))
     return tuple(regions), tuple(notes)
 
 
@@ -644,7 +642,7 @@ def _run_zone(
     region = shapely.union_all(chosen) if chosen else shapely.Polygon()
     label = _zone_label(zone)
     notes = () if chosen else (f"zone {label} selects no cell: it refines nothing",)
-    return ZoneRegion(region, float(zone.cell_size), ramp, label, field.run), notes
+    return ZoneRegion(region, float(zone.cell_size), ramp), notes
 
 
 def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: RasterGrid) -> np.ndarray:

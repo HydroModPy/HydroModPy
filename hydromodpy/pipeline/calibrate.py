@@ -36,10 +36,10 @@ from hydromodpy.calibration.journal import (
 )
 from hydromodpy.calibration.methods import method_named
 from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions, method_of
-from hydromodpy.calibration.parameters import Parameter, Space
+from hydromodpy.calibration.parameters import Parameter
 from hydromodpy.calibration.report import report_of
 from hydromodpy.calibration.search import Search
-from hydromodpy.calibration.sharing import is_shared, shared
+from hydromodpy.calibration.sharing import Shared, is_shared, shared
 from hydromodpy.calibration.targets import MEAN_RECHARGE, check_the_exits
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock, StopRequested, profile_table, stop_flag_of
@@ -61,6 +61,7 @@ from hydromodpy.pipeline.trial import (
     phase_document,
     prepare_case,
     with_values,
+    written_value,
 )
 from hydromodpy.runs.folder import now, stem_of
 from hydromodpy.runs.identity import packages, source_digest
@@ -152,15 +153,69 @@ def _check_every_phase(
     options: CalibrationOptions, steps: list[PhaseOptions], cases: Mapping[str, SiteProject]
 ) -> None:
     """Refuse a phase that cannot mean anything before the first one is played."""
+    _check_the_check_periods(options, steps)
     for phase in steps:
         targets = {name: options.targets[name] for name in phase.targets}
-        if not any(target.kind == "network" for target in targets.values()):
-            continue
-        keys = [_key_of(options, name) for name in phase.parameters]
-        for case in cases.values():
-            check_the_exits(
-                targets, keys, project_of(phase_document(case.project, phase, {})).model
+        documents = {site: phase_document(case.project, phase, {}) for site, case in cases.items()}
+        keys = {name: _key_of(options, name) for name in phase.parameters}
+        parameters = {
+            site: parameters_of(site, case.project, phase, documents[site], keys)
+            for site, case in cases.items()
+        }
+        for part in _search_parts(options, phase, cases):
+            _unknowns(options, phase, {site: parameters[site] for site in part}, cases)
+        if any(target.kind == "network" for target in targets.values()):
+            for document in documents.values():
+                check_the_exits(targets, keys.values(), project_of(document).model)
+
+
+def _check_the_check_periods(options: CalibrationOptions, steps: list[PhaseOptions]) -> None:
+    """Refuse a `check_period` that no target of a session or a phase would read."""
+    unread = {"network", "balance"}
+
+    def kinds_of(phase: PhaseOptions) -> set[str]:
+        return {options.targets[name].kind for name in phase.targets}
+
+    # the key of the session is for every phase written, also when a call plays only the first ones
+    if options.check_period is not None and all(kinds_of(p) <= unread for p in options.steps()):
+        raise ConfigError(
+            "[calibration] check_period is read on a series, no phase has one: remove it",
+            code="E101",
+        )
+    for phase in steps:
+        if phase.check_period is not None and kinds_of(phase) <= unread:
+            raise ConfigError(
+                f"the phase {phase.name} has a check_period and no series target to read it: "
+                "remove it",
+                code="E101",
             )
+
+
+def _search_parts(
+    options: CalibrationOptions, phase: PhaseOptions, cases: Mapping[str, SiteProject]
+) -> list[list[str]]:
+    """The sites of each search of a phase: all together when they share a parameter."""
+    pooled = [is_shared(options.parameters[name]) for name in phase.parameters]
+    if len(cases) > 1 and any(pooled) and not all(pooled):
+        alone = [n for n, one in zip(phase.parameters, pooled, strict=True) if not one]
+        raise ConfigError(
+            f"the phase {phase.name} looks for {', '.join(alone)} on each site beside a value "
+            "the sites share: put them in two phases",
+            code="E101",
+        )
+    return [list(cases)] if len(cases) == 1 or any(pooled) else [[site] for site in cases]
+
+
+def _unknowns(
+    options: CalibrationOptions,
+    phase: PhaseOptions,
+    parameters: Mapping[str, Mapping[str, Parameter]],
+    cases: Mapping[str, SiteProject],
+) -> Shared:
+    """What the search of some sites looks for."""
+    chosen = {name: options.parameters[name] for name in phase.parameters}
+    columns = {site: cases[site].columns for site in parameters}
+    return shared(chosen, parameters, columns)
 
 
 def _draw(project: ProjectBase, session: Session) -> None:
@@ -270,6 +325,7 @@ class _Play:
     found: dict[str, dict[str, float]] = field(default_factory=dict)  # site -> key -> SI value
     answer: dict[str, dict[str, float]] = field(default_factory=dict)  # the same, with the values
     # that the next phases do not read
+    written: dict[str, dict] = field(default_factory=dict)  # `answer` as the project writes it
     runs: dict[str, str] = field(default_factory=dict)  # site -> the run of the last answer
     doubts: list[str] = field(default_factory=list)  # about the measurements
 
@@ -287,6 +343,7 @@ class _Play:
         """Play the phases in their order, and write what each one found."""
         self.found = {site: {} for site in self.cases}
         self.answer = {site: {} for site in self.cases}
+        self.written = {site: {} for site in self.cases}
         self.seen = {site: set() for site in self.cases}  # the days the values kept were fitted on
         ended: dict[str, str] = {}
         rows: list[dict] = []
@@ -333,6 +390,7 @@ class _Play:
         cases = {
             site: {
                 "values": {names[key]: value for key, value in values.items()},
+                "written": {names[key]: value for key, value in self.written[site].items()},
                 "run": self.runs.get(site),
             }
             for site, values in self.answer.items()
@@ -341,7 +399,7 @@ class _Play:
         return {
             "values": next(iter(cases.values()))["values"]
             if len(cases) == 1
-            else done[-1]["best"]["values"],
+            else {name: v for row in done for name, v in row["best"]["values"].items()},
             "cost": done[-1]["best"]["cost"],
             "trial": done[-1]["best"]["trial"],
             "cases": cases,
@@ -354,29 +412,18 @@ class _Play:
 
     def _phase(self, phase: PhaseOptions, last: bool) -> dict:
         """Play one phase, on all the sites together or on each one."""
-        pooled = [is_shared(self.options.parameters[name]) for name in phase.parameters]
-        together = len(self.cases) == 1 or any(pooled)
-        if len(self.cases) > 1 and any(pooled) and not all(pooled):
-            alone = [n for n, one in zip(phase.parameters, pooled, strict=True) if not one]
-            raise ConfigError(
-                f"the phase {phase.name} looks for {', '.join(alone)} on each site beside a value "
-                "the sites share: put them in two phases",
-                code="E101",
-            )
+        parts = _search_parts(self.options, phase, self.cases)
         briefs, places, parameters, ranges = self._ready(phase)
-        chosen = {name: self.options.parameters[name] for name in phase.parameters}
         before = next(iter(self.found.values()))  # the same keys on every site
         fitted = sorted({*before, *(self.keys[name] for name in phase.parameters)})
-        columns = {site: case.columns for site, case in self.cases.items()}
         weights = {s: options_of(case.project).weight for s, case in self.cases.items()}
-        parts = [list(self.cases)] if together else [[site] for site in self.cases]
         groups = [
             Group(
                 phase,
-                None if together else sites[0],
+                sites[0] if len(parts) > 1 else None,
                 {s: places[s] for s in sites},
                 {s: briefs[s] for s in sites},
-                shared(chosen, {s: parameters[s] for s in sites}, {s: columns[s] for s in sites}),
+                _unknowns(self.options, phase, {s: parameters[s] for s in sites}, self.cases),
                 {s: weights[s] for s in sites},
                 ranges,
                 fitted,
@@ -397,7 +444,7 @@ class _Play:
             for site in group.places:
                 values = group.shared.on(site, result.values)
                 values = {self.keys[name]: value for name, value in values.items()}
-                self._write_found(phase, site, values)
+                self.written[site] |= self._write_found(phase, site, values)
                 self.answer[site] |= values
                 if phase.keep_fixed:
                     self.found[site] |= values
@@ -418,13 +465,17 @@ class _Play:
             "fitted": fitted,
         }
 
-    def _write_found(self, phase: PhaseOptions, site: str, values: Mapping[str, float]) -> None:
-        """The project of the phase with the values found, a file `hmp run` plays."""
+    def _write_found(self, phase: PhaseOptions, site: str, values: Mapping[str, float]) -> dict:
+        """Write the project of the phase with the values found, a file `hmp run` plays.
+
+        Give the values as it writes them, in the unit of their keys.
+        """
         document = phase_document(self.cases[site].project, phase, self.found[site])
         name = phase.name if len(self.cases) == 1 else f"{phase.name}-{site}"
         path = self.journal.path / "found" / f"{name}.toml"
         path.parent.mkdir(exist_ok=True)
         atomic_write_text(path, project_text(project_of(with_values(document, values))))
+        return {key: written_value(document, key, value) for key, value in values.items()}
 
     def _ready(self, phase: PhaseOptions) -> tuple[dict, dict, dict, dict]:
         """Prepare every site for a phase, and read the bounds of the parameters in SI."""
@@ -523,7 +574,9 @@ def plan(
     prepare: bool = True,
     **given: Any,
 ) -> list[dict]:
-    """What a calibration would do, one row per phase and site, without a solve.
+    """What a calibration would do, one row per phase and search, without a solve.
+
+    Sites that share a parameter make one search, the others one each.
 
     With `prepare`, the site, the data, the mesh and the targets of every phase are made, so a
     missing record or a wrong bound is refused now. The values of a phase that is not played yet
@@ -532,15 +585,16 @@ def plan(
     call = call or Call.local(project.root)
     options, steps = asked_of(project, until, {k: v for k, v in given.items() if v is not None})
     cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
+    _check_every_phase(options, steps, cases)
     rows = []
     folder = Path(call.root) / ".hmp" / "work"
     with Workers(1, call, open_bench) as workers:
         for phase in steps:
-            for site, case in cases.items():
+            for part in _search_parts(options, phase, cases):
                 name, chosen = method_of(phase.method or options.method)
                 row = {
                     "phase": phase.name,
-                    "site": site,
+                    "site": ", ".join(part),
                     "parameters": list(phase.parameters),
                     "targets": list(phase.targets),
                     "method": name,
@@ -549,26 +603,35 @@ def plan(
                 rows.append(row)
                 if not prepare:
                     continue
-                document = phase_document(case.project, phase, {})
                 keys = {one: _key_of(options, one) for one in phase.parameters}
-                space = Space(parameters_of(site, case.project, phase, document, keys))
-                place = folder / f"plan-{phase.name}.pkl"
-                asked = options_of(case.project)
-                brief = workers.call(prepare_case, place, document, keys, asked, phase, call)
-                place.unlink()
+                parameters, briefs = {}, []
+                for site in part:
+                    case = cases[site]
+                    document = phase_document(case.project, phase, {})
+                    parameters[site] = parameters_of(site, case.project, phase, document, keys)
+                    place = folder / f"plan-{phase.name}.pkl"
+                    asked = options_of(case.project)
+                    briefs.append(
+                        workers.call(prepare_case, place, document, keys, asked, phase, call)
+                    )
+                    place.unlink()
+                space = _unknowns(options, phase, parameters, cases).space
                 seeking = Search(
                     space,
                     name,
                     max_trials=phase.max_trials or options.max_trials,
-                    signed=brief.signed,
+                    signed=all(brief.signed for brief in briefs),
                     **chosen,
                 )
                 row |= {
                     "parameters": {n: [p.low, p.high] for n, p in space.parameters.items()},
-                    "targets": brief.sizes,
+                    "targets": {
+                        target: sum(brief.sizes[target] for brief in briefs)
+                        for target in briefs[0].sizes
+                    },
                     "method": seeking.name,
                     "max_trials": seeking.max_trials,
-                    "cells": brief.cells,
+                    "cells": sum(brief.cells for brief in briefs),
                 }
     return rows
 
@@ -619,8 +682,11 @@ def promote(
     prepared = prepare_model(prepare_inputs(project, call or Call.local(project.root)))
     about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
     about["fitted"] = next(r["fitted"] for r in session.document["phases"] if r["name"] == phase)
-    done = record_solved(prepared, None, {"trial": about})
+    undelivered: list[Exception] = []
+    done = record_solved(prepared, None, {"trial": about}, undelivered=undelivered)
     draw_run(project.figures, done)
+    if undelivered:
+        raise undelivered[0]
     return done
 
 

@@ -26,7 +26,8 @@ import numpy as np
 from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.call import Call, OutOfBounds, require_path
-from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.errors import ConfigError, DataError, NotFoundError
+from hydromodpy.io import sha256_file
 from hydromodpy.terrain.dem import read_raster
 
 from . import cache, france, http
@@ -654,8 +655,17 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
 
     bbox = _box(request, "EPSG:4326")
     path = (spec.path if spec.path.is_absolute() else call.root / spec.path).resolve()
+    if not path.is_file():
+        raise NotFoundError(f"[data.curve_number] path {path} is not a file. Fix path", code="E211")
+    # the bytes of the cover, not its name: an edited raster gives a new map
     digest = _digest(
-        bbox, str(path), spec.nomenclature, spec.hsg, spec.classes, hsg_path=_hsg_path(spec, call)
+        bbox,
+        sha256_file(path),
+        spec.crs,
+        spec.nomenclature,
+        spec.hsg,
+        spec.classes,
+        hsg_path=_hsg_path(spec, call),
     )
     target = request.folder / f"curve_number_land_cover_{digest}.tif"
 

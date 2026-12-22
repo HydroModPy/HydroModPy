@@ -81,12 +81,16 @@ Most results match HydroModPy 2. These differ, because the computation was wrong
 | Lake budget | The exchange through the bed is counted once, and the outflow has its sign |
 | `aquifer_to_lake` | Read from the budget. It was wrong when a bank stood above the lake stage |
 | MODFLOW 6 | Version 6.8.2 in place of 6.6.3. It corrects XT3D with Newton, so the heads on triangles move by up to 6 mm |
+| MODFLOW 6 with several layers | The vertical flow follows the real thickness of the top layer. Heads move by up to 2 cm on the test case of a dam, where this thickness varies |
 | Boussinesq | The flux of a cell held at a moving head leaves out its storage, so the budget closes |
 | Lakes and streams | The runoff excludes the area of the lakes |
 | Steady periods | Every one is solved, not only the first |
 | Daily accumulations of ERA5 | The first hour of a day is kept, so no rain is lost |
 | Threshold of the simulated network | It reads the mean recharge the solver receives |
 | Vector maps on the grid | Every cell a line crosses is marked, so a reference network has more cells |
+| Mean K and Sy of a recession | Taken over the saturated volume, a thin layer counts for its thickness |
+| Estimates on monthly records | A monthly value stands for every day of its month |
+| Island on a synthetic site | `center_y` counts from the south, an island off the centre moves |
 | Calibration | Each value comes with an interval, computed differently from before |
 
 Compare a run with your former one before you rely on it.

@@ -151,6 +151,8 @@ def test_check_accepts_a_toy_module_that_holds_the_contract():
     for f in FUNCTIONS:
         setattr(toy, f, lambda *a, **k: None)
     toy.KIND, toy.Options, toy.WRITES, toy.MUTABLE = "flow", Options, ("head",), ()
+    assert check(toy) == ["no BOUNDARY_TYPES"]
+    toy.BOUNDARY_TYPES = ()
     assert check(toy) == []
     toy.WRITES = ("not_a_field",)
     assert check(toy) == [

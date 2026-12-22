@@ -22,10 +22,10 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.streams import (
     bed_profile,
     diversion_records,
+    feeding_reaches,
     freeze_network,
     number_reaches,
     resolve_network,
-    terminal_reaches,
 )
 from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.time import TimeAxis
@@ -413,8 +413,8 @@ def test_a_bed_that_cannot_fit_its_cell_is_refused():
 
 
 def test_several_outlets_without_a_terminal_flag_are_refused():
-    net = freeze_network("net0", [_record(i, i) for i in range(2)], rbth=1.0, rhk=1e-6, man=0.035)
+    none = np.zeros(2, dtype=bool)
     with pytest.raises(ConfigError) as exc:
-        terminal_reaches(net, location="flow.sinks_sources.sfr.net0")
+        feeding_reaches(none, none, location="model.streams.net0")
     assert exc.value.code == "E101"
     assert "outlets" in str(exc.value)

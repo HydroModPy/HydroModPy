@@ -27,7 +27,6 @@ from hydromodpy.terrain.delineate import (
     geographic_tables,
     outline_of,
     raw_buffer_distance,
-    stream_threshold_cells,
     synthetic_domain,
     undrained_cells,
     valid_cells,
@@ -103,11 +102,6 @@ def test_an_area_increase_gives_the_share_of_area():
 def test_buffer_is_normalized_once(written, normalized):
     assert as_buffer(written) == normalized
     assert as_buffer(normalized) == normalized
-
-
-def test_the_stream_threshold_in_cells_is_the_area_over_the_cell():
-    options = SiteOptions.model_validate({"streams": {"threshold": "0.1 km2"}})
-    assert stream_threshold_cells(options, 25.0) == pytest.approx(0.1 * 1e6 / 625.0)
 
 
 # -- polygons ---------------------------------------------------------------------------------
@@ -423,3 +417,90 @@ def test_the_synthetic_domain_is_the_grid_rectangle():
     assert contour.values.min() == contour.values.max() == 1.0  # a one-row grid is all outline
     assert site.metadata["catch_def"] == "synthetic"
     assert float(site.metadata["catch_area"]) == pytest.approx(100.0 * 1.0 / 1e6)
+
+
+def test_the_synthetic_island_crest_sits_at_center_y():
+    options = SiteOptions.model_validate(
+        {
+            "synthetic": {
+                "size": [1000.0, 1000.0],
+                "cells": [10, 10],
+                "shape": "radial_island",
+                "island_radius": 200.0,
+                "center_x": 350.0,
+                "center_y": 250.0,
+            }
+        }
+    )
+    site = synthetic_domain(options)
+    row, col = np.unravel_index(np.argmax(site.dem), site.dem.shape)
+    assert site.xmin + (col + 0.5) * site.dx == pytest.approx(350.0)
+    assert site.ymax - (row + 0.5) * site.dy == pytest.approx(250.0)
+
+
+def test_a_watershed_geojson_in_metres_without_crs_is_read_in_dem_crs_with_a_warning(scratch):
+    import json
+
+    path = scratch / "basin.geojson"
+    ring = [
+        [300100.0, 6800100.0],
+        [300400.0, 6800100.0],
+        [300400.0, 6800400.0],
+        [300100.0, 6800400.0],
+        [300100.0, 6800100.0],
+    ]
+    path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {},
+                        "geometry": {"type": "Polygon", "coordinates": [ring]},
+                    }
+                ],
+            }
+        )
+    )
+    options = SiteOptions.model_validate(
+        {"polygon": str(path), "buffer": 50.0, "terrain_engine": "numpy_d8"}
+    )
+    with pytest.warns(UserWarning, match="EPSG:2154"):
+        site = build_site(options, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert site.crs == "EPSG:2154"
+    assert float(site.metadata["catch_area"]) == pytest.approx(300.0 * 300.0 / 1e6, rel=1e-9)
+
+    import geopandas as gpd
+
+    gpkg = scratch / "no_crs.gpkg"
+    gpd.GeoDataFrame(geometry=[box(300100.0, 6800100.0, 300400.0, 6800400.0)]).to_file(gpkg)
+    options_none = SiteOptions.model_validate(
+        {"polygon": str(gpkg), "buffer": 50.0, "terrain_engine": "numpy_d8"}
+    )
+    with pytest.warns(UserWarning, match="declares no CRS"):
+        site_none = build_site(options_none, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert site_none.crs == "EPSG:2154"
+    assert float(site_none.metadata["catch_area"]) == pytest.approx(300.0 * 300.0 / 1e6, rel=1e-9)
+
+
+def test_overlapping_watershed_rows_are_counted_once(scratch):
+    import geopandas as gpd
+
+    square = box(300100.0, 6800100.0, 300400.0, 6800400.0)
+    path = scratch / "overlap.gpkg"
+    gpd.GeoDataFrame(geometry=[square, square], crs="EPSG:2154").to_file(path)
+    options = SiteOptions.model_validate(
+        {"polygon": str(path), "buffer": 50.0, "terrain_engine": "numpy_d8"}
+    )
+    site = build_site(options, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert float(site.metadata["catch_area"]) == pytest.approx(square.area / 1e6, rel=1e-9)
+
+
+def test_site_crs_is_kept_for_a_dem_without_crs(scratch):
+    dem = valley_dem()
+    untagged = Raster(dem.values, dem.transform, None, dem.nodata)
+    options = SiteOptions(crs="EPSG:2154", terrain_engine="numpy_d8")
+    site = build_site(options, untagged, TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert site.crs == "EPSG:2154"
+    assert site.metadata["epsg"] == "2154"

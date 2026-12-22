@@ -264,3 +264,9 @@ def test_check_wall_seal_passes_and_refuses():
         check_wall_seal(grid, column, cells_by_lake, {"r": wall}, [leaking], hfb)
     assert exc.value.code == "E405"
     assert "leaves the lake open past the dam" in str(exc.value)
+
+
+def test_auto_dam_axis_takes_the_part_of_the_reservoir_nearest_the_outlet():
+    near, far = box(0, 0, 100, 100), box(0, 300, 100, 400)
+    axis = auto_dam_axis(far.union(near), (50.0, -30.0))
+    assert axis.equals_exact(auto_dam_axis(near, (50.0, -30.0)), 1e-9)

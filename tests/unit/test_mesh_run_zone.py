@@ -78,7 +78,6 @@ def test_a_run_zone_outlines_the_cells_that_passed_the_threshold():
         options.zones, raster_grid(), run_fields={("coarse", "water_table_depth"): field}
     )
     assert notes == ()
-    assert region.source_run == "coarse"
     assert region.region.equals(box(0.0, 30.0, 40.0, 40.0))
     assert region.cell_size_m == 20.0 and region.ramp_m == 40.0
 
@@ -135,6 +134,5 @@ def test_the_mesh_step_outlines_a_previous_run(scratch):
     make_run(scratch, "coarse")
     inputs, _outlet = mesh_inputs(options, site_options, site, call)
     (region,) = inputs.zones
-    assert region.source_run == "coarse"
     # four rows of five came close to the ground, the last one holds the inactive cells
     assert region.region.equals(box(0.0, 10.0, 40.0, 50.0))

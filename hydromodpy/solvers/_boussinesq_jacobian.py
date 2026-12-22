@@ -101,6 +101,7 @@ class Assembly:
     excess_rate: np.ndarray  # (n,) m/s, seepage outflow
     recharge: np.ndarray  # (n,) m/s, zero on fixed-head cells
     wells: np.ndarray  # (n,) m3/s, zero on fixed-head cells
+    dry_deficit: np.ndarray  # (n,) m/s, water a dry cell lacks, zero but under the PETSc bounds
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,6 @@ class SolveResult:
     iterations: int
     residual_norm: float  # max |solver_residual|, m3/s
     reason: str
-    dry_deficit: np.ndarray | None = None  # (n,) m/s, water a dry cell lacks (PETSc bounds)
 
 
 def mean_assembly(assemblies: list[Assembly], weights: list[float] | None = None) -> Assembly:
@@ -208,6 +208,7 @@ def assemble(mesh: Mesh, step: Step, head: np.ndarray, seepage: bool = True) -> 
         excess_rate=excess,
         recharge=recharge,
         wells=wells,
+        dry_deficit=np.zeros(mesh.n),
     )
 
 

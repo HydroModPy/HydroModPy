@@ -253,17 +253,13 @@ def drainage_transfers(
 def check_transfers(
     transfers: Sequence[Transfer],
     *,
-    n_reaches: int | None = None,
-    n_lakes: int | None = None,
+    n_reaches: int,
+    n_lakes: int,
     location: str = "",
 ) -> None:
     """Refuse a transfer whose receiver feature is not built."""
     for transfer in transfers:
-        if (
-            transfer.to_kind == "reach"
-            and n_reaches is not None
-            and not 0 <= transfer.to_id < n_reaches
-        ):
+        if transfer.to_kind == "reach" and not 0 <= transfer.to_id < n_reaches:
             raise ConfigError(
                 f"{location} transfer {transfer.from_kind} {transfer.from_id + 1} -> reach "
                 f"{transfer.to_id + 1} (1-based) names no reach: the model builds {n_reaches} "
@@ -271,7 +267,7 @@ def check_transfers(
                 "is active.",
                 code="E101",
             )
-        if transfer.to_kind == "lake" and n_lakes is not None and not 0 <= transfer.to_id < n_lakes:
+        if transfer.to_kind == "lake" and not 0 <= transfer.to_id < n_lakes:
             raise ConfigError(
                 f"{location} transfer {transfer.from_kind} {transfer.from_id + 1} -> lake "
                 f"{transfer.to_id + 1} (1-based) names no lake: the model builds {n_lakes} "

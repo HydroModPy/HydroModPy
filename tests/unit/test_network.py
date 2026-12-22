@@ -154,7 +154,6 @@ def test_water_bodies_join_the_target_and_leave_the_supports():
     lake[[_cell(6, 2), _cell(6, 3)]] = True
     geometry = _geometry(excluded=lake, delineated_outlet_xy=(35.0, 85.0))
     assert np.all(geometry.distance_to_observed[lake] == 0.0)
-    assert not N.scored_cells(geometry)[lake].any()
     release = _release_stack()[-1]
     simulated = N.build_simulated_network(
         release, threshold_m3_s=geometry.threshold_m3_s, metric=geometry.metric
@@ -205,24 +204,6 @@ def test_neighbour_spacing_is_the_cell_size():
     with pytest.raises(TerrainError) as err:
         N.neighbour_spacing_m(centres[:1], one_conn)
     assert err.value.code == "E1002"
-
-
-def test_open_water_mask():
-    assert N.open_water_mask(None, 5) is None
-    assert N.open_water_mask([-1, 9], 5) is None
-    assert N.open_water_mask([4, 1, 1, 7], 5).tolist() == [False, True, False, False, True]
-
-
-def test_share_outside_is_a_share():
-    geometry = _geometry()
-    release = _release_stack()[-1]
-    simulated = N.build_simulated_network(
-        release, threshold_m3_s=geometry.threshold_m3_s, metric=geometry.metric
-    )
-    share = N.share_outside(geometry.observed, simulated.network, geometry)
-    assert 0.0 <= share <= 1.0
-    empty = N.share_outside(np.zeros(N_ROWS * N_COLS, bool), simulated.network, geometry)
-    assert math.isnan(empty)
 
 
 # 3. The signed-gap cost.
@@ -412,9 +393,6 @@ def test_step_rules_and_durations():
     assert E.flowing_steps(0.0, 7.0) == 1
     assert E.dry_steps(0.0, 7.0) == 0
     assert E.flowing_steps(30.0, 30.4375) == 1
-    assert E.parse_extent_duration("30 d") == 30.0
-    assert E.parse_extent_duration("1 month") == pytest.approx(365.25 / 12.0)
-    assert E.parse_extent_duration(None) is None
     assert [E.quorum_count(n, q) for n, q in [(1, 0.5), (3, 0.5), (4, 0.6), (10, 1.0)]] == [
         1,
         2,
@@ -558,9 +536,6 @@ REFUSALS = [
         ),
         "E1003",
     ),
-    ("bare duration", lambda: E.parse_extent_duration("30"), "E1003"),
-    ("duration not text", lambda: E.parse_extent_duration(30), "E1003"),
-    ("negative duration", lambda: E.parse_extent_duration("-2 d"), "E1003"),
     ("zero step", lambda: E.flowing_steps(3.0, 0.0), "E1003"),
     ("quorum range", lambda: E.quorum_count(3, 0.0), "E1003"),
     ("quorum without years", lambda: E.quorum_count(0, 0.5), "E1003"),

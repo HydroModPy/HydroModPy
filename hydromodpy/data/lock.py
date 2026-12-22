@@ -79,7 +79,7 @@ class LockedInputs:
 class LockMismatch:
     """A difference between the lockfile and the files on disk."""
 
-    kind: str  # "missing" or "sha256"
+    kind: str  # "missing", "sha256" or "unpinned"
     variable: str
     source: str
     station_id: str | None
@@ -349,7 +349,7 @@ def verify(
             if relative not in named:
                 found.append(
                     LockMismatch(
-                        "missing",
+                        "unpinned",
                         row.variable,
                         row.source,
                         row.station_id,
@@ -359,3 +359,27 @@ def verify(
                     )
                 )
     return found
+
+
+def check_project(lockfile: Path, data_root: Path, *, data: Any, project_root: Path) -> None:
+    """Refuse when the lockfile and the files on disk differ. Nothing is written."""
+    if not lockfile.is_file():
+        raise DataError(
+            f"the check requires an existing lockfile at {lockfile}. {REMEDY}", code="E210"
+        )
+    found = [
+        f"{m.kind} {m.variable}/{m.source} {m.path}"
+        for m in verify(data_root, lockfile, project_root=project_root)
+    ]
+    pinned = {(i.variable, i.path) for i in read_inputs(lockfile) if i.source == USER_FILE_SOURCE}
+    found += [
+        f"unpinned {i.variable}/{i.source} {i.path}"
+        for i in data_user_files(data, project_root, data_root)
+        if (i.variable, i.path) not in pinned
+    ]
+    if found:
+        raise DataError(
+            f"{lockfile.name} differs from the files on disk: {'; '.join(found)}. "
+            "Restore the files, or write it again with `hmp lock`",
+            code="E210",
+        )

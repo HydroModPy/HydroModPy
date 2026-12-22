@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from hydromodpy.runs.changes import Changes, Conversion
-from hydromodpy.runs.export import Selection, available, check, export, reduce
+from hydromodpy.runs.export import Selection, _selection_of, available, check, export, reduce
 from hydromodpy.runs.run import Run
 from tests.unit.run_folders import N_CELLS, grid_of, make_run, time_of
 
@@ -499,3 +500,12 @@ def test_a_raster_has_one_pixel_per_cell_when_the_cell_size_is_not_round(tmp_pat
     )
     with rasterio.open(paths[0]) as raster:
         assert raster.shape == grid.shape
+
+
+@pytest.mark.parametrize(("last", "steps"), [("2003-01-02", 48), ("2003-01-02T00:00", 25)])
+def test_a_period_takes_its_last_day_whole(last, steps):
+    ends = np.datetime64("2003-01-01T01", "s") + np.arange(72) * np.timedelta64(1, "h")
+    begins = ends - np.timedelta64(1, "h")
+    data = {"time_bounds": SimpleNamespace(values=np.column_stack([begins, ends]))}
+    run = SimpleNamespace(dataset=lambda: data, name="hourly")
+    assert _selection_of(run, None, ("2003-01-01", last)).indices.size == steps

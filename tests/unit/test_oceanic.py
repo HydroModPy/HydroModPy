@@ -154,3 +154,25 @@ def test_the_nearest_gauge_is_the_great_circle_nearest_at_48_north():
     with pytest.raises(DataError) as info:
         oceanic._find_nearest(gauges, lat=40.0, lon=0.0, radius_km=10.0)
     assert info.value.code == "E204"
+
+
+def test_shom_asks_every_hour_of_the_window(tmp_path, monkeypatch):
+    """A service that answers the hours between dtStart and dtEnd, both included."""
+    from urllib.parse import parse_qs, urlsplit
+
+    def get_json(call, url, **kw):
+        if "completetidegauge" in url:
+            return {"verticalRef": {"zh_ref": 0.0}}
+        if "observation" not in url:
+            return [{"shom_id": "152", "latitude": 48.4, "longitude": -4.5}]
+        asked = parse_qs(urlsplit(url).query)
+        hours = pd.date_range(asked["dtStart"][0], asked["dtEnd"][0], freq="h")
+        assert hours[-1] - hours[0] < pd.Timedelta(days=31)  # the window of one request
+        return {"data": [{"timestamp": f"{h:%Y/%m/%d %H:%M:%S}", "value": 1.0} for h in hours]}
+
+    monkeypatch.setattr(oceanic.http, "get_json", get_json)
+    req = Request("sea_level", tmp_path / "data/sea_level", start=START, end=datetime(2003, 3, 31))
+    got = oceanic.sea_level_shom(
+        oceanic.SeaLevelShom(stations=["152"]), req, Call.local(tmp_path, data_root=tmp_path)
+    )
+    assert got.records[0].values.size == 90 * 24

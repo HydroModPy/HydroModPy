@@ -99,7 +99,7 @@ def plan(options: MeshOptions, inputs: MeshInputs, *, outlet=None) -> MeshPlan:
         seed=options.seed,
         triangulation=triangulation,
         catchment=_lumped_catchment(options, working) if options.engine in LUMPED else None,
-        notes=sizing.notes,
+        notes=(*inputs.notes, *sizing.notes),
     )
 
 
@@ -151,6 +151,14 @@ def _sizing(options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float) -
         return _Sizing(families, None, options.cell_size or pixel, notes)
 
     h0 = max(options.cell_size or pixel, pixel)
+    base_note = (
+        (
+            f"mesh.cell_size asks {options.cell_size:.2f} m, finer than the {pixel:.2f} m "
+            f"floor (DEM pixel): the cells are {pixel:.2f} m at best",
+        )
+        if options.cell_size is not None and options.cell_size < pixel
+        else ()
+    )
     terms = refinement_terms(options, inputs, families, h0=h0, pixel=pixel)
 
     def field(gaps: list) -> SizeField:
@@ -182,6 +190,7 @@ def _sizing(options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float) -
     size_field = field(gaps)
     notes = (
         *notes,
+        *base_note,
         *gap_notes(gaps, options.gap_cells),
         *floor_notes([*terms, *gaps], h0, pixel),
         *shore_notes,
@@ -241,6 +250,21 @@ def check(options: MeshOptions) -> None:
             f'mesh.{voronoi_keys[0]} is read only by engine = "voronoi", not {engine!r}: drop it',
             code="E101",
         )
+    if engine in ("regular", "catchment"):
+        for table in ("rivers", "lakes", "wells", "zones"):
+            if getattr(options, table):
+                raise ConfigError(
+                    f"mesh.{table} is read only by a graded engine (triangle, voronoi), not "
+                    f"{engine!r}: switch mesh.engine or drop it",
+                    code="E101",
+                )
+    if options.path is not None:
+        for table in ("rivers", "lakes", "wells", "zones"):
+            if getattr(options, table):
+                raise ConfigError(
+                    f"mesh.{table} refines a generated mesh, not one read from mesh.path: drop it",
+                    code="E101",
+                )
     _check_voronoi_seeds(options)
     if options.lakes is not None:
         _check_lakes(options.lakes)

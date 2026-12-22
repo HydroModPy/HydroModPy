@@ -34,10 +34,11 @@ catchment. The water balance closes to 2e-4 %.
 
 ## The particles
 
-PRT tracks forward only. One particle starts at the top of each cell of the box and travels with
+PRT tracks forward only. One particle starts at mid-height of the water column of each cell of the box and travels with
 the flow until it leaves the aquifer, most of them in a seepage cell. The porosity is 1 %, so the
 times are short. Of the 9344 particles, 92 leave at once. Half of the 9252 others leave within
-1.7 years and nine in ten within 9 years.
+1.7 years and nine in ten within 9 years. The mean, 6.3 years, says little here: a few particles
+cross flat ground where the water hardly moves and take up to 308 years.
 
 ## What a run writes
 

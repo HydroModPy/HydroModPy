@@ -957,3 +957,14 @@ def test_write_recharge_on_a_run_over_a_buffered_domain(scratch: Path):
     # file on it without a nodata refusal
     out = _project_on_grid(path, _buffered_grid(n=6))
     assert np.isfinite(out).all()
+
+
+def test_hour_accumulation_refuses_a_file_of_6_hourly_values(scratch: Path):
+    root = _era5_folder(scratch, "hour")
+    file = root / "precipitation" / "a.nc"
+    six = xr.load_dataset(file).isel(valid_time=slice(0, None, 6))
+    file.unlink()
+    six.to_netcdf(file)
+    with pytest.raises(DataError, match="one value every 6 h") as refused:
+        pyhelp.weather_from_era5(root, accumulation="hour")
+    assert refused.value.code == "E201"

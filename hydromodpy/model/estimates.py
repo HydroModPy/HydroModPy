@@ -29,7 +29,12 @@ from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DataError
-from hydromodpy.model.climate import DAYS_PER_YEAR, basin_series, gauge_mm_per_day
+from hydromodpy.model.climate import (
+    DAYS_PER_YEAR,
+    basin_series,
+    gauge_mm_per_day,
+    on_each_day,
+)
 from hydromodpy.model.soil_laws import LAWS
 from hydromodpy.model.soil_options import SoilOptions
 from hydromodpy.options import Options
@@ -480,14 +485,18 @@ def estimate_recharge(
     def gauge():
         return cut(gauge_mm_per_day(loaded.get("discharge"), area_km2))
 
-    rain = cut(basin_series(loaded.get("precipitation"), outline))
-    temperature = cut(basin_series(loaded.get("temperature"), outline, unit=None))
+    def weather(variable, unit="mm/day"):
+        return cut(on_each_day(basin_series(loaded.get(variable), outline, unit=unit)))
+
     rows: list[dict] = []
     skipped: dict[str, str] = {}
     for name in options.selected():
         try:
             if name in WEATHER_ESTIMATORS:
-                yearly = weather_estimate(name, rain, temperature)
+                temperature = None
+                if "temperature" in ESTIMATORS[name][0]:
+                    temperature = weather("temperature", None)
+                yearly = weather_estimate(name, weather("precipitation"), temperature)
                 found = _yearly_rows(name, ESTIMATORS[name][1], yearly)
             elif name == "wtf":
                 found = _wtf_rows(options.wtf, loaded.get("groundwater_level"), cut)
@@ -513,8 +522,12 @@ def estimate_recharge(
         for method, water in everything.items():
             for quantity, daily in zip(("recharge", "runoff"), water, strict=True):
                 rows += _monthly_rows(method, quantity, cut(daily))
-        etp = cut(basin_series(loaded.get("pet"), outline))
-        for quantity, daily in (("precipitation", rain), ("pet", etp)):
+        for quantity in ("precipitation", "pet"):
+            try:
+                daily = weather(quantity)
+            except DataError as error:
+                skipped[f"input {quantity}"] = str(error)
+                continue
             if daily is not None:
                 rows += _monthly_rows("input", quantity, daily)
     if rain_minus_etr is not None:

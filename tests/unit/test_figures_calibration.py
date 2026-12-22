@@ -623,3 +623,16 @@ def test_the_footer_names_the_session_its_state_and_the_version(session):
     fig = figures.calibration_progress(session)
     text = next(t.get_text() for t in fig.texts if "HydroModPy" in t.get_text())
     assert text.startswith("test_session · HydroModPy ") and text.endswith("· completed")
+
+
+def test_fitted_series_is_drawn_in_the_unit_of_its_label(tmp_path):
+    make_session(tmp_path)
+    folder = tmp_path / "test_session"
+    config = folder / "config.toml"
+    config.write_text(
+        config.read_text().replace('metric = "nse_log"', 'variable = "concentration"')
+    )
+    ax = figures.fitted_series(open_session(folder), phase="both").axes[0]
+    assert "mg L" in ax.get_ylabel()
+    measured = next(line for line in ax.lines if line.get_label() == "measured")
+    np.testing.assert_allclose(measured.get_ydata(), 1000.0 * OBSERVED)  # kg/m3 to mg/L

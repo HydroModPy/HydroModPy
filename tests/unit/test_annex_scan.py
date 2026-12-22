@@ -56,7 +56,11 @@ def test_border_outlets(scratch: Path) -> None:
     for x, y in zip(catchments.x_outlet, catchments.y_outlet, strict=True):
         on_border = min(x - 1000.0, 3000.0 - y, x + CELL * N - 1000.0, y - 3000.0) <= CELL
         assert on_border
-    assert catchments.area.sum() <= DOMAIN_M2
+    # two basins share no ground, unless the one outlet drains the other and holds it whole
+    for i, one in enumerate(catchments.geometry):
+        for other in catchments.geometry.iloc[i + 1 :]:
+            shared = one.intersection(other).area
+            assert shared == 0.0 or shared == pytest.approx(min(one.area, other.area))
     from shapely.geometry import Point
 
     for geometry, x, y in zip(
@@ -211,3 +215,33 @@ def test_a_catchment_over_a_hole_of_the_dem_is_left_out(scratch: Path) -> None:
 def test_a_region_beside_the_dem_is_refused(scratch: Path) -> None:
     with pytest.raises(ConfigError, match="does not touch the DEM"):
         find_catchments(two_cones(), 0.05, region=box(9e4, 0, 9.1e4, 100), work=scratch)
+
+
+def test_a_catchment_below_another_outlet_keeps_the_whole_area(scratch: Path) -> None:
+    # one straight valley: every tile outlet drains the ones above it
+    yy, xx = np.mgrid[0:N, 0:N]
+    valley = Raster(np.abs(xx - 40) * 5.0 + (N - yy) * 1.0, TRANSFORM, CRS, None)
+    catchments = find_catchments(
+        valley, 0.05, outlets="tiles", tile_km=1.0, spacing_km=0.5, work=scratch,
+        engine="numpy_d8", conditioning="fill",
+    )  # fmt: skip
+    largest, second = catchments.geometry.iloc[0], catchments.geometry.iloc[1]
+    assert largest.covers(second.buffer(-1.0))
+    assert catchments.area.iloc[0] > 0.9 * DOMAIN_M2
+    assert np.allclose(catchments.area, catchments.geometry.area)
+
+
+def test_two_outlets_snapped_to_one_cell_do_not_shift_the_others(scratch: Path) -> None:
+    catchments = find_catchments(
+        two_cones(), 0.05, outlets="tiles", tile_km=0.5, spacing_km=0.0, snap=600.0, work=scratch,
+        engine="numpy_d8", conditioning="fill",
+    )  # fmt: skip
+    geoms = list(catchments.geometry)
+    assert len(set(zip(catchments.x_outlet, catchments.y_outlet, strict=True))) == len(catchments)
+    from shapely.geometry import Point
+
+    for i, one in enumerate(geoms):
+        assert one.covers(Point(catchments.x_outlet.iloc[i], catchments.y_outlet.iloc[i]))
+        for other in geoms[i + 1 :]:
+            shared = one.intersection(other).area
+            assert shared == 0.0 or shared == pytest.approx(min(one.area, other.area))

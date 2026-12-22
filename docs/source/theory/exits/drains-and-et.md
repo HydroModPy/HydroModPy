@@ -104,6 +104,9 @@ The bed thickness $b_d$ is {toml}`model.drain.bed_thickness` and the floor
 {toml}`model.drain.floor`. The Boussinesq solver derives its drain conductance with the same
 $b_d$ ({doc}`../boussinesq`).
 
+A search of K on a stream network is refused when a written floor holds a conductance at the low
+bound of K, because that drain does not follow K.
+
 (drains-band)=
 ## The discharge band
 

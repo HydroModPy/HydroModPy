@@ -38,7 +38,8 @@ flume,La Flume à Pacé,J721401001,344949.0,6797491.0,,
 
 - {toml}`sites.table` is a CSV, GeoPackage or Parquet file, read from the project root. Its
   columns are yours, but `run`, `status`, `label`, `error`, `seconds` and `catchment_area`
-  are written by the campaign in its table of results, over a column of the same name.
+  are written by the campaign in its table of results, so a table that uses one of them is refused.
+  The table of results itself reads as the sites table of the next campaign.
 - {toml}`sites.bind` renames a column to a dotted key of the project: a column `x_outlet`
   fills {toml}`site.outlet` because the key is `site.outlet`, and `model.K` binds by its
   name. An empty cell leaves the value of the project. The cell is read by the type of the

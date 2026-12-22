@@ -12,6 +12,7 @@ from hydromodpy.data.source import Loaded, Record
 from hydromodpy.model import ModelOptions, changed
 from hydromodpy.model.model import with_sea_level
 from hydromodpy.pipeline.prepare import prepare
+from hydromodpy.time import TimeAxis
 from tests.small_project import small
 
 
@@ -62,7 +63,34 @@ def test_loaded_sea_level_updates_ocean_boundary(variable, values, level):
     bc = ModelOptions(boundaries={"ocean": {"level": "mean"}}).boundaries
     stamps = np.arange(len(values)).astype("datetime64[D]").astype("datetime64[s]")
     record = Record(stamps, np.array(values), "m", "test", variable=variable)
-    out = with_sea_level(bc, Loaded("sea_level", records=(record,)))
+    time = _two_months(steady=(False, False))
+    out = with_sea_level(bc, Loaded("sea_level", records=(record,)), time, "refuse")
     assert out["ocean"].value == level
     assert bc["ocean"].value is None and bc["ocean"].level == "mean"
-    assert with_sea_level(bc, None) is bc
+    assert with_sea_level(bc, None, time, "refuse") is bc
+
+
+def _two_months(steady: tuple[bool, bool]) -> TimeAxis:
+    """January and February 2001."""
+    return TimeAxis(
+        start=np.datetime64("2001-01-01", "s"),
+        ends=np.array(["2001-02-01", "2001-03-01"], dtype="datetime64[s]"),
+        steady=np.array(steady),
+        nstp=np.ones(2, dtype=np.int64),
+        tsmult=np.ones(2),
+    )
+
+
+@pytest.mark.parametrize(
+    ("steady", "levels"), [((False, False), [1.0, 3.0]), ((True, False), [None, 3.0])]
+)
+def test_the_sea_follows_its_record_period_by_period(steady, levels):
+    """A steady period holds the mean of the record, a transient one the mean of its days."""
+    bc = ModelOptions(boundaries={"ocean": {"level": "record"}}).boundaries
+    stamps = np.arange("2001-01-01", "2001-03-01", dtype="datetime64[D]").astype("datetime64[s]")
+    values = np.where(stamps < np.datetime64("2001-02-01"), 1.0, 3.0)
+    values[3] = np.nan
+    loaded = Loaded("sea_level", records=(Record(stamps, values, "m", "t", variable="sea_level"),))
+    out = with_sea_level(bc, loaded, _two_months(steady), "refuse")
+    mean = np.nanmean(values)
+    assert out["ocean"].values == [mean if level is None else level for level in levels]

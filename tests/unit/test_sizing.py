@@ -312,7 +312,7 @@ def test_a_run_zone_outlines_the_cells_whose_field_passed_the_threshold():
     }
     (region,), notes = refinement_regions([zone], ZONE_GRID, np.ones((40, 50)), None, runs)
     assert notes == ()
-    assert (region.cell_size_m, region.ramp_m, region.source_run) == (15.0, 45.0, "sim1")
+    assert (region.cell_size_m, region.ramp_m) == (15.0, 45.0)
     assert region.region.equals(box(0.0, 0.0, 100.0, 100.0))
 
 

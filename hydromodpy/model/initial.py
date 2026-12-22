@@ -331,6 +331,8 @@ class InitialOptions(Options):
         description="The last head of a sealed run, by its name, its id or its folder.",
     )
 
+    short_form = {"enum": ["top", "bottom", "steady", "cycles"]}
+
     @classmethod
     def expand(cls, value: Any) -> Any:
         """A word is a rule of its own, with its default options."""
@@ -387,6 +389,10 @@ INITIALS = {
 
 TRAITS = {
     "head_rule": ("model.initial", lambda o: any(v is not None for v in (o.at, o.head, o.depth))),
+    "start_level": (
+        "model.initial",
+        lambda o: any(v is not None for v in (o.head, o.depth)) or o.at == "bottom",
+    ),
     "steady_start": ("model.initial", lambda o: o.steady is not None),
     "cyclic_start": ("model.initial", lambda o: o.cycles is not None),
     "prior_state": ("model.initial", lambda o: o.run is not None),

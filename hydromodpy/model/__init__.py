@@ -17,7 +17,7 @@ from . import (
     streams,
     wells,
 )
-from .column import COLUMNS, Column
+from .column import Column
 from .model import Model, build, changed
 from .options import ModelOptions
 
@@ -48,7 +48,6 @@ RULES = (
 
 __all__ = [
     "BOUNDARIES",
-    "COLUMNS",
     "ESTIMATORS",
     "INITIALS",
     "RULES",

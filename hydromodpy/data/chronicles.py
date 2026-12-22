@@ -30,6 +30,10 @@ CHRONICLE_NAME = re.compile(
 CHRONICLE_TAIL = re.compile(r"(?:_(?:\d{8}_\d{8}_)?[A-Za-z0-9]+)?\.csv")
 """What may follow the station id in a chronicle name: nothing, a step, or dates and a step."""
 SHAPEFILE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
+YYYYMMDD = (18000101, 22001231)
+"""The numbers read as days written YYYYMMDD."""
+MIN_UNIX_MS = 1e11
+"""A larger number is milliseconds since 1970 (from March 1973 on)."""
 
 
 def naive_utc(series):
@@ -40,16 +44,28 @@ def naive_utc(series):
 
 
 def parse_datetime_column(series):
-    """Parse a column of ISO strings or Unix stamps (milliseconds first, then seconds)."""
+    """Parse a column of ISO strings, days written YYYYMMDD, or Unix milliseconds.
+
+    Another number (a year, seconds, a spreadsheet day) has no certain reading: refused.
+    """
     import pandas as pd
 
-    numeric = pd.to_numeric(series, errors="coerce")
-    if numeric.notna().any():
-        out = pd.to_datetime(numeric, unit="ms", errors="coerce")
-        seconds = pd.to_datetime(numeric, unit="s", errors="coerce")
-        out = out.where(out.notna(), seconds)
-        return out.where(out.notna(), naive_utc(series))
-    return naive_utc(series)
+    numbers = pd.to_numeric(series, errors="coerce").dropna()
+    out = naive_utc(series)
+    if numbers.empty:
+        return out
+    stamps = numbers >= MIN_UNIX_MS
+    days = numbers[~stamps]
+    read = pd.to_datetime(days.map("{:.0f}".format), format="%Y%m%d", errors="coerce")
+    wrong = days[read.isna() | ~days.between(*YYYYMMDD) | (days % 1 != 0)]
+    if not wrong.empty:
+        raise DataError(
+            f"{wrong.iloc[0]:.15g} in the date column is no date. Write the dates as YYYY-MM-DD",
+            code="E201",
+        )
+    out.loc[days.index] = read
+    out.loc[numbers[stamps].index] = pd.to_datetime(numbers[stamps], unit="ms")
+    return out
 
 
 def mask_wgs84(request: Request):
@@ -276,7 +292,7 @@ def _first_step(chronicle: Path, col_datetime: str):
     import pandas as pd
 
     head = pd.read_csv(chronicle, usecols=[col_datetime], nrows=3)
-    dates = pd.to_datetime(head[col_datetime], errors="coerce").dropna()
+    dates = parse_datetime_column(head[col_datetime]).dropna()
     return pd.Timedelta(dates.diff().dropna().min()) if len(dates) >= 2 else None
 
 
@@ -368,16 +384,24 @@ def _read_chronicle_csv(path: Path, spec: FileOptions):
     return df
 
 
-def _station_unit(place: Place, fallback: str | None, notes: list[str]) -> str:
-    """The unit of a station: its location file wins, else `fallback`, else a refusal."""
-    unit = place.meta.get("unit")
-    if unit is not None and str(unit).strip():
-        return str(unit).strip()
-    if fallback is not None:
-        notes.append(
-            f"station {place.id} has no unit in its location file, its values are read in {fallback}. Add a 'unit' column to say otherwise"
+def _station_unit(place: Place, written: str | None, default: str | None, notes: list[str]) -> str:
+    """The unit of a station: the one of its location file, else the `written` one of the entry.
+
+    The two must agree. With neither, `default` with a note, else a refusal.
+    """
+    unit = str(place.meta.get("unit") or "").strip()
+    if unit and written and unit != written:
+        raise DataError(
+            f"station {place.id!r} has unit {unit!r} in its location file and unit = {written!r} in the config. Make them agree",
+            code="E201",
         )
-        return fallback
+    if unit or written:
+        return unit or written
+    if default is not None:
+        notes.append(
+            f"station {place.id} has no unit in its location file, its values are read in {default}. Add a 'unit' column to say otherwise"
+        )
+        return default
     raise DataError(
         f"station {place.id!r} has no unit. Add a 'unit' column to the location file, or set unit",
         code="E201",
@@ -404,8 +428,9 @@ def read_chronicles(
     unit of its station to `unit`. `clamp` bounds a flow code to integers. A one-row
     chronicle is a constant, expanded to a daily series over the run when
     `expand_constants` and the request has a period. The station mask and
-    `refuse_empty` follow `apply_mask`. The climate files pass `default_unit`: a station with no unit
-    is read in it as is, `unit` of the entry is left to the grids.
+    `refuse_empty` follow `apply_mask`. A station with no unit is read in `unit` of the
+    entry, else in `default_unit` (the climate files pass the internal unit), else refused.
+    A location file that says another unit than the entry is refused.
     """
     import pandas as pd
 
@@ -453,13 +478,7 @@ def read_chronicles(
         if df.empty:
             continue
         if clamp is None:
-            source_unit = _station_unit(place, default_unit or spec.unit, notes)
-            declared = str(place.meta.get("unit") or "").strip()
-            if default_unit is None and spec.unit and declared and declared != spec.unit:
-                raise DataError(
-                    f"station {place.id!r} has unit {declared!r} in its location file and unit = {spec.unit!r} in the config. Make them agree",
-                    code="E201",
-                )
+            source_unit = _station_unit(place, spec.unit, default_unit, notes)
             df["value"] = convert(df["value"], source_unit, unit)
         else:
             df["value"] = df["value"].clip(lower=clamp[0], upper=clamp[1]).astype(int)

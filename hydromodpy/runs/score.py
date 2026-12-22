@@ -238,8 +238,12 @@ def gauge_place(
     for cell in np.argsort(ground.surface, kind="stable"):
         if ground.receiver[cell] >= 0 and upstream[ground.receiver[cell]]:
             upstream[cell] = True
-    whole = area.sum() if ground.catchment is None else area[ground.catchment].sum()
-    return Place(name, upstream=upstream, area_share=float(area[upstream].sum() / whole))
+    inside = ground.catchment
+    if inside is None:  # no catchment: the model is the cells with an active layer
+        inside = ground.active.any(axis=0)
+        upstream &= inside
+    share = float(area[upstream].sum() / area[inside].sum())
+    return Place(name, upstream=upstream, area_share=share)
 
 
 # -- the pairs ------------------------------------------------------------------------------------
@@ -265,15 +269,19 @@ def steps_in(
 ) -> np.ndarray:
     """The steps of a run inside a period, whose two days are included, as a mask.
 
-    A flow counts when its whole step is inside, a state when the end of its step is.
+    A flow counts when its whole step is inside, a state when the end of its step is. A day
+    left to None leaves that side of the period open.
     """
+    inside = np.ones(ends.size, dtype=bool)
     if period is None:
-        return np.ones(ends.size, dtype=bool)
-    first = np.datetime64(np.datetime64(str(period[0]), "D"), "s")
-    last = np.datetime64(np.datetime64(str(period[1]), "D") + np.timedelta64(1, "D"), "s")
-    if how == "mean":
-        return (starts >= first) & (ends <= last)
-    return (ends >= first) & (ends < last)
+        return inside
+    if period[0] is not None:
+        first = np.datetime64(np.datetime64(str(period[0]), "D"), "s")
+        inside &= (starts if how == "mean" else ends) >= first
+    if period[1] is not None:
+        last = np.datetime64(np.datetime64(str(period[1]), "D") + np.timedelta64(1, "D"), "s")
+        inside &= ends <= last if how == "mean" else ends < last
+    return inside
 
 
 def how_of(variable: str) -> Literal["mean", "point"]:

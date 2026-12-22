@@ -127,17 +127,19 @@ def kge(sim, obs) -> dict[str, float]:
     if s.size < 2:
         reason = "fewer than 2 paired samples"
     else:
-        std_o = float(np.std(o, ddof=0))
+        ss_o = float(np.sum((o - o.mean()) ** 2))
+        ss_s = float(np.sum((s - s.mean()) ** 2))
         sum_o = float(np.sum(o))
-        if std_o == 0:
+        if _no_spread(ss_o, o.size, o):
             reason = "the observations are constant, so alpha divides by zero"
         elif sum_o == 0:
             reason = "the observations sum to zero, so beta divides by zero"
-        elif float(np.std(s, ddof=0)) == 0:
+        elif _no_spread(ss_s, s.size, s):
             reason = "the simulation is constant, so r is undefined"
     if reason is not None:
         warnings.warn(f"kge is NaN: {reason}.", UserWarning, stacklevel=2)
         return {"kge": nan, "r": nan, "alpha": nan, "beta": nan}
+    std_o = float(np.std(o, ddof=0))
     r = float(np.corrcoef(s, o)[0, 1])
     alpha = float(np.std(s, ddof=0) / std_o)
     beta = float(np.sum(s) / sum_o)
@@ -205,7 +207,9 @@ def correlation(sim, obs) -> float:
     s, o = align(sim, obs)
     if s.size < 2:
         return float("nan")
-    if float(np.std(s)) == 0 or float(np.std(o)) == 0:
+    if _no_spread(float(np.sum((s - s.mean()) ** 2)), s.size, s) or _no_spread(
+        float(np.sum((o - o.mean()) ** 2)), o.size, o
+    ):
         return float("nan")
     return float(np.corrcoef(s, o)[0, 1])
 
@@ -567,22 +571,6 @@ def _metric(fn, best, doc, **options) -> Metric:
     return Metric(fn, best, options.pop("series", ANY_SERIES), doc, **options)
 
 
-def metric_names(
-    subset: Literal["trial", "run", "series", "network", "consecutive"],
-) -> tuple[str, ...]:
-    """The names of one subset of METRICS, in table order (``run``: by ``run_rank``, headline first)."""
-    rows = METRICS.items()
-    if subset == "run":
-        return tuple(sorted((n for n, m in rows if m.run), key=lambda n: METRICS[n].run_rank))
-    keep = {
-        "trial": lambda m: m.trial,
-        "series": lambda m: not m.network,
-        "network": lambda m: m.network,
-        "consecutive": lambda m: m.consecutive,
-    }[subset]
-    return tuple(name for name, metric in rows if keep(metric))
-
-
 def metric_best(name: str) -> Best:
     """The direction of a metric, refusing a name that has none with the list."""
     key = str(name).strip().lower()
@@ -652,48 +640,6 @@ def compute(
     if metric.dated:
         return float(metric.fn(sim, obs, sample_days=sample_days, times_days=times_days))
     return float(metric.fn(sim, obs))
-
-
-@dataclass(frozen=True)
-class RunScore:
-    """What a sealed run stores for one metric: the value (None, never NaN) and its counts."""
-
-    value: float | None
-    n_samples: int
-    n_clipped: int | None
-
-
-def score_pair(
-    name: str,
-    sim,
-    obs,
-    *,
-    sample_days: float | None = None,
-    times_days: Any = None,
-) -> RunScore:
-    """Score a series of a run on one metric, on the pairs where both sides are finite.
-
-    ``times_days`` follows the pairs. The value is None when the kernel gives NaN.
-    """
-    metric = METRICS[name]
-    if metric.network:
-        raise ValueError(f"{name!r} scores a network, not a series")
-    s = np.asarray(sim, dtype=float).ravel()
-    o = np.asarray(obs, dtype=float).ravel()
-    if s.shape != o.shape:
-        raise ValueError(f"shape mismatch: sim={s.shape} obs={o.shape}")
-    days = None if times_days is None else np.asarray(times_days, dtype=float).ravel()
-    keep = np.isfinite(s) & np.isfinite(o)
-    s, o = s[keep], o[keep]
-    if days is not None:
-        days = days[keep]
-    n_clipped = 0 if metric.clips_negatives else None
-    if s.size == 0:
-        return RunScore(None, 0, n_clipped)
-    if metric.clips_negatives:
-        n_clipped = clip_negatives(s, o)[2]
-    raw = compute(name, s, o, sample_days=sample_days, times_days=days)
-    return RunScore(None if math.isnan(raw) else raw, int(s.size), n_clipped)
 
 
 # Row order is the table order of the registry, headline metrics first.

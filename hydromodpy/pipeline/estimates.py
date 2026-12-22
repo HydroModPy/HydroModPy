@@ -14,7 +14,12 @@ import numpy as np
 
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import DataError, HmpError
-from hydromodpy.model.climate import DAYS_PER_YEAR, basin_series, gauge_mm_per_day
+from hydromodpy.model.climate import (
+    DAYS_PER_YEAR,
+    basin_series,
+    gauge_mm_per_day,
+    on_each_day,
+)
 from hydromodpy.model.estimates import (
     RechargeEstimatesOptions,
     estimate_recharge,
@@ -92,16 +97,19 @@ def estimates_report(
         return pd.Series(water[0], index), pd.Series(water[1], index)
 
     def loaded_water(loaded) -> tuple | None:
-        recharge = basin_series(loaded.get("recharge"), outline)
+        recharge = on_each_day(basin_series(loaded.get("recharge"), outline))
         if recharge is None:
             return None
-        runoff = basin_series(loaded.get("runoff"), outline)
+        runoff = on_each_day(basin_series(loaded.get("runoff"), outline))
         runoff = recharge * 0.0 if runoff is None else runoff.reindex(recharge.index).fillna(0.0)
         return recharge, runoff
 
     rain_minus_etr, compared, skipped = None, {}, {}
     if soil is None:
-        run_water = loaded_water(step.loaded)
+        try:
+            run_water = loaded_water(step.loaded)
+        except DataError as error:
+            run_water, skipped["run"] = None, str(error)
     else:
         weights = soil.columns.basin_weight
         run_water = daily((soil.fluxes.recharge @ weights, soil.fluxes.runoff @ weights), soil.days)
@@ -114,16 +122,21 @@ def estimates_report(
         except HmpError as error:
             skipped["soil_methods"] = str(error)  # a comparison never stops the run
         else:
-            water, skipped = law_water(laws_soil, options.laws())
+            water, refused = law_water(laws_soil, options.laws())
+            skipped |= refused
             compared = {law: daily(found, laws_soil.days) for law, found in water.items()}
     if step.compared is not None:
-        aside = loaded_water(step.compared)
-        if aside is None:
-            skipped["compare_loaded"] = "[data.recharge] loaded no series"
+        record = config.data.recharge
+        name = record.formula or "+".join(dict.fromkeys(s.source for s in record.sources))
+        try:
+            aside = loaded_water(step.compared)
+        except DataError as error:
+            skipped["compare_loaded"] = str(error)
         else:
-            compared["+".join(dict.fromkeys(s.source for s in config.data.recharge.sources))] = (
-                aside
-            )
+            if aside is None:
+                skipped["compare_loaded"] = "[data.recharge] loaded no series"
+            else:
+                compared[name] = aside
     run = config.run
     rows, more = estimate_recharge(
         options,

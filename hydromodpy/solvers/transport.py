@@ -46,7 +46,7 @@ def as_duration(value: float | str) -> float:
     return read_si(value, "time")
 
 
-Duration = Annotated[float, BeforeValidator(as_duration)]
+Duration = Annotated[float, BeforeValidator(as_duration, json_schema_input_type=float | str)]
 """A duration of a project file, in seconds: a text with its unit, `"30 days"` or `"2 h"`."""
 
 SPENT_AFTER_HALF_LIVES = 30.0

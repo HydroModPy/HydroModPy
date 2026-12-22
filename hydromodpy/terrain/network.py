@@ -26,7 +26,6 @@ lengths in m. The file reads in calculation order: (1) simulated network, (2) st
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -566,34 +565,6 @@ def _keep_mask(
     if excluded is not None:
         keep = keep & ~np.asarray(excluded, dtype=bool).reshape(-1)
     return keep
-
-
-def scored_cells(geometry: NetworkGeometry) -> np.ndarray:
-    """Boolean mask of active catchment cells scored by the criterion (excluding open water)."""
-    return _keep_mask(geometry.catchment, geometry.metric.graph.active, geometry.excluded)
-
-
-def share_outside(inner: np.ndarray, outer: np.ndarray, geometry: NetworkGeometry) -> float:
-    """Fraction of scored cells in `inner` that are absent from `outer` (NaN if `inner` empty)."""
-    inside = np.asarray(inner, dtype=bool).reshape(-1) & scored_cells(geometry)
-    total = int(inside.sum())
-    if total == 0:
-        return float("nan")
-    missed = inside & ~np.asarray(outer, dtype=bool).reshape(-1)
-    return float(missed.sum() / total)
-
-
-def open_water_mask(ids: Iterable[int] | None, n_cells: int) -> np.ndarray | None:
-    """Boolean mask of open-water cell indices (such as lakes), or None when empty."""
-    if ids is None:
-        return None
-    limit = int(n_cells)
-    inside = sorted({int(cell) for cell in ids if 0 <= int(cell) < limit})
-    if not inside:
-        return None
-    mask = np.zeros(limit, dtype=bool)
-    mask[inside] = True
-    return mask
 
 
 def criterion_supports(

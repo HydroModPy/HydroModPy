@@ -75,14 +75,18 @@ class Session:
         return {name: case["values"] for name, case in self.document["best"]["cases"].items()}
 
     def table(self) -> Any:
-        """One row per site, a column per key of the project with the value found, SI."""
+        """One row per site, a column per key of the project with the value found.
+
+        Each value is what the project writes at its key, in the unit of its table, so
+        `campaign.with_calibrated` puts it in the next sites table. `values` and `site_values` are SI.
+        """
         import pandas as pd
 
         keys = self.document["keys"]
         return pd.DataFrame(
             [
-                {"site": site} | {keys[name]: value for name, value in values.items()}
-                for site, values in self.site_values.items()
+                {"site": site} | {keys[name]: value for name, value in case["written"].items()}
+                for site, case in self.document["best"]["cases"].items()
             ]
         )
 
@@ -264,8 +268,16 @@ class Journal:
     def write(self, **changes: Any) -> None:
         """Write session.json with these entries changed."""
         with self._lock:
-            self.document |= changes
-            write_document(self.path / "session.json", _plain(self.document), SCHEMA, VERSION)
+            self._save(changes)
+
+    def keep_run(self, name: str, what: str) -> None:
+        """Add a run to the ones the session kept. Sites searched side by side add theirs."""
+        with self._lock:
+            self._save({"runs": self.document["runs"] | {name: what}})
+
+    def _save(self, changes: Mapping[str, Any]) -> None:
+        self.document |= changes
+        write_document(self.path / "session.json", _plain(self.document), SCHEMA, VERSION)
 
 
 def _plain(value: Any) -> Any:

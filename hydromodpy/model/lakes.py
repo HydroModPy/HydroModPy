@@ -36,6 +36,8 @@ from hydromodpy.time import TimeAxis
 from hydromodpy.units import Length
 
 if TYPE_CHECKING:
+    from shapely.geometry import LineString
+
     from hydromodpy.model.lake_bed import LakeBed
 
 FORCING_KINDS = {
@@ -634,7 +636,7 @@ def spillway_seeds(
     column: Column,
     cells_by_lake: Mapping[str, Sequence[int]],
     lakes: Mapping[str, LakeOptions],
-    wall_lines: Mapping[str, object] | None = None,
+    wall_lines: Mapping[str, LineString] | None = None,
     outlet_xy: tuple[float, float] | None = None,
 ) -> dict[str, int]:
     """Dam-foot seed cell of each lake with `downstream_reach = true`: lowest-top active
@@ -653,11 +655,7 @@ def spillway_seeds(
         ox, oy = ref
         cells = [int(c) for c in cells_by_lake.get(lake_id, [])]
         wall = (wall_lines or {}).get(lake_id)
-        below = (
-            None
-            if wall is None or getattr(wall, "is_empty", True)
-            else downstream_of_wall(wall, centroids)
-        )
+        below = None if wall is None or wall.is_empty else downstream_of_wall(wall, centroids)
 
         def foot_cells(cell: int, below=below) -> list[int]:
             return [
@@ -886,6 +884,8 @@ class LakeBedOptions(Options):
     bank_seepage: bool = Field(True, description="With dynamic_area, also connect the banks.")
     min_thickness: Length = Field(0.5, gt=0.0, description="Least layer thickness left, m.")
     min_pixels: int = Field(1, ge=1, description="Least bathymetry pixels in a cell to use it.")
+
+    short_form = {"const": True}
 
     @classmethod
     def expand(cls, value: Any) -> Any:

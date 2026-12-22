@@ -13,9 +13,10 @@ import json
 import re
 from pathlib import Path
 
+from hydromodpy.errors import StoreError
 from hydromodpy.io import atomic_write_text, canonical_json
 from hydromodpy.platform import host_name
-from hydromodpy.runs.folder import NEVER_SEALED
+from hydromodpy.runs.folder import NEVER_SEALED, status_of
 
 TEXT_SUFFIXES = frozenset(
     ".json .jsonl .toml .md .txt .csv .tsv .log .cff .yaml .yml .html".split()
@@ -77,6 +78,10 @@ def clean(folder: Path | str) -> list[str]:
     """Rewrite the unsealed documents of a folder without host, user, pid, path, e-mail,
     secret, and give the paths rewritten, relative to the folder."""
     folder = Path(folder)
+    if (folder / "outcome.json").is_file() and status_of(folder) == "running":
+        raise StoreError(
+            f"the run {folder.name} is being solved, clean it once it is over", code="E804"
+        )
     root = folder.parent.parent if (folder / "outcome.json").is_file() else folder
     rewritten = []
     for top in sorted(folder.iterdir()):

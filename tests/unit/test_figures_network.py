@@ -225,3 +225,9 @@ def test_network_figures_signatures_build_options_models():
             fields[opt.name] = (kind, Field(default, description=says))
         model = create_model(f"{name}Opts", __base__=Options, **fields)
         model()
+
+
+@pytest.mark.parametrize("show", ["agreement", "distance", "drained"])
+def test_visible_flow_is_refused_where_no_flowing_cell_is_drawn(run: Run, show: str):
+    with pytest.raises(DisplayError, match="visible_flow sets the flowing cells"):
+        network(run, show=show, visible_flow="1000 L/s")

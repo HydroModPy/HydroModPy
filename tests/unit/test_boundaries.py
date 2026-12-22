@@ -449,11 +449,12 @@ def test_boundary_traits_read_the_model_tables():
 
 
 @pytest.mark.parametrize(
-    "key", ["skip_depressions", "band_depth", "bed_thickness", "floor"], ids=str
+    "key", ["skip_depressions", "band_depth", "bed_thickness", "floor", "cells"], ids=str
 )
 def test_a_drain_trait_is_a_key_that_differs_from_its_default(key):
     name = key if key == "skip_depressions" else f"drain_{key}"
     values = {"skip_depressions": True, "band_depth": 2.0, "bed_thickness": 0.5, "floor": 1e-10}
+    values["cells"] = "west"
     assert TRAITS[name][1](DrainOptions()) is False
     assert TRAITS[name][1](DrainOptions(**{key: values[key]})) is True
     assert TRAITS[name][1](None) is False

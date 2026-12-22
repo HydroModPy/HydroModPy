@@ -1,10 +1,11 @@
 """The solver contract, `Sim`, `StepView`, `solve`, and the solvers of flow and of transport.
 
-A solver is a module with eight names and three to five functions:
+A solver is a module with eight names, nine for a flow, and three to five functions:
 
     KIND = "flow"                       # or "transport"
     REQUIRES = ()                       # what a transport needs of its flow, see below
     SUPPORTS = frozenset({...})         # trait names the solver accepts
+    BOUNDARY_TYPES = (FixedHead, Drain)     # of a flow: the classes of `model.boundaries` it reads
     MESHES = frozenset({"regular"})     # mesh engines it reads
     COLUMN = modflow_column             # the rule that places the column of the Model
     MUTABLE = frozenset({"K", "Sy"})    # Model fields a rerun may change, empty = no rerun
@@ -63,6 +64,7 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
+from hydromodpy.model.initial import CyclicStart, HeadRule, PriorState, SteadyStart
 from hydromodpy.model.properties import require_positive_storage
 from hydromodpy.registry import with_plugins
 from hydromodpy.store import TABLES
@@ -72,11 +74,11 @@ FUNCTIONS = ("build", "run", "read")
 OPTIONAL = ("rerun", "observe", "locate", "top_active_layer", "flow_options", "foresee")
 KINDS = ("flow", "transport")
 
-LABEL_FIELDS = frozenset({"params", "etp", "runoff", "thickness"})
+LABEL_FIELDS = frozenset({"params", "etp", "runoff", "catchment_runoff", "thickness"})
 """Model fields that carry no number for a solver, so `solve` leaves them out of `changed`:
-`params` holds the declared values as a label, and `etp`, `runoff` and `thickness` are
-inputs of the Model build, already spread on `evaporation`, the lakes and rivers, and
-`column`; no solver reads them, a rebuild that moves them moves those fields too."""
+`params` holds the declared values as a label, and `etp`, `runoff`, `catchment_runoff` and
+`thickness` are inputs of the Model build, already spread on `evaporation`, the lakes and rivers,
+and `column`; no solver reads them, a rebuild that moves them moves those fields too."""
 
 
 @dataclass
@@ -289,6 +291,8 @@ def check(module: ModuleType) -> list[str]:
         return problems
     if module.KIND not in KINDS:
         problems.append(f"KIND is {module.KIND!r}, not flow or transport")
+    if module.KIND == "flow" and not hasattr(module, "BOUNDARY_TYPES"):
+        problems.append("no BOUNDARY_TYPES")
     if any(need not in ("flow", "field") for need, _ in module.REQUIRES):
         problems.append('REQUIRES holds a pair that is not ("flow", solver) or ("field", name)')
     if not issubclass(module.Options, BaseModel):
@@ -310,6 +314,42 @@ def check_storage(model: Model) -> None:
     require_positive_storage(
         model.Sy, model.Ss, active=active, convertible=active, steady=model.time.steady
     )
+
+
+CONTENT_TRAITS = {
+    "lake": lambda model: bool(model.lakes),
+    "sfr": lambda model: bool(model.rivers),
+    "flow_barriers": lambda model: bool(model.barriers),
+    "k_tensor": lambda model: model.K22 is not None or bool(model.angles),
+    "wells": lambda model: bool(model.wells),
+    "recharge": lambda model: model.recharge is not None and bool(np.any(model.recharge)),
+    "start_level": lambda model: (
+        isinstance(model.initial, HeadRule) and model.initial != HeadRule("top")
+    ),
+    "steady_start": lambda model: isinstance(model.initial, SteadyStart),
+    "cyclic_start": lambda model: isinstance(model.initial, CyclicStart),
+    "prior_state": lambda model: isinstance(model.initial, PriorState),
+}
+"""The trait each part of a built Model asks for, by the names of `SUPPORTS`."""
+
+
+def check_content(model: Model, solver: ModuleType) -> None:
+    """Refuse (E407) a part of the Model the flow solver would drop without a word.
+
+    The rules refuse a project that asks for it. This one also holds for a Model a script
+    changed or gave to another solver.
+    """
+    dropped = [
+        name for name, uses in CONTENT_TRAITS.items() if name not in solver.SUPPORTS and uses(model)
+    ]
+    read = tuple(getattr(solver, "BOUNDARY_TYPES", ()))
+    dropped += sorted({type(b).__name__ for b in model.boundaries if not isinstance(b, read)})
+    if dropped:
+        raise SolverError(
+            f"{name_of(solver)} does not read {', '.join(dropped)} of this model: take it out of "
+            "the model, or run a solver that lists it in SUPPORTS or BOUNDARY_TYPES",
+            code="E407",
+        )
 
 
 def check_uptake(model: Model, solver: ModuleType) -> None:
@@ -406,6 +446,7 @@ def solve(
         check_storage(model)
     if s.KIND == "flow":
         check_uptake(model, s)
+        check_content(model, s)
     sim = None
     if (
         previous is not None

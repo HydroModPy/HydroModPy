@@ -199,6 +199,14 @@ def _watershed_labels(receiver: np.ndarray, seeds: dict[int, int]) -> np.ndarray
     return labels
 
 
+def _upstream_of(outlet_id: int, downstream: dict[int, int]) -> list[int]:
+    """The outlet and those above it, `downstream` giving the outlet each one drains to."""
+    found = [outlet_id]
+    for one in found:  # grows while it is read, up the tree of outlets
+        found += [above for above, below in downstream.items() if below == one]
+    return found
+
+
 def _strahler_orders(
     receiver: np.ndarray, stream: np.ndarray, accumulation: np.ndarray
 ) -> np.ndarray:
@@ -303,6 +311,9 @@ def find_catchments(
     `max_overlap`, are kept. A catchment with cells without altitude is left out, with a
     warning. One cut by the edge of the DEM or of the region is given as it is cut.
 
+    A catchment is every cell that drains through its outlet. An outlet below another one holds the
+    catchment of the upper one, so two rows are disjoint or nested.
+
     The returned GeoDataFrame holds one row per catchment in the CRS of the DEM:
     `site` (catchment_001, ...), `area` (m2), `x_outlet`/`y_outlet` (m), `strahler`, the
     polygon `geometry`, sorted by decreasing area: the columns a sites table of
@@ -398,8 +409,13 @@ def find_catchments(
 
     rows: list[dict[str, Any]] = []
     holed = 0
+    # two candidates snapped to one cell keep one id, the other one labels nothing
+    downstream = {
+        one: int(labels[receiver[seed]]) if receiver[seed] >= 0 else -1
+        for seed, one in seeds.items()
+    }
     for outlet_id, (row, col) in enumerate(cells, start=1):
-        inside = labels == outlet_id
+        inside = np.isin(labels, _upstream_of(outlet_id, downstream))
         if not inside.any():
             continue
         if not measured[inside].all():  # the conditioning filled a hole of the DEM

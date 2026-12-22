@@ -119,6 +119,12 @@ def network(
             f"show = {show!r}{said}" if said else "seepage_threshold is negative, give 0 or more",
             code="E700",
         )
+    if show not in ("flowing", "frequency") and visible_flow != DEFAULT_VISIBLE_FLOW:
+        raise DisplayError(
+            f"visible_flow sets the flowing cells, show = {show!r} does not draw them: leave it "
+            "out, or ask for show = 'flowing' or 'frequency'",
+            code="E700",
+        )
     chosen = DEFAULT_OVERLAYS[show] if overlays is None else tuple(overlays)
     period = run.period(time) if show not in ("drained", "frequency") else -1
     back = backdrop_at(run, chosen, period)

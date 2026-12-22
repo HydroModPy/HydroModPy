@@ -70,6 +70,7 @@ def over_periods(
         evaporation=evaporation,
         etp=maybe(model.etp),
         runoff=maybe(model.runoff),
+        catchment_runoff=maybe(model.catchment_runoff),
         boundaries=boundaries,
         wells=tuple(dataclasses.replace(well, rate=rates(well.rate)) for well in model.wells),
         lakes=lakes,

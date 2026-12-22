@@ -37,6 +37,7 @@ from hydromodpy.runs.network_options import (
     parse_visible_flow,
 )
 from hydromodpy.runs.run import Run
+from hydromodpy.runs.score import steps_in
 from hydromodpy.scoring import METRICS, distance_gap, distance_mean
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.network import (
@@ -68,11 +69,6 @@ from hydromodpy.terrain.network_heads import (
 from hydromodpy.terrain.streams import cut_network, table_name
 from hydromodpy.time import lengths
 
-VISIBLE_FLOW_M3_S = 1.0e-3
-"""1 L/s: the routed discharge a cell must carry to count as flowing in a yearly extent
-mask. The low end of the field zero-flow thresholds in use (1 to 3 L/s) and of the
-simulated discharges compared in the literature (10 L/s)."""
-
 ALPHA_CLOSURE_WARNING = 0.90
 """Agreement of the mapped network with its own downslope closure inside the catchment, below
 which the distances carry a map-versus-top disagreement."""
@@ -85,6 +81,9 @@ CLIPPING_WARNING_GAP = 0.05
 """Minimum move of the closure ratio by the clipping for the report to fire."""
 
 SECONDS_PER_DAY = 86_400.0
+
+DAYS_PER_MONTH = 365.25 / 12
+"""The nominal month the durations of the options are read with."""
 
 
 # -- the ground: what the geometry reads ---------------------------------------------------------
@@ -423,8 +422,10 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
 
     `bounds` is the (time, 2) timestep bounds in seconds since 1970 (datetime64 reads as
     such), or None when the release carries no dates. The simulated network is the one
-    `options.state` names: 'auto' takes the maximal yearly extent of a transient release with
-    complete calendar years and the last state otherwise.
+    `options.state` names, read in the period of `prepared`: 'auto' takes the maximal yearly
+    extent of a transient release with complete calendar years and the last state otherwise.
+    A period without a complete year is refused for 'auto'; write state = 'last' to read its
+    last step.
     """
     geometry = prepared.geometry
     options = prepared.options
@@ -445,18 +446,12 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
     threshold = geometry.threshold_m3_s
     visible_discharge_m3_s, outlet_share = parse_visible_flow(options.visible_flow)
     edges = _edges_of(bounds, stack.shape[0])
-    years = calendar_years(edges, window=prepared.period) if edges is not None else None
+    inside, years = scored_window(options.state, prepared.period, edges, stack.shape[0])
 
     state = options.state
     if state == "auto":
         state = "maximal" if (stack.shape[0] > 1 and years is not None and years.years) else "last"
     if state in ("maximal", "minimal"):
-        if years is None or not years.years:
-            raise TerrainError(
-                f"state = {state!r} needs complete calendar years and the period holds none; "
-                "widen the period or use state = 'last'",
-                code="E1002",
-            )
         counts = yearly_flow_counts(
             stack,
             years=years,
@@ -476,7 +471,9 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
         simulated = extent_network(masks, state, threshold_m3_s=threshold)
         scored_years = tuple(years.years)
     elif state == "last":
-        simulated = build_simulated_network(stack, threshold_m3_s=threshold, metric=geometry.metric)
+        simulated = build_simulated_network(
+            stack[inside], threshold_m3_s=threshold, metric=geometry.metric
+        )
         scored_years = ()
     else:
         if edges is None:
@@ -499,7 +496,7 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
     )
     pair = weighted_pair(scored)
     frequency = flowing_cells(
-        stack,
+        stack[inside],
         threshold_m3_s=threshold,
         metric=geometry.metric,
         visible_discharge_m3_s=visible_discharge_m3_s,
@@ -517,6 +514,39 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
         years=scored_years,
         frequency=np.asarray(frequency, dtype="float64"),
     )
+
+
+def scored_window(
+    state: str, period: tuple | None, edges: np.ndarray | None, n_times: int
+) -> tuple[np.ndarray, CalendarYears | None]:
+    """The steps of a release a period holds, as a mask, and its complete calendar years.
+
+    `edges` are the (n_times + 1,) dates of the steps, None without dates. A steady release is
+    one state, whatever the period. Refused: a period that holds no step, and a period without a
+    complete year when `state` needs one.
+    """
+    inside = np.ones(n_times, dtype=bool)
+    if n_times == 1:
+        period = None
+    if period is not None:
+        if edges is None:
+            raise TerrainError(
+                f"the period {period} needs dated steps; give the time bounds", code="E1003"
+            )
+        inside = steps_in(edges[:-1], edges[1:], "mean", period)
+    years = None if edges is None else calendar_years(edges, window=period)
+    needs_years = state in ("maximal", "minimal") or (state == "auto" and period is not None)
+    if needs_years and (years is None or not years.years):
+        raise TerrainError(
+            f"state = {state!r} needs complete calendar years and the period holds none; "
+            "widen the period or use state = 'last'",
+            code="E1002",
+        )
+    if not inside.any():
+        raise TerrainError(
+            f"the period {period} holds no whole step of the run; widen the period", code="E1002"
+        )
+    return inside, years
 
 
 def _edges_of(bounds, n_times: int) -> np.ndarray | None:
@@ -540,10 +570,19 @@ def _edges_of(bounds, n_times: int) -> np.ndarray | None:
 
 
 def _step_days(edges: np.ndarray, years: CalendarYears) -> float:
-    """The mean timestep length of the scored years, in days."""
-    steps = np.concatenate(years.steps) if years.steps else np.arange(edges.size - 1)
-    lengths_s = np.diff(edges)[steps] / np.timedelta64(1, "s")
-    return float(np.mean(lengths_s)) / SECONDS_PER_DAY
+    """The nominal length of a step of the scored years, in days.
+
+    Steps of whole months count 30.4375 days a month, so "1 month" is one monthly step and
+    "1 year" one yearly step, whatever the calendar gives them. Other steps count their length.
+    """
+    steps = np.concatenate(years.steps)
+    begins, ends = edges[steps], edges[steps + 1]
+    first_month, last_month = begins.astype("datetime64[M]"), ends.astype("datetime64[M]")
+    months = (last_month - first_month).astype(int)
+    if months[0] > 0 and np.all(months == months[0]):
+        if np.all(begins - first_month == ends - last_month):
+            return float(months[0]) * DAYS_PER_MONTH
+    return float(np.mean((ends - begins) / np.timedelta64(1, "s"))) / SECONDS_PER_DAY
 
 
 def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> tuple[str, ...]:
@@ -562,30 +601,6 @@ def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> t
             f"{validity.length_m:.0f} m the map can tell",
         )
     return ()
-
-
-def flow_frequency(
-    release: np.ndarray,
-    *,
-    threshold_m3_s: np.ndarray,
-    metric,
-    visible_discharge_m3_s: float = VISIBLE_FLOW_M3_S,
-    outlet_share: float = 0.0,
-    outlet: int | None = None,
-) -> np.ndarray:
-    """The share of the timesteps each cell flows, (n_cells,): the mean of the flowing mask
-    over the time axis of `release` (m3/s). A cell seeps above `threshold_m3_s` and flows
-    when its routed discharge reaches `visible_discharge_m3_s` or `outlet_share` of the
-    outlet."""
-    state = flowing_cells(
-        release,
-        threshold_m3_s=threshold_m3_s,
-        metric=metric,
-        visible_discharge_m3_s=visible_discharge_m3_s,
-        outlet_share=outlet_share,
-        outlet=outlet,
-    )
-    return state.flowing.mean(axis=0)
 
 
 # -- the readers on a sealed run --------------------------------------------------------------------
@@ -659,8 +674,7 @@ def score_network(
     )
     release, bounds = _release_and_bounds(run)
     score = score_release(prepared, release, bounds)
-    d_os = score.components["D_os"]
-    return float(row.fn([d_os + score.signed, d_os]))
+    return score.gap if str(metric) == "distance_gap" else score.mean
 
 
 def network_criterion(

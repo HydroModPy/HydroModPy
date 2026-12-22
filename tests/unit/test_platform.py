@@ -8,11 +8,13 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from hydromodpy import platform as plat
+from hydromodpy.api import binaries
 from hydromodpy.errors import ConfigError
 
 on_windows = pytest.mark.skipif(os.name != "nt", reason="proves a Windows behaviour")
@@ -310,3 +312,18 @@ def test_windows_kill_process_tree():
     plat.kill_process_tree(child.pid)
     child.wait(timeout=10)
     assert not plat.process_is_alive(child.pid)
+
+
+def test_an_install_cut_short_is_done_again(scratch, monkeypatch):
+    def download(call, url, archive, digest):
+        with zipfile.ZipFile(archive, "w") as content:
+            content.writestr("mf6", "program")
+            content.writestr("mfnwt", "program")
+
+    monkeypatch.setattr(binaries, "download", download)
+    monkeypatch.setenv("HMP_BIN", str(scratch))
+    (scratch / "mf6").write_text("program")  # what an install killed half way leaves
+    (scratch / f".{binaries.system_of()}.zip").write_text("")
+    assert set(binaries.install()) == {"mf6", "mfnwt"}
+    assert set(binaries.install()) == {"mf6", "mfnwt"}
+    assert not list(scratch.glob(".*.zip"))

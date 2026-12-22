@@ -30,6 +30,12 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `--allow-root DIR` on `hmp run`, `calibrate`, `spinup`, `replay`, `export` and `campaign array` confines a call to its folders, repeatable. The project, the configuration and every file the document names must sit under one, or the call is refused before any step. A launched case receives the same roots. A portal that plays a request a user wrote passes the project folder.
 
 - `hmp.run` takes `overlays`, the TOML files merged over a TOML source in order, as `hmp run --overlay` does. Its dry run plans the merged document. Only `hmp.check` took them before.
+- `hmp lock --check` compares the lockfile with the files on disk, writes nothing and fails when they differ.
+- `hmp verify <folder>` checks a published folder.
+- `hmp check --inputs` also reads the data and builds the model, and solves nothing.
+- `hmp replay --strict` fails when a field differs from the first run.
+- `terrain.network_overlap` compares two line networks within a tolerance: matched, missing and extra lengths, F1 and Hausdorff distance, the numbers of `Run.hydrographic_network_comparison_metrics` in HydroModPy 2.
+- `[model.boundaries.ocean] level = "record"` makes the sea follow the loaded sea level, period by period.
 
 ### Changed
 
@@ -41,6 +47,21 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - With `kind = "from_polyg_shp"` and a DEM file larger than the domain, the DEM is cut to the box of the polygon grown by its buffer and 500 m before the fill and the routing, the same box a provider download uses. On a DEM of the Finistère at 250 m the run fell from 8.6 s to 4 s with the same `watershed_fill`. A depression that spilled more than 500 m outside the buffer now spills at the edge of the box.
 - A grid the data cache writes, such as SIM2 precipitation, now carries the CF attribute `units` of its variable (`mm/day`) and a global `crs` attribute, so a NetCDF handed out by `[[export]] variable = "inputs"` reads alone. A grid already in the cache keeps its bytes, and only a grid fetched from now on changes its sha256.
 - A `[data.<variable>]` section that loads nothing, no station, grid or table, now says so on screen with its window. A gauge search that found no station used to leave a run without its gauge and without a word.
+- `check_period` that no series target reads is refused.
+- `--dry-run` refuses what a calibration refuses and shows one row per search.
+- A search of K on a stream network is refused when a written `model.drain.floor` holds a conductance.
+- A sites table cannot use `run`, `status`, `label`, `error`, `seconds` or `catchment_area`, unless it is a former table of results.
+- A number in a date column that is neither YYYYMMDD nor Unix milliseconds is refused.
+- `[data.dem]` takes exactly one source.
+- `pathlines.paths` and `endpoints`: start is where the water enters the aquifer, exit where it leaves.
+- `site.crs` description now states that it must match the DEM CRS when both are set and is only needed for an untagged DEM or a synthetic site.
+- `site.synthetic.shape` description now calls the `radial_island` profile a dome rather than a cone.
+- `[mesh.rivers]`, `[mesh.lakes]`, `[mesh.wells]` and `[[mesh.zones]]` are now refused with `HMPY.E101` on `regular`, `catchment` and read (`mesh.path`) meshes instead of being silently ignored.
+- Per-cell mesh quality measures (`cell_area`, `neighbour_ratio`, `center_offset`, `nonorthogonality`, `bisection_offset`, `min_angle`, `max_angle`, `concavity`) are computed on demand with `hydromodpy.mesh.quality.cell_quality(run.grid())`.
+- `hmp spinup` refuses a steady first period and a `[run.spinup]` date that is not a date.
+- `[model.evapotranspiration]` that would remove no water is refused.
+- A flow solver declares the boundary classes it reads in `BOUNDARY_TYPES`. A plugin solver without it is refused a model that holds a boundary.
+- MODFLOW 6 warns when the K tensor is tilted and the thickness of the top layer varies.
 
 ### Fixed
 
@@ -73,6 +94,76 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `dem_correc_type = "capped_breach"` ends with a fill and had the same defect. On the same 250 m box it raised 239 cells by up to 35.6 m, and 56 by at most 5.6 m inside the ring. On the 8 by 7 km rectangle at 25 m, the cells raised by more than 1 m fell from 6 795 to 421. A plain `breach` fills nothing and is unchanged.
 - With an outlet or a polygon, the watershed rasters are now cut on the grid of the DEM instead of by Whitebox clips. A catchment that reaches the edge of its DEM lost the last row and column there, 10 of 23 756 cells on a 25 m tile, and a contour drawn on another grid put the domain up to half a cell off the DEM. A catchment inside its DEM gives the same rasters bit for bit.
 - A Hub'Eau hydrometry site given by its 8-character code, such as `J7083110`, is answered by its station `J708311001`. The cache wrote an empty marker for the site code, so the next run read no gauge. The site code now reads its station from the cache. A marker written by 2.0.2 stays until `hmp data remove --variable hydrometry --station-id J7083110` clears it.
+- A water balance target counts the land runoff also when streams or lakes route it.
+- A water balance target leaves a steady first period out, takes recharge and runoff on the delineated catchment, and counts gauged days instead of gauged periods.
+- `session.table()` gives each value in the unit of its key, so `with_calibrated` no longer changes it.
+- The points of `[sites.design]` are written in the unit of their key.
+- `session.values` keeps the values of every phase on several sites, and a fitted `*.value` key is no longer listed as not fitted.
+- `score_network(metric="distance_mean")` gives NaN for an empty simulated network.
+- The widths of `nse_seasonal`, `reservoir` and `bfi_error` use the dates of the series.
+- `unit` of a climate file source now applies to CSV chronicles. A location file that says another unit is refused.
+- `fields.zarr` gives wind, humidity, radiation and soil moisture grids their own unit, and keeps both radiations.
+- A frozen run refuses a cached map whose bytes changed after `hmp lock`.
+- `require_observations = false` of `[data.flow_state]` keeps the frozen ONDE stations.
+- A 1:50K geology department that cannot be read stops the run instead of leaving a hole. A map built before may be partial: set `refresh = true`.
+- An edited land cover raster gives a new curve number map.
+- A depth of a piezometer is never read from its level.
+- A data source added by an entry point can be named in a project.
+- `map_3d` and `interactive_map` paint dry and lake cells in grey, follow the log scale, and keep the colour of a category with one class.
+- `map_3d` gives the date in its title and refuses `layer`, `solute`, `limits` and `scale` on the surfaces.
+- A gauge compared with the outlet discharge is labelled "simulated at the outlet" on every series figure.
+- `recession` refuses a run with several gauges and no `station` instead of dropping the measures.
+- `network` refuses `visible_flow` on the views that do not draw flowing cells.
+- `ensemble_band` draws the measure only when every run reads the same record.
+- `fitted_series` draws values in the unit of its label, animations keep their scale bar and update the wells, undated time axes say "day of the run".
+- ERA5 `accumulation="hour"` refuses files that are not hourly.
+- `catchment_scan` gives a catchment below another outlet its whole area.
+- PyHELP recharge NetCDF no longer writes a GeoTransform of the whole DEM.
+- `observed_on_periods(how="mean")` now holds month-end and year-end observed records across every step of their calendar month or year.
+- Watershed polygon files without a CRS, including projected GeoJSON files read as WGS84, are now read in the DEM CRS with a warning instead of failing during cropping.
+- `site.crs` now refuses a CRS that differs from the DEM CRS (`HMPY.E1003`) instead of relabelling coordinates without reprojection, and supplies the CRS when the DEM has none.
+- `outside_record = "refuse"` now rejects forcing records that stop inside a stress period or contain a hole longer than one step of the record.
+- `reach_network` now raises `HMPY.E1002` when a D8 reach graph contains a cycle instead of falling back to insertion order.
+- Two `triangle` meshes built in two threads of one process no longer crash gmsh.
+- External mesh engines registered through `hydromodpy.mesh.engine` now run without failing the mesh quality check, using their `declarations` attribute or neutral defaults.
+- A mesh read from `[mesh] path` without `river::` groups now matches the traced river network when `[model.boundaries]` defines a `stream` boundary.
+- Planner and refinement-zone notes (empty zones, missing CRS, cell sizes clipped to the DEM pixel, skipped families) now reach the user as `UserWarning` messages and remain on `grid.notes`.
+- User vector geology maps now provide their contact face family on `regular` and read meshes as documented.
+- On a catchment mesh of one cell, a gridded recharge is now the mean over the catchment, not the pixel at its centre.
+- The linear reservoir integrates a recharge changed by a script, instead of the loaded record.
+- A rate given by pieces must have its unit written.
+- Monthly and yearly records now give recharge estimates, formulas and a volume closure.
+- A recharge comparison that cannot read a grid is skipped instead of stopping the run.
+- A lake cutoff wall now removes the lake cells and the spillway foot downstream of it.
+- A table of zone values (`path`) is read from the project folder, not from the current folder.
+- `drain = true` no longer crashes when the top layer is pinched out on a cell.
+- Lake inflow and withdrawal records now follow `outside_record`, and blank values are ignored.
+- Zone cuts that mix metres and percentages and are out of order are refused.
+- A lake mover to a reach is refused when there is no stream network.
+- A `Kv` that does not cover the active cells is refused.
+- `cutoff_wall = { auto = true }` works on a lake in several parts.
+- A change in the attributes or the projection of a shapefile now gives a new run.
+- A network score over days that hold no complete calendar year is refused, or reads the last step of these days with `state = "last"`, instead of the last step of the whole run.
+- `ftps://` without a port connects to port 21.
+- FTP delivery creates the folders of the address from the root, also when the login folder is elsewhere.
+- A delivery that fails no longer stops the other exports and the figures.
+- `deliver_to` expands `~`.
+- `hmp privacy <run name>` lists the run; a name that is no run is refused.
+- `hmp status` reads a dead run cleaned by `hmp privacy --clean`; cleaning a run being solved is refused.
+- `hmp install-binaries` downloads again after an install that was cut short.
+- `-o csv` quotes values that hold a comma.
+- The concentration of a solute is found when another solute name ends with the same letters.
+- `hmp compare` no longer shows options that have the same value written two ways.
+- MODFLOW-NWT: a dry cell is a missing value in the series of `[run.points]` and in `on_step`, as in the stored heads. It was -100 m.
+- MODFLOW-NWT: a cell that is dry at the end of a `steady` start begins the run at its bottom, not at -100 m.
+- MODFLOW-NWT: a side held at one head leaves the inactive layers of its cells inactive.
+- `solve` refuses (E407) a model with a part or a boundary class the solver does not read. It was dropped without a word.
+- The linear reservoir refuses a model without recharge with E405, and a written `model.initial` head, depth or `"bottom"` with E407.
+- Boussinesq refuses `model.drain.cells`, which it could not honour.
+- `hmp schema` accepts what a project file may write: a text with its unit, and the short form of a table. An editor underlined every example.
+- `hmp lock` takes `--data-root`, so a cache kept outside the project is pinned.
+- `[model.recharge]` with `steady_rate` alone is refused on a run with transient periods, which received no recharge.
+- The table of results of a campaign carries the SI unit of its parameters into the next sites table, so a project in m/day no longer reads m/s in m/day.
 
 ### Removed
 
@@ -82,10 +173,14 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[workflow] mode = "overview"` is removed and refused with the line to write, `mode = "prepare"`. A run in prepare mode with an `[overview]` section draws the catchment card: it seals `data_inventory`, draws the panels into `runs/<run>/figures/` and writes the page into `runs/<run>/report/`. On the same catchment and data the inventory and the ten panels are the same as those of the mode. A file without a mode that has `[overview]` and no `[simulation]` reads as prepare. A data section with no window takes the one of `[simulation.time]`, else the one of `[overview]`. A card identical to a completed one is given back like any run, and `--force` draws it again. `hydromodpy.run` no longer returns an `OverviewResult`, and `hmp show --report` finds the card of a site as the latest sealed run of that site that holds `data_inventory`, whatever its name. A run sealed by the mode is still read.
 - `hydromodpy_server`, the HTTP layer beside the wheel, is removed with its tests, its route in the Docker image and its how-to page. Every verb it served runs as a command: `hmp run request.json --base <project>` plays a JSON run request, and `docker run <image> run /project/request.json --base /project` plays it in the image. `hmp dev manage` now names `hmp ls`, and an image no longer exposes port 8765.
 - `hydromodpy.schema.config_schema.extract_property_schema` is removed. Only `hmp process` called it, to seal the sub-schema of a job.
+- The `at` argument of `pathlines.weights`.
+- Unused internal names `scoring.score_pair`, `scoring.RunScore`, `scoring.metric_names`, `errors.Interrupted`, `terrain.delineate.stream_threshold_cells`, `terrain.network.open_water_mask`, `terrain.network.scored_cells`, `terrain.network.share_outside`, `terrain.network_extent.parse_extent_duration`, `terrain.network_heads.concat_candidates`, `terrain.routing.cell_centroids_from_mesh`, `terrain.routing.upstream_area`, `terrain.routing.UpstreamArea`, and `terrain.routing.largest_drainable_share`.
+- Removed dead fields (`MeshInputs.dem`, `ZoneRegion.label`, `ZoneRegion.source_run`), the unreachable `regular` size-field note, and unused `quality()` arguments (`lines`, `target_size`, `extras`, `MeshQA.size_fidelity`).
+- `hydromodpy.model.COLUMNS`.
+- `hydromodpy.runs.network.flow_frequency`.
 
 ### Numbers
 
-<!-- numbers:begin -->
 - MODFLOW 6.8.2 corrects the flow of XT3D with Newton, the default on triangles. Heads moved by at most 6 mm over 23 cases, and the errors against the exact solutions are the same to three digits. A particle released under a water table above the top of its cell starts up to 2 cm lower.
 - `aquifer_to_lake` was wrong when a bank connection stands above the lake stage. On a small lake with two banks above its stage the flow was off by 36 %.
 - In a Boussinesq run, the constant-head flux of a cell held at a head that varies with time no longer includes a storage term. The budget error fell from 4.75 % to about 1e-3 % on one case and from 32.8 % to 1e-6 % on another. Heads do not change.
@@ -95,7 +190,24 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - dem_correc_type = "capped_breach" ends with a fill, and that fill raised cells that drain off the edge of the DEM, as dem_fill_closed_grid_edges did. On a 250 m DEM cut to an 8 x 9 km box, it raised 239 of 1 120 cells by up to 35.6 m. It now runs inside the same ring of one cell below the lowest ground and raises 56 cells by at most 5.6 m. On an 8 x 7 km rectangle at 25 m with its 500 m margin, the cells raised by more than 1 m fall from 6 795 to 421, and the largest raise from 42.3 m to 4.0 m. dem_correc_type = "breach" fills nothing, gives the same DEM with or without the ring, and is unchanged.
 - A Hub'Eau hydrometry site given by its 8-character code (J7083110) is answered by its station (J708311001). The cache then wrote an empty marker for the site code, so the next run read no gauge, without a warning. The site code now reads its station from the cache, and a section that loads nothing says so on screen. A marker written by 2.0.2 stays until hmp data remove --variable hydrometry --station-id <site> clears it.
 - With kind = "from_polyg_shp" and a DEM file larger than the domain, the DEM is now cut to the box of the polygon grown by its buffer and 500 m before the fill and the routing, the box a provider download already uses. A depression that spilled more than 500 m outside the buffer now spills at the edge of the box. On a DEM of the Finistère at 250 m the run falls from 8.6 s to 4 s and watershed_fill keeps the same values on all 648 cells.
-<!-- numbers:end -->
+- A monthly Explore2 recharge or runoff in mm/day is no longer divided by the days of the month.
+- A CSV climate source with `unit` is converted from that unit (m/day: x1000).
+- SHOM series no longer miss 23 hours every 32 days and on the last day. Set `refresh = true` to download a cached gauge again.
+- Dates written YYYYMMDD in a chronicle are no longer read as January 1970.
+- Residence times (figure and `pathlines`): each particle carries the recharge of its entry cell less what the cell gives back to the surface, shared by the particles that entered there. The exponential law uses the same flow.
+- Backward tracking in `pathlines`: weights are read where the water enters.
+- Recession line: K and Sy are means over the saturated volume of the catchment, and the stream length counts each stretch once, inside the catchment.
+- Off-centre `radial_island` synthetic domains now place `center_y` in north-up coordinates instead of mirroring it north-south.
+- `kge` and `correlation` now return NaN (with the usual warning in `kge`) on constant series affected by float rounding, matching `nse`.
+- `catch_area` of a multi-row watershed polygon file now measures the union area instead of summing overlapping rows.
+- Lumped runs with gridded recharge, and estimates or closures on monthly records, give other values.
+- An export `period` takes its last day whole with sub-daily steps.
+- A month of `flowing_at_least` or `dry_at_most` counts 30.4375 days and a year 365.25 days, as in HydroModPy 2.
+- The flow frequency of a network score covers the period of the score.
+- Without a delineated catchment, the runoff share of an inner gauge is over the active cells.
+- MODFLOW 6 with two layers or more: the vertical flow follows the real thickness of the top layer. Heads and exchanges move where that thickness varies.
+- Boussinesq with the PETSc closures: the budget holds the water dry cells lack as `budget_dry_deficit`, so it closes on the water really pumped, and the run warns.
+- Linear reservoir with only steady periods: no storage flux, and the stored depth is the one of the mean recharge of the period.
 
 ## [v2.0.2] - 2026-12-03
 

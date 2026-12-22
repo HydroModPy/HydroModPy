@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from shapely.geometry import box
 
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import Column
@@ -33,7 +34,9 @@ from hydromodpy.model.supports import (
     vector_zones,
     zone_fractions,
 )
+from hydromodpy.runs.identity import files_named
 from hydromodpy.terrain.dem import Raster
+from tests.unit.test_lake_cells import column_of, quads
 
 X0, Y0 = 351_234.5, 6_789_012.25
 BOUNDS = (X0, Y0, X0 + 20.0, Y0 + 20.0)
@@ -295,3 +298,26 @@ def test_declared_values_are_those_before_the_vertical_profile():
     assert declared["K"] == {"catchment": pytest.approx(5e-5, rel=1e-15)}
     assert declared["Kv"] == {"a": 1e-6, "b": 2e-6}
     assert np.isnan(declared["Sy"]["catchment"])
+
+
+def test_the_table_of_a_zonal_property_is_read_from_the_project_folder(tmp_path, monkeypatch):
+    """A file of the same name where the command runs from is not the table of the project."""
+    for folder, value in (("project", 1e-5), ("elsewhere", 1e-9)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "zones.csv").write_text(f"zone,value\na,{value}\n")
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    grid = quads(1, 3, 10.0, 10.0)
+    properties = {"K": PropertyValue(zones="geo", path="zones.csv")}
+    supports = {"geo": vector_zones("geo", [box(0, 0, 30, 10)], ["a"], ("a",))}
+    out = map_properties(
+        properties, grid, column_of(grid), supports=supports, folder=tmp_path / "project"
+    )
+    np.testing.assert_allclose(out["K"], 1e-5)
+    declared = declared_values(properties, tmp_path / "project")
+    assert declared == {"K": {"a": 1e-5}}
+
+
+def test_the_table_of_a_zonal_property_is_an_input_of_the_run(tmp_path):
+    (tmp_path / "zones.csv").write_text("zone,value\na,1e-5\n")
+    model = ModelOptions(K={"zones": "geo", "path": "zones.csv"})
+    assert files_named(model, tmp_path) == [tmp_path / "zones.csv"]

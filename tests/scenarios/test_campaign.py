@@ -155,7 +155,7 @@ def test_the_result_table_feeds_a_second_campaign_and_the_geopackage_opens(scrat
     results = read(scratch / "campaigns" / "camp.parquet")
     assert set(results["site"]) == {"a", "b", "c"}
     assert results.geometry.iloc[0].geom_type == "Polygon"
-    assert results["model.K"].tolist() == pytest.approx([1e-4, 2e-4, 1.5e-4])
+    assert results["model.K"].tolist() == ["0.0001 m/s", "0.0002 m/s", "0.00015 m/s"]
 
     second = run(results, make_case, call, parallel=3, name="second")
     assert (second["status"] == "completed").all()
@@ -167,7 +167,7 @@ def test_the_result_table_feeds_a_second_campaign_and_the_geopackage_opens(scrat
     assert len(opened) == 3
     assert opened.crs is not None
     assert opened.geometry.iloc[0].geom_type == "Polygon"
-    assert opened["model.K"].tolist() == pytest.approx([1e-4, 2e-4, 1.5e-4])
+    assert opened["model.K"].tolist() == results["model.K"].tolist()
 
 
 def test_a_project_with_a_sites_section_plays_its_cases(scratch):

@@ -21,7 +21,6 @@ from hydromodpy.terrain.routing import (
     build_downslope_metric,
     downslope_distance_to_mask,
     route_release_to_discharge,
-    upstream_area,
 )
 
 ELEV = st.floats(min_value=-100.0, max_value=2000.0, allow_nan=False, allow_infinity=False)
@@ -117,16 +116,11 @@ def test_accumulation_conserves_total_release_grows_downstream_and_is_linear(
     np.testing.assert_allclose(acc_sum, acc1 + acc2, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(acc_scaled, factor * acc1, rtol=1e-12, atol=1e-12)
 
-    # Single-outlet sloped plane: the outlet receives the whole catchment area and share == 1.
+    # Single-outlet sloped plane: the outlet receives the whole catchment release.
     rows, cols = np.divmod(np.arange(n), ncol)
     sloped = 10.0 * rows + 3.0 * cols + rng.uniform(0.0, 0.2, size=n)
     single_graph = build_downhill_graph(sloped, cells, centroids=centres)
-    areas = rng.uniform(1.0, 20.0, size=n)
     mask = np.ones(n, dtype=bool)
-    up = upstream_area(areas, single_graph, catchment_mask=mask)
-    assert up.m2[0] == pytest.approx(float(areas.sum()), rel=1e-12)
-    assert up.largest_drainable_share == pytest.approx(1.0, rel=1e-12)
-
     routed = route_release_to_discharge(q1, single_graph, catchment_mask=mask)
     assert routed[0] == pytest.approx(float(q1.sum()), rel=1e-12)
 

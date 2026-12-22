@@ -103,11 +103,14 @@ def si_value(
     return _bounded(pid, float(to_si(number, inline or unit, kind)), where)
 
 
-def zone_values(pid: str, field: PropertyValue) -> dict[str, float]:
-    """The SI value of each zone, from `values` or from the table file `path`."""
+def zone_values(pid: str, field: PropertyValue, folder: Path = Path(".")) -> dict[str, float]:
+    """The SI value of each zone, from `values` or from the table `path` of the project `folder`."""
     raw = field.values
     if raw is None:
-        with Path(field.path).open(encoding="utf-8-sig", newline="") as stream:
+        table = folder / field.path
+        if not table.is_file():
+            raise ConfigError(f"[model.{pid}] has no file {table}, check path", code="E101")
+        with table.open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         for column in (field.key_column, field.value_column):
             if not rows or column not in rows[0]:
@@ -119,7 +122,9 @@ def zone_values(pid: str, field: PropertyValue) -> dict[str, float]:
     return {str(k): si_value(pid, v, field.unit, f"zone {k!r}") for k, v in raw.items()}
 
 
-def declared_values(properties: Mapping[str, PropertyValue]) -> dict[str, dict[str, float]]:
+def declared_values(
+    properties: Mapping[str, PropertyValue], folder: Path = Path(".")
+) -> dict[str, dict[str, float]]:
     """The value the user declared for each property, `{property: {zone: SI value}}`.
 
     It is the value before the vertical profile, so a decay with depth does not change it. A
@@ -129,7 +134,7 @@ def declared_values(properties: Mapping[str, PropertyValue]) -> dict[str, dict[s
     declared = {}
     for pid, field in properties.items():
         if field.zones is not None:
-            zones = zone_values(pid, field)
+            zones = zone_values(pid, field, folder)
         else:
             value = float("nan") if field.map is not None else si_value(pid, field.value)
             zones = {CATCHMENT: value}
@@ -216,6 +221,7 @@ def _zonal(
     grid: Grid,
     supports: Mapping[str, Support],
     fractions: dict[str, ZoneFractions],
+    folder: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
     sid = field.zones
     if sid not in supports:
@@ -225,7 +231,7 @@ def _zonal(
         )
     if sid not in fractions:
         fractions[sid] = zone_fractions(grid, supports[sid])
-    shares, values = fractions[sid], zone_values(pid, field)
+    shares, values = fractions[sid], zone_values(pid, field, folder)
     if missing := [k for k in shares.keys if k not in values]:
         raise ConfigError(
             f"[model.{pid}] has no value for the zones {', '.join(sorted(missing))} of {sid!r}, add them",
@@ -244,6 +250,7 @@ def _map_one(
     maps: Mapping[str, Raster],
     fractions: dict[str, ZoneFractions],
     read: dict[tuple[str, str], np.ndarray],
+    folder: Path,
 ) -> np.ndarray:
     n, nlay = len(grid.cells), interfaces.shape[0] - 1
     covered, scale = None, 1.0
@@ -261,7 +268,7 @@ def _map_one(
         base = np.where(covered, read[key], 0.0)
         scale = float(to_si(1.0, field.unit, KINDS[pid]))
     elif field.zones is not None:
-        base, covered = _zonal(pid, field, grid, supports, fractions)
+        base, covered = _zonal(pid, field, grid, supports, fractions, folder)
     else:
         base = np.full(n, si_value(pid, field.value))
     profile = field.profile
@@ -283,19 +290,23 @@ def map_properties(
     *,
     supports: Mapping[str, Support] | None = None,
     maps: Mapping[str, Raster] | None = None,
+    folder: Path = Path("."),
 ) -> dict[str, np.ndarray]:
     """Map the declared properties to `(nlay, n)` float64 SI arrays on `column` interfaces."""
     interfaces = np.vstack([np.asarray(column.ground)[None, :], np.asarray(column.botm)])
     fractions: dict[str, ZoneFractions] = {}
     read: dict[tuple[str, str], np.ndarray] = {}
     mapped = {
-        pid: _map_one(pid, field, grid, interfaces, supports or {}, maps or {}, fractions, read)
+        pid: _map_one(
+            pid, field, grid, interfaces, supports or {}, maps or {}, fractions, read, folder
+        )
         for pid, field in properties.items()
     }
     active = np.asarray(column.idomain) > 0
     require_positive(mapped["K"], active, "K", properties["K"])
-    if "K22" in mapped:
-        require_positive(mapped["K22"], active, "K22", properties["K22"])
+    for pid in ("Kv", "K22"):
+        if pid in mapped:
+            require_positive(mapped[pid], active, pid, properties[pid])
     out = {"K": mapped["K"], "K33": mapped.get("Kv")}
     zero = np.zeros_like(mapped["K"])
     out["Sy"], out["Ss"] = mapped.get("Sy", zero), mapped.get("Ss", zero.copy())

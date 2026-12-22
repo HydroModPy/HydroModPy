@@ -12,7 +12,8 @@ m3 s-1 day-1 on figures). The non-linear Boussinesq (1904) solution predicts:
 - late time:  `b = 3/2` with `a = 4.804 * (sides / 2) * K^(1/2) * L / (Sy * A^(3/2))`,
 - linear law: `b = 1` (exponential reservoir),
 
-where `K` is hydraulic conductivity (m s-1), `Sy` specific yield (-), `L` draining stream
+where `K` is hydraulic conductivity (m s-1), `Sy` specific yield (-), both means over the
+saturated volume of the catchment at the last period, `L` draining stream
 length (m), `A` aquifer area (m2) and `sides` the number of draining banks (2 symmetric, 1 for
 a single hillslope). The lower envelope (5th percentile of residuals) isolates pure groundwater
 drainage from faster losses.
@@ -34,9 +35,10 @@ from hydromodpy.runs.run import Run
 from hydromodpy.runs.score import observed_on, record_of
 
 from . import theme
+from .backdrop import outline_of
 from .quantities import MM_PER_DAY, shown
-from .timeseries import catchment_recharge
-from .zones import zone_area, zone_cells
+from .timeseries import catchment_recharge, record_on
+from .zones import saturated_thickness, zone_area, zone_cells
 
 SECONDS_PER_DAY = 86_400.0
 BRUTSAERT_NIEBER_CONSTANT = 4.804  # Brutsaert and Nieber (1977) late-time non-linear drainage
@@ -369,15 +371,16 @@ def _recharge_rate(run: Run, n_steps: int) -> np.ndarray | None:
 
 
 def _observed_discharge(run: Run, bounds: np.ndarray, station: str | None) -> np.ndarray | None:
-    """The record on the periods of the run, None when it keeps none and no station was asked."""
-    try:
-        record = record_of(run, "discharge", station)
-        seconds = bounds.astype("datetime64[s]")
-        return observed_on(seconds[:, 0], seconds[:, 1], "discharge", record, None).values
-    except HmpError:
-        if station is not None:
-            raise
-        return None
+    """The record on the periods of the run, None when it keeps none and no station was asked.
+    Several gauges and no `station` are refused."""
+    seconds = bounds.astype("datetime64[s]")
+    starts, ends = seconds[:, 0], seconds[:, 1]
+    values = record_on(run, "discharge", station, starts, ends, None)
+    if values is None and station is not None:  # a named gauge must give its measure, or say why
+        values = observed_on(
+            starts, ends, "discharge", record_of(run, "discharge", station), None
+        ).values
+    return values
 
 
 def _theoretical_line_of_run(
@@ -408,14 +411,21 @@ def _theoretical_line_of_run(
 
 
 def _zone_mean(run: Run, name: str) -> float | None:
-    """The mean of a property over the active cells of the catchment, None when it is not positive."""
+    """The mean of a property over the water of the catchment, None when it is not positive.
+
+    Each cell and layer weighs its area times its saturated thickness, so a thin top layer does not
+    count as much as a thick deep one.
+    """
     try:
         values = np.asarray(run.field(name).values, dtype=float)
+        water = saturated_thickness(run) * run.field("cell_area").values * zone_cells(run)
     except NotFoundError:
         return None
-    active = (np.asarray(run.field("cell_activity").values) > 0) & zone_cells(run)
-    kept = values[active & np.isfinite(values)]
-    return float(np.mean(kept)) if kept.size and np.mean(kept) > 0.0 else None
+    water = np.where(np.isfinite(values), water, 0.0)
+    if not water.sum() > 0.0:
+        return None
+    mean = float(np.average(np.where(water > 0.0, values, 0.0), weights=water))
+    return mean if mean > 0.0 else None
 
 
 def _stream_geometry(run: Run, kind: str, stream_length: float | None) -> tuple[float | None, int]:
@@ -432,8 +442,9 @@ def _stream_geometry(run: Run, kind: str, stream_length: float | None) -> tuple[
     for name in NETWORK_TABLES:
         if name in run.tables():
             frame = run.table(name)
-            if len(frame):
-                return float(frame.geometry.length.sum()), 2
+            if len(frame):  # each stretch once, and only over the area of the law
+                zone = outline_of(run.grid(), zone_cells(run))
+                return float(frame.geometry.union_all().intersection(zone).length), 2
     return None, 2
 
 

@@ -204,6 +204,19 @@ REFUSALS = [
         "E1002",
     ),
     (
+        "cycle in reach graph",
+        lambda: reach_network(
+            link_id=np.array([[1, 2]]),
+            d8=np.array([[2, 32]]),  # east into link 2, west back into link 1
+            acc=np.array([[1.0, 2.0]]),
+            top_dem=np.array([[10.0, 10.0]]),
+            transform=Affine(*TRANSFORM),
+            crs_wkt="X",
+            dem_res_m=RES,
+        ),
+        "E1002",
+    ),
+    (
         "grid shape mismatch",
         lambda: reach_network(
             link_id=grids()[1],

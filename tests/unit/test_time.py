@@ -169,6 +169,47 @@ def test_a_record_that_starts_after_the_first_period_is_not_covered():
     assert not hmp_time.covers(FIVE_DAY, stamps)
 
 
+def test_covers_refuses_a_record_stopping_inside_a_period_or_holding_a_long_hole():
+    monthly = hmp_time.axis("2020-01-01", "2020-02-29", 1, "month")
+    assert hmp_time.covers(monthly, pd.date_range("2020-01-01", "2020-02-29", freq="D"))
+    assert hmp_time.covers(monthly, pd.date_range("2020-01-31", periods=2, freq="ME"))
+    assert not hmp_time.covers(monthly, pd.date_range("2020-01-01", "2020-02-03", freq="D"))
+
+    daily = hmp_time.axis("2020-01-01", "2020-12-31", 1, "day")
+    assert hmp_time.covers(daily, pd.date_range("2020-01-01", periods=12, freq="MS"))
+    assert hmp_time.covers(daily, pd.date_range("2020-01-31", periods=12, freq="ME"))
+    with_hole = pd.date_range("2020-01-01", "2020-01-31", freq="D").append(
+        pd.date_range("2020-12-01", "2020-12-31", freq="D")
+    )
+    assert not hmp_time.covers(daily, with_hole)
+    # One missing day (one step) still passes; two missing days (longer than one step) fail.
+    short = hmp_time.axis("2020-01-01", "2020-01-06", 1, "day")
+    assert hmp_time.covers(
+        short,
+        pd.DatetimeIndex(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-05", "2020-01-06"]),
+    )
+    assert not hmp_time.covers(
+        short, pd.DatetimeIndex(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-06"])
+    )
+
+
+def test_observed_on_periods_holds_month_end_and_year_end_stamps_over_their_span():
+    daily_q1 = hmp_time.axis("2020-01-01", "2020-03-31", 1, "day")
+    stamps_me = pd.date_range("2020-01-31", periods=3, freq="ME")
+    got = hmp_time.observed_on_periods(
+        hmp_time.starts(daily_q1), daily_q1.ends, stamps_me, [1.0, 2.0, 3.0], "mean"
+    )
+    assert np.isfinite(got).all()
+    assert got[0] == 1.0 and got[30] == 1.0 and got[31] == 2.0 and got[60] == 3.0 and got[-1] == 3.0
+
+    monthly_2y = hmp_time.axis("2020-01-01", "2021-12-31", 1, "month")
+    stamps_ye = pd.date_range("2020-12-31", periods=2, freq="YE")
+    got_y = hmp_time.observed_on_periods(
+        hmp_time.starts(monthly_2y), monthly_2y.ends, stamps_ye, [10.0, 20.0], "mean"
+    )
+    np.testing.assert_allclose(got_y, [10.0] * 12 + [20.0] * 12)
+
+
 @pytest.mark.parametrize(
     ("stamps", "match"),
     [

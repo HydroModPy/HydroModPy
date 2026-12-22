@@ -384,11 +384,10 @@ class Trials:
                 except Exception as error:  # noqa: BLE001 - it is said, and tried again next time
                     lost[name] = what_failed(error)
                     continue
-                runs = self.session.journal.document["runs"]
                 what = "the answer" if best else f"trial {trial.number}"
                 where = f" on {site}" if len(self.session.sites) > 1 else ""
-                self.session.journal.write(
-                    runs=runs | {done: f"{what} of the phase {self.group.phase.name}{where}"}
+                self.session.journal.keep_run(
+                    done, f"{what} of the phase {self.group.phase.name}{where}"
                 )
                 if best:
                     answers[site] = done
@@ -489,6 +488,8 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
                 "are, give the accuracy of the measurements"
             )
         stations = table["station"].astype("category").cat.codes.to_numpy()[kept]
+        times = table["time"].to_numpy()[kept]
+        days = None if np.isnat(times).any() else (times - times[0]) / np.timedelta64(1, "D")
         signed = None
         if how["signed"]:
             gap = series[:, 0] - table["observed"].iloc[0]
@@ -507,6 +508,8 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
                 series[1 + space.size :].reshape(len(ranges), 2, series.shape[1]),
                 how["accuracy"],
                 signed,
+                days,
+                how["step_days"],
             )
         )
     played = [

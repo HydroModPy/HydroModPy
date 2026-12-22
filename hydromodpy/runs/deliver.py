@@ -218,7 +218,7 @@ def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
 
 def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool = False) -> int:
     parts = urlsplit(url)
-    host, port = parts.hostname or "", parts.port or (990 if tls else 21)
+    host, port = parts.hostname or "", parts.port or 21  # ftps is explicit TLS, on the same port
     client = ftplib.FTP_TLS(context=ssl.create_default_context()) if tls else ftplib.FTP()
     client.connect(host, port, timeout=30)
     try:
@@ -228,6 +228,7 @@ def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool 
         if tls:
             client.prot_p()
         remote = parts.path or "/"
+        client.cwd("/")  # the folders of the address start at the root, not at the login folder
         for part in [p for p in posixpath.dirname(remote).split("/") if p]:
             with contextlib.suppress(ftplib.error_perm):
                 client.mkd(part)  # fails when the part exists

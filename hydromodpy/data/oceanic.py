@@ -157,11 +157,11 @@ def _download(call: Call, gauge: str, start: datetime, end: datetime):
     chunks = []
     current = start
     while current <= end:
-        chunk_end = min(current + timedelta(days=CHUNK_DAYS), end)
+        chunk_end = min(current + timedelta(days=CHUNK_DAYS - 1), end)
         url = (
             f"{API_BASE}/observation/json/{gauge}?sources=3"
             f"&dtStart={current:%Y-%m-%d}T00%3A00%3A00Z"
-            f"&dtEnd={chunk_end:%Y-%m-%d}T00%3A00%3A00Z&interval=60"
+            f"&dtEnd={chunk_end:%Y-%m-%d}T23%3A00%3A00Z&interval=60"
         )
         data = (http.get_json(call, url, timeout=60.0) or {}).get("data", [])
         if data:
@@ -172,7 +172,7 @@ def _download(call: Call, gauge: str, start: datetime, end: datetime):
     frame = pd.concat(chunks, ignore_index=True)
     frame["value"] = pd.to_numeric(frame["value"], errors="coerce") + zh_ref
     frame["timestamp"] = pd.to_datetime(frame["timestamp"])
-    return frame[frame["timestamp"] <= end]
+    return frame[frame["timestamp"] < end + timedelta(days=1)]  # `end` is the last day, included
 
 
 def _one_gauge(

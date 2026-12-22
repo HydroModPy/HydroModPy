@@ -21,6 +21,7 @@ from shapely.geometry import box
 
 from hydromodpy.errors import DisplayError
 from hydromodpy.figures import sites as figures
+from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.zarr_store import FolderStore
 from tests.unit.run_folders import N_CELLS, N_LAYERS, make_run
 
@@ -38,8 +39,8 @@ RECORD[DAYS.get_loc(pd.Timestamp("2002-03-01"))] = 9.0  # the stamp of the March
 
 
 def make_runs(root: Path) -> Path:
-    """Three sealed runs under `<root>/runs`, each with its own discharge series at the catchment."""
-    store = None
+    """Three sealed runs under `<root>/runs`, each with its own discharge series at the catchment
+    and the same record."""
     for name, values in DISCHARGE.items():
         run = make_run(root, name)
         for table in ("timeseries", "records"):
@@ -62,21 +63,21 @@ def make_runs(root: Path) -> Path:
                 }
             ),
         )
-    store.write_table(
-        "records",
-        pd.DataFrame(
-            {
-                "variable": ["discharge"] * len(DAYS),
-                "station_id": ["NANCON"] * len(DAYS),
-                "time": DAYS,
-                "value": RECORD,
-                "unit": ["m3 s-1"] * len(DAYS),
-                "source": "observed",
-                "x": [5.0] * len(DAYS),
-                "y": [45.0] * len(DAYS),
-            }
-        ),
-    )
+        store.write_table(
+            "records",
+            pd.DataFrame(
+                {
+                    "variable": ["discharge"] * len(DAYS),
+                    "station_id": ["NANCON"] * len(DAYS),
+                    "time": DAYS,
+                    "value": RECORD,
+                    "unit": ["m3 s-1"] * len(DAYS),
+                    "source": "observed",
+                    "x": [5.0] * len(DAYS),
+                    "y": [45.0] * len(DAYS),
+                }
+            ),
+        )
     return root / "runs"
 
 
@@ -265,3 +266,18 @@ def test_ensemble_band_draws_the_band_the_median_and_the_measure(sites):
     np.testing.assert_allclose(median.get_ydata(), 2.0 + 0.1 * np.arange(12))
     measured = next(line for line in ax.lines if line.get_label() == "measured")
     assert measured.get_ydata()[1] == pytest.approx(3.0)  # the mean over the step, not the stamp
+
+
+def test_the_gauge_of_one_site_is_not_drawn_over_a_band_of_sites(scratch):
+    root = make_runs(scratch)
+    names = sorted(one.name for one in root.iterdir() if (one / "tables").is_dir())
+    table = pd.DataFrame({"run": names})
+    run = open_run(root / names[1])
+    records = run.table("records").drop(columns="run_id", errors="ignore")
+    records["value"] *= 2.0
+    (run.path / "tables" / "records.parquet").unlink()
+    FolderStore(run.path, run.run_id, n_cells=20, n_layers=3, precision="exact").write_table(
+        "records", records
+    )
+    band = figures.ensemble_band_table(table, "discharge", station="catchment", runs=root)
+    assert "observed" not in band

@@ -27,6 +27,20 @@ MONTHS = axis("2003-01-01", "2003-03-31", 1, "month", first_period_steady=True)
         ({"values": [], "unit": "mm/day"}, "values"),
         ({"value": 1.0}, "write the unit"),
         ({"path": "r.csv"}, "write the unit"),
+        ({"pieces": [{"start": "2001-01-01", "path": "r.csv"}]}, "write the unit"),
+        ({"pieces": [{"start": "2001-01-01", "value": 1.0}]}, "write the unit"),
+        ({"pieces": [{"start": "2001-01-01", "by_month": [1.0] * 12}]}, "write the unit"),
+        (
+            {
+                "pieces": [
+                    {
+                        "start": "2001-01-01",
+                        "by_season": {"winter": 1, "spring": 1, "summer": 1, "autumn": 1},
+                    }
+                ]
+            },
+            "write the unit",
+        ),
         ({"unit": "mm/day"}, "remove it"),
         ({"value": 1.0, "unit": "m"}, "m"),
         ({"value": -1.0, "unit": "mm/day", "negative": "refuse"}, ">= 0"),
@@ -47,6 +61,7 @@ def test_recharge_options_refuses(body, pattern):
     [
         ({"rate": {"value": -1.0, "unit": "mm/day"}}, ">= 0"),
         ({"rate": 1.0}, "write the unit"),
+        ({"rate": {"pieces": [{"start": "2001-01-01", "path": "e.csv"}]}}, "write the unit"),
         ({"rate": {"value": 1.0, "unit": "kg"}}, "kg"),
         ({"surface_offset": -1.0}, "surface_offset"),
         ({"extinction_depth": 0.0}, "extinction_depth"),
@@ -198,3 +213,11 @@ def test_recharge_traits():
     assert TRAITS["etp"][1](EtpOptions()) is True
     assert TRAITS["recharge"][0] == "model.recharge"
     assert TRAITS["etp"][0] == "model.evapotranspiration"
+
+
+def test_a_steady_rate_alone_does_not_leave_the_transient_periods_dry():
+    alone = RechargeOptions.model_validate({"steady_rate": "1 mm/day"})
+    with pytest.raises(ConfigError, match="transient periods receive nothing"):
+        recharge_rates(alone, MONTHS, 2)
+    steady = axis("2003-01-01", "2003-01-31", 1, "month", first_period_steady=True)
+    assert recharge_rates(alone, steady, 2).recharge[0, 0] == pytest.approx(1e-3 / 86400.0)

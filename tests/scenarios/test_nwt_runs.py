@@ -8,14 +8,19 @@ pipeline on a small NWT project. The validation grid compares the heads to the e
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from hydromodpy.call import Call
 from hydromodpy.config.load import load
+from hydromodpy.model.initial import SteadyStart
 from hydromodpy.pipeline.run import run
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import mf6, nwt, solve
+from hydromodpy.solvers import Request, mf6, nwt, solve
+from hydromodpy.store import MemoryStore
+from tests.unit.test_mf6_build import fixed_head, small_model, time_axis
 from validation_cases.cases import dupuit_fixed_head_1d
 from validation_cases.grid import CLOSURE
 
@@ -201,3 +206,41 @@ def test_the_whole_chain_runs_end_to_end_on_an_nwt_project(scratch):
     # the run folder is sealed and holds the head field
     assert (done.path / "outcome.json").is_file()
     assert (done.path / "fields.zarr").is_dir()
+
+
+def drying_model(**changes):
+    """Three rows of five cells whose bottom falls to the east, held at 3 m there."""
+    bottom = np.tile([9.0, 9.0, 5.0, 1.0, 0.0], 3)[None]
+    model = small_model(nrow=3, ncol=5, recharge=1e-10, **changes)
+    held = fixed_head([4, 9, 14], np.full((model.time.ends.size, 3), 3.0), "east_side", "east")
+    column = dataclasses.replace(model.column, botm=bottom)
+    return dataclasses.replace(model, column=column, boundaries=(held,))
+
+
+@pytest.mark.skipif(not solver_binary("mfnwt").is_file(), reason="mfnwt binary is missing")
+def test_a_dry_cell_is_missing_in_the_store_the_observations_and_each_step(scratch):
+    seen = []
+    sim = solve(
+        drying_model(),
+        "modflow_nwt",
+        nwt.Options(),
+        Call.local(scratch),
+        on_step=lambda view: seen.append(view.head[0, 5]),
+    )
+    store = MemoryStore()
+    nwt.read(sim, store)
+    asked = [Request(id="dry", name="head", support="cell", cell=(0, 1, 0))]
+    assert np.isnan(store.fields["head"][-1, 0, 5])
+    assert np.isnan(nwt.observe(sim, asked)["dry"]).all()
+    assert np.isnan(seen).all()
+
+
+@pytest.mark.skipif(not solver_binary("mfnwt").is_file(), reason="mfnwt binary is missing")
+def test_a_cell_dry_at_the_steady_start_begins_at_its_bottom(scratch):
+    model = drying_model(time=time_axis((500.0, 5.0)), initial=SteadyStart())
+    sim = solve(model, "modflow_nwt", nwt.Options(), Call.local(scratch))
+    start = sim.native["flopy"].bas6.strt.array.reshape(1, 15)
+    assert start[0, 6] == 9.0
+    store = MemoryStore()
+    nwt.read(sim, store)
+    assert store.tables["mass_balance"]["percent_error"].abs().max() < 0.2

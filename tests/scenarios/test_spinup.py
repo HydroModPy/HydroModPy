@@ -22,6 +22,7 @@ def spinup_project(scratch, *sets: str):
     return small(
         scratch,
         "run.keep_solver_files=true",
+        'run.first_period="transient"',
         "run.spinup.tol_head=0.05",
         "run.spinup.tol_stage=0.05",
         *sets,

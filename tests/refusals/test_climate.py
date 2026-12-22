@@ -139,19 +139,18 @@ def test_a_station_absent_from_the_location_file_is_refused(scratch):
     assert caught.value.code == "E204"
 
 
-def test_the_source_unit_of_a_climate_chronicle_is_left_to_the_grids(scratch):
-    # A climate file source passes no default unit: the station's own unit wins, else the
-    # internal unit of the variable is used with a warning.
+def test_a_location_unit_against_the_written_unit_is_refused(scratch):
     (scratch / "recharge_file_LOC.csv").write_text("id,x,y,crs,unit\nA,1,2,EPSG:2154,mm/day\n")
     (scratch / "recharge_file_A_20200101_20200102_D.csv").write_text(
         "datetime,value\n2020-01-01,1\n"
     )
-    loaded = climate.SOURCES["recharge_file"](
-        climate.FileSeries(source="file", path=Path("."), unit="m/s"),
-        req(scratch),
-        Call.local(scratch),
-    )
-    assert loaded.records[0].values.tolist() == [1.0]
+    with pytest.raises(DataError, match="Make them agree") as caught:
+        climate.SOURCES["recharge_file"](
+            climate.FileSeries(source="file", path=Path("."), unit="m/s"),
+            req(scratch),
+            Call.local(scratch),
+        )
+    assert caught.value.code == "E201"
 
 
 def test_a_missing_unit_is_taken_as_the_internal_unit_with_a_warning(scratch):

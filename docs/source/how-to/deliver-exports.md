@@ -53,12 +53,12 @@ The longest prefix that matches the address gives the identity. A password is wr
 named by `password_file`. An `sftp://` address needs the `sftp` extra,
 `pip install "hydromodpy[sftp]"`. It reads the keys your `ssh` already knows. For a server that
 is not there, the refusal prints the fingerprint to check and to write as `host_fingerprint` in
-its block. Plain `ftp://` sends the password in clear, so use `ftps://` when the server has it.
+its block. `ftps://` is explicit TLS on port 21, unless the address names a port. Plain `ftp://` sends the password in clear, so use `ftps://` when the server has it.
 
 ## When it fails
 
 Each file is pushed under a `.part` name, renamed once whole, and its size checked. A failed
-attempt is retried twice. After the third one `hmp run` stops with `HMPY.E205`. The run itself is
-already completed and stays so, but the exports and figures after that block are not written.
-Run the same command again. The run is given back without a new solve and its exports are written
-and sent again.
+attempt is retried twice. After the third one the delivery has failed. The other exports and the
+figures are still written, then `hmp run` stops with `HMPY.E205` and a non zero exit. The run
+itself is completed and stays so. Run the same command again. The run is given back without a new
+solve and its exports are written and sent again.

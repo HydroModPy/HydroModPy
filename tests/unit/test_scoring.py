@@ -115,6 +115,12 @@ def test_constant_observations_score_nan_in_nse():
 def test_the_kge_warns_and_scores_nan_when_a_division_is_undefined():
     with pytest.warns(UserWarning, match="constant"):
         assert math.isnan(scoring.kge([1, 2, 3], [2, 2, 2])["kge"])
+    with pytest.warns(UserWarning, match="constant"):
+        assert math.isnan(scoring.kge([0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3], [0.1] * 7)["kge"])
+    with pytest.warns(UserWarning, match="constant"):
+        assert math.isnan(scoring.kge([0.1] * 7, [0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3])["kge"])
+    assert math.isnan(scoring.correlation([0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3], [0.1] * 7))
+    assert math.isnan(scoring.correlation([0.1] * 7, [0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3]))
 
 
 def test_a_shape_mismatch_is_refused():
@@ -210,25 +216,16 @@ def test_a_bad_cost_margin_is_refused(value, words):
         scoring.parse_cost_margin(value)
 
 
-def test_a_run_scores_none_never_nan_on_the_finite_pairs():
-    got = scoring.score_pair("nse_log", [nan, 1.0], [2.0, nan])
-    assert (got.value, got.n_samples, got.n_clipped) == (None, 0, 0)
-    got = scoring.score_pair("nse", [1.0, 2.0, 3.0], [2.0, 2.0, 2.0])
-    assert (got.value, got.n_samples, got.n_clipped) == (None, 3, None)
-
-
-def test_a_network_metric_is_not_a_run_score():
-    with pytest.raises(ValueError, match="network"):
-        scoring.score_pair("distance_gap", [1.0, 2.0], [1.0, 2.0])
-
-
 def test_the_table_holds_the_metrics_with_their_direction_and_flags():
     assert len(scoring.METRICS) == 18
     for row in scoring.METRICS.values():
         assert row.best in ("max", "min", "zero", "one")
         assert callable(row.fn) and row.doc
-    assert scoring.metric_names("network") == ("distance_gap", "distance_mean")
-    assert len(scoring.metric_names("trial")) == 11
-    assert len(scoring.metric_names("run")) == 12
+    assert tuple(n for n, m in scoring.METRICS.items() if m.network) == (
+        "distance_gap",
+        "distance_mean",
+    )
+    assert sum(1 for m in scoring.METRICS.values() if m.trial) == 11
+    assert sum(1 for m in scoring.METRICS.values() if m.run) == 12
     assert scoring.METRICS["bfi_error"].series == ("discharge",)
     assert scoring.metric_best("nse") == "max"

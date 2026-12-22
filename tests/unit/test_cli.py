@@ -7,6 +7,7 @@ seconds by the default solver.
 
 from __future__ import annotations
 
+import csv
 import json
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import hydromodpy
-from hydromodpy.cli.main import main
+from hydromodpy.cli.main import main, printed
 from tests.small_project import small_file
 
 CLONE = Path(hydromodpy.__file__).parent.parent
@@ -43,9 +44,12 @@ def test_every_verb_once_with_valid_json(project, capsys):
     capsys.readouterr()
     assert main(["check", str(file), "-o", "json"]) == 0
     assert _json(capsys, 0)["valid"] is True
-    assert main(["spinup", str(file), "--set", "run.spinup.max_cycles=2", "-o", "json"]) == 0
+    assert main(["check", str(file), "--inputs", "-o", "json"]) == 0
+    assert _json(capsys, 0)["periods"] >= 1
+    transient = ["--set", 'run.first_period="transient"', "--set", "run.spinup.max_cycles=2"]
+    assert main(["spinup", str(file), *transient, "-o", "json"]) == 0
     assert isinstance(_json(capsys, 0), list)
-    assert main(["replay", run, "-o", "json"]) == 0
+    assert main(["replay", run, "--strict", "-o", "json"]) == 0
     again = _json(capsys, 0)
     assert (
         Path(again["run"]) == scratch / "runs" / "small_replay"
@@ -215,3 +219,68 @@ def test_a_comparison_names_what_differs(project, capsys):
     runs = [str(scratch / "runs" / name) for name in ("small", "small_v2")]
     assert main(["compare", *runs, "-o", "json"]) == 0
     assert "model.K" in {row["name"] for row in _json(capsys, 0)}
+
+
+def test_csv_quotes_a_value_that_holds_a_comma():
+    text = printed({"label": "failed", "reason": "no head, no budget"}, "csv")
+    assert list(csv.reader(text.splitlines())) == [
+        ["label", "failed"],
+        ["reason", "no head, no budget"],
+    ]
+
+
+def test_privacy_takes_the_name_of_a_run(project, capsys, monkeypatch):
+    scratch, _ = project
+    monkeypatch.chdir(scratch)
+    capsys.readouterr()
+    assert main(["privacy", "small", "-o", "json"]) == 0
+    assert _json(capsys, 0), "a run says where it was solved"
+    assert main(["privacy", "nothing"]) != 0
+    assert "HMPY.E" in capsys.readouterr().err
+
+
+def test_verify_takes_a_published_folder_and_refuses_a_changed_one(project, capsys):
+    scratch, _ = project
+    target = scratch / "published"
+    assert main(["publish", str(scratch / "runs" / "small"), str(target), "-o", "json"]) == 0
+    capsys.readouterr()
+    assert main(["verify", str(target), "-o", "json"]) == 0
+    assert _json(capsys, 0)["whole"] is True
+    (target / "runs" / "small" / "config.toml").write_text("")
+    assert main(["verify", str(target)]) != 0
+    assert "HMPY.E800" in capsys.readouterr().err
+
+
+def test_compare_reads_the_values_and_not_the_way_they_are_written(project, capsys):
+    scratch, file = project
+    run = str(scratch / "runs" / "small")
+    assert main(["replay", run, "-o", "json"]) == 0
+    capsys.readouterr()
+
+    def differences(other: str) -> set[str]:
+        assert main(["compare", run, str(scratch / "runs" / other), "-o", "json"]) == 0
+        return {row["name"] for row in _json(capsys, 0) if row["what"] == "option"}
+
+    assert not {"model.thickness", "model.K"} & differences("small_replay")
+    sets = ["--set", "run.name=thick", "--set", "model.thickness=31 m"]
+    assert main(["run", str(file), *sets, "-o", "json"]) == 0
+    capsys.readouterr()
+    assert "model.thickness" in differences("thick")
+
+
+def test_a_strict_replay_fails_on_a_gap(project, capsys, monkeypatch):
+    from hydromodpy.pipeline import replay as module
+
+    monkeypatch.setattr(module, "gaps", lambda first, second: {"head": 0.02, "drain_flux": 0.0})
+    run = str(project[0] / "runs" / "small")
+    assert main(["replay", run]) == 0
+    assert main(["replay", run, "--strict"]) != 0
+    assert "'head': 0.02" in capsys.readouterr().err
+
+
+def test_check_inputs_names_a_file_that_is_missing(project, capsys):
+    file = str(project[1])
+    absent = ["--set", 'data.temperature={sources=[{source="file", path="absent.csv"}]}']
+    assert main(["check", file, *absent]) == 0
+    assert main(["check", file, *absent, "--inputs"]) != 0
+    assert "absent.csv" in capsys.readouterr().err

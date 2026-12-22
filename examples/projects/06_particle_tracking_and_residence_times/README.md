@@ -21,9 +21,9 @@ python py1_run_and_plot.py
 ## The model and the particles
 
 The first layer is 6.6 m thick on average and the last 254 m; K reads 1e-6 m/s in the first layer
-and 6.2e-10 m/s in the last. The water table ranges from 1117 to 2216 m, 34.3 m under the ground
-on average, and seeps in 14.7 % of the cells of the box. The discharge at the outlet is 4197
-m3/day and the water balance closes to 6.2e-06 %.
+and 6.2e-10 m/s in the last. The water table ranges from 1117 to 2216 m, 34.4 m under the ground
+on average, and seeps in 14.5 % of the cells of the box. The discharge at the outlet is 4199
+m3/day and the water balance closes to 5.7e-06 %.
 
 PRT tracks forward only: one particle starts at the top of each cell and travels with the flow
 until it leaves the aquifer, most of them in a seepage cell. Its travel time is the time its

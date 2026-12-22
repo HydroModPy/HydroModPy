@@ -32,14 +32,15 @@ is refused, unless you give `--force`.
 In the copy, the paths, the host name and the user name of your machine are removed, and the
 seal is made again.
 
-From Python, `verify` checks every file against its digest, every input of every run against its
-provenance, and every seal. It gives an empty list when the copy is whole:
+`hmp verify` checks every file against its digest, every input of every run against its
+provenance, and every seal. It stops with the list of the problems when the folder is not whole:
 
-```python
-from hydromodpy.runs.publish import verify
-
-print(verify("nancon_sim"))
+```bash
+hmp verify nancon_sim
 ```
+
+From Python, `hydromodpy.runs.publish.verify(folder)` gives the same list, empty when the copy is
+whole.
 
 ## Replay the copy
 
@@ -74,3 +75,6 @@ input. A run with `--frozen` reads only what the lock pins and refuses anything 
 hmp lock project.toml
 hmp run project.toml --frozen
 ```
+
+`hmp lock project.toml --check` asks whether the files still match the lock, without a run. It
+writes nothing, lists what differs and exits with an error when something does.

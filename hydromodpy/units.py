@@ -95,7 +95,7 @@ def as_length(value: float | str) -> float:
     return read_si(value, "length")
 
 
-Length = Annotated[float, BeforeValidator(as_length)]
+Length = Annotated[float, BeforeValidator(as_length, json_schema_input_type=float | str)]
 """A length field of an options class: a number in metres or a text with its unit."""
 
 
@@ -110,7 +110,7 @@ def as_rate(value: float | str) -> float:
     return read_si(value, "velocity")
 
 
-Rate = Annotated[float, BeforeValidator(as_rate)]
+Rate = Annotated[float, BeforeValidator(as_rate, json_schema_input_type=float | str)]
 """A rain, recharge or evaporation field of an options class: a text with its unit, or 0."""
 
 
@@ -120,7 +120,7 @@ def as_days(value: float | str) -> float:
     return float(to_si(number, unit, "time")) / _DAY if unit.strip() else number
 
 
-Days = Annotated[float, BeforeValidator(as_days)]
+Days = Annotated[float, BeforeValidator(as_days, json_schema_input_type=float | str)]
 """A long duration of an options class (a residence time): a number of days or a text."""
 
 

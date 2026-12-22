@@ -781,7 +781,9 @@ def fitted_series(
     groups = list(dict.fromkeys(zip(table["target"], table["station"], strict=True)))
     fig, axes = theme.new_figure(width, 0.45, len(groups))
     for k, (ax, (target, station)) in enumerate(zip(axes[:, 0], groups, strict=True)):
-        one = table[(table["target"] == target) & (table["station"] == station)]
+        one = table[(table["target"] == target) & (table["station"] == station)].copy()
+        how = shown(str(one["variable"].iloc[0]))
+        one[["observed", "kept", "low", "high"]] *= how.factor  # SI to the unit of the label
         edges = np.append(one["start"].to_numpy(), one["end"].to_numpy()[-1])
         low = np.append(one["low"].to_numpy(), one["low"].to_numpy()[-1])
         high = np.append(one["high"].to_numpy(), one["high"].to_numpy()[-1])
@@ -800,7 +802,7 @@ def fitted_series(
             last = pd.Timestamp(dates[1]) + pd.Timedelta(1, "D")
             if ((one["start"] >= first) & (one["end"] <= last)).any():
                 ax.axvspan(first, last, color=colour, alpha=0.35, linewidth=0, label=label, zorder=1)  # fmt: skip
-        theme.dress(ax, ylabel=shown(str(one["variable"].iloc[0])).title)
+        theme.dress(ax, ylabel=how.title)
         theme.title(ax, left=table.attrs["title"] if k == 0 else "", right=str(station))
         theme.legend(ax)
     theme.letter(axes[:, 0])

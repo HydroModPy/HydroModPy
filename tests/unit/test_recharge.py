@@ -64,8 +64,8 @@ def test_recharge_rates_and_the_steady_rule(options, expected):
 
 
 def test_record_is_averaged_on_periods_then_converted():
-    stamps = pd.date_range("2003-01-05", "2003-03-09", freq="D").values.astype("datetime64[s]")
-    values = np.concatenate([np.full(27, 1.0), np.full(28, 2.0), np.full(9, 3.0)])
+    stamps = pd.date_range("2003-01-01", "2003-03-31", freq="D").values.astype("datetime64[s]")
+    values = np.concatenate([np.full(31, 1.0), np.full(28, 2.0), np.full(31, 3.0)])
     rec = Record(stamps=stamps, values=values, unit="mm/day", source="file")
     rates = recharge_rates(RechargeOptions(steady_rate="first"), MONTHS, n=1, record=rec).recharge
     np.testing.assert_allclose(rates[:, 0], [1 * MM, 2 * MM, 3 * MM], rtol=1e-15)

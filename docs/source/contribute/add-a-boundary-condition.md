@@ -70,9 +70,10 @@ in the run folder.
 3. So that a project file can write it, give it an options class in `model/boundaries.py` and
    make `build_boundaries` turn it into rows.
 
-Only MODFLOW 6 writes this class. MODFLOW-NWT and Boussinesq read `FixedHead` and `Drain`
-only, and they run a Model that holds another class without saying so. A solver that reads it
-needs a writer of its own, and a solver that cannot needs a refusal.
+Only MODFLOW 6 writes this class. Each flow solver lists the classes it reads in
+`BOUNDARY_TYPES`, which is `BOUNDARY_PACKAGES` for MODFLOW 6, and `solve` refuses a Model that holds
+another one. MODFLOW-NWT and Boussinesq read `FixedHead` and `Drain` only. A solver that reads
+your class needs a writer of its own and the class in its `BOUNDARY_TYPES`.
 
 `tests/architecture/test_boundary_plugin.py` plays this addition and checks the flux against
 the law `Q = C (h_far - h)`. Keep a check of that kind for your boundary.

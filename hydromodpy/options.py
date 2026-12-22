@@ -4,7 +4,7 @@ A class inherits `Options` and declares its keys. Two class attributes say what 
 has to know to read a table and to lay a later file over an earlier one:
 
 - `shorthand` is the key a bare value fills, so `K = "5e-5 m/s"` reads as `K = { value = "5e-5 m/s" }`.
-  A class with several short forms overrides `expand`.
+  A class with several short forms overrides `expand`, and `short_form` is their JSON schema.
 - `choices` lists the ways of the table that exclude each other, each with the keys only it
   reads: `({"value": (), "map": ("unit", "mean")},)`. Two ways in one table are refused. In a
   later file, a way replaces the one of the earlier file and leaves the other keys alone.
@@ -50,6 +50,7 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     shorthand: ClassVar[str | None] = None
+    short_form: ClassVar[dict[str, Any] | None] = None
     choices: ClassVar[tuple[dict[str, tuple[str, ...]], ...]] = ()
 
     @classmethod
@@ -83,18 +84,40 @@ class Options(BaseModel):
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core: Any, handler: GetJsonSchemaHandler) -> dict:
-        """The schema of the class, with the bounds Pydantic leaves out on a field that may be None."""
+        """The schema of the class, with its short form and the bounds Pydantic leaves out."""
         schema = handler(core)
-        written = handler.resolve_ref_schema(schema).get("properties", {})
+        table = handler.resolve_ref_schema(schema)
+        written = table.get("properties", {})
         for name, field in cls.model_fields.items():
-            ways = written.get(name, {})
-            for way in ways.get("anyOf", [ways]):
+            ways = _alternatives(written.get(name, {}))
+            if len(ways) > 1:
+                written[name]["anyOf"] = ways
+            for way in ways:
                 if way.get("type") in ("number", "integer"):
                     for bound in field.metadata:
                         for key, word in BOUNDS.items():
                             if getattr(bound, key, None) is not None:
                                 way.setdefault(word, getattr(bound, key))
+        short = cls.short_form
+        if short is None and cls.shorthand in written:
+            short = {k: v for k, v in written[cls.shorthand].items() if k not in TEXTS}
+        if short is not None and "anyOf" not in table:
+            kept = {k: table.pop(k) for k in TEXTS if k in table}
+            whole = dict(table)
+            table.clear()
+            table.update(kept, anyOf=[whole, short])
         return schema
+
+
+TEXTS = ("title", "description", "default")
+"""The words of a JSON schema that say what a value is for, and not what it may be."""
+
+
+def _alternatives(schema: dict) -> list[dict]:
+    """The members of a union, at any depth, or the schema itself."""
+    if "anyOf" not in schema:
+        return [schema]
+    return [way for member in schema["anyOf"] for way in _alternatives(member)]
 
 
 def _members(annotation: Any) -> list[Any]:

@@ -21,7 +21,7 @@ import re
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from matplotlib.colors import to_hex
+from matplotlib.colors import LogNorm, to_hex
 from pydantic import Field
 
 from hydromodpy.errors import DisplayError
@@ -41,7 +41,7 @@ from .maps import (
     period_name,
 )
 from .quantities import colour_map, norm_of, shown
-from .timeseries import middle_of, series_table, shown_factor, value_columns
+from .timeseries import middle_of, series_table, shown_factor, simulated_label, value_columns
 
 MAX_CELLS = 100_000
 """Most cells an interactive figure draws. A browser keeps every cell of the page in memory:
@@ -109,13 +109,49 @@ def _plain(text: str) -> str:
     return text.replace("\\,", " ").replace("\\%", "%")
 
 
-def _colorscale(how: Any, norm: Any) -> tuple[list, float | None, float | None]:
-    """The plotly colour scale of a quantity, with the ends of the intensity when it is continuous."""
-    if how.classes:  # one flat band per class
-        colours, _ = class_colours(how)
-        return [[i / colours.N, to_hex(colours(i))] for i in range(colours.N + 1)], None, None
+def _colouring(how: Any, norm: Any) -> tuple[Any, dict]:
+    """The colours of a quantity for plotly: the intensity to send for some values, and the style of
+    the trace. A log scale sends the log10 of the values and writes the values on its bar. A category
+    has one flat band per class, with its name."""
+    bar: dict[str, Any] = {"title": _plain(how.title)}
+    if how.classes:
+        colours, bands = class_colours(how)
+        edges = np.asarray(bands.boundaries, dtype=float)
+        stops = (edges - edges[0]) / (edges[-1] - edges[0])
+        scale = [
+            [float(stop), to_hex(colours(i))]
+            for i in range(colours.N)
+            for stop in (stops[i], stops[i + 1])
+        ]
+        bar |= {
+            "tickvals": [value for value, _ in how.classes],
+            "ticktext": [name for _, name in how.classes],
+        }
+        return np.asarray, {
+            "colorscale": scale,
+            "cmin": edges[0],
+            "cmax": edges[-1],
+            "colorbar": bar,
+        }
     ramp = colour_map(how.colours)
-    return [[t, to_hex(ramp(t))] for t in np.linspace(0, 1, 16)], norm.vmin, norm.vmax
+    scale = [[t, to_hex(ramp(t))] for t in np.linspace(0, 1, 16)]
+    if not isinstance(norm, LogNorm):
+        return np.asarray, {
+            "colorscale": scale,
+            "cmin": norm.vmin,
+            "cmax": norm.vmax,
+            "colorbar": bar,
+        }
+    low, high = np.log10(norm.vmin), np.log10(norm.vmax)
+    ticks = np.arange(np.ceil(low - 1e-9), np.floor(high + 1e-9) + 1)
+    if ticks.size < 2:
+        ticks = np.linspace(low, high, 4)
+    bar |= {"tickvals": ticks.tolist(), "ticktext": [f"{10.0**tick:.3g}" for tick in ticks]}
+
+    def decimal(values: np.ndarray) -> np.ndarray:
+        return np.log10(np.where(values > 0, values, np.nan))
+
+    return decimal, {"colorscale": scale, "cmin": low, "cmax": high, "colorbar": bar}
 
 
 def _scene(
@@ -180,44 +216,59 @@ def _surface(
     colour: str | None = None,
     opacity: float = 1.0,
     intensity: np.ndarray | None = None,
-    colorscale: list | None = None,
-    low: float | None = None,
-    high: float | None = None,
-    bar: str = "",
+    style: dict | None = None,
     showscale: bool = False,
-) -> Any:
-    """One `Mesh3d` of triangles, flat coloured or coloured by `intensity`, with one hover per cell.
+) -> list[Any]:
+    """The `Mesh3d` of the cells, flat coloured or coloured by `intensity`, with one hover per cell.
 
     `z`, `intensity` and `hover` have one value per cell, repeated on its k vertices. plotly draws
     nothing, and says nothing, when z and x have two lengths.
 
-    A plain surface takes no `intensity`: plotly ignores the flat colour when an intensity is set.
-    Only the trace with `showscale` carries the colour bar.
+    A cell without an intensity (dry, lake, not positive on a log scale) would take the colour of the
+    middle of the scale, so its triangles go to a second trace in the colour of no data. A plain
+    surface takes no `intensity`: plotly ignores the flat colour when an intensity is set. Only the
+    trace with `showscale` carries the colour bar.
     """
-    style: dict[str, Any] = {
+    shared: dict[str, Any] = {
         "x": x.astype("float32"),
         "y": y.astype("float32"),
         "z": np.repeat(z, k).astype("float32"),
-        "i": triangles[:, 0].astype("int32"),
-        "j": triangles[:, 1].astype("int32"),
-        "k": triangles[:, 2].astype("int32"),
         "text": np.repeat(hover, k),
         "hoverinfo": "text",
         "flatshading": True,
         # no light: a colour is the one of the colour bar, whatever the side a triangle faces
         "lighting": {"ambient": 1, "diffuse": 0, "specular": 0, "fresnel": 0},
     }
+
+    def corners(kept: np.ndarray) -> dict:
+        return {name: kept[:, n].astype("int32") for n, name in enumerate("ijk")}
+
     if colour is not None:
-        return go.Mesh3d(**style, color=colour, showscale=False, opacity=opacity)
-    return go.Mesh3d(
-        **style,
-        intensity=np.repeat(intensity, k).astype("float32"),
-        colorscale=colorscale,
-        cmin=low,
-        cmax=high,
-        showscale=showscale,
-        colorbar={"title": bar},
-    )
+        return [
+            go.Mesh3d(
+                **shared, **corners(triangles), color=colour, showscale=False, opacity=opacity
+            )
+        ]
+    valued = np.isfinite(intensity)[triangles[:, 0] // k]
+    traces = [
+        go.Mesh3d(
+            **shared,
+            **corners(triangles[valued]),
+            **style,
+            intensity=np.repeat(intensity, k).astype("float32"),
+            showscale=showscale,
+        )
+    ]
+    if not valued.all():
+        traces.append(
+            go.Mesh3d(
+                **shared,
+                **corners(triangles[~valued]),
+                color=theme.COLOURS["no_data"],
+                showscale=False,
+            )
+        )
+    return traces
 
 
 def _hover_of(value: float, label: str, unit: str) -> str:
@@ -272,8 +323,8 @@ def interactive_map(
     norm, _ = norm_of(
         np.where(active, values, np.nan), how, limits, how.log if scale is None else scale == "log"
     )
-    colorscale, low, high = _colorscale(how, norm)
-    mesh = _surface(
+    intensity, style = _colouring(how, norm)
+    traces = _surface(
         go,
         x,
         y,
@@ -281,15 +332,12 @@ def interactive_map(
         k,
         np.zeros(cells.size),
         hover,
-        intensity=values[cells],
-        colorscale=colorscale,
-        low=low,
-        high=high,
-        bar=_plain(how.title),
+        intensity=intensity(values[cells]),
+        style=style,
         showscale=True,
     )
     span = (float(x.max() - x.min()), float(y.max() - y.min()))
-    fig = go.Figure(mesh)
+    fig = go.Figure(traces)
     fig.update_scenes(**_scene(grid.crs, span, top=True))
     fig.update_layout(
         title=f"{_plain(how.title)}, {period_name(run, period)}",
@@ -329,7 +377,7 @@ def interactive_series(
             go.Scatter(
                 x=edge_x,
                 y=np.append(drawn, drawn[-1]),  # the last period is held to its end
-                name=f"simulated, {name}",
+                name=f"{simulated_label(table, name)}, {name}",
                 mode="lines",
                 line={"color": colour, "shape": "hv"},
             )
@@ -366,6 +414,8 @@ def interactive_series(
             },
         },
     )
+    if not table.attrs["dated"]:
+        fig.update_xaxes(title="day of the run")
     return fig
 
 
@@ -402,6 +452,14 @@ def map_3d(
     x, y, triangles, k = _fan(grid, cells)
     span = (float(x.max() - x.min()), float(y.max() - y.min()))
     if variable in SURFACES:
+        options = {"layer": layer, "solute": solute, "limits": limits, "scale": scale}
+        given = [name for name, value in options.items() if value is not None]
+        if given:
+            raise DisplayError(
+                f"{', '.join(given)} colour a layered field, and {variable} draws the surfaces: "
+                "leave them out",
+                code="E700",
+            )
         ground = np.asarray(run.field("ground_altitude").values, dtype=float).reshape(-1)
         table = np.asarray(
             _at_time(run, "water_table_altitude", period).values, dtype=float
@@ -415,14 +473,17 @@ def map_3d(
         ]
         altitudes = (ground[cells], table[cells], base[cells])
         traces = [
-            _surface(go, x, y, triangles, k, altitude, hover, colour=colour, opacity=opacity)
+            trace
             for altitude, colour, opacity in (  # plotly sorts one see-through surface, not two
                 (ground[cells], theme.COLOURS["ground"], 0.4),
                 (table[cells], theme.COLOURS["water_table"], 1.0),
                 (base[cells], theme.COLOURS["bed"], 1.0),
             )
+            for trace in _surface(
+                go, x, y, triangles, k, altitude, hover, colour=colour, opacity=opacity
+            )
         ]
-        title = "Ground, water table and base of the model"
+        title = f"Ground, water table and base of the model, {period_name(run, period)}"
     else:
         how = shown(variable)
         checked_layer(run, variable, layer, solute)
@@ -439,7 +500,7 @@ def map_3d(
         log = how.log if scale is None else scale == "log"
         drawn = np.concatenate([values[one][cells] for one in chosen])
         norm, _ = norm_of(drawn, how, limits, log)  # one scale for all the drawn layers
-        colorscale, low, high = _colorscale(how, norm)
+        intensity, style = _colouring(how, norm)
         tops = np.asarray(run.field("layer_top").values, dtype=float)
         unit = _plain(how.unit)
         traces = []
@@ -450,25 +511,22 @@ def map_3d(
                 f"{_hover_of(values[one][cell], _plain(how.label), unit)}"
                 for cell in cells
             ]
-            traces.append(
-                _surface(
-                    go,
-                    x,
-                    y,
-                    triangles,
-                    k,
-                    tops[one][cells],
-                    hover,
-                    intensity=values[one][cells],
-                    colorscale=colorscale,
-                    low=low,
-                    high=high,
-                    bar=_plain(how.title),
-                    showscale=rank == len(chosen) - 1,  # one colour bar for all the layers
-                )
+            traces += _surface(
+                go,
+                x,
+                y,
+                triangles,
+                k,
+                tops[one][cells],
+                hover,
+                intensity=intensity(values[one][cells]),
+                style=style,
+                showscale=rank == len(chosen) - 1,  # one colour bar for all the layers
             )
             altitudes.append(tops[one][cells])
         title = f"{_plain(how.title)} on the layers"
+        if "time" in field.dims:
+            title += f", {period_name(run, period)}"
     heights = np.concatenate(altitudes)
     z_span = float(np.nanmax(heights) - np.nanmin(heights))  # NaN under a dry cell
     fig = go.Figure(traces)

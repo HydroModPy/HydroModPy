@@ -109,3 +109,9 @@ def test_a_site_without_a_name(scratch):
     path.write_text("site,area\na,1\n,2\n")
     with pytest.raises(ConfigError, match="has no site name"):
         read(path)
+
+
+@pytest.mark.parametrize("column", ["label", "run", "status", "error", "seconds", "catchment_area"])
+def test_a_column_the_campaign_writes_over_is_refused(column):
+    with pytest.raises(ConfigError, match=f"E101.*column '{column}', which the campaign writes"):
+        table(pd.DataFrame({"site": ["a"], column: ["mine"]}))

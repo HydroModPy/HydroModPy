@@ -221,6 +221,8 @@ class _Values(Options):
         None, min_length=4, description="A value for each of the four seasons."
     )
 
+    short_form = {"type": ["number", "string", "array"]}
+
     @classmethod
     def expand(cls, value: Any) -> Any:
         """A bare number or text is the value, a bare list is one value per period."""
@@ -285,13 +287,14 @@ class Series(_Values):
 
 def _unit_is_written(series: Series) -> Series:
     """Refuse bare numbers for a rate: nobody thinks of rain in m/s."""
-    given = [series.value, *(piece.value for piece in series.pieces or ())]
-    given += [v for v in (series.values, series.by_month) if v]
-    given += [list(series.by_season.values())] if series.by_season else []
+    parts = (series, *(series.pieces or ()))
+    given = [part.value for part in parts] + [series.values]
+    given += [part.by_month for part in parts if part.by_month]
+    given += [list(part.by_season.values()) for part in parts if part.by_season]
     # "0.8" in quotes has no unit either, only its zero is clear
     read = [(v, "") if not isinstance(v, str) else parse(v) for v in given if v is not None]
     bare = any(np.any(number) and not unit for number, unit in read)
-    if series.unit is None and (bare or series.path is not None):
+    if series.unit is None and (bare or any(part.path is not None for part in parts)):
         raise ValueError('write the unit of the numbers, for example unit = "mm/day"')
     return series
 

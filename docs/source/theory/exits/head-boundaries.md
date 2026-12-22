@@ -37,8 +37,10 @@ $$ (eq-sea-cells)
 
 A cell below that level far inland is in the set: the code does not test the connection to the
 sea. MODFLOW 6 and MODFLOW-NWT hold the same cells. The drains stay on the other cells. The
-level is the value of `[model.boundaries.ocean]`, or the mean sea level of `[data.sea_level]`
-with {toml}`level|model.boundaries.<name>.level` at `"mean"`.
+level is the value of `[model.boundaries.ocean]`, or comes from `[data.sea_level]` through
+{toml}`level|model.boundaries.<name>.level`. `"mean"` holds the mean of the record over the whole
+run. `"record"` takes the mean of the record on each period, and a steady period takes the mean of
+the whole record.
 
 (heads-rivers)=
 ## The named heads and the sides

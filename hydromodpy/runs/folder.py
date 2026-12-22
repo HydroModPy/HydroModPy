@@ -273,6 +273,8 @@ def status_of(path: Path) -> str:
     if outcome["status"] != "running":
         return outcome["status"]
     pulse = outcome["heartbeat"]
+    if "pid" not in pulse:  # `privacy --clean` dropped it, and it only cleans a run that is over
+        return "dead"
     silence = datetime.now(UTC) - datetime.fromisoformat(pulse["at"])
     gone = death_is_proven(pulse["host"], pulse["pid"])
     elsewhere = pulse["host"] != host_name()

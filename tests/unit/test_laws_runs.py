@@ -25,7 +25,7 @@ from hydromodpy.figures.recessions import (
 )
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.regular import quad_grid
-from hydromodpy.runs.network import NetworkGround, flow_frequency, prepare_network, score_release
+from hydromodpy.runs.network import NetworkGround, prepare_network, score_release
 from hydromodpy.runs.network_options import NetworkOptions
 from hydromodpy.runs.score import (
     Ground,
@@ -37,6 +37,7 @@ from hydromodpy.runs.score import (
     steps_in,
 )
 from hydromodpy.terrain.network import downstream_closure
+from hydromodpy.terrain.network_extent import flowing_cells
 from hydromodpy.terrain.routing import build_downhill_graph, build_downslope_metric
 
 PERFECT_MAX = (
@@ -200,7 +201,8 @@ def test_runs_network_score_vanishes_on_exact_match_and_is_scale_invariant(
 
     stack = rng.uniform(0.0, 4.0 * recharge, size=(4, n)) * grid.area[None, :]
     kw = dict(threshold_m3_s=prepared.geometry.threshold_m3_s, metric=prepared.geometry.metric)
-    f1, f2 = flow_frequency(stack, **kw), flow_frequency(2.0 * stack, **kw)
+    f1 = flowing_cells(stack, **kw).flowing.mean(axis=0)
+    f2 = flowing_cells(2.0 * stack, **kw).flowing.mean(axis=0)
     assert np.all((f1 >= 0.0) & (f1 <= f2 + 1e-12) & (f2 <= 1.0))
 
 
@@ -306,3 +308,17 @@ def test_recessions_recover_linear_and_boussinesq_laws_and_scale_homogeneously(
     assert brutsaert_nieber_coefficient(
         k=k, sy=scale * sy, stream_length=scale * length, area=scale * area, sides=2
     ) == pytest.approx(a2 * scale ** (-1.5), rel=1e-12)
+
+
+def test_the_share_of_a_gauge_is_over_the_active_cells():
+    grid = _regular_grid(4, 4, 20.0, 20.0)
+    rows, cols = np.divmod(np.arange(grid.n_cells), 4)
+    surface = 10.0 * rows + 3.0 * cols
+    graph = build_downhill_graph(surface, grid.cells, centroids=grid.centres)
+    active = (rows < 2)[None, :]  # half of the grid is outside the model
+    ground = Ground(grid, active, graph.downstream, surface, None)
+
+    at_outlet = gauge_place(ground, "out", tuple(grid.centres[0]), snap=1.0)
+
+    assert at_outlet.area_share == pytest.approx(1.0, rel=1e-12)
+    assert not at_outlet.upstream[rows >= 2].any()

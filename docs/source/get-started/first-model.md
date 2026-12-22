@@ -32,7 +32,8 @@ ended    2026-12-22T11:24:16+00:00
 
 The label says how far to trust the run: `exploratory` here, because no calibration chose
 the parameters. `hmp check project.toml` reads the file and says whether it holds together,
-without computing anything. `hmp config project.toml` prints it once its files are laid over
+without computing anything, and `--inputs` also reads the data and builds the model without
+solving it. `hmp config project.toml` prints it once its files are laid over
 one another, with the file each key came from.
 
 ## What the run folder holds

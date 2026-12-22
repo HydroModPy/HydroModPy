@@ -32,7 +32,6 @@ from hydromodpy.model.lake_bed import (
     reconcile_bed_to_abacus,
     regrade_column_active_top,
     regrade_column_to_bed,
-    simulate_abacus,
 )
 from hydromodpy.model.streams import (
     RTP_ABOVE_BOTTOM_M,
@@ -315,13 +314,6 @@ def test_lake_bed_reconciliation_preserves_ranks_hypsometry_and_column_regrade_f
         assert stage[0] - 1e-12 <= carved[i] <= stage[-1] + 1e-12
         assert carved_aff[i] == pytest.approx(carved[i], rel=1e-12, abs=1e-12)
         assert all(carved[i] <= carved[j] + 1e-12 for j in range(n_cells) if raw[i] < raw[j])
-
-    sim = simulate_abacus(bed_by_cell=carved, area_by_cell=areas, stages=stage)
-    ds, dv = np.diff(stage), np.diff(sim["volume"])
-    assert np.all(np.diff(sim["sarea"]) >= -1e-12) and np.all(dv >= -1e-12)
-    assert np.all(dv >= sim["sarea"][:-1] * ds - 1e-9)
-    assert np.all(dv <= sim["sarea"][1:] * ds + 1e-9)
-    assert sim["sarea"][-1] == pytest.approx(total_area, rel=1e-12)
 
     top = 120.0
     botm = top - np.cumsum(rng.uniform(min_t + 1.0, min_t + 8.0, size=nlay))

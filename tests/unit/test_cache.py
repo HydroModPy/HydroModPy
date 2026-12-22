@@ -367,7 +367,6 @@ def test_an_orphan_sidecar_and_a_foreign_json_are_no_rows(filled):
     index = cache.scan(root)
     assert {r.path.stem for r in index.rows} == {"new", "small"}
     assert [p.name for p in index.orphans] == ["old.nc.json"]
-    assert index.lines()[0].endswith("its file is gone, so it is no row.")
 
 
 def test_a_changed_file_is_stale_only_when_its_bytes_change(filled):

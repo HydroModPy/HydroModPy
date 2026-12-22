@@ -262,6 +262,13 @@ def _era5_daily_series(folder: Path, accumulation: str) -> pd.DataFrame:
             started = day != day.shift(valid_time=1)
             hourly = xr.where(started, da, da - da.shift(valid_time=1)).rename(var)
         else:
+            step = np.median(np.diff(da["valid_time"].values)) / np.timedelta64(1, "h")
+            if step != 1.0:  # each value holds one hour, a day would sum a few of its 24
+                raise DataError(
+                    f"{folder} holds one value every {step:g} h and accumulation='hour' gives the "
+                    "fall of one hour per value: download the 24 hours of each day",
+                    code="E201",
+                )
             hourly = da
         daily = hourly.resample(valid_time="1D").sum()
     # a missing hour is no dry hour: its day is unknown, and the check of the weather refuses it. The

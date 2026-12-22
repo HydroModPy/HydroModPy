@@ -24,7 +24,10 @@ def _steady_rate(value: object) -> object:
     return value if value in ("mean", "first") else as_rate(value)
 
 
-SteadyRate = Annotated[Literal["mean", "first"] | float, BeforeValidator(_steady_rate)]
+SteadyRate = Annotated[
+    Literal["mean", "first"] | float,
+    BeforeValidator(_steady_rate, json_schema_input_type=float | str),
+]
 """The rate of a steady period: `"mean"`, `"first"`, or a rate with its unit, in m/s."""
 
 

@@ -90,6 +90,44 @@ def test_an_external_engine_is_served(monkeypatch):
     )
 
 
+def _outside_engine(options, mesh_plan):
+    import dataclasses
+
+    return dataclasses.replace(ENGINES["regular"](options, mesh_plan), engine="outside")
+
+
+def _declared_engine(options, mesh_plan):
+    import dataclasses
+
+    return dataclasses.replace(ENGINES["regular"](options, mesh_plan), engine="declared")
+
+
+_declared_engine.declarations = {
+    "graded": False,
+    "exact_faces": True,
+    "deterministic": True,
+}
+
+
+def test_an_external_engine_runs_through_mesh_of(monkeypatch, scratch):
+    from hydromodpy.pipeline.mesh import mesh_of
+    from hydromodpy.terrain.delineate import synthetic_domain
+    from hydromodpy.terrain.site import SiteOptions
+
+    entries = [
+        metadata.EntryPoint("outside", f"{__name__}:_outside_engine", "hydromodpy.mesh.engine"),
+        metadata.EntryPoint("declared", f"{__name__}:_declared_engine", "hydromodpy.mesh.engine"),
+    ]
+    monkeypatch.setattr(registry, "entry_points", lambda group: entries)
+    geographic = SiteOptions.model_validate(
+        {"synthetic": {"size": [600.0, 600.0], "cells": [6, 6], "shape": "flat"}}
+    )
+    site = synthetic_domain(geographic)
+    for name in ("outside", "declared"):
+        grid = mesh_of(MeshOptions(engine=name), geographic, site, Call.local(scratch))
+        assert grid.engine == name and grid.n_cells == 36
+
+
 def test_an_unknown_engine_is_refused(scratch):
     from hydromodpy.pipeline.mesh import mesh_of
     from hydromodpy.terrain.delineate import synthetic_domain

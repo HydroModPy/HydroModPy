@@ -27,8 +27,8 @@ from hydromodpy.time import TimeAxis
 
 SUPPORTED_TRAITS = (
     "west east north south ocean drain skip_depressions "
-    "drain_band_depth drain_bed_thickness drain_floor "
-    "head_rule steady_start recharge wells etp properties layers".split()
+    "drain_band_depth drain_bed_thickness drain_floor drain_cells "
+    "head_rule start_level steady_start recharge wells etp properties layers".split()
 )
 
 
@@ -211,6 +211,19 @@ def test_a_static_side_becomes_constant_head_and_writes_no_chd(scratch):
     assert mf.bas6.ibound.array[0, :, 0].tolist() == [-1, -1, -1]  # the west column
     assert mf.chd is None  # a static side writes no CHD package
     assert mf.bas6.strt.array[0, :, 0].tolist() == [9.0, 9.0, 9.0]
+
+
+def test_a_static_side_leaves_the_inactive_layers_of_its_column_inactive():
+    column = Column(
+        ground=np.full(9, 10.0),
+        top=np.full(9, 10.0),
+        botm=np.array([np.full(9, 5.0), np.zeros(9)]),
+        idomain=np.array([np.ones(9), np.r_[0, np.ones(8)]], dtype=np.int32),
+    )
+    model = small_model(column=column, boundaries=(side_west(np.full((2, 3), 9.0), static=True),))
+    ibound, strt, _ = nwt._bas_payload(model, 3, 3)
+    assert ibound[:, :, 0].tolist() == [[-1, -1, -1], [0, -1, -1]]
+    assert strt[:, :, 0].tolist() == [[9.0, 9.0, 9.0], [0.0, 9.0, 9.0]]
 
 
 def test_a_constant_forcing_on_a_side_writes_chd_not_constant_head(scratch):

@@ -17,9 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from hydromodpy.campaign.calibrate import calibrate
+from hydromodpy.call import Call
+from hydromodpy.campaign.calibrate import calibrate, site_projects
 from hydromodpy.config.load import load
 from hydromodpy.errors import CalibrationError
+from hydromodpy.pipeline.calibrate import plan
 from hydromodpy.pipeline.run import run
 from tests.small_project import TEXT, small
 
@@ -184,3 +186,34 @@ def test_one_site_that_fails_makes_the_trial_fail_with_its_name(folder):
     assert "on d" in session.document["error"]  # the trial failed with the name of the site
     errors = session.trials()["error"].dropna().unique()
     assert any("2 values are written" in str(error) for error in errors)
+
+
+def test_the_dry_run_gives_one_row_per_search(folder):
+    project = _project(folder, "shared")
+    one = plan(project, sites=site_projects(project, Call.local(folder)))
+    assert [row["site"] for row in one] == ["a, b, c, d"]
+
+
+PHASES = """
+[calibration.parameters.Sy]
+bounds=[0.01, 0.3]
+across="shared"
+[[calibration.phases]]
+name="one"
+parameters=["K"]
+targets=["head"]
+[[calibration.phases]]
+name="two"
+parameters=["Sy"]
+targets=["head"]
+"""
+
+
+def test_the_answer_keeps_the_values_of_every_phase(folder):
+    file = folder / "proj_phases.toml"
+    _project(folder, "along")
+    text = (folder / "proj_along.toml").read_text().replace('name="along"', 'name="phases"')
+    file.write_text(text + PHASES)
+    session = calibrate(load(file), parallel=1)
+    assert set(session.values) == {"K.relief_low", "K.relief_high", "Sy"}
+    assert "model.K" not in session.document["fixed"]

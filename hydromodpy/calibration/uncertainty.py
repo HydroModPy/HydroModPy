@@ -128,6 +128,8 @@ class Misfit:
     fixed: np.ndarray  # (f, 2, n) simulated with fixed parameter k at the low and the high end
     accuracy: float | None = None  # standard error of one observation, SI, None when unknown
     signed: Signed | None = None  # network targets only; the series arrays are then unused
+    days: np.ndarray | None = None  # (n,) end of the step of each value, None without dates
+    step_days: float | None = None  # usual length of a step
 
 
 @dataclass(frozen=True)
@@ -728,26 +730,28 @@ def _block_resample(
     return out
 
 
-def _cost_of_metric(
-    metric: str, simulated: np.ndarray, observed: np.ndarray, station: np.ndarray
-) -> float:
+def _cost_of_metric(misfit: Misfit, simulated: np.ndarray, observed: np.ndarray) -> float:
     """The cost a search minimises for one metric, on one pool or as the mean of the stations."""
+    metric, station = misfit.metric, np.asarray(misfit.station).ravel().astype(int)
     if ":" in metric:
 
-        def cost(s: np.ndarray, o: np.ndarray) -> float:
+        def cost(s: np.ndarray, o: np.ndarray, one: np.ndarray) -> float:
             return float(outside_metric(metric)(s, o))
 
     elif metric in METRICS:
 
-        def cost(s: np.ndarray, o: np.ndarray) -> float:
-            return cost_of(metric, compute(metric, s, o))
+        def cost(s: np.ndarray, o: np.ndarray, one: np.ndarray) -> float:
+            days = None if misfit.days is None or one is None else misfit.days[one]
+            days = None if days is None else days - days[0]
+            value = compute(metric, s, o, sample_days=misfit.step_days, times_days=days)
+            return cost_of(metric, value)
 
     else:
         raise ValueError(f"metric {metric!r} is not in METRICS, so its cost is undefined here")
-    if metric in POOLED:
-        return cost(simulated, observed)
+    if metric in POOLED:  # the stations on one pool have no common dates
+        return cost(simulated, observed, None)
     each = [station == key for key in np.unique(station)]
-    return float(np.mean([cost(simulated[one], observed[one]) for one in each]))
+    return float(np.mean([cost(simulated[one], observed[one], one) for one in each]))
 
 
 def _least_squares_start(
@@ -814,9 +818,7 @@ def _total_cost(
         simulated = target.raw_simulated + target.raw_deriv @ d
         if shifts is not None:
             simulated = simulated + shifts[index]
-        total += target.misfit.weight * _cost_of_metric(
-            target.misfit.metric, simulated, obs, target.station
-        )
+        total += target.misfit.weight * _cost_of_metric(target.misfit, simulated, obs)
     for index, gap in enumerate(gaps):
         value = gap.gap + float(gap.row @ d)
         if gap_shifts is not None:

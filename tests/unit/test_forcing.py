@@ -114,9 +114,6 @@ def lake_model(band: bool = False, mode: str = "inline", periods=((5.0,), (5.0,)
         marnage=True,
         abacus_stage=None,
         abacus_sarea=None,
-        abacus_volume=None,
-        sim_volume=None,
-        sim_sarea=None,
         diagnostics={},
     )
     return dataclasses.replace(model, lakes=(lake,), lake_bed={"l0": bed})

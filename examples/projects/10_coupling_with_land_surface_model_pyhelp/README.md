@@ -1,7 +1,7 @@
 # Example 10: coupling with a land surface model on the Urse catchment
 
-The Urse catchment (Switzerland, EPSG:2056), 6.2 km2 of Alpine grassland between 1800 and
-3400 m. A land surface model computed the recharge: the annex `hydromodpy_annex/pyhelp` ran the
+The Urse catchment (Switzerland, EPSG:2056), 6.2 km2 of Alpine grassland between 1860 and
+3110 m. A land surface model computed the recharge: the annex `hydromodpy_annex/pyhelp` ran the
 HELP column model cell by cell and `pyhelp.write_recharge` wrote the grid that
 `../../data/recharge/recharge_pyhelp_urse.nc` holds, daily percolation below the root zone on 40
 by 40 cells of 250 m over 2021-2023. This example models the groundwater flow that grid forces:
@@ -26,7 +26,7 @@ with a conductance C = K x cell area / 1 m, so the seepage extent depends on K /
 run declares a window even though it is steady: a gridded forcing is cut on the window of the
 run before it is averaged, and without the window the cut is empty.
 
-The recharge is zero from December to April, then follows the rain and the melt: 685, 638 and
+The recharge is zero from December to March, and in April of 2021 and 2022, then follows the rain and the melt: 685, 638 and
 929 mm in 2021, 2022 and 2023, a mean of 750.9 mm/year, and each cell of the model takes the
 value of the grid cell under it. With K = 3.1e-6 m/s the water table lies 32 m under the ground
 over the catchment and reaches the ground in 3.0 % of its cells; the outlet gives 13 245 m3/day
@@ -46,5 +46,5 @@ apart, more than the 100 m the map can tell, so the value is coarse.
   water table, its depth, the seepage cells, the mapped and simulated network, a west-east section.
 - `runs/urse_example_10/exports/`: the catchment and the mapped network as GeoPackage, the water
   table, its depth, the seepage cells and the recharge as NetCDF, the budget as CSV.
-- `sessions/urse_example_10_k/`: the trials, `trials.jsonl`, `session.json`, `report.md`, and the
+- `sessions/urse_example_10_k_calibration/`: the trials, `trials.jsonl`, `session.json`, `report.md`, and the
   best trial kept as a run under `runs/`. `summary/figures/`: the figures the script draws.

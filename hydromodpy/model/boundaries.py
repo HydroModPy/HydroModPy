@@ -440,8 +440,10 @@ class BoundaryOptions(Series):
         },
     )
 
-    level: Literal["mean"] | None = Field(
-        None, description='Ocean only: "mean" is the mean sea level of [data].'
+    level: Literal["mean", "record"] | None = Field(
+        None,
+        description='Ocean only, from [data.sea_level]: "mean" holds the mean of the record, '
+        '"record" follows it period by period (a steady period takes the mean).',
     )
     cells: str | None = Field(None, description="Cell group of the mesh that holds this head.")
 
@@ -459,7 +461,7 @@ def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, Bounda
         if name == "ocean" and bc.cells is not None:
             raise ValueError("boundaries.ocean is the cells under the sea level: remove cells")
         if name != "ocean" and bc.level is not None:
-            raise ValueError(f'boundaries.{name}: level = "mean" is for ocean, write a head')
+            raise ValueError(f"boundaries.{name}: level is for ocean, write a head")
         if name not in BOUNDARIES and bc.cells is None:
             raise ValueError(
                 f"boundaries.{name}: write {', '.join(BOUNDARIES)}, or add cells = '<cell group>'"
@@ -467,7 +469,9 @@ def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, Bounda
     return boundaries
 
 
-Conductance = Annotated[float, BeforeValidator(lambda v: read_si(v, "diffusivity"))]
+Conductance = Annotated[
+    float, BeforeValidator(lambda v: read_si(v, "diffusivity"), json_schema_input_type=float | str)
+]
 
 
 class DrainOptions(Options):
@@ -487,8 +491,10 @@ class DrainOptions(Options):
         False, description="Closed depressions keep a drain of zero conductance."
     )
     cells: str | None = Field(
-        None, description="Side or cell group that drains. Unset: every open cell."
+        None, description="Side or cell group that drains. Unset: every open cell. MODFLOW only."
     )
+
+    short_form = {"description": "true, a conductance or a series of conductances"}
 
     @classmethod
     def expand(cls, value: Any) -> Any:
@@ -560,6 +566,7 @@ TRAITS = {
     "drain_band_depth": ("model.drain", lambda drain: _set(drain, "band_depth")),
     "drain_bed_thickness": ("model.drain", lambda drain: _set(drain, "bed_thickness")),
     "drain_floor": ("model.drain", lambda drain: _set(drain, "floor")),
+    "drain_cells": ("model.drain", lambda drain: _set(drain, "cells")),
 }
 
 RULES = {

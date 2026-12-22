@@ -106,7 +106,9 @@ SUPPORTS = frozenset(
         "drain_band_depth",
         "drain_bed_thickness",
         "drain_floor",
+        "drain_cells",
         "head_rule",
+        "start_level",
         "steady_start",
         "cyclic_start",
         "prior_state",
@@ -229,15 +231,21 @@ def safe_name(name: str, max_len: int = 16) -> str:
     return f"{text[: max_len - 7]}_{digest}"
 
 
+def tensor_is_tilted(model: Model) -> bool:
+    """Whether a main axis of the K tensor leaves the horizontal (angle2 or angle3)."""
+    angles = model.angles or {}
+    return any(np.any(angles[name] != 0.0) for name in ("angle2", "angle3") if name in angles)
+
+
 def tensor_needs_xt3d(model: Model) -> bool:
     """Whether the K tensor is tilted, or anisotropic off the faces of the cells.
 
     MODFLOW 6 reads angle2 and angle3 only under XT3D, and the flux between two cells drops
     the cross terms of a tensor turned in the plane.
     """
-    angles = model.angles or {}
-    if any(np.any(angles[name] != 0.0) for name in ("angle2", "angle3") if name in angles):
+    if tensor_is_tilted(model):
         return True
+    angles = model.angles or {}
     rows_and_columns = model.grid.shape is not None
     if model.K22 is not None:
         anisotropic = ~np.isclose(model.K22, model.K, rtol=ANISOTROPY_RTOL, atol=0.0)
@@ -357,7 +365,8 @@ def computational_top(ground: np.ndarray, bottom: np.ndarray, raised: np.ndarray
     With Newton the transmissivity of a face is the saturated fraction of the upstream cell
     times the mean thickness of the two cells. On a slope where the thickness varies, this
     is not the water depth. With one thickness D for all, sat * D is exactly the water depth.
-    The heads stay under the ground, so the added volume never holds water.
+    The heads stay under the ground, so the added volume never holds water. The added length
+    of the vertical flow is taken back in `vertical_conductivity`.
     """
     top = np.array(ground, dtype=float)
     if raised.any():
@@ -365,6 +374,37 @@ def computational_top(ground: np.ndarray, bottom: np.ndarray, raised: np.ndarray
         missing = thickness.max() - thickness
         top[raised] += np.where(missing < THICKNESS_TOLERANCE_M, 0.0, missing)
     return top
+
+
+def raised_ratio(model: Model) -> np.ndarray:
+    """The thickness of each first cell under the computational top over its real one, (n,)."""
+    column, raised = model.column, raised_cells(model)
+    ground, bottom = np.asarray(column.top, dtype=float), np.asarray(column.botm[0], dtype=float)
+    top = computational_top(ground, bottom, raised)
+    ratio = np.ones(ground.size)
+    ratio[raised] = (top - bottom)[raised] / (ground - bottom)[raised]
+    return ratio
+
+
+def vertical_conductivity(model: Model) -> np.ndarray:
+    """The K33 written to NPF, (nlay, n) m/s: it cancels the raised top in the vertical flow.
+
+    MODFLOW 6 takes the resistance between the centres of two layers from the thicknesses
+    b1 and b2 of the grid it reads,
+
+        A / C = b1 / (2 K33_1) + b2 / (2 K33_2).
+
+    The computational top makes b1 longer than the real thickness of the first layer. K33_1
+    times the ratio of the two thicknesses gives back the resistance of the real layer, with
+    XT3D as with the standard conductance. A tilted tensor keeps its K33: XT3D also takes the
+    lateral flow from it there, and no factor on K33 alone is right for both.
+    """
+    k33 = k33_of(np.asarray(model.K, dtype=float), model.K33, model.K_over_Kv)
+    if k33.shape[0] == 1 or tensor_is_tilted(model):
+        return k33
+    k33 = np.array(k33, dtype=float)
+    k33[0] *= raised_ratio(model)
+    return k33
 
 
 def oriented(nodes: np.ndarray, vertices: np.ndarray) -> list[int]:
@@ -664,6 +704,16 @@ def assemble(
             UserWarning,
             stacklevel=2,
         )
+    ratio = raised_ratio(model).max()
+    if tensor_is_tilted(model) and model.column.botm.shape[0] > 1 and ratio > 1.0:
+        warnings.warn(
+            "the K tensor is tilted and the thickness of the first layer varies: MODFLOW 6 reads "
+            f"this layer up to {ratio:.2g} times too thick, so the vertical head differences are "
+            "too large (at 20 degrees, 8 % of the head rise for a ratio of 3 and 20 % for 7); give "
+            "the first layer one thickness",
+            UserWarning,
+            stacklevel=2,
+        )
     ims = flopy.mf6.ModflowIms(
         sim,
         print_option="NONE",
@@ -692,12 +742,11 @@ def assemble(
     mesh = disv_arguments(model)
     flopy.mf6.ModflowGwfdisv(gwf, **mesh)
     ic = flopy.mf6.ModflowGwfic(gwf, strt=start_head(model))
-    k = np.asarray(model.K, dtype=float)
     flopy.mf6.ModflowGwfnpf(
         gwf,
         icelltype=[1] * nlay,  # every layer can drain
-        k=k,
-        k33=k33_of(k, model.K33, model.K_over_Kv),
+        k=np.asarray(model.K, dtype=float),
+        k33=vertical_conductivity(model),
         **k_tensor_kwargs(model),
         **rewet_kwargs(model, options),
         xt3doptions=["XT3D"] if xt3d else None,
@@ -959,10 +1008,9 @@ def changed_packages(after: Model, moved: set[str]) -> dict[str, dict]:
     """The flopy packages the moved fields reach, with their new data, by package name."""
     packages = {}
     if moved & {"K", "K33", "K22", "angles"}:
-        k = np.asarray(after.K, dtype=float)
         packages["NPF"] = {
-            "k": k,
-            "k33": k33_of(k, after.K33, after.K_over_Kv),
+            "k": np.asarray(after.K, dtype=float),
+            "k33": vertical_conductivity(after),
         } | k_tensor_kwargs(after)
     if moved & {"Sy", "Ss"}:
         packages["STO"] = {
@@ -1262,4 +1310,6 @@ BOUNDARY_PACKAGES = {
     FixedHead: write_fixed_heads,
     Drain: write_drains,
 }
+BOUNDARY_TYPES = BOUNDARY_PACKAGES
+"""The boundaries this solver reads: the ones that have a writer."""
 """Class of a boundary of the Model -> the function `(gwf, model, rows)` that writes its package."""

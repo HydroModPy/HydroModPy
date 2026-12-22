@@ -5,9 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from pydantic import ValidationError
 
+from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DataError
+from hydromodpy.model.climate import basin_series, closure_days, on_each_day
 from hydromodpy.model.estimates import (
     ESTIMATORS,
     WEATHER_ESTIMATORS,
@@ -18,6 +21,7 @@ from hydromodpy.model.estimates import (
     computed_recharge,
     daily_pieces,
     eckhardt,
+    estimate_recharge,
     gauge_infiltration_ratio,
     guttman_zuckerman,
     kessler,
@@ -279,3 +283,52 @@ def test_estimators_registry_and_deduplication():
     ]
     options = RechargeEstimatesOptions(methods=["eckhardt", "turc", "turc"])
     assert options.methods == ["eckhardt", "turc"]
+
+
+@pytest.mark.parametrize(
+    ("first", "freq"),
+    [("2019-01-01", "MS"), ("2019-01-31", "ME"), ("2019-01-01", "YS")],
+    ids=["month starts", "month ends", "years"],
+)
+def test_a_monthly_or_yearly_record_covers_every_day_it_stands_for(first, freq):
+    stamps = pd.date_range(first, "2020-12-31", freq=freq)
+    record = Record(
+        stamps=stamps.values.astype("datetime64[s]"),
+        values=np.full(stamps.size, 2.0),
+        unit="mm/day",
+        source="file",
+    )
+    daily = on_each_day(basin_series(Loaded("recharge", records=(record,)), None))
+    assert annual_totals(daily).tolist() == pytest.approx([730.0, 732.0])
+    days = (daily.index.values, daily.values)
+    gauge, water = closure_days("2019-01-01", "2020-12-31", days, days)
+    assert water.size == 731
+
+
+def test_a_comparison_skips_the_method_whose_grid_holds_no_data():
+    axes = {"time": pd.date_range("2019-01-01", periods=3).values, "y": [0.0, 1.0], "x": [0.0, 1.0]}
+    empty = xr.Dataset({"precipitation": (("time", "y", "x"), np.full((3, 2, 2), np.nan))}, axes)
+    options = RechargeEstimatesOptions(methods=["guttman_zuckerman"])
+    rows, skipped = estimate_recharge(
+        options,
+        {"precipitation": Loaded("precipitation", fields=(empty,))},
+        area_km2=1.0,
+        outline=None,
+        window=None,
+        run_water=None,
+    )
+    assert rows == [] and "no valid pixel" in skipped["guttman_zuckerman"]
+
+
+@pytest.mark.parametrize(
+    ("stamps", "covered", "empty"),
+    [
+        (pd.date_range("2019-01-01", periods=10, freq="7D"), 70, 0),
+        (pd.date_range("2019-01-01", periods=12, freq="30D"), 360, 0),
+        (pd.DatetimeIndex(["2019-01-01", "2019-02-01", "2019-04-01", "2019-05-01"]), 120, 31),
+    ],
+    ids=["weeks", "30 days", "a missing month"],
+)
+def test_each_sample_stands_for_its_days_and_a_hole_stays_empty(stamps, covered, empty):
+    daily = on_each_day(pd.Series(1.0, index=stamps))
+    assert daily.count() == covered and daily.isna().sum() == empty

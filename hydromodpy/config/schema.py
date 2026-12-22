@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import Field, PrivateAttr, create_model
+from pydantic.json_schema import GenerateJsonSchema
 
 from hydromodpy.calibration.options import CalibrationOptions
 from hydromodpy.data.options import data_class
@@ -105,6 +106,15 @@ def project_class() -> type[ProjectBase]:
     )
 
 
+class _ProjectSchema(GenerateJsonSchema):
+    """A table that leaves out the key saying its kind may fit several classes, so any of them does."""
+
+    def tagged_union_schema(self, schema: Any) -> dict:
+        written = super().tagged_union_schema(schema)
+        written["anyOf"] = written.pop("oneOf")
+        return written
+
+
 def json_schema() -> dict:
-    """The JSON schema of a project file."""
-    return project_class().model_json_schema()
+    """The JSON schema of a project file, its short forms and its texts with a unit included."""
+    return project_class().model_json_schema(schema_generator=_ProjectSchema)

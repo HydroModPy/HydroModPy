@@ -99,9 +99,6 @@ def draining_lake(band: bool) -> Model:
         marnage=True,
         abacus_stage=None,
         abacus_sarea=None,
-        abacus_volume=None,
-        sim_volume=None,
-        sim_sarea=None,
         diagnostics={},
     )
     chd = FixedHead(

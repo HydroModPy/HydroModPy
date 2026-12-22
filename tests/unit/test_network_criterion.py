@@ -17,9 +17,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from hydromodpy.errors import NotFoundError
+from hydromodpy.errors import NotFoundError, TerrainError
 from hydromodpy.runs.network import (
-    flow_frequency,
     ground_of_run,
     network_criterion,
     observed_cells,
@@ -94,31 +93,6 @@ def test_flow_frequency_counts_the_flowing_periods(run: Run):
     np.testing.assert_allclose(frequency.values[others], 0.0)
 
 
-def test_flow_frequency_on_arrays(run: Run):
-    from hydromodpy.terrain.network import build_network_geometry
-
-    data = run.dataset()
-    grid = run.grid()
-    geometry = build_network_geometry(
-        topography=np.asarray(run.field("ground_altitude").values, dtype="float64"),
-        face_node_connectivity=grid.cells,
-        cell_centroids=grid.centres,
-        cell_area_m2=np.full(N_CELLS, 100.0),
-        mean_recharge_m_s=1.0e-9,
-        tau_specific_ratio=0.0,
-        observed=np.isin(np.arange(N_CELLS), AXIS),
-        inactive_mask=np.isin(np.arange(N_CELLS), (5, 6)),
-    )
-    release = run.field("groundwater_release").values
-    frequency = flow_frequency(
-        release,
-        threshold_m3_s=geometry.threshold_m3_s,
-        metric=geometry.metric,
-        visible_discharge_m3_s=0.0,
-    )
-    np.testing.assert_allclose(frequency[list(AXIS)], 0.5)
-
-
 def test_the_same_numbers_come_from_the_three_functions(run: Run):
     """`ground_of_run` + `prepare_network` + `score_release` give the dict of `network_criterion`."""
     options = NetworkOptions(seepage_threshold=0.0, visible_flow="0 L/s")
@@ -161,3 +135,52 @@ def test_the_minimal_state_needs_the_whole_year(run: Run):
     assert criterion["J_signed"] == -criterion["L_cap"]
     assert np.isnan(criterion["D_so"])
     assert any("empty" in word for word in criterion["verdict"])
+
+
+@pytest.mark.parametrize("state", ["auto", "maximal"])
+def test_a_period_without_a_complete_year_is_refused(run: Run, state):
+    with pytest.raises(TerrainError, match="HMPY.E1002.*complete calendar years"):
+        network_criterion(run, state=state, period=("2002-03-01", "2002-06-30"))
+
+
+@pytest.mark.parametrize(("end", "status"), [("2002-06-30", "ok"), ("2002-05-31", "empty")])
+def test_the_last_state_is_the_last_step_of_the_period(run: Run, end, status):
+    # every other month releases: June does, May does not
+    criterion = network_criterion(
+        run, state="last", period=("2002-03-01", end), seepage_threshold=0.0, visible_flow="0 L/s"
+    )
+    assert (criterion["n_excess"] == criterion["n_missing"] == 0.0) is (status == "ok")
+    # the frequency covers the period too: April and June, out of March to June or to May
+    share = 1 / 2 if status == "ok" else 1 / 3
+    np.testing.assert_allclose(criterion["flow_frequency"].values[list(AXIS)], share)
+
+
+def test_a_period_that_holds_no_step_is_refused(run: Run):
+    with pytest.raises(TerrainError, match="HMPY.E1002.*no whole step"):
+        network_criterion(run, state="last", period=("1950-01-01", "1950-02-01"))
+
+
+def test_a_month_of_a_duration_is_one_monthly_step(run: Run):
+    # 6 flowing months of 2002 are 6 steps, though a month of 2002 is shorter than 30.4375 days
+    criterion = network_criterion(
+        run,
+        state="maximal",
+        flowing_at_least="6 months",
+        seepage_threshold=0.0,
+        visible_flow="0 L/s",
+    )
+    assert criterion["distance_gap"] == 0.0
+    assert criterion["n_missing"] == 0.0
+
+
+def test_an_empty_simulated_network_has_no_mean_distance(run: Run):
+    dry = {"seepage_threshold": 1.0e9, "visible_flow": "0 L/s"}
+    assert np.isnan(score_network(run, metric="distance_mean", **dry))
+    assert score_network(run, **dry) == network_criterion(run, **dry)["distance_gap"]
+
+
+def test_a_period_may_leave_one_side_open(run: Run):
+    criterion = network_criterion(
+        run, period=(None, "2002-12-31"), seepage_threshold=0.0, visible_flow="0 L/s"
+    )
+    assert criterion["years"] == (2002,)

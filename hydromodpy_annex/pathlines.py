@@ -9,10 +9,12 @@ residence time distribution the paths form (`residence_times`). Both transports 
 same table, so every function serves both. Files are written by the caller,
 `GeoDataFrame.to_file`, in the CRS of the mesh.
 
-The weight of a path is the flux its entry cell hands to the aquifer: the recharge of the cell
-minus what leaves by the surface of the same cell, never below zero, in m3/s, shared by the
-particles released there. With one particle per cell the weights sum to the recharge that
-enters the aquifer.
+A path starts where its water enters the aquifer and exits where it leaves, whatever the
+direction of the tracking: the records of a backward tracking are read from the last to the first.
+
+The weight of a path is the flux it carries, `hydromodpy.figures.particles.particle_flux`, the same
+as in the figure `residence_times`: the recharge of its start cell less what that cell gives back to
+the surface, in m3/s, shared by the paths that start there.
 
 The residence time of a path is its travel time, the last recorded time minus the first one.
 Weighted by the flux each path carries, the travel times form the residence time
@@ -33,8 +35,8 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from hydromodpy.budget import SURFACE_TERMS
 from hydromodpy.errors import NotFoundError, UsageError
+from hydromodpy.figures.particles import STILL_IN_AQUIFER, particle_flux, tracked_backward
 from hydromodpy.grid import locate
 from hydromodpy.solvers.transport import tracks_of
 
@@ -118,13 +120,24 @@ def _first_last(tracks) -> tuple[np.ndarray, np.ndarray]:
     return first, last
 
 
+def _water_ends(run: Run, frame, tracks) -> tuple[np.ndarray, np.ndarray]:
+    """The record of each particle where its water enters the aquifer, and the one where it leaves."""
+    first, last = _first_last(tracks)
+    if tracked_backward(run, frame["transport"].iloc[0]):
+        return last, first
+    return first, last
+
+
 def paths(run: Run, transport: str | None = None) -> gpd.GeoDataFrame:
     """One line per particle of the run: its track as a LineString, with the start and exit.
 
+    The start is where the water enters the aquifer and the exit where it leaves; the line keeps
+    the order of the tracking.
+
     Columns: `particle`, `transport`, `start_x`, `start_y`, `exit_x`, `exit_y` in m,
     `start_cell` and `exit_cell` (the cell of each endpoint, -1 outside the mesh),
-    `time_s` (last time minus first time, s), `status` and `reason` (the solver
-    codes), and the line as geometry. The CRS is the one of the mesh.
+    `time_s` (the travel time between the two, s), `status` and `reason` (the solver
+    codes of the last record of the tracking), and the line as geometry. The CRS is the one of the mesh.
     """
     import geopandas as gpd
     from shapely.geometry import LineString, Point
@@ -132,14 +145,15 @@ def paths(run: Run, transport: str | None = None) -> gpd.GeoDataFrame:
     frame, tracks = _tracks_of_run(run, transport)
     grid = run.grid()
     first, last = _first_last(tracks)
+    enter, leave = _water_ends(run, frame, tracks)
     rows = np.arange(tracks.x.shape[0])
     finite = np.isfinite(tracks.x)
     lines = []
     for i in rows:
         xy = np.column_stack([tracks.x[i, finite[i]], tracks.y[i, finite[i]]])
         lines.append(LineString(xy) if len(xy) > 1 else Point(xy[0]))
-    start_xy = np.column_stack([tracks.x[rows, first], tracks.y[rows, first]])
-    exit_xy = np.column_stack([tracks.x[rows, last], tracks.y[rows, last]])
+    start_xy = np.column_stack([tracks.x[rows, enter], tracks.y[rows, enter]])
+    exit_xy = np.column_stack([tracks.x[rows, leave], tracks.y[rows, leave]])
     return gpd.GeoDataFrame(
         {
             "particle": np.unique(frame["particle"]),
@@ -162,7 +176,8 @@ def paths(run: Run, transport: str | None = None) -> gpd.GeoDataFrame:
 def endpoints(
     run: Run, at: Literal["start", "end"] = "end", transport: str | None = None
 ) -> gpd.GeoDataFrame:
-    """One point per particle, its start (`at="start"`) or its exit (`at="end"`).
+    """One point per particle, where its water enters the aquifer (`at="start"`) or leaves it
+    (`at="end"`).
 
     Columns: `particle`, `cell` (the cell of the point, -1 outside the mesh), `time_s` (the
     recorded time of the point, s), `status`, `reason`, and the point as geometry.
@@ -172,9 +187,9 @@ def endpoints(
 
     frame, tracks = _tracks_of_run(run, transport)
     grid = run.grid()
-    first, last = _first_last(tracks)
+    enter, leave = _water_ends(run, frame, tracks)
     rows = np.arange(tracks.x.shape[0])
-    at_row = first if at == "start" else last
+    at_row = enter if at == "start" else leave
     xy = np.column_stack([tracks.x[rows, at_row], tracks.y[rows, at_row]])
     return gpd.GeoDataFrame(
         {
@@ -189,31 +204,22 @@ def endpoints(
     )
 
 
-def weights(
-    run: Run, frame: gpd.GeoDataFrame | None = None, at: Literal["start", "end"] = "start"
-) -> pd.Series:
+def weights(run: Run, frame: gpd.GeoDataFrame | None = None) -> pd.Series:
     """The flux each path carries, in m3/s, one value per particle of `frame`.
 
-    A cell hands to the aquifer its recharge minus what its drain or its seepage face takes back, and
-    nothing when it takes back more. This flux is shared by the particles released in the cell. It is
-    read at the first period, the one of the release, so a run whose recharge changes along time
-    weighs its paths by the first one. The cell is the start of the path, or its exit with
-    `at="end"` for a backward tracking.
+    It is `particle_flux` of the start cell: the recharge of the cell less what its drain or its
+    seepage face gives back, shared by the paths of `frame` that start there.
     """
     import pandas as pd
 
     frame = paths(run) if frame is None else frame
-    cells = frame["start_cell" if at == "start" else "exit_cell"].to_numpy(dtype=np.int64)
-    stored = set(run.fields()["field"])
-    net = sum(
-        run.field(term).isel(time=0).sum("layer").to_numpy()
-        for term in ("budget_recharge", *SURFACE_TERMS)
-        if term in stored
-    )
-    inside = cells >= 0
-    released = np.bincount(cells[inside], minlength=net.size)
-    flux = np.zeros(cells.size)
-    flux[inside] = np.maximum(net, 0.0)[cells[inside]] / released[cells[inside]]
+    flux = particle_flux(run, frame["start_cell"].to_numpy(dtype=np.int64))
+    if flux is None:
+        raise NotFoundError(
+            f"{run.name} keeps no budget_recharge, the flux of its paths is unknown: keep the "
+            "field, or give residence_times your own weights",
+            code="E002",
+        )
     return pd.Series(flux, index=frame["particle"].to_numpy(), name="flux_m3_s")
 
 
@@ -252,8 +258,9 @@ def residence_times(
     """The weighted residence time distribution of the paths, in s.
 
     `frame` defaults to every path of the run and `w` to their weights (`weights`), read by the
-    number of the particle, so the travel times are weighted by the flux each path carries. Paths of zero travel time are
-    left out: they carry no residence time. The density is the weighted histogram of
+    number of the particle, so the travel times are weighted by the flux each path carries. Paths of
+    zero travel time are left out, they carry no residence time, and so are the ones stopped while
+    still in the aquifer (`status` 10), whose residence time is not known. The density is the weighted histogram of
     t / tau on log-spaced bins between the 1 % and 99 % quantiles of t / tau, with
     nbin = 2 n^(2/5) bins (n the number of paths), and its bin centres are the geometric
     means of the bin edges, the centres of log bins.
@@ -269,8 +276,8 @@ def residence_times(
             code="E001",
         )
     w = w.loc[frame["particle"]].to_numpy(dtype=float)
-    positive = times > 0.0
-    times, w = times[positive], w[positive]
+    known = (times > 0.0) & (frame["status"].to_numpy(dtype=float) != STILL_IN_AQUIFER)
+    times, w = times[known], w[known]
     if not w.sum() > 0.0:
         raise NotFoundError(
             f"no path of {run.name} carries water for some time, there is no residence time",

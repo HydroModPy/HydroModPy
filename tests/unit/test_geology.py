@@ -293,3 +293,28 @@ def test_an_empty_csv_code_gives_no_zone_and_the_others_no_decimals(scratch):
     (scratch / "points.csv").write_text("x,y,geology_code\n0,0,1\n10,0,2\n20,0,\n")
     got = ask(scratch, geology.GeologyFile(path="points.csv"))
     assert sorted(got.features["zone_key"]) == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"), [("unreachable", "E205"), ("a broken zip", "E204"), ("no layer", "E204")]
+)
+def test_a_50k_map_missing_a_department_is_refused_and_not_cached(
+    scratch, monkeypatch, answer, code
+):
+    import zipfile
+
+    def download(call, url, path, *a, **k):
+        if answer == "unreachable":
+            raise DataError("HTTP GET failed: status 500", code="E205")
+        if answer == "a broken zip":
+            path.write_text("not a zip")
+        else:
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("readme.txt", "empty")
+
+    monkeypatch.setattr(geology.http, "download", download)
+    monkeypatch.setattr(geology.france, "departments_in_bbox", lambda box: ["035"])
+    with pytest.raises(DataError, match="department 035") as info:
+        geology.fetch_brgm_50k(scratch, BOX, Call.local(scratch))
+    assert info.value.code == code
+    assert not list(scratch.glob("geology_brgm_50k_*.gpkg"))

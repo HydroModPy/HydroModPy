@@ -10,10 +10,11 @@ travel time of a particle is the time from its first to its last record.
 `travel_time` maps, per active cell, the travel time of the particle released in that cell (the mean
 when there are several), interpolated linearly between the release cells. With a backward tracking
 the particles are released at the end of the run, so the map gives the age of the water at the
-cell. `residence_times` weighs each particle by the flux it carries, the recharge of the cell where
-the water entered the aquifer (the last record when backward), and compares the distribution with the
-exponential law of the same mean (Haitjema 1995, WRR 31(11)), whose mean is the pore volume over the
-recharge flow: the pore volume is the sum over the cells and the layers of the porosity times the
+cell. `residence_times` weighs each particle by the flux it carries (`particle_flux`): the recharge
+of the cell where the water entered the aquifer (the last record when backward), less what that cell
+gives back to the surface, shared by the particles that entered there. It compares the distribution
+with the exponential law of the same mean (Haitjema 1995, WRR 31(11)), whose mean is the pore volume
+over the flow entering the aquifer: the pore volume is the sum over the cells and the layers of the porosity times the
 saturated volume, the porosity being the one of the transport section or, cell by cell and layer by
 layer, the specific yield the transport tracked with.
 """
@@ -28,6 +29,7 @@ import pandas as pd
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 
+from hydromodpy.budget import SURFACE_TERMS
 from hydromodpy.errors import DisplayError, NotFoundError, nearest
 from hydromodpy.grid import locate
 from hydromodpy.runs.run import Run
@@ -36,7 +38,7 @@ from . import theme
 from .backdrop import KNOWN_OVERLAYS, backdrop_at, overlay
 from .maps import USUAL, cell_values, draw_cells, in_shown_unit
 from .quantities import KNOWN, SHOWN, colour_map, norm_of, shown
-from .zones import zone_cells
+from .zones import saturated_thickness, zone_cells
 
 Transport = Annotated[str | None, "the transport to draw, the only one of the run when unset"]
 Variable = Annotated[
@@ -109,7 +111,7 @@ def _tracks(run: Run, label: str) -> pd.DataFrame:
     return table[table["transport"] == label].sort_values(["particle", "step"])
 
 
-def _backward(run: Run, label: str) -> bool:
+def tracked_backward(run: Run, label: str) -> bool:
     """Whether the transport tracked backward, against the flow."""
     section = (run.config().get("transport") or {}).get(label) or {}
     return str(section.get("direction", "forward")) == "backward"
@@ -150,16 +152,35 @@ def _period_lengths(run: Run) -> np.ndarray:
     return np.diff(bounds, axis=1)[:, 0].astype(float)
 
 
-def _recharge_per_cell(run: Run) -> np.ndarray | None:
-    """The recharge flow of each cell, m3/s: the field `budget_recharge` summed over the layers, each
-    period weighted by its length. None when the run has no such field."""
-    try:
-        values = run.field("budget_recharge").values  # (time, layer, face)
-    except NotFoundError:
+def _entering_flux_per_cell(run: Run) -> np.ndarray | None:
+    """The flow each cell hands to the aquifer, m3/s: its recharge less what its drain or its seepage
+    face gives back, never below zero in a period, averaged over the periods by their length. None when
+    the run keeps no field `budget_recharge`."""
+    stored = set(run.fields()["field"])
+    if "budget_recharge" not in stored:
         return None
+    net = 0.0  # (time, face)
+    for term in ("budget_recharge", *SURFACE_TERMS, "budget_drain_to_mover"):
+        if term in stored:  # a surface term is negative: it leaves the aquifer
+            field = run.field(term)
+            # the surface excess has no layer
+            net = net + (field.sum("layer") if "layer" in field.dims else field.fillna(0.0)).values
     lengths = _period_lengths(run)
-    per_period = np.nansum(values, axis=1)  # (time, face)
-    return (per_period * lengths[:, None]).sum(axis=0) / lengths.sum()
+    return (np.clip(net, 0.0, None) * lengths[:, None]).sum(axis=0) / lengths.sum()
+
+
+def particle_flux(run: Run, cells: np.ndarray) -> np.ndarray | None:
+    """The flow each particle carries, m3/s, from the cell where its water entered (-1 outside the
+    mesh, which carries nothing). The flow of a cell is shared by the particles that entered there, so
+    a cell crossed by many paths counts once. None when the run keeps no recharge per cell."""
+    per_cell = _entering_flux_per_cell(run)
+    if per_cell is None:
+        return None
+    inside = cells >= 0
+    entered = np.bincount(cells[inside], minlength=per_cell.size)
+    flux = np.zeros(cells.size)
+    flux[inside] = per_cell[cells[inside]] / entered[cells[inside]]
+    return flux
 
 
 def _budget_recharge_flow(run: Run) -> float:
@@ -183,26 +204,21 @@ def _budget_recharge_flow(run: Run) -> float:
 
 
 def _turnover_s(run: Run, label: str) -> tuple[float, str]:
-    """The mean of the exponential law of Haitjema (1995): the pore volume over the recharge flow, s,
-    and why it is unknown when it is.
+    """The mean of the exponential law of Haitjema (1995), the pore volume over the flow entering the
+    aquifer, s, and why it is unknown when it is.
 
     The pore volume is the sum over the cells and the layers of the porosity times the saturated
     volume at the last period, the porosity being the one of the transport section or, cell by cell
-    and layer by layer, the specific yield the transport tracked with. The flow is the recharge over
-    the same active cells, from the field `budget_recharge` or the domain rows of `budgets`. The law
-    alone is dropped when the run keeps neither, not the whole figure.
+    and layer by layer, the specific yield the transport tracked with. The flow is the one entering
+    the aquifer over the same active cells (`_entering_flux_per_cell`), or the domain recharge of
+    `budgets` when the run keeps no field. The law alone is dropped when the run keeps neither, not
+    the whole figure.
     """
     section = (run.config().get("transport") or {}).get(label) or {}
     porosity = section.get("porosity")
     active = run.field("cell_activity").values > 0
     column = active.any(axis=0)
-    head = run.field("head").isel(time=-1).values
-    head = np.where(np.isfinite(head), head, -np.inf)
-    saturated = np.clip(
-        np.minimum(head, run.field("layer_top").values) - run.field("layer_bottom").values,
-        0.0,
-        None,
-    )
+    saturated = saturated_thickness(run)
     area = run.field("cell_area").values
     if porosity is not None:
         pore = float(porosity) * float((saturated * area * column).sum())
@@ -212,7 +228,7 @@ def _turnover_s(run: Run, label: str) -> tuple[float, str]:
         except NotFoundError:
             return float("nan"), "the run keeps no porosity, so no exponential law"
         pore = float((np.where(active, sy, 0.0) * saturated * area * column).sum())
-    per_cell = _recharge_per_cell(run)
+    per_cell = _entering_flux_per_cell(run)
     if per_cell is not None:
         flow = float(per_cell[column].sum())
     else:
@@ -223,32 +239,25 @@ def _turnover_s(run: Run, label: str) -> tuple[float, str]:
 
 
 def _weights(run: Run, one: pd.DataFrame) -> np.ndarray:
-    """The flux each particle carries, m3/s: the recharge of the cell where the water entered, 1 when
-    the run has no recharge at all."""
-    per_cell = _recharge_per_cell(run)
-    if per_cell is None:
-        return np.ones(len(one))
-    cells = locate(run.grid(), one[["xw", "yw"]].to_numpy())
-    inside = cells >= 0
-    weights = np.zeros(len(one))
-    weights[inside] = np.clip(per_cell[cells[inside]], 0.0, None)
-    if not weights.sum() > 0.0:
+    """`particle_flux` of each particle, m3/s, 1 when the run has no recharge at all."""
+    flux = particle_flux(run, locate(run.grid(), one[["xw", "yw"]].to_numpy()))
+    if flux is None or not flux.sum() > 0.0:
         return np.ones(len(one))  # no recharge anywhere: every particle weighs the same
-    return weights
+    return flux
 
 
 def residence_times_table(run: Run, transport: Transport = None) -> pd.DataFrame:
     """The residence times of the particles of a run, one row per particle, in SI.
 
     `travel_time` is the time from the release to the last record, s, NaN for a particle that never
-    moved. `weight` is the recharge flow of the cell where the water entered, m3/s, 1 when the run has
-    no recharge. `still_in_aquifer` tells a particle stopped at the end of the tracking, and
+    moved. `weight` is the flow the particle carries (`particle_flux`), m3/s, 1 when the run has no
+    recharge. `still_in_aquifer` tells a particle stopped at the end of the tracking, and
     `status_unknown` one whose solver wrote no status. In `attrs`: `mean_s` and `median_s`, the
     weighted mean and median of the particles that left the aquifer, s, `turnover_s` (Haitjema 1995)
     with its reason when unknown, `transport` and `backward`.
     """
     label = _label_of(run, transport)
-    backward = _backward(run, label)
+    backward = tracked_backward(run, label)
     one = _per_particle(_tracks(run, label), backward)
     one["travel_time"] = one["travel_time"].where(one["travel_time"] > 0)
     one["weight"] = _weights(run, one)
@@ -256,7 +265,7 @@ def residence_times_table(run: Run, transport: Transport = None) -> pd.DataFrame
     one["status_unknown"] = one["status"].isna()
     left = one[~one["still_in_aquifer"] & one["travel_time"].notna()]
     times, weights = left["travel_time"].to_numpy(), left["weight"].to_numpy()
-    if len(left) >= 2:
+    if len(left) >= 2 and weights.sum() > 0.0:
         order = np.argsort(times)
         mean_s = float(np.average(times, weights=weights))
         median_s = float(times[order][np.cumsum(weights[order]) >= weights.sum() / 2.0][0])
@@ -288,7 +297,7 @@ def travel_time_table(run: Run, transport: Transport = None) -> pd.DataFrame:
     from scipy.spatial import QhullError
 
     label = _label_of(run, transport)
-    backward = _backward(run, label)
+    backward = tracked_backward(run, label)
     grid = run.grid()
     one = _per_particle(_tracks(run, label), backward)
     active = (run.field("cell_activity").values > 0).any(axis=0)
@@ -362,7 +371,7 @@ def particle_tracks(
     many are drawn.
     """
     label = _label_of(run, transport)
-    backward = _backward(run, label)
+    backward = tracked_backward(run, label)
     tracks = _tracks(run, label)
     one = _per_particle(tracks, backward)
     moved = one[one["travel_time"] > 0]
@@ -527,8 +536,8 @@ def residence_times(
 
     The step is the share of the carried flux still in the aquifer after each time, on a log axis.
     The dashed line is the exponential law of Haitjema (1995), whose mean is the pore volume over
-    the recharge flow, drawn only when the run keeps both, with a note that says why when it does
-    not. The vertical lines are the weighted mean and median. A particle still in the aquifer at the
+    the flow entering the aquifer, drawn only when the run keeps both, with a note that says why
+    when it does not. The vertical lines are the weighted mean and median. A particle still in the aquifer at the
     end of the tracking is counted apart, in a note, and one whose solver wrote no status is said
     unknown.
     """

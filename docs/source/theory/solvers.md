@@ -157,7 +157,7 @@ top below, the lake footprint. A fixed head is written on active cells only.
 **The computational top.** Under Newton, MODFLOW 6 builds the horizontal conductance from
 the full thickness of the two cells times the saturation of the upstream cell, where
 MODFLOW-NWT and MODFLOW-USG use the saturated thickness
-([`GwfConductanceUtils.f90`](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.3/src/Model/ModelUtilities/GwfConductanceUtils.f90),
+([`GwfConductanceUtils.f90`](https://github.com/MODFLOW-ORG/modflow6/blob/6.8.2/src/Model/ModelUtilities/GwfConductanceUtils.f90),
 [NPF](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-npf.html)) {cite:p}`langevin2017`.
 Where the thickness $H$ changes from one cell to the next, the transmissivity is then too low
 by about $\Delta H / (2H)$. The grid MODFLOW 6 reads therefore has a computational top
@@ -169,6 +169,19 @@ with a pinched first layer keeps its interfaces. This is a numerical device of H
 a USGS practice. Every package elevation (drains, EVT, streambeds, lake banks, barriers, the
 ocean), the initial heads and the run store keep the ground. In the code:
 `hydromodpy/solvers/mf6.py` (`computational_top`).
+
+With two layers or more, the raised top would also lengthen the path of the vertical flow,
+because MODFLOW 6 takes the resistance between two layers from the thicknesses of the grid,
+$A / C_v = b_1 / (2 K_{z,1}) + b_2 / (2 K_{z,2})$. The $K_z$ written for the top layer is therefore
+multiplied by the raised thickness over the real one, which gives back the resistance of the
+real layer. The run store keeps the $K_z$ of the model. The hand value is found on squares,
+triangles and Voronoi cells, with XT3D and without it
+(`tests/scenarios/test_vertical_flow_mf6.py`). A tilted tensor (`angle2` or `angle3`) is the
+exception: XT3D also takes lateral flow from $K_z$ there, and no factor on $K_z$ alone is right.
+It is written as it is, and the run warns when the thickness of the top layer varies. On a strip
+under recharge tilted by 20 degrees with $K_z = K / 10$, the error on the heads was 8 % of
+the head rise for a top layer read 3 times too thick, and 20 % for 7 times. One thickness for
+the top layer removes it.
 
 ### Flow between cells, and XT3D
 
@@ -272,7 +285,7 @@ water table. The solvers differ in what they do next.
 |---|---|---|
 | MODFLOW 6, Newton | The cell stays in the equations. Conductance and storage go to zero smoothly, and `UNDER_RELAXATION` damps the head of a cell that Newton would push below its bottom. | {toml}`solver.newton`, {toml}`solver.newton_under_relaxation` |
 | MODFLOW 6, standard formulation with rewet | The cell is rewetted by the NPF rewet test. Newton must be off. | {toml}`solver.rewet`, {toml}`solver.rewet_wetfct`, {toml}`solver.rewet_iwetit`, {toml}`solver.rewet_ihdwet`, {toml}`solver.rewet_wetdry` |
-| MODFLOW-NWT | The cell stays in the equations. A dry cell is written with the dry-head value, and the reader of the results turns that value into a missing value. | {toml}`solver.iphdry`, {toml}`solver.hdry` |
+| MODFLOW-NWT | The cell stays in the equations. A dry cell is written with the dry-head value, which the run, its observations and its steps read as a missing value. A cell dry at the end of a `steady` start begins the run at its bottom. | {toml}`solver.iphdry`, {toml}`solver.hdry` |
 | Boussinesq | The saturated thickness is bounded between zero and the cell thickness, without smoothing ({eq}`eq-saturated-thickness`). | the runtime, see {doc}`boussinesq` |
 
 Rewetting is off unless {toml}`solver.rewet` is true. When it is on, the NPF package gets
@@ -324,9 +337,14 @@ closures are on {doc}`boussinesq`.
 The fourth solver replaces the grid of the aquifer with one state: the depth of water on the
 catchment. It integrates `ds/dt = R - s/tau` exactly on every piece of constant rate the run
 carries, where `R` is the recharge of the run and `tau` the {toml}`solver.time_constant`.
+It starts in equilibrium with the mean recharge, so {toml}`model.initial.head` and `depth` are
+refused. When every period is steady, each one holds the depth of its mean recharge, and no water
+is stored between two of them.
 One discharge and one reservoir storage leave the solve for every period, at the station of
 the whole catchment, and the budget rows close the mass by construction. It runs on the
 `catchment` mesh engine, which meshes the delineated catchment as one cell.
+A loaded recharge record is integrated on its own steps. When a script changes the recharge of
+the `Model`, the period values of the `Model` are integrated instead.
 
 (solvers-transport-coupling)=
 ## Transport coupling
@@ -393,7 +411,8 @@ The matrix of what each solver declares is generated on {doc}`../reference/solve
 rules give most of the refusals. Each flow solver lists in `SUPPORTS` the traits of the model
 it honours, and a project is refused when it is read if it uses a trait that the solver of the
 run leaves out: the message names the key, the solver chosen and the solvers that honour the
-trait. And the solver must read the mesh engine the project names (`solver_reads_the_mesh`).
+trait. `solve` checks the built model too, so a script that gives a model with a lake, a barrier
+or a boundary of another class to a solver that does not read it is refused as well. And the solver must read the mesh engine the project names (`solver_reads_the_mesh`).
 The refusals are these.
 
 - **Mesh.** MODFLOW 6 reads the `regular`, `triangle` and `voronoi`

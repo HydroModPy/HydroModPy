@@ -319,6 +319,16 @@ FIELDS = {
         cell_methods="time: mean area: sum",
         csdms="subsurface_water__well_volume_flux",
     ),
+    "budget_dry_deficit": Field(
+        units="m3 s-1",
+        shape="time_layer_face",
+        long_name="Water a dry cell lacks for its sinks (positive, it cancels the part not taken)",
+        quantity="cell_flow",
+        label="Lack of dry cells",
+        reduction="sum",
+        cell_methods="time: mean area: sum",
+        csdms="subsurface_water__dry_cell_deficit_volume_flux",
+    ),
     "budget_stream": Field(
         units="m3 s-1",
         shape="time_layer_face",

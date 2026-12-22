@@ -37,6 +37,7 @@ from hydromodpy.config.sites import SitesOptions
 from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.pipeline.figures import draw_asked
+from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.folder import sealed
 from hydromodpy.runs.zarr_store import Study
@@ -107,7 +108,7 @@ def _cases_of(project: ProjectBase, options: SitesOptions) -> list[Case]:
         ]
     if options.design is not None:
         return [
-            Case(f"d{k}", project=laid_over(document, set=point))
+            Case(f"d{k}", project=with_values(document, point))
             for k, point in enumerate(points_of(options.design))
         ]
     return [Case(None, project=document)]

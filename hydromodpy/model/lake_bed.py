@@ -43,9 +43,6 @@ class LakeBed:
     marnage: bool
     abacus_stage: list[float] | None
     abacus_sarea: list[float] | None
-    abacus_volume: list[float] | None
-    sim_volume: list[float] | None
-    sim_sarea: list[float] | None
     diagnostics: dict[str, float]
 
 
@@ -278,26 +275,6 @@ def reconstruct_lake_bed(
     )
 
 
-def simulate_abacus(
-    *,
-    bed_by_cell: Mapping[int, float],
-    area_by_cell: Mapping[int, float],
-    stages: Sequence[float],
-) -> dict[str, np.ndarray]:
-    """The stage, volume and sarea the per-cell bed floods at each stage."""
-    cells = sorted(int(c) for c in bed_by_cell)
-    if not cells:
-        raise ConfigError("simulate_abacus: no lake cells", code="E101")
-    bed = np.array([float(bed_by_cell[c]) for c in cells], dtype=float)
-    area = np.array([float(area_by_cell[c]) for c in cells], dtype=float)
-    stage = np.asarray(stages, dtype=float)
-    depth = stage[:, None] - bed[None, :]
-    wet = depth > 0.0
-    volume = np.sum(np.where(wet, depth, 0.0) * area[None, :], axis=1)
-    sarea = np.sum(np.where(wet, area[None, :], 0.0), axis=1)
-    return {"stage": stage, "volume": volume, "sarea": sarea}
-
-
 def _bed_ceiling(terrain_ceiling: float, stage_max: float | None) -> float:
     """Highest bed a column may carry: the terrain, or the full pool when higher."""
     if stage_max is None:
@@ -476,7 +453,6 @@ def carve_lake_bed(
         table = abacus.get(lake_id, {})
         stage_col = [float(v) for v in table.get("stage", [])] or None
         sarea_col = [float(v) for v in table.get("sarea", [])] or None
-        volume_col = [float(v) for v in table.get("volume", [])] or None
         full_pool = float(stage_col[-1]) if stage_col else None
         if reconcile and (stage_col is None or sarea_col is None):
             raise ConfigError(
@@ -536,13 +512,6 @@ def carve_lake_bed(
                 clamp_shift = max(clamp_shift, abs(carved - bed_by_cell[cid]))
                 bed_by_cell[cid] = carved
         diag = {**diag, "bed_clamp_shift_max": float(clamp_shift)}
-        sim_volume = sim_sarea = None
-        if stage_col is not None:
-            sim = simulate_abacus(
-                bed_by_cell=bed_by_cell, area_by_cell=area_by_cell, stages=stage_col
-            )
-            sim_volume = [float(v) for v in sim["volume"]]
-            sim_sarea = [float(v) for v in sim["sarea"]]
         beds[lake_id] = LakeBed(
             bed_by_cell=bed_by_cell,
             area_by_cell=area_by_cell,
@@ -551,9 +520,6 @@ def carve_lake_bed(
             marnage=dynamic_area,
             abacus_stage=stage_col,
             abacus_sarea=sarea_col,
-            abacus_volume=volume_col,
-            sim_volume=sim_volume,
-            sim_sarea=sim_sarea,
             diagnostics=diag,
         )
     return dataclasses.replace(column, top=top, botm=botm), beds

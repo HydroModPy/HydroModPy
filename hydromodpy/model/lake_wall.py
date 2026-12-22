@@ -243,6 +243,8 @@ def auto_dam_axis(
     from shapely.ops import nearest_points
 
     o = Point(float(outlet_xy[0]), float(outlet_xy[1]))
+    # a reservoir in several parts: the dam closes the one nearest the outlet
+    polygon = min(getattr(polygon, "geoms", [polygon]), key=o.distance)
     spill = nearest_points(polygon.exterior, o)[0]
     u = np.array([o.x - spill.x, o.y - spill.y], dtype=float)
     norm = float(np.hypot(*u)) or 1.0

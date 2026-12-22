@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from hydromodpy.data.source import Loaded
+from hydromodpy.data.source import INTERNAL_UNIT, Loaded
 from hydromodpy.model.climate import Gridded, basin_series, grids_of
 from hydromodpy.model.soil import SoilProduct
 from hydromodpy.runs.zarr_store import FolderStore, blosc
@@ -26,9 +26,6 @@ CATCHMENT_STATION = "catchment"
 WATER_KINDS = ("recharge", "runoff")
 """Gridded kinds whose mean over the catchment is a record too: a model in one cell reads that mean."""
 
-GRID_UNIT = "mm/day"
-"""Unit of the grids of water the data sources give."""
-
 
 def write_inputs(
     store: FolderStore, loaded: dict[str, Loaded], soil: SoilProduct | None, site: Site
@@ -36,7 +33,8 @@ def write_inputs(
     """Write the records, the grids of weather and the soil columns of the run."""
     records = [_rows(kind, item) for kind, item in loaded.items() if item.records]
     for kind, grids in weather_grids(loaded, soil).items():
-        _write_grid(store, kind, grids[0], site.crs)
+        for name, grid in _named(kind, grids, loaded):
+            _write_grid(store, name, grid, INTERNAL_UNIT[kind], site.crs)
         if kind in WATER_KINDS and (soil is not None or grids[0].stamps is not None):
             records.append(_catchment_rows(kind, grids, loaded, soil, site))
     if records:
@@ -79,9 +77,11 @@ def _catchment_rows(kind: str, grids, loaded, soil: SoilProduct | None, site: Si
     if soil is not None:
         weights = soil.columns.basin_weight
         values = getattr(soil.fluxes, kind) @ weights
-        return _table(kind, CATCHMENT_STATION, soil.days, values, GRID_UNIT, "soil")
+        return _table(kind, CATCHMENT_STATION, soil.days, values, INTERNAL_UNIT[kind], "soil")
     series = basin_series(loaded[kind], (site.polygons or {}).get("watershed"))
-    return _table(kind, CATCHMENT_STATION, series.index, series, GRID_UNIT, grids[0].source)
+    return _table(
+        kind, CATCHMENT_STATION, series.index, series, INTERNAL_UNIT[kind], grids[0].source
+    )
 
 
 # -- the grids ----------------------------------------------------------------------------------
@@ -101,9 +101,17 @@ def weather_grids(loaded: dict[str, Loaded], soil: SoilProduct | None) -> dict[s
     return found
 
 
-def _write_grid(store: FolderStore, kind: str, grid: Gridded, crs: str | None) -> None:
-    """One grid under `forcing/<kind>/`, with its own axes. A map that holds for the run has no time."""
-    place = f"forcing/{kind}"
+def _named(kind: str, grids: list[Gridded], loaded: dict[str, Loaded]):
+    """The grids kept for a kind. The two radiations are two quantities, each under its name."""
+    if kind == "radiation" and loaded[kind].fields:
+        names = [next(iter(field.data_vars)) for field in loaded[kind].fields]
+        return dict(zip(names, grids, strict=True)).items()
+    return [(kind, grids[0])]
+
+
+def _write_grid(store: FolderStore, name: str, grid: Gridded, unit: str, crs: str | None) -> None:
+    """One grid under `forcing/<name>/`, with its own axes. A map that holds for the run has no time."""
+    place = f"forcing/{name}"
     if grid.stamps is not None:
         _write_time(store, place, grid.stamps)
     for axis in "xy":
@@ -113,7 +121,6 @@ def _write_grid(store: FolderStore, kind: str, grid: Gridded, crs: str | None) -
             (axis,),
             {"units": "m", "axis": axis.upper(), "standard_name": f"projection_{axis}_coordinate"},
         )
-    unit = GRID_UNIT if kind != "temperature" else "degC"
     attrs = {"units": unit, "crs": grid.crs or crs, "source": grid.source}
     store.write_array(
         f"{place}/values",

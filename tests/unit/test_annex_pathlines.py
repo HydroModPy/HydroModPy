@@ -190,6 +190,10 @@ class Seeping:
 
     name = "seeping"
 
+    def dataset(self):
+        bounds = np.array([["2002-01-01", "2002-02-01"]], dtype="datetime64[s]")
+        return xr.Dataset({"time_bounds": (("time", "nv"), bounds)})
+
     def fields(self):
         return pd.DataFrame({"field": ["budget_recharge", "budget_drain"]})
 
@@ -205,13 +209,17 @@ def test_a_cell_that_seeps_hands_only_what_it_keeps():
 
 
 def test_paths_that_carry_no_water_have_no_residence_time():
-    frame = pd.DataFrame({"particle": [1, 9], "start_cell": [0, 2], "time_s": [0.0, 10.0]})
+    frame = pd.DataFrame(
+        {"particle": [1, 9], "start_cell": [0, 2], "time_s": [0.0, 10.0], "status": 5}
+    )
     with pytest.raises(NotFoundError, match="there is no residence time"):
         pl.residence_times(Seeping(), frame)
 
 
 def test_a_weight_is_read_by_the_number_of_its_particle():
-    frame = pd.DataFrame({"particle": [7, 9], "start_cell": [0, 1], "time_s": [10.0, 40.0]})
+    frame = pd.DataFrame(
+        {"particle": [7, 9], "start_cell": [0, 1], "time_s": [10.0, 40.0], "status": 5}
+    )
     w = pd.Series([1.0, 5.0, 3.0], index=[9, 2, 7])  # another order, and a path left out since
     assert pl.residence_times(Seeping(), frame, w).mean_s == pytest.approx(17.5)
     with pytest.raises(UsageError, match="no weight for the particle 9"):
@@ -264,3 +272,10 @@ def test_the_functions_serve_a_modpath_run_too(modpath_run):
     assert w.sum() == pytest.approx(recharge.sum(), rel=1e-12)
     end = pl.endpoints(modpath_run, at="end")
     assert (end["cell"] == frame["exit_cell"]).all()
+
+
+def test_a_particle_still_in_the_aquifer_has_no_residence_time():
+    frame = pd.DataFrame(
+        {"particle": [1, 2], "start_cell": [0, 1], "time_s": [10.0, 9000.0], "status": [5, 10]}
+    )
+    assert pl.residence_times(Seeping(), frame).mean_s == pytest.approx(10.0)

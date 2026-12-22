@@ -31,7 +31,7 @@ from hydromodpy_annex import pathlines as pl
 
 run = open("runs/hillslope_example_08")
 lines = pl.paths(run)  # one LineString per particle, with its travel time
-ends = pl.endpoints(run, at="end")  # the exit point of each particle, with its cell
+ends = pl.endpoints(run, at="end")  # where the water of each particle leaves, with its cell
 kept = pl.filter_paths(
     run, filters=pl.PathFilters(min_time_s=1.0, seepage_exit=True, n_random=100, seed=42)
 )
@@ -40,6 +40,11 @@ rtd = pl.residence_times(run, kept, w)  # weighted mean, quantiles and density o
 lines["flux_m3_s"] = w.to_numpy()
 lines.to_file("paths.shp")  # the files are written by the caller
 ```
+
+The start of a path is where its water enters the aquifer and the exit is where it leaves,
+with a forward or a backward tracking. The flux of a path is the recharge of its start cell,
+less what that cell gives back to the surface, shared by the paths that start there. The figure
+`residence_times` weighs the particles the same way.
 
 ## The old TIFF maps of a MODFLOW-NWT run, and what gives them now
 

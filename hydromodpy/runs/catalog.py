@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import shutil
 import warnings
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
@@ -159,9 +159,10 @@ def _holds(run: Run, name: str) -> bool:
 # -- compare ----------------------------------------------------------------------------------
 
 
-def compare(runs: list[Run]) -> pd.DataFrame:
+def compare(runs: list[Run], values_of: Callable[[Run], Mapping] | None = None) -> pd.DataFrame:
     """What differs between runs, one row per option, version, input, score or budget term and one
-    column per run. What is the same everywhere is not shown."""
+    column per run. What is the same everywhere is not shown. `values_of` gives the values the
+    options of a run were read as: an option written two ways with one value is not shown."""
     if len(runs) < 2:
         raise UsageError(f"a comparison takes two runs or more, got {len(runs)}", code="E001")
     seen = {run.name: _facts_of(run) for run in runs}
@@ -169,6 +170,10 @@ def compare(runs: list[Run]) -> pd.DataFrame:
         seen = {str(run.path): _facts_of(run) for run in runs}
     out = pd.DataFrame(seen, dtype=object)
     same = out.apply(lambda row: len({repr(v) for v in row}) == 1, axis=1)
+    if values_of is not None:
+        values = [values_of(run) for run in runs]
+        read = [what == "option" and _one_value(values, name) for what, name in out.index]
+        same |= np.array(read, dtype=bool)
     out = out[~same]
     out.index = pd.MultiIndex.from_tuples(out.index, names=["what", "name"])
     return out.sort_index()
@@ -187,6 +192,18 @@ def _facts_of(run: Run) -> dict[tuple[str, str], Any]:
         net = (rows["flux_in"] - rows["flux_out"]).groupby([rows["zone_id"], rows["term"]]).mean()
         facts |= {("budget, m3/s", f"{zone} {term}"): v for (zone, term), v in net.items()}
     return facts
+
+
+def _one_value(values: list[Mapping], name: str) -> bool:
+    """Whether the option `name`, a dotted path, has one value in every run."""
+    found = set()
+    for node in values:
+        for key in name.split("."):
+            if not isinstance(node, Mapping) or key not in node:
+                return False
+            node = node[key]
+        found.add(repr(node))
+    return len(found) == 1
 
 
 def _flat(tables: Mapping[str, Any], path: str = "") -> list[tuple[str, Any]]:

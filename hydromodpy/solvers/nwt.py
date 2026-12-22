@@ -25,6 +25,7 @@ saved heads.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 from typing import Literal
@@ -59,11 +60,12 @@ KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset(
     "west east north south ocean drain skip_depressions "
-    "drain_band_depth drain_bed_thickness drain_floor "
-    "head_rule steady_start recharge wells etp properties layers".split()
+    "drain_band_depth drain_bed_thickness drain_floor drain_cells "
+    "head_rule start_level steady_start recharge wells etp properties layers".split()
 )
 """The traits of [model] this solver honors; the rest are refused by `rules`."""
 
+BOUNDARY_TYPES = (FixedHead, Drain)
 MESHES = frozenset({"regular"})
 COLUMN = modflow_column
 MODEL_NAME = "model"
@@ -131,7 +133,7 @@ def _bas_payload(model: Model, nrow: int, ncol: int) -> tuple[np.ndarray, np.nda
     its cells get ibound -1 and no CHD package, even when a forcing repeats the same head
     every period. A head that changes writes CHD rows, one per layer, cell and period.
     They are written in the order of `by_precedence`: the sea wins a cell that a stream or a
-    side also claims. A constant head holds its whole column. Side cells always start at
+    side also claims. A constant head holds the active layers of its column. Side cells always start at
     their first head.
     """
     col = model.column
@@ -159,10 +161,11 @@ def _bas_payload(model: Model, nrow: int, ncol: int) -> tuple[np.ndarray, np.nda
             (int(lay), int(c) // ncol, int(c) % ncol)
             for lay, c in zip(boundary.layers, cells, strict=True)
         ]
+        active = idomain[:, cells] > 0
         if boundary.where != "top" or static:
-            strt.reshape(nlay, -1)[:, cells] = head[0][None, :]
+            strt.reshape(nlay, -1)[:, cells] = np.where(active, head[0], 0.0)
         if static:
-            ibound.reshape(nlay, -1)[:, cells] = -1
+            ibound.reshape(nlay, -1)[:, cells] = np.where(active, -1, 0)
             held = {(int(c) // ncol, int(c) % ncol) for c in cells}
             for kper, written in chd.items():
                 chd[kper] = {key: row for key, row in written.items() if key[1:] not in held}
@@ -415,10 +418,24 @@ def write(sim: Sim) -> None:
     native["written"] = True
 
 
-def _steady_start(sim: Sim) -> np.ndarray:
-    """Solve one auxiliary steady NWT model and return its final head, (nlay, nrow, ncol)."""
-    import flopy
+def saved_heads(sim: Sim) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
+    """Every saved head (T, nlay, n) in m, its time in s and its (kstp, kper).
 
+    A dry cell and an inactive one are NaN: MODFLOW-NWT writes `hdry` and `hnoflo` there,
+    which are no water level.
+    """
+    file = sim.folder / f"{sim.native['sim_name']}.hds"
+    heads, times, stamps = mf6_read.heads(file, *sim.model.column.botm.shape)
+    for mark in (sim.options.hdry, sim.options.hnoflo):
+        heads[np.isclose(heads, mark, atol=1.0)] = np.nan
+    return heads, times, stamps
+
+
+def _steady_start(sim: Sim) -> np.ndarray:
+    """Solve one auxiliary steady NWT model and return its final head, (nlay, nrow, ncol).
+
+    A cell that is dry at the steady state starts at its bottom.
+    """
     native = sim.native
     model = sim.model
     nlay, n = model.column.botm.shape
@@ -431,17 +448,9 @@ def _steady_start(sim: Sim) -> np.ndarray:
     mf.write_input()
     limit = time_limit(sim.options, sim.call)
     execute([native["exe"], f"{aux_name}.nam"], root, sim.call, limit, "MODFLOW-NWT")
-    head_file = flopy.utils.HeadFile(str(root / f"{aux_name}.hds"))
-    try:
-        times = head_file.get_times()
-        if not times:
-            raise SolverError(
-                f"the steady start of {native['name']} wrote no head in {root}", code="E401"
-            )
-        head = np.asarray(head_file.get_data(totim=times[-1]), dtype=np.float64)
-    finally:
-        head_file.close()
-    head = head.reshape(nlay, nrow, ncol)
+    native_aux = {"sim_name": aux_name}
+    heads, _, _ = saved_heads(dataclasses.replace(sim, native=native_aux, folder=root))
+    head = np.where(np.isnan(heads[-1]), model.column.botm, heads[-1]).reshape(nlay, nrow, ncol)
     np.savez(
         sim.folder / "_steady_state_initial_conditions.npz",
         head_m=head,
@@ -468,8 +477,7 @@ def run(sim: Sim, on_step=None) -> Sim:
     native["stdout"] = execute(
         [native["exe"], f"{native['sim_name']}.nam"], sim.folder, sim.call, limit, "MODFLOW-NWT"
     )
-    nlay, n = model.column.botm.shape
-    heads, times, stamps = mf6_read.heads(sim.folder / f"{native['sim_name']}.hds", nlay, n)
+    heads, times, stamps = saved_heads(sim)
     # The OC saves every step of a period cut into several; the store keeps one slice per
     # period, the head at the step that closes it.
     ends = _period_ends(stamps)
@@ -629,15 +637,11 @@ def read(sim: Sim, store, keep=None) -> None:
     folder = sim.folder
     heads = native.get("heads")
     if heads is None:
-        all_heads, _times, all_stamps = mf6_read.heads(folder / f"{name}.hds", nlay, n)
+        all_heads, _times, all_stamps = saved_heads(sim)
         ends = _period_ends(all_stamps)
         heads, stamps = all_heads[ends], [all_stamps[i] for i in ends]
     else:
         stamps = native["stamps"]
-    heads = np.array(heads, dtype=np.float64, copy=True)
-    hdry = float(sim.options.hdry)
-    hnoflo = float(sim.options.hnoflo)
-    heads[np.isclose(heads, hdry, atol=1.0) | np.isclose(heads, hnoflo, atol=1.0)] = np.nan
     written = set(WRITES) if keep is None else keep
     ends_s = ends_epoch_s(model.time)[: heads.shape[0]]
     start_s = int(model.time.start.astype("datetime64[s]").astype(np.int64))
@@ -715,8 +719,6 @@ def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
     """One batch of `solvers.Request` after a run: head at a cell, a budget term, the drain discharge."""
-    from hydromodpy.store import mask_sentinels
-
     native = sim.native
     model = sim.model
     grid = model.grid
@@ -745,9 +747,7 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
                     f"a head request needs a cell, request {request.id!r} has none", code="E407"
                 )
             flat = _flat_cell(grid, request.cell)
-            answers[request.id] = mask_sentinels(
-                np.asarray([heads[i, request.cell[0], flat] for i in idx], dtype=np.float64)
-            )
+            answers[request.id] = heads[idx, request.cell[0], flat]
         elif request.name == "discharge" and request.support == "domain":
             if "budget_drain" not in terms:
                 raise SolverError("the budget of this run holds no drain term", code="E406")

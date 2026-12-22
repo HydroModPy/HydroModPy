@@ -38,6 +38,9 @@ POINT_COLUMNS = (
 )
 """The pairs of columns read as a point, the first found wins; the CRS says the unit."""
 
+CAMPAIGN_COLUMNS = ("run", "status", "label", "error", "seconds", "catchment_area")
+"""The columns a campaign writes in its table of results, which a sites table cannot use."""
+
 OUTLET_COLUMNS = ("outlet", "x_outlet")
 """The columns that hold the outlet of a site, by name or as a pair."""
 
@@ -138,8 +141,10 @@ def table(frame, *, crs: str | None = None, project_crs: str | None = None):
     """Check a (Geo)DataFrame made in Python and give it as the sites table.
 
     The `site` column is required, unique, and each name must be usable as a folder
-    name. A table that carries coordinates (a geometry, or an outlet pair) needs a CRS:
-    the one of the frame, or `crs=`. `project_crs` is the CRS a project reads its outlet in: bare
+    name. The table of results of a campaign is the sites table of the next one: what that
+    campaign wrote in `CAMPAIGN_COLUMNS` is left out, and its parameters take their SI unit in the
+    cell. Another table cannot use these names. A table that carries coordinates (a geometry, or an
+    outlet pair) needs a CRS: the one of the frame, or `crs=`. `project_crs` is the CRS a project reads its outlet in: bare
     coordinates are taken in it, and a table in another CRS is projected to it.
     """
     import geopandas as gpd
@@ -148,6 +153,15 @@ def table(frame, *, crs: str | None = None, project_crs: str | None = None):
     if SITE not in frame.columns:
         raise ConfigError(
             f"the sites table needs a {SITE!r} column, it has {', '.join(map(str, frame.columns))}",
+            code="E101",
+        )
+    reserved = [name for name in CAMPAIGN_COLUMNS if name in frame.columns]
+    if len(reserved) == len(CAMPAIGN_COLUMNS):
+        frame = _with_si_units(frame).drop(columns=reserved)
+    elif reserved:
+        raise ConfigError(
+            f"the sites table has a column {reserved[0]!r}, which the campaign writes over: rename "
+            f"it, the reserved names are {', '.join(CAMPAIGN_COLUMNS)}",
             code="E101",
         )
     if any(_empty(v) for v in frame[SITE]):
@@ -178,6 +192,22 @@ def table(frame, *, crs: str | None = None, project_crs: str | None = None):
     if carries_coordinates and project_crs is not None and "site.crs" not in frame.columns:
         frame = frame.to_crs(project_crs)
     return frame
+
+
+def _with_si_units(results):
+    """The results of a campaign with the unit of each `model.` parameter written in its cell.
+
+    A campaign writes its parameters in SI, and a bare number in a table is read in the `unit` of
+    the project. With its unit in the cell, the value is the right one or it is refused.
+    """
+    from hydromodpy.figures.calibration import option_unit
+
+    out = results.copy()
+    for column in results.columns:
+        unit = option_unit(str(column))
+        if unit not in ("", "-"):
+            out[column] = [None if _empty(v) else f"{float(v)!r} {unit}" for v in results[column]]
+    return out
 
 
 def write(sites, path: Path | str, *, study=None) -> Path:
@@ -370,13 +400,15 @@ def with_calibrated(sites, results):
     from hydromodpy.config.schema import project_class
 
     sites = sites if hasattr(sites, "columns") else read(sites)
-    results = results if hasattr(results, "columns") else read(results)
+    results = results if hasattr(results, "columns") else read_results(results)
     if SITE not in results.columns:
         raise ConfigError(
             f"the results table needs a {SITE!r} column to join on, it has "
             f"{', '.join(map(str, results.columns))}",
             code="E101",
         )
+    if all(name in results.columns for name in CAMPAIGN_COLUMNS):
+        results = _with_si_units(results)
     out = sites.copy()
     model_keys = set(project_class().model_fields["model"].annotation.model_fields)
     for column in results.columns:

@@ -19,7 +19,14 @@ from hydromodpy.calibration.journal import Session, open_session
 from hydromodpy.call import Call, request_stop
 from hydromodpy.config.load import load, read_assignments, value_of
 from hydromodpy.config.schema import ProjectBase
-from hydromodpy.errors import CalibrationError, NotFoundError, PipelineError, UsageError
+from hydromodpy.errors import (
+    CalibrationError,
+    HmpError,
+    NotFoundError,
+    PipelineError,
+    StoreError,
+    UsageError,
+)
 from hydromodpy.options import reads_text
 from hydromodpy.platform import host_name
 from hydromodpy.runs import run as reader
@@ -99,10 +106,23 @@ def run(
     return described(play(loaded, call, force=force, resume=resume))
 
 
-def check(project: Project, *, overlay: Overlays = (), set: Sets = ()) -> dict[str, Any]:  # noqa: A002
-    """Read a project file and say whether it holds together, without computing anything."""
+def check(
+    project: Project,
+    *,
+    inputs: Annotated[bool, "also read the data and build the model, solve nothing"] = False,
+    overlay: Overlays = (),
+    set: Sets = (),  # noqa: A002
+    call: Call | None = None,
+) -> dict[str, Any]:
+    """Read a project file and say whether it holds together, without solving anything."""
     loaded = project_of(project, overlay, set)
-    return {"project": str(project_file(project)), "run": loaded.run.name, "valid": True}
+    said = {"project": str(project_file(project)), "run": loaded.run.name, "valid": True}
+    if inputs:
+        from hydromodpy.pipeline.prepare import prepare
+
+        model = prepare(loaded, call).model
+        said |= {"faces": model.ground.size, "periods": model.time.ends.size}
+    return said
 
 
 def spinup(
@@ -241,11 +261,23 @@ def promote(
     return described(play(open_session(session), trial, phase=phase, site=site, call=call))
 
 
-def replay(run: RunPath, *, call: Call | None = None) -> dict[str, Any]:
+def replay(
+    run: RunPath,
+    *,
+    strict: Annotated[bool, "fail when a field differs at all"] = False,
+    call: Call | None = None,
+) -> dict[str, Any]:
     """Compute a run again from what its folder keeps, and compare the two."""
     from hydromodpy.pipeline.replay import replay as play
 
     again, gaps = play(run_of(run), call)
+    moved = {name: gap for name, gap in gaps.items() if gap > 0.0}
+    if strict and moved:
+        raise PipelineError(
+            f"{again.name} differs from {run_of(run).name} (largest gap per field: {moved}), "
+            "compare the version and the binaries in their provenance.json",
+            code="E504",
+        )
     return {"run": str(again.path), "largest_gap": gaps}
 
 
@@ -331,7 +363,14 @@ def compare(
 
     found = [run_of(r) for r in runs]
     if field is None:
-        return catalog.compare(found).reset_index()
+
+        def values_of(one: Run) -> dict:
+            try:
+                return load(one.path / "config.toml").model_dump(mode="json")
+            except HmpError:  # a run of another version: its words are compared
+                return {}
+
+        return catalog.compare(found, values_of).reset_index()
     if len(found) != 2:
         raise UsageError(f"a difference of {field} takes two runs, got {len(found)}", code="E001")
     gap = catalog.difference(*found, field).to_series().dropna().describe()
@@ -481,9 +520,25 @@ def privacy(
     """List what a folder says of the machine and of the person: paths, hosts, names, secrets."""
     from hydromodpy.runs import privacy
 
+    folder = Path(run).expanduser()
+    if not folder.is_dir():
+        folder = run_of(run).path
     if clean:
-        privacy.clean(Path(run))
-    return privacy.privacy(Path(run))
+        privacy.clean(folder)
+    return privacy.privacy(folder)
+
+
+def verify(published: Annotated[str, "published folder"]) -> dict[str, Any]:
+    """Check that a published folder is whole and holds every input its runs read."""
+    from hydromodpy.runs.publish import verify as check_folder
+
+    problems = check_folder(published)
+    if problems:
+        raise StoreError(
+            f"{published} has {len(problems)} problem(s), publish it again: {'; '.join(problems)}",
+            code="E800",
+        )
+    return {"published": published, "whole": True}
 
 
 # -- keep -------------------------------------------------------------------------------------
@@ -623,15 +678,25 @@ def schema() -> dict[str, Any]:
     return json_schema()
 
 
-def lock(project: Project, *, overlay: Overlays = (), set: Sets = ()) -> dict[str, Any]:  # noqa: A002
+def lock(
+    project: Project,
+    *,
+    check: Annotated[bool, "compare it with the files on disk, and write nothing"] = False,
+    overlay: Overlays = (),
+    set: Sets = (),  # noqa: A002
+    call: Call | None = None,
+) -> dict[str, Any]:
     """Write hydromodpy.lock: the digest of each input, so a frozen run reads the same data."""
-    from hydromodpy.data.lock import lock_project, lockfile_path
+    from hydromodpy.data.lock import check_project, lock_project, lockfile_path
 
     loaded = project_of(project, overlay, set)
-    lock = lock_project(
-        lockfile_path(loaded.root), loaded.root, data=loaded.data, project_root=loaded.root
-    )
-    return {"lock": str(lock)}
+    path = lockfile_path(loaded.root)
+    data_root = (call or Call.local(loaded.root)).data_root
+    if check:
+        check_project(path, data_root, data=loaded.data, project_root=loaded.root)
+    else:
+        lock_project(path, data_root, data=loaded.data, project_root=loaded.root)
+    return {"lock": str(path)}
 
 
 def doctor(root: Annotated[str, "folder of the project"] = ".") -> list[dict[str, Any]]:
@@ -668,6 +733,7 @@ VERBS = {
     "overview": overview,
     "export": export,
     "publish": publish,
+    "verify": verify,
     "privacy": privacy,
     "trash": trash,
     "purge": purge,

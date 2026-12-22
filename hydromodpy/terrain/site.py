@@ -127,7 +127,9 @@ class SiteOptions(Options):
         "[data.discharge] and with the published catchment area.",
     )
     crs: str | None = Field(
-        None, description="Projected CRS of every output. Unset keeps the CRS of the DEM."
+        None,
+        description="Projected CRS of the site, required only when the DEM has none or for a "
+        "synthetic site. Must match the DEM CRS when both are set.",
     )
     resolution: Length | None = Field(
         None,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,6 +12,7 @@ import xarray as xr
 
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.pipeline.inputs import SOIL_SERIES, write_inputs
+from hydromodpy.runs.identity import files_named
 from hydromodpy.runs.zarr_store import FolderStore
 
 DAYS = np.arange("2001-01-01", "2001-01-04", dtype="datetime64[D]")
@@ -88,3 +90,37 @@ def test_the_soil_is_kept_in_si_and_replaces_the_recharge(kept):
     recharge = records[records["variable"] == "recharge"]
     np.testing.assert_allclose(recharge["value"], 86.4)
     assert set(recharge["source"]) == {"soil"}
+
+
+@pytest.mark.parametrize(
+    "parts", [[".shp", ".shx", ".dbf", ".prj"], [".SHP", ".SHX", ".DBF", ".PRJ"]]
+)
+def test_a_shapefile_is_all_its_files(scratch, parts):
+    for extension in parts:
+        (scratch / f"geo{extension}").write_text(extension)
+    (scratch / "geology.dbf").write_text("another map")
+    named = files_named({"path": Path(f"geo{parts[0]}")}, scratch)
+    assert sorted(path.name for path in named) == sorted(f"geo{one}" for one in parts)
+
+
+def test_each_grid_is_kept_in_the_unit_of_its_kind(kept):
+    values = np.arange(12.0).reshape(3, 2, 2)
+    wind, humidity = gridded("wind", values), gridded("humidity", values)
+    parts = [
+        gridded(f"radiation_{name}", values + k).fields[0]
+        for k, name in enumerate(("atmospheric", "visible"))
+    ]
+    radiation = Loaded("radiation", fields=tuple(parts))
+    _, group = kept({"wind": wind, "humidity": humidity, "radiation": radiation})
+    assert group("forcing/wind")["values"].attrs["units"] == "m/s"
+    assert group("forcing/humidity")["values"].attrs["units"] == "%"
+    for k, name in enumerate(("atmospheric", "visible")):
+        found = group(f"forcing/radiation_{name}")["values"]
+        assert found.attrs["units"] == "MJ/m2/d"
+        np.testing.assert_array_equal(found, values + k)
+
+
+def test_one_radiation_alone_keeps_its_name(kept):
+    visible = gridded("radiation_visible", np.ones((3, 2, 2)))
+    _, group = kept({"radiation": Loaded("radiation", fields=visible.fields)})
+    assert group("forcing/radiation_visible")["values"].attrs["units"] == "MJ/m2/d"

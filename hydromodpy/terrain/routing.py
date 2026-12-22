@@ -13,7 +13,6 @@ downstream, so at the outlet of a catchment it is the sum over the catchment.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,9 +22,6 @@ from hydromodpy.errors import TerrainError
 # Rings of neighbours the outlet may move across to reach the most drained cell: the
 # `SnapPourPoints` distance, a five-by-five window on a quad mesh.
 OUTLET_SNAP_RINGS = 2
-# Below this share of the catchment area drained by the graph, a discharge read on the
-# graph is meaningless and a warning says so.
-DRAINABLE_SHARE_FLOOR = 0.90
 
 
 def _bad_input(message: str) -> TerrainError:
@@ -132,20 +128,6 @@ def domain_edge_cells(face_node_connectivity: np.ndarray, active: np.ndarray) ->
     shared = np.zeros(key.shape, dtype=bool)
     shared[drawn] = counts[inverse] > 1
     return selected & (drawn & ~shared).any(axis=1)
-
-
-def cell_centroids_from_mesh(
-    vertices: np.ndarray, face_node_connectivity: np.ndarray
-) -> np.ndarray:
-    """One XY centroid (mean of the vertices) per mesh face."""
-    points = np.asarray(vertices, dtype=float)
-    connectivity = _rows_of(face_node_connectivity)
-    valid = (connectivity >= 0) & (connectivity < points.shape[0])
-    xy = points[np.where(valid, connectivity, 0), :2]
-    finite = np.isfinite(xy) & valid[:, :, None]
-    sums = np.where(finite, xy, 0.0).sum(axis=1)
-    counts = finite.sum(axis=1)
-    return np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
 
 
 # The receiver graph.
@@ -460,15 +442,6 @@ def resolve_outlet(
 # Routing a release.
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class UpstreamArea:
-    """The area each cell drains (m2) and `largest_drainable_share`, the largest
-    accumulation over the catchment area (None for a catchment of no area)."""
-
-    m2: np.ndarray
-    largest_drainable_share: float | None
-
-
 def route_release_to_discharge(
     release: np.ndarray, graph: DownhillGraph, *, catchment_mask: np.ndarray
 ) -> np.ndarray:
@@ -489,39 +462,3 @@ def route_release_to_discharge(
     inside = np.where(mask[None, :], np.nan_to_num(stack, nan=0.0), 0.0)
     accumulated = np.nan_to_num(accumulate_on_downhill_graph(graph, inside), nan=0.0)
     return accumulated[0] if single else accumulated
-
-
-def upstream_area(
-    cell_area_m2: np.ndarray, graph: DownhillGraph, *, catchment_mask: np.ndarray
-) -> UpstreamArea:
-    """The area drained by each cell, accumulated on the same graph as the release, so the
-    runoff a gauge sees is over exactly the cells whose release it also sees."""
-    areas = np.asarray(cell_area_m2, dtype=float).reshape(-1)
-    accumulated = route_release_to_discharge(areas, graph, catchment_mask=catchment_mask)
-    return UpstreamArea(
-        m2=accumulated,
-        largest_drainable_share=largest_drainable_share(areas, accumulated, catchment_mask),
-    )
-
-
-def largest_drainable_share(
-    areas: np.ndarray, accumulated: np.ndarray, catchment_mask: np.ndarray
-) -> float | None:
-    """The largest accumulation over the catchment area it should equal, None without
-    area. It is one on the basin of the descent by construction; far below one, a warning
-    says the graph and the delineation describe different drainage."""
-    mask = np.asarray(catchment_mask, dtype=bool).reshape(-1)
-    catchment_m2 = float(areas[mask].sum()) if mask.any() else 0.0
-    largest_m2 = float(np.nanmax(accumulated)) if accumulated.size else 0.0
-    if catchment_m2 <= 0.0:
-        return None
-    ratio = largest_m2 / catchment_m2
-    if ratio < DRAINABLE_SHARE_FLOOR:
-        warnings.warn(
-            f"the most drained cell drains {largest_m2 / 1e6:.3f} km2 of the "
-            f"{catchment_m2 / 1e6:.3f} km2 catchment ({100.0 * ratio:.1f}%), so a discharge "
-            "read at any cell of this graph is meaningless: build the graph on the catchment",
-            UserWarning,
-            stacklevel=2,
-        )
-    return ratio

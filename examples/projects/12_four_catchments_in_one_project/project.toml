@@ -14,8 +14,8 @@
 # library ($CACHE) so the example keeps no data/ folder of its own.
 #
 # This file names no catchment: the table gives the name, the gauge and the outlet of
-# each one, and its model.K / model.Sy columns the values a former calibration found,
-# copied there once the session has written them.
+# each one. Its model.K and model.Sy columns are empty, so every catchment takes the values
+# below, until the values a calibration found are copied there.
 
 [run]
 # 2015 settles the aquifer; the scores at the gauge are read on 2016 to 2020, which

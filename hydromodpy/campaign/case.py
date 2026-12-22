@@ -145,7 +145,9 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
 # -- playing it ----------------------------------------------------------------------------------
 
 
-def _run_of(job: Job, call: Call) -> tuple[Run | None, FiguresOptions]:
+def _run_of(
+    job: Job, call: Call, undelivered: list[Exception]
+) -> tuple[Run | None, FiguresOptions]:
     """Play the project of a job, or call its function. Give the figures that are left to draw."""
     from hydromodpy.pipeline.run import run
 
@@ -153,7 +155,8 @@ def _run_of(job: Job, call: Call) -> tuple[Run | None, FiguresOptions]:
         project = project_of(laid_over(job.case.project, set=job.values))
         while True:
             try:
-                return run(project, call, draw=False), project.figures
+                done = run(project, call, draw=False, undelivered=undelivered)
+                return done, project.figures
             except PipelineError as error:
                 if error.code != "E507":
                     raise
@@ -164,7 +167,7 @@ def _run_of(job: Job, call: Call) -> tuple[Run | None, FiguresOptions]:
 
     out = job.case.function.load()(pd.Series(job.row), call)
     if isinstance(out, ProjectBase):
-        return run(out, call, draw=False), out.figures
+        return run(out, call, draw=False, undelivered=undelivered), out.figures
     if out is None or isinstance(out, Run):
         return out, FiguresOptions()
     raise ConfigError(
@@ -248,7 +251,8 @@ def play(job: Job) -> dict:
     call = Call(job.root, job.data_root, bounds=job.bounds, lock=job.lock, clock=Clock())
     record = {"schema": RECORD_SCHEMA, "digest": job.digest, "run": job.name, "error": None}
     try:
-        run, figures = _run_of(job, call)
+        undelivered: list[Exception] = []
+        run, figures = _run_of(job, call, undelivered)
         if run is None:
             record["status"] = "skipped"
         else:
@@ -257,6 +261,8 @@ def play(job: Job) -> dict:
                 draw_run(figures, run)
             except DisplayError as error:  # the case is complete, the campaign says it at its end
                 record["error"] = f"DisplayError: {error}"
+            if undelivered:  # raised once the figures are drawn: the case failed
+                raise undelivered[0]
     except (Exception, KeyboardInterrupt) as error:  # `hmp stop` of one case is an interrupt
         message = " ".join(str(error).split())
         status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"

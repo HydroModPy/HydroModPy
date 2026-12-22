@@ -69,9 +69,9 @@ recharge = "0.8 mm/day"
 boundaries = { ocean = { level = "mean" } }
 ```
 
-The run keeps the daily values in its table `records`. The ocean boundary does not follow
-them in time: `level = "mean"` holds the sea at the mean of the record, 1.025 m here, for the
-whole run. So a record that moves changes the result only through its mean.
+The run keeps the daily values in its table `records`. `level = "mean"` holds the sea at the
+mean of the record, 1.025 m here, for the whole run. With `level = "record"` the sea follows
+the record, one mean per period, and a steady period takes the mean of the whole record.
 
 A source that downloads names its host in `@source(..., hosts=...)`, so a call that is offline
 or bounded refuses it, and its `license` goes in the sidecar of what it fetches. A file of the
@@ -80,6 +80,21 @@ user is read by a `FileOptions` class, which resolves the path inside the roots 
 `tests/ports/test_data_source.py` checks that every key of `SOURCES` belongs to a section and
 that every section refuses an unknown key.
 
-A source of the library is the way to add one. The group `hydromodpy.data.source` exists, but
-a section accepts only the source words of its own union, so a project cannot name a source
-that comes from a plugin.
+## From another package
+
+A package can bring a source without a change to HydroModPy. It writes the same options class and
+the same function, gives the function its class, and declares it as an entry point.
+
+```text
+sea_level_rising.options = SeaLevelRising
+```
+
+```toml
+[project.entry-points."hydromodpy.data.source"]
+sea_level_rising = "my_package.sea:sea_level_rising"
+```
+
+The name of the entry point is `<variable>_<source>`, and `<source>` is the one word the
+`source` field of the class takes. A project then writes `source = "rising"` in
+`[data.sea_level]`, and the class reads its keys like those of any source. A plugin source with no
+options class, or with another name, warns and cannot be named.

@@ -43,10 +43,10 @@ python py1_run_and_plot.py
 ## The numbers
 
 The recharge map runs from 0 to 3.33 mm/day, 1.67 mm/day on average. The water table runs from 39.4
-to 93.7 m, and the water balance error is -0.0003 %. The domain has no single outlet: its drains
+to 93.7 m, and the water balance error is -0.0004 %. The domain has no single outlet: its drains
 take the whole recharge, 23126 m3/day, and the largest basin, 1584 of the 2478 cells, takes
 15136 m3/day of it. The script and the discharge of the run read that basin. Each layer takes the
 band of K of its base, so layer 4, which ends below 30 m under 78 % of the cells, holds 1e-7 m/s
 there and 1e-5 m/s in the other 22 %. The mean recharge everywhere gives a
-mean water table of 74.89 m and 15441 m3/day; one K of 1e-5 m/s over the whole depth gives 69.13 m
-and 15737 m3/day.
+mean water table of 74.88 m and 15441 m3/day; one K of 1e-5 m/s over the whole depth gives 69.10 m
+and 15736 m3/day.

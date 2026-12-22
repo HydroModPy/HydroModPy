@@ -414,7 +414,8 @@ def _within(span: tuple[float, float], cuts: list[float | str], what: str) -> li
             raise ValueError(f"the cut {cut!r} is outside {what}, from {low:g} to {high:g}")
         found.append((value, share))
     for one, two in pairwise(found):
-        if one[1] == two[1] and one[0] >= two[0]:
+        # A share and a length compare only once the span of the domain is known.
+        if (known or one[1] == two[1]) and one[0] >= two[0]:
             raise ValueError(f"the cuts {cuts} must increase")
     return [value for value, _ in found]
 

@@ -54,7 +54,7 @@ class SyntheticDomain(Options):
         (0.0, 0.0), description="[xmin, ymin] of the south-west corner, in m."
     )
     shape: Literal["flat", "linear", "radial_island"] = Field(
-        "flat", description="The law of the elevation: a plane, or an island cone."
+        "flat", description="The law of the elevation: a plane, or an island dome."
     )
     base_elevation: float | None = Field(
         None,
@@ -198,7 +198,7 @@ def window_of(raster: Raster, site: Site) -> np.ndarray:
 
 def topography(domain: SyntheticDomain) -> np.ndarray:
     """Elevation of each cell of a synthetic site, float64, row 0 at the north: the flat
-    base, the plane rising to the west, or the cone of the island (crest at the centre,
+    base, the plane rising to the west, or the dome of the island (crest at the centre,
     shoreline at `island_radius`, sea floor outside)."""
     length_x, length_y = float(domain.size[0]), float(domain.size[1])
     nx, ny = domain.cells
@@ -212,7 +212,7 @@ def topography(domain: SyntheticDomain) -> np.ndarray:
     dx, dy = length_x / nx, length_y / ny
     xmin, ymin = float(domain.corner[0]), float(domain.corner[1])
     x = xmin + (np.arange(ncol, dtype=float) + 0.5) * dx
-    y = ymin + (np.arange(nrow, dtype=float) + 0.5) * dy
+    y = ymin + length_y - (np.arange(nrow, dtype=float) + 0.5) * dy
     xx, yy = np.meshgrid(x, y)
     cx = domain.center_x if domain.center_x is not None else xmin + 0.5 * length_x
     cy = domain.center_y if domain.center_y is not None else ymin + 0.5 * length_y

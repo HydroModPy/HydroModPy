@@ -13,6 +13,7 @@ from shapely.geometry import Point, box
 
 from hydromodpy.campaign import sites as sites_module
 from hydromodpy.campaign.sites import (
+    CAMPAIGN_COLUMNS,
     points_of,
     read,
     table,
@@ -168,6 +169,17 @@ def test_with_calibrated_puts_the_parameters_of_a_former_run_in_the_next_table()
     assert out["model.Sy"].tolist() == [0.1, 0.2]
     assert "discharge_NSE" not in out.columns
     assert values_of(out.iloc[1])["model.K"] == 2e-4
+
+
+def test_the_results_of_a_campaign_carry_their_si_unit_into_the_next_table():
+    sites = frame_of([{"site": "a"}], [Point(0, 0)])
+    written = {name: ["x"] for name in CAMPAIGN_COLUMNS}
+    results = pd.DataFrame({"site": ["a"], "model.K": [1e-4], "model.Sy": [0.1], **written})
+    for out in (with_calibrated(sites, results), table(results)):
+        assert out["model.K"].tolist() == [
+            "0.0001 m/s"
+        ]  # a table in m/day refuses it, not misreads
+        assert out["model.Sy"].tolist() == [0.1]
 
 
 # -- the options and the design ---------------------------------------------------------------------

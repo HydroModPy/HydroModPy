@@ -1,9 +1,8 @@
 """The lake records of the model: connections, table, outlets, forcings, spillway seeds.
 
 The kernels are checked against the geometry of small hand-made grids (cell sizes,
-distances, layer intervals) and against physical invariants: the bed conductance of a
-LAK connection is bedleak times its wetted area, and the simulated abacus is monotone
-in stage and keeps the volume law dV >= sarea x dh.
+distances, layer intervals) and against a physical invariant: the bed conductance of a
+LAK connection is bedleak times its wetted area.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.climate import Gridded, catchment_rate
 from hydromodpy.model.column import Column
-from hydromodpy.model.lake_bed import LakeBed, simulate_abacus
+from hydromodpy.model.lake_bed import LakeBed
 from hydromodpy.model.lakes import (
     LakeOptions,
     lake_connections,
@@ -215,31 +214,6 @@ def test_lake_table_accepts_a_sequence_of_rows():
     assert stage.tolist() == [-14.0, -13.0, 12.0]
     assert volume.tolist() == [0.0, 4000.0, 204000.0]
     assert sarea.tolist() == [0.0, 1000.0, 51000.0]
-
-
-@given(
-    cells=st.lists(
-        st.tuples(st.floats(-10.0, 10.0), st.floats(1.0, 1000.0)),  # (bed, area) per cell
-        min_size=1,
-        max_size=8,
-    ),
-    stages=st.lists(st.floats(-10.0, 20.0), min_size=2, max_size=10),
-)
-def test_the_simulated_abacus_is_monotone_and_keeps_the_volume_law(cells, stages):
-    # simulate_abacus floods the per-cell bed at each stage: the area and the volume
-    # never decrease with stage, and dV >= sarea x dh because the flooded area only
-    # grows with stage (V(h) is the integral of sarea from the bed up).
-    bed_by_cell = {i: bed for i, (bed, _area) in enumerate(cells)}
-    area_by_cell = {i: area for i, (_bed, area) in enumerate(cells)}
-    stage = np.sort(np.asarray(stages, dtype=float))
-    sim = simulate_abacus(bed_by_cell=bed_by_cell, area_by_cell=area_by_cell, stages=stage)
-    volume, sarea = sim["volume"], sim["sarea"]
-    assert np.all(volume >= 0.0)
-    assert np.all(np.diff(volume) >= 0.0)
-    assert np.all(np.diff(sarea) >= 0.0)
-    assert np.all(sarea <= sum(area_by_cell.values()) * (1.0 + 1e-12))
-    slack = 1e-9 * np.maximum(1.0, np.abs(volume[1:]))
-    assert np.all(np.diff(volume) >= np.diff(stage) * sarea[:-1] - slack)
 
 
 # (abacus, fragment) -- the LAK table refusals, all ConfigError E101.
@@ -497,9 +471,6 @@ def test_exposed_band_runoff_reaches_the_record_or_is_refused():
         marnage=True,
         abacus_stage=None,
         abacus_sarea=None,
-        abacus_volume=None,
-        sim_volume=None,
-        sim_sarea=None,
         diagnostics={},
     )
     carve = {"dynamic_area": True, "exposed_band_runoff": True}

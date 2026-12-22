@@ -6,13 +6,17 @@ model reads and nobody wrote is refused at load by `model/data_reads.py`.
 
 from __future__ import annotations
 
+import warnings
+from copy import copy
 from functools import cache
+from typing import Annotated, Union, get_args
 
 from pydantic import BaseModel, Field, create_model
 
-from hydromodpy.options import Options
+from hydromodpy.options import Options, classes_of, entry_annotation
+from hydromodpy.registry import with_plugins
 
-from . import SECTIONS
+from . import SECTIONS, SOURCES
 from .climate import ClosureOptions
 from .rasters import MapEntry
 
@@ -37,11 +41,54 @@ class DataBase(Options):
         )
 
 
+def _plugin_options() -> dict[str, list[type[Options]]]:
+    """The options of the plugin sources, by kind of data.
+
+    A plugin source `<kind>_<name>` carries its options class in `.options`, whose
+    `source` field takes the one word `<name>`.
+    """
+    found: dict[str, list[type[Options]]] = {}
+    for key, function in with_plugins("data.source", SOURCES).items():
+        if key in SOURCES:
+            continue
+        options = getattr(function, "options", None)
+        is_options = isinstance(options, type) and issubclass(options, Options)
+        word = options.model_fields.get("source") if is_options else None
+        kind = word and next(
+            (k for k in SECTIONS if key in [f"{k}_{w}" for w in get_args(word.annotation)]), None
+        )
+        if kind:
+            found.setdefault(kind, []).append(options)
+        else:
+            warnings.warn(
+                f"plugin data source {key!r} cannot be named in a project: give the function "
+                "an options class in `.options`, with source: Literal[<name>], and name the "
+                "entry point <kind>_<name>",
+                stacklevel=2,
+            )
+    return found
+
+
+def _with_sources(section: type[Options], added: list[type[Options]]) -> type[Options]:
+    """The section whose `sources` also reads the plugin options."""
+    field = copy(section.model_fields["sources"])  # the shipped section keeps its own
+    union = Union[(*classes_of(entry_annotation(field.annotation, list)), *added)]  # noqa: UP007
+    entries = list[Annotated[union, Field(discriminator="source")]]
+    return create_model(
+        section.__name__, __base__=section, __doc__=section.__doc__, sources=(entries, field)
+    )
+
+
 @cache
 def data_class() -> type[BaseModel]:
-    """`DataBase` with one section per kind of `SECTIONS`."""
+    """`DataBase` with one section per kind of `SECTIONS`, the plugin sources included."""
+    added = _plugin_options()
+    classes = {
+        name: _with_sources(cls, added[name]) if name in added else cls
+        for name, cls in SECTIONS.items()
+    }
     sections = {
         name: (cls | None, Field(None, description=(cls.__doc__ or "").split("\n")[0]))
-        for name, cls in SECTIONS.items()
+        for name, cls in classes.items()
     }
     return create_model("DataOptions", __base__=DataBase, __doc__=DataBase.__doc__, **sections)

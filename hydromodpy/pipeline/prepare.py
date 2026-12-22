@@ -99,7 +99,8 @@ def model_step(prepared: Prepared) -> Prepared:
         soil = None
         if options is not None:
             soil = soil_of(step.loaded, options, time_of(project.run), site)
-        model = model_of(project, call, model_site_of(site, prepared.ground), prepared.grid, step)
+        ground = model_site_of(site, prepared.ground)
+        model = model_of(project, call, ground, prepared.grid, step, soil=soil)
         for label, transport, chosen in transports_of(project):
             if hasattr(transport, "foresee"):
                 transport.foresee(model, chosen, label)
@@ -212,10 +213,12 @@ def model_of(
     grid: Grid,
     step: DataStep,
     before: Model | None = None,
+    soil: SoilProduct | None = None,
 ) -> Model:
     """The Model of the run, on the column rule of the solver and the data the run loaded.
 
     `before` is a Model of this site and this mesh, for what does not depend on its properties.
+    `soil` is the balance of the `[model.soil]` of this project, when it is computed already.
     """
     options = project.model
     prior = None
@@ -235,6 +238,7 @@ def model_of(
         extent=project.site.extent,
         coverage_policy=project.run.outside_record,
         before=before,
+        soil=soil,
     )
     if prior is not None:
         # a restart head that does not fit the cells of this run is refused here

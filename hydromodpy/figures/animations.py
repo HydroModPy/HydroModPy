@@ -27,7 +27,7 @@ from hydromodpy.runs.run import Run
 from hydromodpy.runs.score import how_of, steps_in
 
 from . import theme
-from .backdrop import backdrop_at, overlay, seepage
+from .backdrop import backdrop_at, overlay, seepage, wells
 from .interactive import checked_layer
 from .maps import (
     USUAL,
@@ -122,16 +122,17 @@ def animation(
     fig, axes = theme.new_figure(width, 1.0)
     ax = axes[0, 0]
     back = backdrop_at(run, overlays, periods[0])
-    static = [name for name in overlays if name != "seepage"]  # the seepage mask changes per frame
-    overlay(ax, back, static)
+    # the seepage mask and the pumping wells change per frame
+    static = [name for name in overlays if name not in ("seepage", "wells")]
     colours = draw_cells(ax, back, values[0], how, norm)
+    overlay(ax, back, static)  # after the cells: the scale bar reads the limits of the map
     bar = theme.colour_bar(ax, colours, how.title)
     bar.ax.tick_params(labelsize=theme.SMALL)
     theme.signed(fig, run)
     theme.fit_the_map(fig)
 
     frames = []
-    seeping = None
+    seeping = pumping = None
     for p, drawn in zip(periods, values, strict=True):
         if "seepage" in overlays:
             if seeping is not None:
@@ -139,6 +140,11 @@ def animation(
             wet = run.field("seepage_mask").isel(time=p).values == 1
             seepage(ax, replace(back, seepage=wet))
             seeping = ax.collections[-1]
+        if "wells" in overlays and back.wells is not None:
+            if pumping is not None:
+                pumping.remove()
+            wells(ax, backdrop_at(run, ["wells"], p))
+            pumping = ax.lines[-1]
         colours.set_array(np.where(back.active, drawn, np.nan))  # the relief stays as it was drawn
         theme.title(ax, how.title, period_name(run, p))
         buffer = io.BytesIO()

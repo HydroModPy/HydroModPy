@@ -656,3 +656,50 @@ def test_a_section_picks_the_options_class_of_each_source_by_its_name():
     hubeau, file = section.sources
     assert isinstance(hubeau, stations.DischargeHubeau) and hubeau.product == "QIXM"
     assert isinstance(file, stations.StationFile) and file.crs is None
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [("20000101", "2000-01-01T00:00:00"), ("946684800000", "2000-01-01T00:00:00")],
+)
+def test_a_date_written_as_a_number_is_read(scratch, written, read):
+    folder = folder_of(scratch, ("S1",), {"recharge_custom_S1.csv": f"{written},1.0\n"})
+    (rec,) = read_recharge(folder, ["S1"]).records
+    assert str(rec.stamps[0]) == read
+
+
+@pytest.mark.parametrize("written", ["946684800", "2000", "36526", "20001350"])
+def test_a_number_that_is_no_date_is_refused(scratch, written):
+    folder = folder_of(scratch, ("S1",), {"recharge_custom_S1.csv": f"{written},1.0\n"})
+    with pytest.raises(DataError, match="Write the dates as") as info:
+        read_recharge(folder, ["S1"])
+    assert info.value.code == "E201"
+
+
+@pytest.mark.parametrize(
+    ("product", "served"), [("depth", "niveau_nappe_eau"), ("level", "profondeur_nappe")]
+)
+def test_a_piezometer_never_reads_a_level_as_a_depth(wire, online, product, served):
+    root, call = online
+    wire.route("/chroniques", {"data": [{"date_mesure": "2020-01-01", served: 87.3}]})
+    wire.route("/stations", {"data": [{"code_bss": "BSS1"}]})
+    spec = stations.GroundwaterLevelHubeau(source="hubeau", stations=["BSS1"], product=product)
+    request = request_of(root, "groundwater_level")
+    with pytest.raises(DataError, match="every named station"):
+        stations.SOURCES["groundwater_level_hubeau"](spec, request, call)
+
+
+@pytest.mark.parametrize(("required", "kept"), [(True, 0), (False, 1)])
+def test_a_frozen_onde_station_is_dropped_only_when_observations_are_required(
+    wire, online, required, kept
+):
+    root, call = online
+    wire.route(
+        "/observations",
+        {"data": [{"date_observation": "2020-01-05", "code_ecoulement": "1"}], "next": None},
+    )
+    wire.route("/stations", {"data": [{"code_station": "F1", "etat_station": "Gel\u00e9e"}]})
+    spec = stations.FlowStateHubeau(source="hubeau", require_observations=required)
+    request = request_of(root, "flow_state", bbox=BOX)
+    loaded = stations.SOURCES["flow_state_hubeau"](spec, request, call)
+    assert len(loaded.records) == kept

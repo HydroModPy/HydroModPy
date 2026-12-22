@@ -23,6 +23,7 @@ import dataclasses
 import functools
 import importlib.util
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Literal
 
@@ -71,12 +72,14 @@ SUPPORTS = frozenset(
         "drain",
         "drain_bed_thickness",
         "head_rule",
+        "start_level",
         "steady_start",
         "recharge",
         "wells",
         "properties",
     }
 )
+BOUNDARY_TYPES = (FixedHead, Drain)
 MESHES = frozenset({"triangle"})
 COLUMN = centre_column
 MUTABLE = frozenset()
@@ -86,6 +89,7 @@ WRITES = (
     "budget_recharge",
     "budget_drain",
     "budget_well",
+    "budget_dry_deficit",
     "budget_constant_head",
     "budget_storage",
     "budget_surface_excess",
@@ -191,7 +195,8 @@ def drain_by_period(model: Model, mesh: Mesh, nper: int) -> tuple[np.ndarray, np
     """Drain conductance (nper, n) in m2/s, and per period whether the user set it.
 
     A cell without a row of the Drain boundary (a free stream cell) drains through K A / b,
-    with b the bed thickness of the derived rows.
+    with b the bed thickness of the derived rows. The ground is an outlet on every cell of
+    this equation, so a drain cannot be kept to some cells: [model.drain] cells is refused.
     """
     k_area = mesh.K * mesh.area
     drain = next((b for b in model.boundaries if isinstance(b, Drain)), None)
@@ -348,7 +353,25 @@ def run(sim: Sim, on_step=None) -> Sim:
     nat["fluxes"] = fluxes
     nat["results"] = results
     nat["iterations"] = iterations
+    _warn_of_dry_cells(nat)
     return sim
+
+
+def _warn_of_dry_cells(nat: dict) -> None:
+    """Warn when dry cells could not give the water the wells or the neighbours ask of them."""
+    lacking = _budget_terms(nat).get("budget_dry_deficit")
+    if lacking is None:
+        return
+    per_period = lacking.sum(axis=1)
+    worst = int(np.argmax(per_period))
+    cells = int(np.count_nonzero(lacking[worst] > nat["runtime"].tol))
+    warnings.warn(
+        f"{cells} dry cells lack {per_period[worst]:.3g} m3/s in period {worst + 1}: the aquifer "
+        "does not give this water, so what the wells really pump is budget_well plus "
+        "budget_dry_deficit; lower the pumping there",
+        UserWarning,
+        stacklevel=2,
+    )
 
 
 def _steady_start(sim: Sim, engine) -> np.ndarray:
@@ -400,7 +423,14 @@ def _budget_terms(nat: dict) -> dict[str, np.ndarray]:
     area = nat["mesh"].area
     flux = {
         name: np.stack([getattr(f, name) for f in nat["fluxes"]])
-        for name in ("recharge", "drain_flux", "wells", "excess_rate", "prescribed_flux")
+        for name in (
+            "recharge",
+            "drain_flux",
+            "wells",
+            "excess_rate",
+            "prescribed_flux",
+            "dry_deficit",
+        )
     }
     terms = {
         "budget_recharge": flux["recharge"] * area,
@@ -409,6 +439,9 @@ def _budget_terms(nat: dict) -> dict[str, np.ndarray]:
         "budget_surface_excess": -flux["excess_rate"] * area,
         "budget_constant_head": -flux["prescribed_flux"],
     }
+    lacking = flux["dry_deficit"] * area
+    if lacking.max() > nat["runtime"].tol:  # under the stop of the solver it is round-off
+        terms["budget_dry_deficit"] = lacking
     if not np.all(nat["steady"]):
         terms["budget_storage"] = _storage_release(nat)
     return terms
@@ -726,9 +759,6 @@ def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
             bool(np.any(np.asarray(model.time.tsmult) != 1.0)),
             "boussinesq takes equal steps; give every period a tsmult of 1",
         ),
-        (bool(model.lakes), "boussinesq has no lakes; drop them or use MODFLOW"),
-        (bool(model.transfers), "boussinesq has no transfers; drop them or use MODFLOW"),
-        (bool(model.barriers), "boussinesq has no flow barriers; drop them or use MODFLOW"),
         (
             engine in ("local", "scipy") and n > DENSE_ENGINE_MAX_CELLS,
             f"engine='{engine}' is dense, at most {DENSE_ENGINE_MAX_CELLS} cells and the mesh "

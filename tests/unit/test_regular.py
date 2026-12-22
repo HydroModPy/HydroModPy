@@ -80,8 +80,6 @@ def test_a_coarser_grid_spans_the_dem_bounds() -> None:
     assert coarse.area.sum() == pytest.approx(1000.0 * 750.0)
     assert np.allclose(coarse.area, 50.0 * 50.0)
     assert "resamples the DEM" in coarse.notes[0]
-    sized = build(None, size_field=object())
-    assert sized.notes[0] == "regular ignores the size field"
 
 
 def test_the_four_sides_are_the_boundary_families() -> None:

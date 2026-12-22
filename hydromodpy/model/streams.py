@@ -830,8 +830,7 @@ def feeding_reaches(
 ) -> np.ndarray:
     """The reaches whose outflow leaves the network: the flagged terminals, else the single bare outlet.
 
-    This is the one definition of the outlet rule; `terminal_reaches` and the stream-to-lake
-    transfers both read it.
+    This is the one definition of the outlet rule, read by the stream-to-lake transfers.
     """
     flagged = np.flatnonzero(np.asarray(terminal, dtype=bool))
     if flagged.size:
@@ -844,14 +843,6 @@ def feeding_reaches(
             code="E101",
         )
     return outlets
-
-
-def terminal_reaches(network: ReachNetwork, *, location: str) -> np.ndarray:
-    """The ifno of the reaches whose outflow feeds a lake, or the single bare outlet."""
-    has_downstream = np.asarray(
-        [network.down_ptr[i + 1] - network.down_ptr[i] > 0 for i in range(network.n)]
-    )
-    return feeding_reaches(network.terminal, has_downstream, location=location)
 
 
 def check_network_options(options: ReachNetworkOptions, *, location: str) -> None:

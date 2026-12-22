@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from hydromodpy.terrain import products, vectors
 from hydromodpy.terrain.dem import DEM_NODATA, Raster, Site, synthetic_site
 from hydromodpy.terrain.engine import Engine
 from hydromodpy.terrain.site import SiteOptions
+from hydromodpy.terrain.streams import threshold_cells
 
 RESOLUTION_TOLERANCE = 1.0e-6  # relative gap under which dem_resolution is the DEM pixel
 MIN_RESOLUTION, MAX_RESOLUTION = 1.0, 250.0  # m, the routed DEM contract
@@ -277,17 +279,6 @@ def _flow(
 # -- the outlet and its basin -----------------------------------------------------------------
 
 
-def stream_threshold_cells(options: SiteOptions, resolution: float) -> float:
-    """The stream threshold of the nearest-stream snap, in cells."""
-    streams = options.streams
-    if streams is None:
-        raise ConfigError("site.snap_to = 'nearest_stream' needs site.streams", code="E102")
-    area_m2 = streams.threshold_area_m2
-    if area_m2 is not None:
-        return area_m2 / (resolution * resolution)
-    return float(streams.threshold_count)
-
-
 def _snap_and_delineate(
     options: SiteOptions,
     engine: Engine,
@@ -301,11 +292,12 @@ def _snap_and_delineate(
     # The snap window ranks the raw counts: the log ranks the same, and the counts keep
     # neighbours apart that the float32 log rounds together.
     ranked = engine.accumulation(pointer, work, log=False)
-    streams = (
-        engine.streams(ranked, stream_threshold_cells(options, resolution), work)
-        if options.snap_to == "nearest_stream"
-        else None
-    )
+    if options.snap_to == "nearest_stream":
+        if options.streams is None:
+            raise ConfigError("site.snap_to = 'nearest_stream' needs site.streams", code="E102")
+        streams = engine.streams(ranked, threshold_cells(options.streams, resolution), work)
+    else:
+        streams = None
     try:
         return engine.delineate(pointer, ranked, xy, window, work, streams)
     except TerrainError as error:
@@ -399,30 +391,57 @@ def _distance_for_area_increase(outline: object, fraction: float) -> float:
     raise TerrainError("no buffer distance gives the area increase asked for", code="E1002")
 
 
+def _same_crs(left: str, right: str) -> bool:
+    """True when two CRS definitions refer to the same CRS, ignoring axis order."""
+    from pyproj import CRS
+    from pyproj.exceptions import CRSError
+
+    try:
+        a, b = CRS.from_user_input(left), CRS.from_user_input(right)
+    except CRSError as exc:
+        raise TerrainError(f"invalid CRS: {exc}. Give a valid projected CRS", code="E1003") from exc
+    return a.equals(b, ignore_axis_order=True) or (
+        a.to_epsg() is not None and a.to_epsg() == b.to_epsg()
+    )
+
+
 def polygon_catchment(options: SiteOptions, crs: str | None) -> tuple[object, float]:
     """The union and the area in m2 of the rows of the polygon file, in the CRS of the project."""
     import geopandas as gpd
 
-    frame = gpd.read_file(options.polygon)
+    path = options.polygon
+    if not path.exists():
+        raise NotFoundError(f"site.polygon {path} is not a file", code="E211")
+    frame = gpd.read_file(path)
     frame = frame.loc[:, ~frame.columns.duplicated()]
     if frame.empty:
         raise TerrainError("the watershed polygon file holds no polygon", code="E1003")
-    if crs is not None and frame.crs is not None:
-        x0, y0, x1, y1 = frame.total_bounds
-        looks_geographic = -180 <= x0 and x1 <= 180 and -90 <= y0 and y1 <= 90
-        if frame.crs.is_geographic and not looks_geographic:
-            frame = frame.set_crs(crs, allow_override=True)  # metres written without their CRS
+    if crs is not None:
+        if frame.crs is None:
+            warnings.warn(
+                f"{path} declares no CRS; reading its coordinates in {crs}.",
+                UserWarning,
+                stacklevel=2,
+            )
+            frame = frame.set_crs(crs)
         else:
-            from pyproj import CRS
-
-            a, b = CRS.from_user_input(frame.crs.to_string()), CRS.from_user_input(crs)
-            if not (a.equals(b, ignore_axis_order=True) or a.to_epsg() == b.to_epsg()):
-                frame = frame.to_crs(crs)  # the polygon is in another projected CRS
+            x0, y0, x1, y1 = frame.total_bounds
+            looks_geographic = -180 <= x0 and x1 <= 180 and -90 <= y0 and y1 <= 90
+            if frame.crs.is_geographic and not looks_geographic:
+                warnings.warn(
+                    f"{path} declares {frame.crs.to_string()}, in degrees, but its coordinates "
+                    f"are not degrees; reading them in {crs}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                frame = frame.set_crs(crs, allow_override=True)
+            elif not _same_crs(frame.crs.to_string(), crs):
+                frame = frame.to_crs(crs)
     if frame.crs is not None and frame.crs.is_geographic:
         raise TerrainError("the watershed polygon is in a geographic CRS (degrees)", code="E1003")
     geometries = [clockwise(g) for g in frame.geometry]
     shed = geometries[0] if len(geometries) == 1 else clockwise(frame.geometry.union_all())
-    area = float(np.abs(frame.geometry.area.sum()))
+    area = float(abs(shed.area))
     if not area > 0.0:
         raise TerrainError("the watershed polygon has no area", code="E1003")
     return shed, area
@@ -495,7 +514,9 @@ def clip_rasters(
 # -- the site -----------------------------------------------------------------------------------
 
 
-def _routing_dem(options: SiteOptions, dem: Raster, crs: str) -> tuple[Raster, float]:
+def _routing_dem(
+    options: SiteOptions, dem: Raster, crs: str | None, polygon: object | None = None
+) -> tuple[Raster, float]:
     """The DEM the terrain chain routes: cropped to the rectangle or to the box of the polygon,
     then aggregated if [site] resolution asks for it. Its resolution comes with it."""
     resolution = abs(dem.transform[0])
@@ -503,18 +524,10 @@ def _routing_dem(options: SiteOptions, dem: Raster, crs: str) -> tuple[Raster, f
     if options.bbox is not None:
         routed = crop(dem, tuple(options.bbox), crs, within=False)
     elif options.polygon is not None:
-        import geopandas as gpd
-
-        path = options.polygon
-        if not path.exists():
-            raise NotFoundError(f"site.polygon {path} is not a file", code="E211")
-        polygon = gpd.read_file(path)
-        if polygon.crs is not None:
-            polygon = polygon.to_crs(dem.crs)
-        union = polygon.geometry.union_all()
+        union = polygon if polygon is not None else polygon_catchment(options, crs)[0]
         margin = DOMAIN_EDGE_MARGIN + raw_buffer_distance(union, options.buffer)
         x0, y0, x1, y1 = (float(v) for v in union.bounds)
-        routed = crop(dem, (x0 - margin, y0 - margin, x1 + margin, y1 + margin), None, within=True)
+        routed = crop(dem, (x0 - margin, y0 - margin, x1 + margin, y1 + margin), crs, within=True)
     target = options.resolution
     if target is not None and abs(target - resolution) > RESOLUTION_TOLERANCE * resolution:
         return aggregate(routed, float(target)), float(target)
@@ -655,9 +668,20 @@ def build_site(
     from rasterio.crs import CRS
     from shapely.geometry import box
 
-    epsg = CRS.from_user_input(dem.crs).to_epsg() if dem.crs else None
+    if options.crs and dem.crs and not _same_crs(options.crs, dem.crs):
+        raise TerrainError(
+            f"site.crs {options.crs!r} differs from the DEM CRS {dem.crs!r}: "
+            "reproject the DEM first, or unset site.crs",
+            code="E1003",
+        )
     crs = options.crs or dem.crs
-    routed, resolution = _routing_dem(options, dem, crs)
+    if dem.crs is None and crs is not None:
+        dem = replace(dem, crs=crs)
+    epsg = CRS.from_user_input(crs).to_epsg() if crs else None
+    polygon_result = polygon_catchment(options, crs) if options.polygon is not None else None
+    routed, resolution = _routing_dem(
+        options, dem, crs, polygon=None if polygon_result is None else polygon_result[0]
+    )
     outlet = tuple(options.outlet) if options.outlet is not None else None
     check_dem(routed, resolution, outlet)
     conditioned, pointer, accumulation, record = _flow(
@@ -681,7 +705,7 @@ def build_site(
             shed = outline_of(mask, pointer.transform)
             area = float(abs(shed.area))
         else:
-            shed, area = polygon_catchment(options, crs)
+            shed, area = polygon_result
         distance = buffer_distance(shed, options.buffer, resolution)
         corners = box(*shed.bounds)
         polygons = {

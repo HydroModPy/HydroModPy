@@ -91,8 +91,9 @@ CONCENTRATION_FILE = "MT3D001.UCN"
 INACTIVE_CONCENTRATION = 1.0e30
 """CINACT: the concentration MT3D-USGS writes in an inactive or dried cell of the UCN."""
 
-MIN_CELL_THICKNESS = 0.01
-"""THKMIN in m: a cell thinner than that is treated as dry by the transport."""
+MIN_SATURATED_FRACTION = 0.01
+"""THKMIN: a cell whose saturated thickness is under this fraction of its thickness is dry for
+the transport."""
 
 MXSTRN_EXCEEDED = "EXCEEDS SPECIFIED MAXIMUM (MXSTRN)"
 """The sentence the MT3D-USGS listing prints when a period stopped at MXSTRN."""
@@ -177,7 +178,7 @@ def _flopy_transport(
         mcomp=1,
         tsmult=np.asarray(t.tsmult, dtype=float),
         nprmas=0,
-        thkmin=MIN_CELL_THICKNESS,
+        thkmin=MIN_SATURATED_FRACTION,
         icbund=1,
         timprs=None,  # `write_times` adds them with all their digits
         ssflag=["True" if steady else " " for steady in t.steady],

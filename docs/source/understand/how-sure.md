@@ -57,7 +57,8 @@ in {doc}`/reference/calibration-methods`.
 
 A campaign that runs a project with several parameters or inputs gives a table of runs. The figure
 `ensemble_band` draws their median and the 10 to 90 % band for one series. The band shows the
-spread of the runs you chose, so it is a lower bound of the doubt.
+spread of the runs you chose, so it is a lower bound of the doubt. The measure is drawn over the band
+only when every run reads the same record, so a campaign over several sites has none.
 
 ## Reading a result with the doubt in mind
 

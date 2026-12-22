@@ -12,7 +12,6 @@ from hydromodpy.errors import (
     ConfigError,
     DataError,
     HmpError,
-    Interrupted,
     NotFoundError,
     PipelineError,
     ResultsError,
@@ -114,7 +113,6 @@ def test_a_code_has_its_category_its_exit_code_and_its_line(code, category, exit
         (StoreError, "E800"),
         (ResultsError, "E900"),
         (errors.TerrainError, "E1000"),
-        (Interrupted, "E000"),
     ],
 )
 def test_a_category_raises_with_its_own_code_by_default(klass, default):
@@ -142,7 +140,6 @@ def test_a_code_of_another_category_or_unknown_is_refused(klass, code):
     ("exc", "expected"),
     [
         (KeyboardInterrupt(), 130),
-        (Interrupted("stop"), 130),
         (FileNotFoundError("a"), 10),  # outside our classes, a plain missing file
         (FileExistsError("a"), 12),
         (ValueError("a"), 1),

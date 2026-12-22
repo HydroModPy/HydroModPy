@@ -358,16 +358,18 @@ def _check_user_file(locked: LockedInputs | None, variable: str, path: Path) -> 
 def _seal_files(
     plan: _Plan, loaded: Loaded, request: Request, call: Call, locked: LockedInputs | None
 ) -> set[Path]:
-    """Describe each new cache file by a sidecar and check each user file against the lock.
+    """Describe each new cache file by a sidecar and check each file read against the lock.
 
     Returns the files this call wrote to the cache, the ones a fetched answer came from.
     """
-    known = {r.path for r in cache.scan(call.data_root).rows}
+    index = cache.scan(call.data_root)
+    known = {r.path: r for r in index.rows}
     folder = request.folder.resolve()
     fetched: set[Path] = set()
     for path in map(Path, loaded.files):
         resolved = path.resolve()
         if resolved in known:
+            cache.check_bytes(locked, index, known[resolved])
             continue
         if plan.name != "file" and resolved.parent == folder and resolved.is_file():
             cache.record(
@@ -1030,6 +1032,15 @@ class DataSection(Options):
 
     variable: ClassVar[str] = ""
     retired_sources: ClassVar[Mapping[str, str]] = {}
+    short_form = {
+        "anyOf": [
+            {"type": "string"},
+            *(
+                {"type": "object", "required": [key]}
+                for key in ("source", "path", "url", "sources")
+            ),
+        ]
+    }
 
     @classmethod
     def source_names(cls) -> tuple[str, ...]:

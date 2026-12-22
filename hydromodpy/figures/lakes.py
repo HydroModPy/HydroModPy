@@ -46,7 +46,7 @@ from hydromodpy.units import as_length
 from . import theme
 from .budget import stack_steps, term_colours
 from .quantities import colour_map, shown
-from .timeseries import on_axis, steps, time_bounds_of
+from .timeseries import days_axis, on_axis, steps, time_bounds_of
 
 FLOWS = (
     "rainfall",
@@ -354,6 +354,8 @@ def lake_budget(run: Run, *, lake: Lake = None, width: theme.Width = "double") -
         left="Flows of the lake",
         right=f"max |residual| {worst:.3g} {shown('rainfall').unit}",
     )
+    if not table.attrs["dated"]:
+        days_axis(flows)
     theme.legend(flows, ncols=3, loc="upper center", bbox_to_anchor=(0.5, -0.12))
     theme.letter(list(axes[:, 0]))
     return theme.signed(fig, run)

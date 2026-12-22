@@ -11,11 +11,11 @@ from hydromodpy.errors import ConfigError, DataError, MeshError
 from hydromodpy.grid import Chain, Grid
 from hydromodpy.model import ModelOptions, surface
 from hydromodpy.model.column import (
-    COLUMNS,
     FLAT_MIN_GAP,
     ColumnOptions,
     bottom_of,
     bottom_under_lowered_top,
+    centre_column,
     check_grid_matches_dem,
     modflow_column,
     top_active_layer,
@@ -155,7 +155,7 @@ def test_unstructured_column_lowers_crossing_cells():
 
 def test_centre_column_is_one_layer_with_corner_fallback():
     domain = ColumnOptions(thickness=2.0)
-    column = COLUMNS["centre_column"](_three_cells(0.0), SITE, domain)
+    column = centre_column(_three_cells(0.0), SITE, domain)
     assert column.botm.shape == (1, 3)
     assert np.isfinite(column.top[2])  # mean of finite corners
     assert column.idomain.tolist() == [[1, 1, 1]]

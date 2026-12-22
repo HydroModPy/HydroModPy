@@ -37,6 +37,7 @@ from hydromodpy.figures import particles, theme
 from hydromodpy.figures.quantities import SHOWN
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.zarr_store import FolderStore
+from hydromodpy_annex import pathlines
 from tests.unit.run_folders import CONFIG, N_CELLS, N_LAYERS, make_run, time_of
 
 T1, T2, T3 = 1.0e7, 2.0e7, 5.0e6  # s, the travel times of particles 0, 1 and 2
@@ -610,3 +611,45 @@ def test_the_paths_export_as_one_line_per_particle(scratch) -> None:
     assert lines["travel_time"].tolist() == [3.0e6]
     assert lines["status"].tolist() == [5]
     assert len(lines.geometry[0].coords) == 3
+
+
+def shared_entry_frame(transport: str = "bw") -> pd.DataFrame:
+    """A backward tracking: particles released in cells 0 and 1 both entered in cell 15, the one
+    released in cell 2 entered in cell 8."""
+    rows = []
+    for particle, (start, end, span) in enumerate([(0, 15, T1), (1, 15, T2), (2, 8, T3)]):
+        rows += _records(transport, particle, [start, end], [0.0, span], 5)
+    return _frame(rows, transport)
+
+
+def test_a_cell_entered_by_two_paths_counts_once_in_the_figure_and_the_annex(scratch):
+    run = particles_run(scratch, shared_entry_frame(), direction="backward")
+    table = particles.residence_times_table(run)
+    half = recharge_of(15) / 2
+    np.testing.assert_allclose(table["weight"], [half, half, recharge_of(8)])
+    mean = (half * T1 + half * T2 + recharge_of(8) * T3) / (recharge_of(15) + recharge_of(8))
+    assert table.attrs["mean_s"] == pytest.approx(mean)
+    assert pathlines.residence_times(run).mean_s == pytest.approx(mean)
+    paths = pathlines.paths(run)
+    assert list(paths["start_cell"]) == [15, 15, 8]  # where the water enters
+    assert list(paths["exit_cell"]) == [0, 1, 2]
+    assert list(pathlines.endpoints(run, at="start")["cell"]) == [15, 15, 8]
+
+
+def test_a_cell_that_seeps_lowers_the_flow_of_its_paths_and_of_the_law(scratch):
+    drain = np.zeros((12, N_LAYERS, N_CELLS))
+    drain[:, 0, 0] = -10.0  # cell 0 gives back far more than it receives
+    run = particles_run(scratch, tracks_frame(), fields={"budget_drain": drain})
+    table = particles.residence_times_table(run)
+    assert table["weight"][0] == 0.0
+    assert table.attrs["turnover_s"] == pytest.approx(PORE / (DOMAIN_FLOW - recharge_of(0)))
+    assert table.attrs["mean_s"] == pytest.approx(T2)  # particle 0 carries no water
+    assert pathlines.residence_times(run).mean_s == pytest.approx(T2)
+
+
+def test_the_surface_excess_has_no_layer_and_is_taken_back_cell_by_cell(scratch):
+    excess = np.zeros((12, N_CELLS))
+    excess[:, 0] = -10.0
+    run = particles_run(scratch, tracks_frame(), fields={"budget_surface_excess": excess})
+    table = particles.residence_times_table(run)
+    np.testing.assert_allclose(table["weight"], [0.0] + [recharge_of(c) for c in (2, 4, 6)])

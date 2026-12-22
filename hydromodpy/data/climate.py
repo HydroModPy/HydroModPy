@@ -164,7 +164,8 @@ class Section(Window):
 
     variable: ClassVar[str] = ""
     sources: list[ClimateSeries] = Field(
-        default_factory=list, description="Data sources of the variable, the first one is read."
+        default_factory=list,
+        description="Data sources of the variable. All are read, and their mean is used.",
     )
 
     @model_validator(mode="after")
@@ -375,7 +376,7 @@ def sim2_source(variable: str) -> Callable:
 # -- Explore2 -------------------------------------------------------------------------------------
 
 EXPLORE2_NAMES = {"precipitation": "prtotAdjust", "pet": "evspsblpotAdjust"}
-DEPTH_PER_DAY = {"mm", "mm/day", "mm/d", "mm day-1", "mm d-1", "mm.j-1", "mm/j"}
+DAILY_RATES = {"mm/day", "mm/d", "mm day-1", "mm d-1", "mm.j-1", "mm/j"}
 STANDARD_CALENDARS = ("standard", "gregorian", "proleptic_gregorian")
 METRE_TOKENS = {"m", "metre", "metres", "meter", "meters"}
 HECTOMETRE_TOKENS = {"hm", "hectometre", "hectometres", "hectometer", "hectometers"}
@@ -505,17 +506,19 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
     t_slice = slice(int(inside.min()), int(inside.max()) + 1)
     values = np.asarray(ds[name].isel(x=x_slice, y=y_slice, time=t_slice).values, dtype=float)
     kept = dates[t_slice]
+    # the step of the file, not of the window: one month of a monthly file is still monthly
     step_days = (
-        float(np.median(np.diff(kept).astype("timedelta64[h]").astype(float))) / HOURS_PER_DAY
-        if len(kept) > 1
+        float(np.median(np.diff(dates).astype("timedelta64[h]").astype(float))) / HOURS_PER_DAY
+        if len(dates) > 1
         else 0.0
     )
     frequency = "D" if step_days < MONTHLY_STEP_DAYS else "MS"
-    if source_unit.strip().lower() not in DEPTH_PER_DAY:
-        values = convert(values, source_unit, "mm/day")
-    elif frequency == "MS":  # a monthly file in mm holds the total of each month
+    token = source_unit.strip().lower()
+    if frequency == "MS" and token in ("mm", "mm/month"):  # the total of each month
         days = np.asarray([pd.Timestamp(d).days_in_month for d in kept], dtype=float)
         values = values / days[:, np.newaxis, np.newaxis]
+    elif token != "mm" and token not in DAILY_RATES:  # a daily file in mm holds each day
+        values = convert(values, source_unit, "mm/day")
     sx, sy = _reproject(x[x_slice], y[y_slice], EXPLORE2_NATIVE_CRS, SIM2_CRS)
     tx = np.arange(
         math.floor(sx.min() / cell) * cell, math.ceil(sx.max() / cell) * cell + cell, cell

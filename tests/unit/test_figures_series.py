@@ -698,3 +698,16 @@ def test_a_field_is_not_drawn_with_the_options_of_a_series(run):
     for given in ({"station": "F4"}, {"observed": True}):
         with pytest.raises(DisplayError, match="station and observed go with a series"):
             comparison.distribution(run, "head", **given)
+
+
+def test_a_gauge_without_its_own_series_is_said_compared_with_the_outlet(run):
+    def legend(figure):
+        return figure.axes[0].get_legend_handles_labels()[1]
+
+    assert legend(timeseries.series(run, "discharge", station="NANCON"))[0] == (
+        "simulated at the outlet"
+    )
+    assert legend(timeseries.series(run, "discharge"))[0] == "simulated"
+    residual = comparison.residuals(run, station="NANCON")
+    assert legend(residual) == ["simulated at the outlet - observed"]
+    assert "simulated at the outlet" in legend(comparison.duration_curve(run, station="NANCON"))

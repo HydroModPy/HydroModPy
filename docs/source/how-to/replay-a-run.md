@@ -17,6 +17,8 @@ largest_gap  {'head': 0.0, 'water_table_altitude': 0.0, ...}
 
 The new run is `runs/<name>_replay`. `largest_gap` is, for each field both runs store, the largest
 absolute difference in the unit of the field. It is `inf` when a cell has a value in one run only.
+With `--strict` the command fails (`HMPY.E504`) as soon as one gap is above zero, and the new run
+stays on disk to look at.
 
 ## What it reads
 

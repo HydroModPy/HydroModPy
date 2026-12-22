@@ -22,13 +22,16 @@ from hydromodpy.data.lakes import lake_abacus, lake_bathymetry, lake_polygons
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, geometry
+from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.barriers import Barrier, barrier_line, barrier_rows
 from hydromodpy.model.boundaries import Drain, FixedHead, build_boundaries
 from hydromodpy.model.climate import (
     Gridded,
     catchment_rate,
+    catchment_records,
     grids_of,
     grids_on_cells,
+    on_periods,
     stations_on_cells,
     uniform_grid,
 )
@@ -67,7 +70,7 @@ from hydromodpy.model.recharge import (
     soil_evaporation,
 )
 from hydromodpy.model.recharge_options import EtpOptions, RechargeOptions
-from hydromodpy.model.soil import soil_of
+from hydromodpy.model.soil import SoilProduct, soil_of
 from hydromodpy.model.streams import (
     ReachNetwork,
     diversion_records,
@@ -88,7 +91,7 @@ from hydromodpy.model.transfers import (
 from hydromodpy.model.wells import Well, build_wells
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.reaches import ReachRule, reach_traces
-from hydromodpy.time import TimeAxis, mean_on_periods
+from hydromodpy.time import TimeAxis
 from hydromodpy.units import to_si
 
 LAKE_CHRONICLES = {"lake_inflow": "inflow", "lake_withdrawal": "withdrawal"}
@@ -114,6 +117,7 @@ class Model:
     recharge_native: Native | None = None
     etp: np.ndarray | None = None  # (nper, n) m/s
     runoff: np.ndarray | None = None  # (nper,) m3/s, land runoff no lake nor stream takes
+    catchment_runoff: np.ndarray | None = None  # (nper,) m3/s, the same, whatever routes it
     initial: object = field(default_factory=lambda: None)
     boundaries: tuple = ()  # FixedHead rows then Drain
     wells: tuple[Well, ...] = ()
@@ -185,13 +189,17 @@ def _maps_of(loaded: dict[str, Loaded]) -> dict[str, Raster]:
 def _cells_of(loaded, variable, time, grid, options, policy, outline) -> tuple:
     """The records of a loaded family or its rates on the cells, as `spread` says.
 
-    `uniform` gives every cell the catchment mean of the grids.
+    `uniform` gives every cell the catchment mean of the grids. A mesh of one cell takes the area
+    mean over the catchment, as records that keep the steps of the grids.
     """
     item = loaded.get(variable) if loaded else None
     if item is None:
         return None, None
     grids = grids_of(item)
-    if options.spread == "uniform":
+    lumped = grid.engine in LUMPED
+    if lumped and grids and all(g.stamps is not None for g in grids):
+        return catchment_records(grids, grid, outline, variable), None
+    if options.spread == "uniform" or lumped:
         grids = [uniform_grid(g, outline) for g in grids]
     if grids:
         cells = grids_on_cells(
@@ -203,7 +211,7 @@ def _cells_of(loaded, variable, time, grid, options, policy, outline) -> tuple:
             peak_label=f"[data.{variable}]",
         )
         return None, cells
-    if options.spread == "distributed" and item.records:
+    if options.spread == "distributed" and item.records and not lumped:
         return None, stations_on_cells(
             item.records, time, grid, options.interpolation, policy=policy
         )
@@ -211,10 +219,9 @@ def _cells_of(loaded, variable, time, grid, options, policy, outline) -> tuple:
 
 
 def _soil_cells(
-    loaded, soil, time, grid, site, method, policy
+    product: SoilProduct, time, grid, site, method, policy
 ) -> tuple[np.ndarray, np.ndarray, Gridded]:
     """The recharge and the unmet ETP of the soil balance on the cells, and its gridded runoff."""
-    product = soil_of(loaded, soil, time, site)
 
     def on_cells(arr: np.ndarray) -> np.ndarray:
         g = Gridded(product.days, product.x, product.y, arr, site.crs)
@@ -250,9 +257,12 @@ def _traces_of(site: Site, options: ModelOptions, polygons: dict) -> dict:
 
 
 def lake_series_of(
-    loaded: dict[str, Loaded], time: TimeAxis, lakes: dict[str, LakeOptions]
+    loaded: dict[str, Loaded], time: TimeAxis, lakes: dict[str, LakeOptions], policy: str
 ) -> dict[str, dict[str, list[float]]]:
-    """Period-averaged SI discharge series (m3/s) for loaded `lake_inflow` and `lake_withdrawal`."""
+    """Period-averaged SI discharge series (m3/s) for loaded `lake_inflow` and `lake_withdrawal`.
+
+    A blank day is no sample. A period the record does not cover follows `policy`.
+    """
     out: dict[str, dict[str, list[float]]] = {}
     for variable, keyword in LAKE_CHRONICLES.items():
         item = loaded.get(variable)
@@ -267,9 +277,10 @@ def lake_series_of(
                     code="E101",
                 )
             values = to_si(record.values, record.unit, "discharge")
-            out.setdefault(lake_id, {})[keyword] = [
-                float(v) for v in mean_on_periods(time, record.stamps, values)
-            ]
+            kept = np.isfinite(values)
+            label = f"the [data.{variable}] record of lake {lake_id!r}"
+            means = on_periods(time, record.stamps[kept], values[kept], policy, label)
+            out.setdefault(lake_id, {})[keyword] = [float(v) for v in means]
     return out
 
 
@@ -320,20 +331,28 @@ def lake_climate_of(
     )
 
 
-def with_sea_level(bc: dict, oceanic: Loaded | None) -> dict:
-    """Give `ocean = { level = "mean" }` the mean sea level (m) of the loaded record."""
+def with_sea_level(bc: dict, oceanic: Loaded | None, time: TimeAxis, policy: str) -> dict:
+    """Give the ocean of `[model.boundaries]` the sea level (m) of the loaded record.
+
+    `level = "mean"` holds the mean of the record over the whole run. `level = "record"` takes its
+    mean on each period. A steady period stands for no date, so it takes the mean of the record.
+    """
     ocean = bc.get("ocean")
     if oceanic is None or ocean is None or ocean.level is None:
         return bc
     constant = [r for r in oceanic.records if r.variable == "mean_sea_level"]
     gauges = [r for r in oceanic.records if r.variable == "sea_level"]
-    if constant:
-        level = float(constant[0].values[0])
-    elif gauges:
-        level = float(np.nanmean(gauges[0].values))
-    else:
+    if not constant and not gauges:
         return bc
-    return {**bc, "ocean": ocean.model_copy(update={"value": level, "level": None})}
+    record = (constant or gauges)[0]
+    kept = np.isfinite(record.values)
+    mean = float(record.values[0] if constant else record.values[kept].mean())
+    update = {"level": None, "value": mean}
+    if ocean.level == "record" and not np.all(time.steady):
+        label = "the [data.sea_level] record"
+        means = on_periods(time, record.stamps[kept], record.values[kept], policy, label)
+        update = {"level": None, "values": np.where(time.steady, mean, means).tolist()}
+    return {**bc, "ocean": ocean.model_copy(update=update)}
 
 
 def _fixed_heads(boundaries: Iterable[object]) -> set[tuple[int, int]]:
@@ -374,14 +393,16 @@ def build(
     extent: str = "box",
     traces: dict | None = None,
     before: Model | None = None,
+    soil: SoilProduct | None = None,
 ) -> Model:
     """Assemble the frozen SI `Model` from the typed `[model]` section.
 
     `surfaces` holds the maps the column reads, on the DEM grid of the site. `before` is a Model of
     the same site: the paths of the water on the ground are its own when the ground is the same.
+    `soil` is the daily balance of `[model.soil]` when the caller has computed it already.
     """
     loaded, folder, n = loaded or {}, Path(folder), grid.n_cells
-    bc = with_sea_level(options.boundaries, loaded.get("sea_level"))
+    bc = with_sea_level(options.boundaries, loaded.get("sea_level"), time, coverage_policy)
 
     # 1-2. Column and hydraulic properties on uncarved ground.
     column = column_rule(grid, site, options, surfaces)
@@ -399,6 +420,7 @@ def build(
             column,
             supports=supports,
             maps=_maps_of(loaded),
+            folder=folder,
         )
         if transient:
             # The solvers of the tree read every cell as convertible (iconvert = 1), so the
@@ -413,7 +435,7 @@ def build(
                 properties=properties,
             )
     angles = {pid: props[pid] for pid in ("angle1", "angle2", "angle3") if pid in props} or None
-    k0 = props["K"][0] if "K" in props else np.zeros(n)
+    k = props["K"] if "K" in props else np.zeros(column.idomain.shape)
 
     # 3. Lake cells, carved bathymetry, and occupied-layer mask.
     def lake_var(name: str) -> list:
@@ -421,11 +443,12 @@ def build(
 
     polygons = lake_polygons(lake_var("lake_geometry"), list(options.lakes))
     lines = mesh_lines(options.lakes, polygons, folder, site.outlet, crs=site.crs)
+    snapped = {lid: wall.line for lid, wall in lines.walls.items()}
     cells_by_lake, area_by_lake = lake_cells_of_lakes(
         grid,
         column,
         lines.polygons,
-        wall_lines=lines.walls,
+        wall_lines=snapped,
         fill_enclosed={lid: bool(o.fill_enclosed_cells) for lid, o in options.lakes.items()},
     )
     column, beds = carve_lake_bed(
@@ -458,7 +481,7 @@ def build(
         bc,
         grid,
         column.ground,
-        k0,
+        k,
         column=column,
         time=time,
         folder=folder,
@@ -471,7 +494,7 @@ def build(
     lake_of = np.full(n, -1, dtype=np.int64)
     for num, cells in enumerate(cells_by_lake.values()):
         lake_of[np.asarray(list(cells), dtype=np.int64)] = num
-    seeds = spillway_seeds(grid, column, cells_by_lake, options.lakes, lines.walls, site.outlet)
+    seeds = spillway_seeds(grid, column, cells_by_lake, options.lakes, snapped, site.outlet)
     if before is not None and not cells_by_lake and _same_ground(before, grid, column, held):
         descent = before.descent
     else:
@@ -533,7 +556,7 @@ def build(
         bc,
         grid,
         column.ground,
-        k0,
+        k,
         options.drain,
         column=column,
         time=time,
@@ -550,8 +573,9 @@ def build(
     record, cells = _cells_of(loaded, "recharge", time, grid, rch, coverage_policy, outline)
     soil_runoff = residual = None
     if options.soil is not None:
+        product = soil or soil_of(loaded, options.soil, time, site)
         cells, residual, soil_runoff = _soil_cells(
-            loaded, options.soil, time, grid, site, rch.interpolation, coverage_policy
+            product, time, grid, site, rch.interpolation, coverage_policy
         )
     rates = recharge_rates(
         rch,
@@ -566,7 +590,16 @@ def build(
     native = None
     if record is not None and options.soil is None:
         native = native_rates(record, time)
+    if native is not None:
+        native = dataclasses.replace(native, periods=rates.recharge)
     etp_opts, etp = options.evapotranspiration, None
+    no_rate = etp_opts is not None and etp_opts.rate is None and "pet" not in loaded
+    if no_rate and options.soil is None and rates.deficit is None:
+        raise ConfigError(
+            "[model.evapotranspiration] has no rate and takes no water: write its rate, "
+            "[data] pet or [model.soil], or remove it",
+            code="E102",
+        )
     if etp_opts is not None:
         etp_record, etp_cells = _cells_of(
             loaded, "pet", time, grid, etp_opts, coverage_policy, outline
@@ -594,7 +627,7 @@ def build(
     routed = bool(rivers)
     if routed and runoff_rate is not None:
         rivers = list(route_catchment_runoff(rivers, runoff_rate * land_area))
-    lake_series = lake_series_of(loaded, time, options.lakes)
+    lake_series = lake_series_of(loaded, time, options.lakes, coverage_policy)
     climate = lake_climate_of(
         loaded,
         time,
@@ -699,9 +732,7 @@ def build(
             keepout_m=float(opts.outlet_keepout),
             location=f"model.streams.{net.name}",
         )
-    check_transfers(
-        rows, n_reaches=sum(net.n for net in rivers) or None, n_lakes=len(lakes) or None
-    )
+    check_transfers(rows, n_reaches=sum(net.n for net in rivers), n_lakes=len(lakes))
 
     thickness = None
     if options.bottom is None:
@@ -726,6 +757,7 @@ def build(
             recharge_native=native,
             etp=etp,
             runoff=runoff_rate * land_area if alone else None,
+            catchment_runoff=None if runoff_rate is None else runoff_rate * land_area,
             initial=initial_of(options.initial, prior),
             boundaries=boundaries,
             wells=wells,
@@ -736,6 +768,6 @@ def build(
             transfers=tuple(rows),
             descent=descent,
             thickness=thickness,
-            params=declared_values(properties),
+            params=declared_values(properties, folder),
         )
     )

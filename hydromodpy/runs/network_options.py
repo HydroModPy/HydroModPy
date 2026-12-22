@@ -6,7 +6,7 @@ a text with a unit is converted by `units.py`. The defaults are the ones `networ
 always had: crossing rasterization, D8 neighbours, cell weighting, a seepage threshold of
 1e-4 of the mean recharge times the cell area, a 1 L/s visible flow, a year quorum of 0.5,
 and the state a run always scored: the maximal yearly extent of a transient run with
-complete calendar years, the last state otherwise.
+complete calendar years, the last state otherwise. A period without a complete year is refused.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def as_area(value: float | str) -> float:
     return float(read_si(value, "area"))
 
 
-Area = Annotated[float, BeforeValidator(as_area)]
+Area = Annotated[float, BeforeValidator(as_area, json_schema_input_type=float | str)]
 """An area field of an options class: a number in m2 or a text with its unit."""
 
 
@@ -126,8 +126,9 @@ class NetworkOptions(Options):
     state: str = Field(
         DEFAULT_STATE,
         description="Which simulated network a transient run gives: 'auto' (the maximal yearly "
-        "extent when the run has complete calendar years, the last state otherwise), 'last', "
-        "'maximal', 'minimal', or a date YYYY-MM-DD.",
+        "extent when the run has complete calendar years, the last state otherwise; a period of "
+        "days without a complete year is refused), 'last', 'maximal', 'minimal', or a date "
+        "YYYY-MM-DD.",
     )
     flowing_at_least: Days | None = Field(
         None,

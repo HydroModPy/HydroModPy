@@ -59,7 +59,8 @@ def install(call: Call | None = None, *, force: bool = False) -> dict[str, Path]
     """
     folder = bin_dir()
     present = programs(folder)
-    if present and not force:
+    # an archive left behind means the last install was cut short
+    if present and not force and not any(folder.glob(".*.zip")):
         return present
     folder.mkdir(parents=True, exist_ok=True)
     system = system_of()
@@ -70,18 +71,16 @@ def install(call: Call | None = None, *, force: bool = False) -> dict[str, Path]
         archive,
         ARCHIVES[system],
     )
-    try:
-        with zipfile.ZipFile(archive) as content:
-            for member in content.infolist():
-                name = Path(member.filename).name
-                if member.is_dir() or name.endswith(".json"):
-                    continue
-                # written aside and moved: a run that uses the former program keeps its file
-                fresh = folder / f".{name}.new"
-                with content.open(member) as source, open(fresh, "wb") as sink:
-                    shutil.copyfileobj(source, sink)
-                make_executable(fresh).replace(folder / name)
-    finally:
-        archive.unlink()
+    with zipfile.ZipFile(archive) as content:
+        for member in content.infolist():
+            name = Path(member.filename).name
+            if member.is_dir() or name.endswith(".json"):
+                continue
+            # written aside and moved: a run that uses the former program keeps its file
+            fresh = folder / f".{name}.new"
+            with content.open(member) as source, open(fresh, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+            make_executable(fresh).replace(folder / name)
+    archive.unlink()  # only now: it marks an install that is not complete
     write_document(folder / ".manifest.json", {"release": BINARIES_RELEASE}, MANIFEST, "1")
     return programs(folder)

@@ -20,6 +20,8 @@ Nelder-Mead. A phase takes its own
 the project. {toml}`calibration.phases.regime` = `"steady"` solves one steady state under the mean
 forcing. {toml}`calibration.phases.period` sets the days compared, which leaves a spin-up out of the
 score, and {toml}`calibration.phases.check_period` days that are scored beside and never fitted.
+Only a series target is scored on those days, so a `check_period` that no series target reads is
+refused.
 
 ## Refine after the two stages
 
@@ -38,7 +40,7 @@ max_trials = 40
 ```
 
 Write the bounds of a phase inside the ones of `[calibration.parameters.<name>]`. They replace
-them for this phase, and nothing checks that they are narrower.
+them for this phase, and wider ones are refused.
 
 ## Fit everything at once
 
@@ -70,8 +72,11 @@ targets = { discharge = 0.8, streams = 0.2 }
 ## The soil before the aquifer
 
 A target with `metric = "mean_gap"` compares the mean water that leaves the soil, recharge and
-runoff, with the mean discharge of a gauge. It reads the model and needs no solve, so a first phase
-on it can fit a parameter of {toml}`model.soil` before the phases that solve the flow.
+runoff, with the mean discharge of a gauge. Both are taken on the delineated catchment, and the
+runoff counts also when streams or lakes route it. Only the calendar years the gauge covers on 90 %
+of their days count, and a steady first period is left out. The target reads the model and needs no
+solve, so a first phase on it can fit a parameter of {toml}`model.soil` before the phases that
+solve the flow.
 
 ## Run and check
 
@@ -97,5 +102,6 @@ import hydromodpy as hmp
 
 project = hmp.config.load("project.toml", overlays=("refine.toml",))
 session = hmp.calibrate(project, until="conductivity")
-print(session.status, session.document["best"]["values"])
+print(session.status, session.values)          # SI
+print(session.table())                         # as the project writes each key
 ```

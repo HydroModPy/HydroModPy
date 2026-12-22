@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hydromodpy.api import verbs
 from hydromodpy.call import Call
 from hydromodpy.data import cache, http, lock
 from hydromodpy.data.source import (
@@ -26,6 +27,7 @@ from hydromodpy.data.source import (
 )
 from hydromodpy.errors import ConfigError, DataError, StoreError
 from hydromodpy.io import sha256_file
+from tests.small_project import TEXT, small_file
 
 
 class Spec(FileOptions):
@@ -481,3 +483,60 @@ def test_a_file_outside_the_data_folder_or_gone_cannot_be_recorded(scratch):
     assert raised.value.code == "E202"
     with pytest.raises(DataError, match="is not a file"):
         cache.record(root, root / "gone.csv", variable="v", source="s")
+
+
+def test_a_frozen_run_refuses_a_built_map_changed_after_the_lock(scratch):
+    """A cache hit of a built map is not a download: its bytes are still checked."""
+    root = scratch / "data"
+    tif = root / "curve_number" / "curve_number_worldcover_x.tif"
+    tif.parent.mkdir(parents=True)
+
+    @source("curve_number", "worldcover", kind="files")
+    def build(spec, request, call):
+        if not tif.exists():
+            tif.write_bytes(b"built")
+        return Loaded("curve_number", files=(tif,))
+
+    req = Request("curve_number", tif.parent)
+    build(None, req, Call.local(scratch, data_root=root))
+    pin = lock.lock_project(lock.lockfile_path(scratch), root)
+    frozen_one = Call(**{**Call.local(scratch, data_root=root).__dict__, "lock": pin})
+    build(None, req, frozen_one)
+    tif.write_bytes(b"other")
+    with pytest.raises(DataError, match="SHA-256 mismatch") as raised:
+        build(None, req, frozen_one)
+    assert raised.value.code == "E210"
+
+
+def test_lock_check_compares_the_lockfile_with_the_disk_and_writes_nothing(scratch):
+    (scratch / "heights.csv").write_text("x,y,value\n1,1,1\n")
+    project = small_file(scratch, TEXT + '\n[data.maps]\nheights = "heights.csv"\n')
+    with pytest.raises(DataError, match="requires an existing lockfile") as raised:
+        verbs.lock(str(project), check=True)
+    assert raised.value.code == "E210"
+    pin = Path(verbs.lock(str(project))["lock"])
+    written = pin.read_bytes()
+    assert verbs.lock(str(project), check=True) == {"lock": str(pin)}
+    (scratch / "heights.csv").write_text("x,y,value\n1,1,2\n")
+    with pytest.raises(DataError, match="sha256 maps/file heights.csv") as raised:
+        verbs.lock(str(project), check=True)
+    assert raised.value.code == "E210"
+    other = small_file(
+        scratch, TEXT + '\n[data.maps]\nheights = "heights.csv"\nmore = "more.csv"\n'
+    )
+    (scratch / "heights.csv").write_text("x,y,value\n1,1,1\n")
+    (scratch / "more.csv").write_text("x,y,value\n1,1,1\n")
+    with pytest.raises(DataError, match="unpinned maps/file more.csv"):
+        verbs.lock(str(other), check=True)
+    assert pin.read_bytes() == written
+
+
+def test_lock_reads_the_cache_of_the_data_root(scratch):
+    project = small_file(scratch / "project", TEXT)
+    cache_root = scratch / "elsewhere"
+    (cache_root / "discharge").mkdir(parents=True)
+    record(cache_root, None, "B")
+    call = Call.local(scratch / "project", data_root=cache_root)
+    pin = Path(verbs.lock(str(project), call=call)["lock"])
+    assert "discharge_hubeau_B_2000.csv" in pin.read_text()
+    assert verbs.lock(str(project), check=True, call=call) == {"lock": str(pin)}

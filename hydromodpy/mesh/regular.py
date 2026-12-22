@@ -94,9 +94,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
     g = plan.grid
     vertices, cells = quad_grid(nrow, ncol, dx, dy, g.xmin, g.ymin)
     centres = vertices[cells].mean(axis=1)
-    notes = []
-    if plan.size_field is not None:
-        notes.append("regular ignores the size field")
+    notes = list(plan.notes)
     if not native:
         notes.append(f"regular resamples the DEM to {nrow} x {ncol} cells of {dy:g} x {dx:g} m")
     grid = Grid(

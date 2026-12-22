@@ -43,10 +43,15 @@ DEFAULT_SURFACE_OFFSET_M = 2.0
 
 @dataclass(frozen=True)
 class Native:
-    """Recharge chronicle on its native steps: ``n + 1`` edges (datetime64[s]) and ``n`` rates (m/s)."""
+    """Recharge chronicle on its native steps: ``n + 1`` edges (datetime64[s]) and ``n`` rates (m/s).
+
+    `periods` is the recharge per period and cell built from the same record. A Model whose
+    recharge differs from it has been changed, and the chronicle does not speak for it.
+    """
 
     edges: np.ndarray
     rates: np.ndarray
+    periods: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,13 @@ def recharge_rates(
                 code="E209",
             )
     series = options if options.has_series else None
+    alone = series is None and cells is None and not stations
+    if alone and isinstance(options.steady_rate, float) and not np.all(time.steady):
+        raise ConfigError(
+            "[model.recharge] writes steady_rate alone, so the transient periods receive nothing: "
+            "write their rate beside it, or load [data.recharge]",
+            code="E101",
+        )
     own = own_rates(series, time, record, cells, folder, policy, "model.recharge")
     if not np.all(np.isfinite(own)):
         raise DataError("the recharge holds a rate that is not a number", code="E209")

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
+import geopandas
 import numpy as np
+import pandas
 import pytest
+from shapely.geometry import box
 
 from hydromodpy.data.source import Loaded, Record
-from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.errors import ConfigError, DataError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model import ModelOptions, build
 from hydromodpy.model.boundaries import Drain, FixedHead
@@ -17,7 +21,8 @@ from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.lakes import LakeOptions, lake_records
 from hydromodpy.model.model import lake_series_of
 from hydromodpy.terrain.dem import Raster, Site
-from hydromodpy.time import TimeAxis
+from hydromodpy.time import TimeAxis, undated
+from tests.unit.test_lake_cells import column_of, quads
 
 
 def _row_grid() -> Grid:
@@ -177,7 +182,7 @@ def test_loaded_lake_inflow_binds_to_lake_forcing():
     time = _three_period_time()
     lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
     loaded = {"lake_inflow": _lake_inflow_loaded("r")}
-    series = lake_series_of(loaded, time, {"r": lake})
+    series = lake_series_of(loaded, time, {"r": lake}, "refuse")
     assert series == {"r": {"inflow": [2.0, 2.0, 2.0]}}
     abacus = {"r": {"stage": [8.0, 10.0], "volume": [0.0, 200.0], "sarea": [50.0, 100.0]}}
     records = lake_records(
@@ -197,5 +202,125 @@ def test_unknown_lake_chronicle_is_refused():
     lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
     loaded = {"lake_withdrawal": _lake_inflow_loaded("nope")}
     with pytest.raises(ConfigError) as excinfo:
-        lake_series_of(loaded, _three_period_time(), {"r": lake})
+        lake_series_of(loaded, _three_period_time(), {"r": lake}, "refuse")
     assert excinfo.value.code == "E101"
+
+
+def _square(n: int = 6) -> tuple[Grid, Site]:
+    """`n` x `n` cells of 10 m, west to east then north to south, on flat ground at 5 m."""
+    grid = quads(n, n, 10.0, 10.0)
+    site = Site(
+        dem=np.full((n, n), 5.0),
+        xmin=0.0,
+        ymax=10.0 * n,
+        dx=10.0,
+        dy=10.0,
+        crs=grid.crs,
+        nodata=-9999.0,
+        outline=None,
+        outlet=(30.0, 0.0),
+    )
+    return grid, site
+
+
+def _reservoir(grid: Grid) -> dict[str, Loaded]:
+    """A lake over `box(2, 17, 58, 58)` and its abacus, for the lake `lac`."""
+    geometry = geopandas.GeoDataFrame(geometry=[box(2, 17, 58, 58)], crs=grid.crs)
+    abacus = pandas.DataFrame(
+        {"lake_id": "lac", "stage": [0, 10], "volume": [0, 1e4], "sarea": [1000, 2000]}
+    )
+    return {
+        "lake_geometry": Loaded("lake_geometry", features=geometry),
+        "lake_abacus": Loaded("lake_abacus", features=abacus),
+    }
+
+
+@pytest.mark.parametrize("spillway", [False, True])
+def test_a_cutoff_wall_drops_the_lake_cells_and_the_spillway_behind_it(spillway):
+    grid, site = _square()
+    lake = {
+        "bed_leakance": 1e-6,
+        "initial_stage": 4.0,
+        # the reservoir lies on the north of the wall, its footprint crosses it
+        "cutoff_wall": {"line": [[0, 17], [60, 17]], "depth": 14, "leakance": 1e-8},
+    }
+    if spillway:
+        weir = {"type": "weir", "crest": 4, "width": 2, "mover": {"downstream_reach": True}}
+        lake["outlets"] = [weir]
+    options = ModelOptions(K="1e-4 m/s", lakes={"lac": lake})
+
+    def build_it():
+        return build(
+            options, undated(), grid, site, lambda *_: column_of(grid), loaded=_reservoir(grid)
+        )
+
+    if spillway:
+        # no network here, so the refusal names the dam foot: the cell under the wall
+        with pytest.raises(ConfigError, match=r"dam foot \(cell 26\)"):
+            build_it()
+        return
+    model = build_it()
+    assert np.flatnonzero(model.column.idomain[0] <= 0).tolist() == list(range(24))
+
+
+@pytest.mark.parametrize("policy", ["refuse", "warn"])
+def test_a_lake_record_that_stops_early_follows_outside_record(policy):
+    lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
+    record = _lake_inflow_loaded("r").records[0]
+    short = dataclasses.replace(record, stamps=record.stamps[:10], values=record.values[:10])
+    loaded = {"lake_inflow": Loaded("lake_inflow", records=(short,))}
+    if policy == "refuse":
+        with pytest.raises(DataError) as excinfo:
+            lake_series_of(loaded, _three_period_time(), {"r": lake}, policy)
+        assert excinfo.value.code == "E206" and "lake_inflow" in str(excinfo.value)
+        return
+    with pytest.warns(UserWarning, match="lake_inflow"):
+        series = lake_series_of(loaded, _three_period_time(), {"r": lake}, policy)
+    assert series == {"r": {"inflow": [2.0, 2.0, 2.0]}}
+
+
+def test_a_blank_day_of_a_lake_record_is_dropped():
+    lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
+    record = _lake_inflow_loaded("r").records[0]
+    values = record.values.copy()
+    values[40] = np.nan
+    loaded = {
+        "lake_inflow": Loaded("lake_inflow", records=(dataclasses.replace(record, values=values),))
+    }
+    series = lake_series_of(loaded, _three_period_time(), {"r": lake}, "refuse")
+    assert series == {"r": {"inflow": [2.0, 2.0, 2.0]}}
+
+
+def test_a_drain_sits_under_a_pinched_top_layer():
+    grid = _row_grid()
+    column = _row_column(grid)
+    idomain = column.idomain.copy()
+    idomain[0, 1] = -1
+    column = dataclasses.replace(column, idomain=idomain)
+    site = Site(
+        dem=np.full((1, 3), 10.0),
+        xmin=0.0,
+        ymax=10.0,
+        dx=10.0,
+        dy=10.0,
+        crs=grid.crs,
+        nodata=-9999.0,
+        outline=None,
+    )
+    options = ModelOptions(K="1e-4 m/s", drain=True)
+    model = build(options, _three_period_time(), grid, site, lambda *_: column)
+    (drain,) = model.boundaries
+    assert drain.layers.tolist() == [0, 1, 0]
+    np.testing.assert_allclose(drain.conductance, 1e-4 * 100.0 / 1.0)
+
+
+def test_a_mover_to_a_reach_is_refused_without_a_stream_network():
+    grid, site = _square()
+    lake = {
+        "bed_leakance": 1e-6,
+        "initial_stage": 4.0,
+        "outlets": [{"type": "weir", "crest": 4, "width": 2, "mover": {"reach": 1}}],
+    }
+    options = ModelOptions(K="1e-4 m/s", lakes={"lac": lake})
+    with pytest.raises(ConfigError, match="names no reach"):
+        build(options, undated(), grid, site, lambda *_: column_of(grid), loaded=_reservoir(grid))

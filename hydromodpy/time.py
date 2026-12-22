@@ -270,12 +270,47 @@ def _calendar_unit(index: pd.DatetimeIndex) -> str | None:
     return "Y" if np.all(steps % 12 == 0) else None
 
 
+def _sample_spans(
+    index: pd.DatetimeIndex,
+) -> tuple[
+    pd.DatetimeIndex,
+    pd.DatetimeIndex | None,
+    pd.DatetimeIndex | None,
+    np.ndarray | None,
+    bool,
+]:
+    """Return ``(starts, ends, gap_limits, weights, is_calendar)`` for ``index`` (ns, naive UTC).
+
+    In a calendar monthly or yearly record, each sample spans its whole calendar month or year.
+    Otherwise, with two or more samples, each sample spans the median spacing of the record.
+    """
+    unit = _calendar_unit(index)
+    if unit is not None:
+        periods = index.to_period(unit)
+        span_starts = periods.to_timestamp().as_unit("ns")
+        span_ends = (periods + 1).to_timestamp().as_unit("ns")
+        gap_limits = (periods + 2).to_timestamp().as_unit("ns")
+        weights = (
+            np.asarray(index.days_in_month, dtype=float)
+            if unit == "M"
+            else np.where(index.is_leap_year, 366.0, 365.0)
+        )
+        return span_starts, span_ends, gap_limits, weights, True
+    if len(index) > 1:
+        step = pd.Timedelta(int(np.median(np.diff(index.asi8))), unit="ns")
+        span_ends = index + step
+        return index, span_ends, span_ends + step, None, False
+    return index, None, None, None, False
+
+
 def _match(axis: TimeAxis, stamps: object):
     """Return (inside, fill, uncovered, weights) of a record against the periods.
 
     A period takes the samples stamped inside it, or else the latest earlier one. A sample
     stands for the interval to the next stamp, the last for the median spacing. In a record
     of one sample per calendar month or year a sample stands for its own month or year.
+    A period is uncovered when it lies before the record, when the record stops before the
+    period ends, or when a hole longer than one step of the record crosses it.
     """
     index = pd.DatetimeIndex(stamps)
     if index.tz is not None:
@@ -286,22 +321,7 @@ def _match(axis: TimeAxis, stamps: object):
     if not index.is_monotonic_increasing:
         raise ValueError("the stamps of a forcing record must be sorted")
     edges = pd.DatetimeIndex(_edges(axis)).as_unit("ns")
-    unit = _calendar_unit(index)
-    weights = None
-    if unit is None:
-        record_end = None
-        if len(index) > 1:
-            record_end = index[-1] + pd.Timedelta(int(np.median(np.diff(index.asi8))), unit="ns")
-        keys = index
-    else:
-        months = index.to_period(unit)
-        keys = months.to_timestamp().as_unit("ns")
-        record_end = (months[-1] + 1).to_timestamp().as_unit("ns")
-        weights = (
-            np.asarray(index.days_in_month, dtype=float)
-            if unit == "M"
-            else np.where(index.is_leap_year, 366.0, 365.0)
-        )
+    keys, sample_ends, gap_limits, weights, is_calendar = _sample_spans(index)
     inside: list[np.ndarray] = []
     fill = np.full(edges.size - 1, -1, dtype=int)
     uncovered: list[int] = []
@@ -309,14 +329,32 @@ def _match(axis: TimeAxis, stamps: object):
         first = int(np.searchsorted(keys.asi8, left, side="left"))
         stop = int(np.searchsorted(keys.asi8, right, side="left"))
         inside.append(np.arange(first, stop))
-        if stop > first:
+        if stop == first:
+            if first == 0:
+                fill[i] = 0
+                uncovered.append(i)
+                continue
+            held = first - 1
+            fill[i] = held
+            if sample_ends is not None:
+                if first == len(index):
+                    if sample_ends.asi8[-1] < right:
+                        uncovered.append(i)
+                elif sample_ends.asi8[held] < right and keys.asi8[first] > gap_limits.asi8[held]:
+                    uncovered.append(i)
             continue
-        if first == 0:
-            fill[i] = 0
+        if sample_ends is None:
+            continue
+        end_bound = sample_ends.asi8[-1] if is_calendar else gap_limits.asi8[-1]
+        if stop == len(index) and end_bound < right:
             uncovered.append(i)
-            continue
-        fill[i] = first - 1
-        if record_end is not None and first == len(index) and record_end <= edges[i]:
+        elif (
+            first > 0 and keys.asi8[first] > left and keys.asi8[first] > gap_limits.asi8[first - 1]
+        ):
+            uncovered.append(i)
+        elif stop - first > 1 and np.any(
+            keys.asi8[first + 1 : stop] > gap_limits.asi8[first : stop - 1]
+        ):
             uncovered.append(i)
     return inside, fill, uncovered, weights
 
@@ -324,7 +362,8 @@ def _match(axis: TimeAxis, stamps: object):
 def covers(axis: TimeAxis, stamps: object) -> bool:
     """Return whether a forcing record has a sample in force over every period.
 
-    A period before the first stamp, or after the end of the last step, is not covered.
+    A period before the first stamp, after the end of the last step, where the record stops
+    early, or across a hole longer than one step of the record is not covered.
     """
     return not _match(axis, stamps)[2]
 
@@ -356,12 +395,14 @@ def observed_on_periods(
 ) -> np.ndarray:
     """An observed record on the saved steps of a run, NaN where it says nothing about a step.
 
-    A step goes from its start to its end, and a sample is stamped at the start of what it averages.
-    `"mean"` is for a flux: a step takes the mean of the samples stamped in it, else the sample whose
-    own interval holds the whole step, a monthly mean on a daily run for instance. `"point"` is for a
-    state at the end of the step, a head or a stage: a record finer than the steps is averaged from
-    halfway to the step before to halfway to the next one, another one gives its nearest sample, one
-    step away at most. The samples without a value are left out first.
+    A step goes from its start to its end; a monthly or yearly sample spans its whole calendar
+    month or year (start- or end-stamped), and any other sample stands for the interval from its
+    stamp to the next one. `"mean"` is for a flux: a step takes the mean of the samples stamped
+    in it, else the sample whose own interval holds the whole step, a monthly mean on a daily
+    run for instance. `"point"` is for a state at the end of the step, a head or a stage: a
+    record finer than the steps is averaged from halfway to the step before to halfway to the
+    next one, another one gives its nearest sample, one step away at most. The samples without
+    a value are left out first.
     """
     starts, ends = (np.asarray(edge, dtype="datetime64[s]") for edge in (starts, ends))
     data = np.asarray(values, dtype=float)
@@ -378,10 +419,14 @@ def observed_on_periods(
         n = ends.size
         steps = TimeAxis(starts[0], ends, np.zeros(n, bool), np.ones(n, np.int64), np.ones(n))
         inside, fill, _, _ = _match(steps, index)
+        sample_starts, sample_ends, _, _, _ = _sample_spans(index.as_unit("ns"))
+        span_starts = sample_starts.to_numpy("datetime64[s]")
+        span_ends = span_starts if sample_ends is None else sample_ends.to_numpy("datetime64[s]")
         out = mean_on_periods(steps, index, data)
         for i, taken in enumerate(inside):
             if taken.size == 0:
-                held = index[fill[i]] <= starts[i] and _sample_end(index, fill[i]) >= ends[i]
+                k = fill[i]
+                held = span_starts[k] <= starts[i] and span_ends[k] >= ends[i]
                 out[i] = out[i] if held else np.nan
         return out
     at, instants = index.asi8, ends.astype(np.int64)
@@ -401,15 +446,6 @@ def observed_on_periods(
     close = np.abs(at[nearest] - instants) <= step
     out[close] = data[nearest[close]]
     return out
-
-
-def _sample_end(index: pd.DatetimeIndex, i: int) -> np.datetime64:
-    """The end of the interval a sample stands for: its month or its year, else the usual spacing."""
-    unit = _calendar_unit(index)
-    if unit is not None:
-        return np.datetime64((index[i].to_period(unit) + 1).to_timestamp().to_datetime64(), "s")
-    spacing = int(np.median(np.diff(index.asi8))) if len(index) > 1 else 0
-    return np.datetime64(index[i].to_datetime64(), "s") + np.timedelta64(spacing, "s")
 
 
 # Spellings of a step unit. "m" is a month here, as in the [run] step.

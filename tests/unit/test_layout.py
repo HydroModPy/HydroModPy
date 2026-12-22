@@ -298,13 +298,52 @@ def test_quality_warns_on_sharp_triangles():
     assert message.startswith("1 of 1 cells are triangles with a corner under 20 degrees")
 
 
-def test_quality_needs_declarations_for_an_unknown_engine():
+def test_quality_uses_neutral_defaults_for_an_unknown_engine():
     grid = dataclasses.replace(triangle_pair(), engine="custom")
-    with pytest.raises(MeshError, match="HMPY.E303: no declarations for engine 'custom'"):
-        quality(grid)
+    qa = quality(grid)
+    assert qa.n_cells == 2
+    assert qa.declarations == {"graded": False, "exact_faces": False, "deterministic": False}
     states = {"graded": False, "exact_faces": False, "deterministic": True}
-    assert quality(grid, declarations=states).n_cells == 2
+    assert quality(grid, declarations=states).declarations == states
     assert set(DECLARATIONS) == {"regular", "triangle", "voronoi", "catchment"}
+
+
+def test_cell_quality_returns_the_eight_per_cell_measures():
+    from hydromodpy.mesh.quality import cell_quality
+
+    grid = quads()
+    fields = cell_quality(grid)
+    assert set(fields) == {
+        "cell_area",
+        "neighbour_ratio",
+        "center_offset",
+        "nonorthogonality",
+        "bisection_offset",
+        "min_angle",
+        "max_angle",
+        "concavity",
+    }
+    for values in fields.values():
+        assert values.shape == (grid.n_cells,)
+    assert np.allclose(fields["cell_area"], 200.0)
+    assert np.allclose(fields["neighbour_ratio"], 1.0)
+    assert np.allclose(fields["center_offset"], 0.0)
+    assert np.allclose(fields["nonorthogonality"], 0.0)
+    assert np.allclose(fields["bisection_offset"], 0.0)
+    assert np.allclose(fields["min_angle"], 90.0)
+    assert np.allclose(fields["max_angle"], 90.0)
+    assert np.allclose(fields["concavity"], 0.0)
+
+    # One concave arrow polygon: reflex corner of 270 deg gives concavity of 90 deg.
+    concave = Grid(
+        vertices=np.array([[0.0, 0.0], [10.0, 0.0], [5.0, 5.0], [10.0, 10.0], [0.0, 10.0]]),
+        cells=np.array([[0, 1, 2, 3, 4]]),
+        centres=np.array([[2.0, 5.0]]),
+        engine="voronoi",
+    )
+    concave_fields = cell_quality(concave)
+    assert concave_fields["max_angle"][0] == pytest.approx(270.0)
+    assert concave_fields["concavity"][0] == pytest.approx(90.0)
 
 
 def test_the_per_edge_and_per_cell_quality_measures_are_public():

@@ -47,6 +47,9 @@ def _make_recession_run(
     use_constant_head: bool = False,
     with_observed: bool = True,
     with_streams: bool = True,
+    stream_end: float = 5.0,
+    conductivity: tuple[float, ...] = (1.0e-4,),
+    head: float = 50.0,
 ) -> Run:
     """Sealed daily run following exact late-time Boussinesq recession after `wet_days`."""
     from pyproj import CRS
@@ -58,7 +61,9 @@ def _make_recession_run(
     path = run_folder.path
     atomic_write_text(path / "config.toml", CONFIG)
     grid = grid_of()
-    store = FolderStore(path, run_folder.run_id, n_cells=N_CELLS, n_layers=1, precision="exact")
+    store = FolderStore(
+        path, run_folder.run_id, n_cells=N_CELLS, n_layers=len(conductivity), precision="exact"
+    )
 
     crs = CRS.from_user_input(grid.crs)
     cf = dict(crs.to_cf()) | {"crs_wkt": crs.to_wkt(), "epsg_code": crs.to_epsg()}
@@ -88,10 +93,20 @@ def _make_recession_run(
 
     store.write_field("cell_area", np.full(N_CELLS, 100.0))
     store.write_field("catchment_fraction", np.ones(N_CELLS))
-    store.write_field("cell_activity", np.ones((1, N_CELLS), dtype=np.int8))
+    layers = len(conductivity)
+    store.write_field("cell_activity", np.ones((layers, N_CELLS), dtype=np.int8))
+    # a top layer of 2 m over layers of 8 m, under a ground at 50 m
+    top = np.tile(
+        (50.0 - np.arange(layers) * 2.0 - np.maximum(np.arange(layers) - 1, 0) * 6.0)[:, None],
+        N_CELLS,
+    )
+    thick = np.where(np.arange(layers) == 0, 2.0, 8.0)[:, None]
+    store.write_field("layer_top", top)
+    store.write_field("layer_bottom", top - thick)
+    store.write_field("head", np.full((n_days, layers, N_CELLS), head))
     store.write_field("ground_altitude", np.full(N_CELLS, 50.0))
-    store.write_field("hydraulic_conductivity", np.full((1, N_CELLS), 1.0e-4))
-    store.write_field("specific_yield", np.full((1, N_CELLS), 0.05))
+    store.write_field("hydraulic_conductivity", np.tile(np.array(conductivity)[:, None], N_CELLS))
+    store.write_field("specific_yield", np.full((layers, N_CELLS), 0.05))
     store.write_array(
         "descent_basin",
         np.ones(N_CELLS, dtype=np.int8),
@@ -176,7 +191,7 @@ def _make_recession_run(
             "stream_network_observed",
             gpd.GeoDataFrame(
                 {"FID": [1], "STRM_VAL": [1.0]},
-                geometry=[LineString([(5.0, 45.0), (5.0, 5.0)])],  # length = 40 m
+                geometry=[LineString([(5.0, 45.0), (5.0, stream_end)])],  # 40 m inside the mesh
                 crs="EPSG:2154",
             ),
         )
@@ -355,3 +370,51 @@ def test_recession_signature_builds_options_model():
         default = ... if opt.default is inspect.Parameter.empty else opt.default
         fields[opt.name] = (kind, Field(default, description=says))
     create_model("RecessionOpts", __base__=Options, **fields)()
+
+
+def _theory_label(run: Run) -> str:
+    lines = recession(run, max_recharge=None).axes[0].get_lines()
+    return next(line.get_label() for line in lines if line.get_label().startswith("Brutsaert"))
+
+
+def _written(k: float, length: float = 40.0) -> str:
+    a = brutsaert_nieber_coefficient(k=k, sy=0.05, stream_length=length, area=2000.0, sides=2)
+    return f"a = {a * 86_400.0**0.5:.2e} m"
+
+
+def test_k_is_the_mean_over_the_saturated_volume(scratch: Path):
+    # 2 m of 1e-4 over 8 m of 1e-6, and a head 1 m under the ground: 1 m and 8 m of water
+    run = _make_recession_run(scratch, name="two_k", conductivity=(1.0e-4, 1.0e-6), head=49.0)
+    assert _written((1.0 * 1.0e-4 + 8.0 * 1.0e-6) / 9.0) in _theory_label(run)
+
+
+def test_the_stream_length_is_the_one_inside_the_catchment(scratch: Path):
+    run = _make_recession_run(scratch, name="long_stream", stream_end=-500.0)
+    low = grid_of().vertices[:, 1].min()
+    assert _written(1.0e-4, 45.0 - low) in _theory_label(run)
+
+
+def test_two_gauges_and_no_station_are_refused(scratch: Path):
+    run = _make_recession_run(scratch, name="two_gauges")
+    records = run.table("records")
+    both = pd.concat([records, records.assign(station_id="G2")]).drop(
+        columns="run_id", errors="ignore"
+    )
+    (run.path / "tables" / "records.parquet").unlink()
+    FolderStore(run.path, run.run_id, n_cells=N_CELLS, n_layers=1, precision="exact").write_table(
+        "records", both
+    )
+    with pytest.raises(NotFoundError, match="at which station. two_gauges has G1, G2"):
+        recession_table(run)
+    assert set(recession_table(run, station="G2")["source"]) == {"simulated", "observed"}
+
+
+def test_a_stretch_drawn_twice_is_counted_once(scratch: Path):
+    run = _make_recession_run(scratch, name="twice", with_streams=False)
+    line = LineString([(5.0, 45.0), (5.0, 5.0)])  # 40 m
+    write_layer(
+        run.path,
+        "stream_network_observed",
+        gpd.GeoDataFrame({"FID": [1, 2]}, geometry=[line, line], crs="EPSG:2154"),
+    )
+    assert _written(1.0e-4, 40.0) in _theory_label(open_run(run.path))

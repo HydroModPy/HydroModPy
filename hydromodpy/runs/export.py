@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -43,7 +44,7 @@ import pandas as pd
 from pydantic import Field, ValidationError, field_validator
 
 from hydromodpy.call import Call
-from hydromodpy.errors import ConfigError, NotFoundError, nearest
+from hydromodpy.errors import ConfigError, HmpError, NotFoundError, nearest
 from hydromodpy.fields import DIMENSIONS, FIELDS, SERIES, solute_slug
 from hydromodpy.grid import Grid
 from hydromodpy.io import read_document, sha256_file, write_document
@@ -580,14 +581,19 @@ def reduce(
 
 
 def export(
-    run: Run, options: ExportOptions | dict[str, Any], call: Call | None = None
+    run: Run,
+    options: ExportOptions | dict[str, Any],
+    call: Call | None = None,
+    *,
+    undelivered: list[Exception] | None = None,
 ) -> list[Path]:
     """Write what one export request asks of a run, and return the files written.
 
     Each variable is read and reduced, then written under `<run>/exports/`, all in one
     file when `file` names it and the format holds several. An existing file is replaced
     and `exports/index.json` lists the request. `deliver_to` then sends the files, a local
-    folder being read from the root of the project, within the bounds of `call`.
+    folder being read from the root of the project, within the bounds of `call`. A delivery that
+    fails is raised, or collected in `undelivered` when given, so the caller can go on.
     """
     root = run.path.parent.parent
     o = check(options, root, run.changes, _rasters_of(run))
@@ -616,7 +622,15 @@ def export(
     for target in o.deliver_to or ():
         # the windows of a chain write files of the same name, so each one has its folder there
         place = f"{target.rstrip('/')}/{run.name}" if run.provenance()["chain"] else target
-        deliver(written, place if "://" in place else root / place, call=call)
+        try:
+            deliver(
+                written, place if "://" in place else root / Path(place).expanduser(), call=call
+            )
+        except (HmpError, OSError) as error:
+            if undelivered is None:
+                raise
+            warnings.warn(str(error), stacklevel=2)  # said now, whatever fails after
+            undelivered.append(error)
     return written
 
 
@@ -638,6 +652,8 @@ def _selection_of(run: Run, time: Any, period: Any) -> Selection:
         indices = np.asarray([run.period(time)])
     elif period is not None:
         first, last = (_stamp(value) for value in period)
+        if ":" not in str(period[1]):  # a last day without a time is taken whole
+            last += 86_400 - 1
         indices = np.flatnonzero((bounds[:, 1] > first) & (bounds[:, 0] <= last))
         if indices.size == 0:
             raise _refused(

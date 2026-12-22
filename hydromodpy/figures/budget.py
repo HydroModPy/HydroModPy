@@ -36,7 +36,7 @@ from hydromodpy.runs.run import Run
 
 from . import theme
 from .quantities import MM_PER_DAY, shown
-from .timeseries import on_axis, time_bounds_of
+from .timeseries import days_axis, on_axis, time_bounds_of
 from .zones import Zone, zone_area, zone_cells, zone_of
 
 Unit = Annotated[Literal["mm/day", "m3/s"], "mm/day over the area of the zone, or m3/s"]
@@ -169,6 +169,7 @@ def water_budget_table(run: Run, *, zone: Zone = "catchment") -> pd.DataFrame:
     table["mean_in"] = table["term"].map({t: mean_of_periods(inflow[t], lengths) for t in order})
     table["mean_out"] = table["term"].map({t: mean_of_periods(outflow[t], lengths) for t in order})
     table.attrs["zone"] = name
+    table.attrs["dated"] = dated
     return table
 
 
@@ -182,7 +183,9 @@ def budget_error_table(run: Run) -> pd.DataFrame:
         raise DisplayError(
             f"{run.name} kept no mass_balance table, the solver wrote no listing", code="E700"
         )
-    return per_period(run, run.table("mass_balance"), "quantity", ("percent_error",))
+    table = per_period(run, run.table("mass_balance"), "quantity", ("percent_error",))
+    table.attrs["dated"] = time_bounds_of(run)[2]
+    return table
 
 
 # -- the figures ------------------------------------------------------------------------------
@@ -218,6 +221,8 @@ def water_budget(
     panel = axes[:, 0] if steady else axes[0]
     if not steady:
         stack_steps(panel[0], table, terms, factor, colours)
+        if not table.attrs["dated"]:
+            days_axis(panel[0])
         theme.dress(panel[0], ylabel=f"Budget terms\n({unit_text})")
         theme.legend(panel[0], loc="lower right", bbox_to_anchor=(1.0, 1.01), ncols=2)
     means = panel[-1]
@@ -254,6 +259,8 @@ def budget_error(run: Run, *, width: theme.Width = "double") -> Figure:
         theme.dress(ax, ylabel="Closure error (%)")
         worst = float(np.nanmax(np.abs(held["percent_error"])))
         theme.title(ax, left=quantity, right=f"max |{worst:.3g} %|")
+    if not table.attrs["dated"]:
+        days_axis(axes[-1, 0])
     theme.letter(axes[:, 0])
     return theme.signed(fig, run)
 
@@ -356,6 +363,7 @@ TERMS = {
     "budget_recharge": "recharge",
     "budget_constant_head": "constant_head",
     "budget_well": None,
+    "budget_dry_deficit": None,
     "budget_stream": "stream",
     "aquifer_to_stream": "stream",
     "budget_lake": None,

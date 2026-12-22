@@ -14,12 +14,16 @@ from pydantic import BaseModel, ValidationError
 
 from hydromodpy import registry
 from hydromodpy.call import Call
+from hydromodpy.config.schema import project_class
 from hydromodpy.data import SECTIONS, SOURCES, stations
 from hydromodpy.data.dem import DemData
+from hydromodpy.data.options import data_class
 from hydromodpy.data.source import Request, input_path
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.products import write_raster
+from tests.small_project import small
 
 
 def _process_state() -> dict[str, object]:
@@ -173,3 +177,41 @@ def test_an_external_source_is_served(monkeypatch):
     ep = metadata.EntryPoint("dem_mine", "hydromodpy.data.dem:dem_file", "hydromodpy.data.source")
     monkeypatch.setattr(registry, "entry_points", lambda group: [ep])
     assert registry.with_plugins("data.source", SOURCES)["dem_mine"] is SOURCES["dem_file"]
+
+
+@pytest.fixture
+def installed(monkeypatch):
+    """Entry points of `hydromodpy.data.source`, and the project classes built with them."""
+
+    def install(*targets: tuple[str, str]) -> None:
+        eps = [metadata.EntryPoint(n, v, "hydromodpy.data.source") for n, v in targets]
+        monkeypatch.setattr(
+            registry, "entry_points", lambda group: eps if group == "data.source" else []
+        )
+        data_class.cache_clear()
+        project_class.cache_clear()
+
+    yield install
+    monkeypatch.undo()
+    data_class.cache_clear()
+    project_class.cache_clear()
+
+
+def test_a_project_names_a_plugin_source_and_its_options_are_read(scratch, installed):
+    shipped = SECTIONS["sea_level"].source_names()
+    installed(("sea_level_flat_tide", "tests.ports.outside_source:sea_level_flat_tide"))
+    project = small(scratch, 'data.sea_level={ source = "flat_tide", value = 1.5 }')
+    loaded = prepare(project, until="data").step.loaded["sea_level"]
+    assert loaded.records[0].values.tolist() == [1.5]
+    with pytest.raises(ConfigError, match="value"):
+        small(scratch, 'data.sea_level={ source = "flat_tide" }')
+    # the sources the library ships are still there
+    assert small(scratch, "data.sea_level={ source = 'constant', value = 1.0 }")
+    assert SECTIONS["sea_level"].source_names() == shipped
+
+
+def test_a_plugin_source_without_options_warns_and_cannot_be_named(scratch, installed):
+    installed(("dem_mine", "hydromodpy.data.dem:dem_file"))
+    with pytest.warns(UserWarning, match="dem_mine.*options"):
+        with pytest.raises(ConfigError, match="unknown source 'mine'"):
+            small(scratch, "data.dem={ source = 'mine' }")

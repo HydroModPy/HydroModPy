@@ -2,9 +2,9 @@
 #
 # The same catchment and the same recharge as project.toml, which this file inherits.
 # Only the conductivity changes, and it is searched. No discharge is observed on this Alpine
-# headwater, so the search has only the mapped network to go by. The criterion is the signed
-# gap between the length of the network that the water table sustains and the length of the
-# mapped one. A K too small lets the water table reach the ground nearly everywhere. A K too
+# headwater, so the search has only the mapped network to go by. The criterion is a signed gap
+# between two mean distances along the slope: from the simulated streams down to the mapped
+# ones, and from the mapped streams down to the simulated ones. A K too small lets the water table reach the ground nearly everywhere. A K too
 # large keeps it deep and leaves the streams dry. The gap changes sign between the two, and
 # a bisection on K finds where it is zero.
 #
@@ -33,8 +33,9 @@ scale = "log"
 observed = "data.hydrography"
 metric = "distance_gap"
 state = "last"
-# The mapped network was drawn by hand on a 1:25 000 map: a simulated cell within 50 m of it
-# counts as on it.
+# The mapped network was drawn by hand on a 1:25 000 map and is good to 50 m. A mean distance
+# under twice that, 100 m, is as close as the map can tell. The report warns when the best trial
+# lies further.
 position_accuracy = "50 m"
 seepage_threshold = 0.0001
 weighting = "area"

@@ -480,4 +480,11 @@ def test_states_options_traits_and_registry():
         ("prior_state", {"run": "s"}),
     ):
         assert TRAITS[trait][1](InitialOptions.model_validate(initial)) is True
+    for initial, level in (
+        ("top", False),
+        ("bottom", True),
+        ({"head": 3.0}, True),
+        ("steady", False),
+    ):
+        assert TRAITS["start_level"][1](InitialOptions.model_validate(initial)) is level
     assert INITIALS["steady"] is SteadyStart and INITIALS["cycles"] is CyclicStart

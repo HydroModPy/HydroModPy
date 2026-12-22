@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel
 
+from hydromodpy.data.chronicles import SHAPEFILE_PARTS
 from hydromodpy.errors import StoreError
 from hydromodpy.io import read_document, sha256_file, sha256_value, write_document
 from hydromodpy.platform import container_image
@@ -78,10 +79,21 @@ def plugins_installed() -> list[str]:
 
 
 def files_named(options: Any, root: Path) -> list[Path]:
-    """The files the options name, wherever they sit. A relative path is read from `root`."""
+    """The files the options name, wherever they sit. A relative path is read from `root`.
+
+    A shapefile is several files: its attributes and its projection are read too.
+    """
     if isinstance(options, Path):
         path = root / options.expanduser()
-        return [path] if path.is_file() else []
+        if not path.is_file():
+            return []
+        if path.suffix.lower() != ".shp":
+            return [path]
+        return sorted(
+            part
+            for part in path.parent.iterdir()
+            if part.stem == path.stem and part.suffix.lower() in SHAPEFILE_PARTS
+        )
     if isinstance(options, BaseModel):
         options = [getattr(options, name) for name in type(options).model_fields]
     elif isinstance(options, Mapping):

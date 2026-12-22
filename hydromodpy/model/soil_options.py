@@ -64,9 +64,9 @@ def as_fraction(value: Any) -> float:
     return val
 
 
-SoilDepth = Annotated[float, BeforeValidator(as_soil_depth)]
-SoilDays = Annotated[float, BeforeValidator(as_soil_days)]
-Fraction = Annotated[float, BeforeValidator(as_fraction)]
+SoilDepth = Annotated[float, BeforeValidator(as_soil_depth, json_schema_input_type=float | str)]
+SoilDays = Annotated[float, BeforeValidator(as_soil_days, json_schema_input_type=float | str)]
+Fraction = Annotated[float, BeforeValidator(as_fraction, json_schema_input_type=float | str)]
 
 
 class SoilCapacity(Options):
@@ -114,6 +114,8 @@ class SnowOptions(Options):
 
     melt_start: float = Field(0.0, ge=-10.0, le=10.0, description="Zero-melt temperature, degC.")
     melt_full: float = Field(6.0, ge=-5.0, le=15.0, description="Full-melt temperature, degC.")
+
+    short_form = {"const": True}
 
     @classmethod
     def expand(cls, value: Any) -> Any:

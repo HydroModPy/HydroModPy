@@ -67,7 +67,8 @@ of the mesh by the method of {toml}`model.recharge.interpolation` (`nearest`, `l
 polygon, so the rate of a cell times its area is the integral of the grid over the cell, and
 the volume over the domain is the integral of the grid. A cell that no finite pixel reaches
 takes the nearest pixel. Stations have no footprint, so `area` refuses them. The
-evapotranspiration has the same two keys. A mesh of one cell takes `area` only.
+evapotranspiration has the same two keys. A mesh of one cell always reads the area mean of a
+grid over the catchment, at each step of the grid, and takes no point method.
 
 (forcing-units)=
 ## 3. Units
@@ -99,16 +100,16 @@ the mean is the time mean for a record with one sample per equal step, per month
 per year, and only for those. Several gridded records that cover one period are
 averaged with equal weights.
 
-**No sample inside.** A sample is the rate of the interval from its stamp to the
-next stamp. The last sample stands for one step $\Delta t_r$ of the record, the
+**No sample inside.** Each sample stands for one step $\Delta t_r$ of the record, the
 median spacing of its stamps, and a record of one sample stands for all later
 time. A record with one sample per calendar month or year gives the interval of that month or
-year instead. A period with no sample inside is covered when the interval of the latest
-earlier sample reaches into it, and takes that sample. So daily data on hourly
-periods, and a gap inside a record, are covered.
+year instead. A period with no sample inside is covered when the latest earlier sample covers
+it without a hole longer than one step of the record, and takes that sample. So daily data on
+hourly periods, or a single missing day, are covered.
 
-**Not covered.** A period that no interval reaches, before the first stamp or after the end
-of the last step, is not covered. {toml}`run.outside_record` decides: `"refuse"`, the
+**Not covered.** A period before the first stamp, past the end of the last sample (including a
+record that stops inside the period), or crossed by a hole longer than one step of the record,
+is not covered. {toml}`run.outside_record` decides: `"refuse"`, the
 default, stops the run; `"warn"` warns; `"ignore"` says nothing. Under the last two, the
 period takes the latest earlier sample, and the first sample before the record.
 
@@ -212,7 +213,8 @@ evapotranspiration package:
   {ref}`forcing-negative`. The surface is {toml}`model.evapotranspiration.surface_offset`
   under the ground and the depth is {toml}`model.evapotranspiration.extinction_depth`.
 - With a soil reservoir, the demand the soil could not meet, taken from the drain level.
-- With neither, the deficit alone.
+- With neither, the deficit alone. A `[model.evapotranspiration]` table without a rate,
+  `[data.pet]`, soil reservoir or deficit would take no water, so it is refused.
 
 The same rules hold for MODFLOW 6 and MODFLOW-NWT. Boussinesq has no evapotranspiration and
 refuses the table. Lake cells receive no recharge: the lake gets its own rain through the lake
@@ -242,7 +244,9 @@ the periods by the rule of {ref}`forcing-coverage`, and $A$ the catchment area w
   catchment.
 
 A lake also gets the catchment mean of the loaded rain and potential evapotranspiration as
-open-water rates, unless it declares its own. When a calibration compares the simulated
+open-water rates, unless it declares its own. The records of `[data.lake_inflow]` and
+`[data.lake_withdrawal]` are put on the periods by the same rule, so
+{toml}`run.outside_record` decides for a record that stops early. A blank day is no sample. When a calibration compares the simulated
 discharge of a catchment with a gauge, the runoff left outside the flow is part of it
 ({doc}`time-alignment`).
 

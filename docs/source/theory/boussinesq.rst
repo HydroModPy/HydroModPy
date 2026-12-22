@@ -351,8 +351,9 @@ opposite to a removal:
    R_i \leftarrow R_i - a_i\,q^{\mathrm{dry}}_i
 
 If a cell sits at :math:`h_i = z_{\mathrm{bot},i}`, the term offsets the remaining
-demand and does not add water through a physical boundary. It is not a flux of the
-water budget of the catchment.
+demand and does not add water through a physical boundary. The run stores it as the
+budget term ``budget_dry_deficit`` and warns. ``budget_well`` holds the pumping that was
+asked, so the sum of the two is the water really pumped, and the balance closes on it.
 
 The head-only closures have no explicit lower constraint: their storage is
 lower-bounded, and the run reports whether the accepted heads went below the bottom.
@@ -441,8 +442,8 @@ Limits
 - **Triangles only.** A mesh of another engine is refused.
 - **Supported terms.** Recharge, wells, imposed heads on the sides, the ocean and named cells,
   and the drain. Evapotranspiration, lakes, streams, flow barriers, water transfers and the soil
-  reservoir are refused, and so are the band depth, the floor and the depression option of the
-  drain. No transport follows this solver.
+  reservoir are refused, and so are the band depth, the floor, the depression option and the
+  ``cells`` of the drain: the ground is an outlet on every cell here. No transport follows this solver.
 - **Boundary bias.** Near a boundary with a strong gradient, the head of a pinned cell differs
   from the edge value (step 3). Refine the mesh there to reduce it.
 - **Fixed steps.** A time step that does not converge ends the run with E401. The step length is

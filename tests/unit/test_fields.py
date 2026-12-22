@@ -43,6 +43,7 @@ def test_the_budget_terms_are_the_registered_ones():
         "budget_stream",
         "budget_lake",
         "budget_constant_head",
+        "budget_dry_deficit",
         "budget_surface_excess",
     }
 

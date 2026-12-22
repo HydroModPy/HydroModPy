@@ -20,7 +20,7 @@ from datetime import date
 import numpy as np
 
 from hydromodpy.data.climate import ClosureOptions
-from hydromodpy.data.source import Loaded
+from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.soil_columns import cell_weights
@@ -203,6 +203,28 @@ def catchment_rate(
         return None
     means = [on_periods(time, *spatial_mean(g, outline), policy, label) for g in grids]
     return to_si(np.mean(means, axis=0), "mm/day", "velocity")
+
+
+def catchment_records(
+    grids: list[Gridded], grid: Grid, outline: object, variable: str
+) -> tuple[Record, ...]:
+    """The area mean of each dated grid over the catchment, as a record in mm/day.
+
+    A pixel without data under the catchment is refused, as on a mesh.
+    """
+    records = []
+    for g in grids:
+        refuse_other_crs(g.source, g.crs, grid.crs, "grid")
+        inside = cell_weights(g.x, g.y, outline) > 0.0
+        holes = ~np.isfinite(g.values.reshape(g.values.shape[0], -1)[:, inside])
+        if holes.any():
+            raise DataError(
+                f"gridded forcing {g.source} has nodata under the catchment, cover the domain",
+                code="E209",
+            )
+        stamps, values = spatial_mean(g, outline)
+        records.append(Record(stamps, values, "mm/day", g.source, variable=variable))
+    return tuple(records)
 
 
 # -- spatial projection onto mesh cells -----------------------------------------------------
@@ -411,6 +433,30 @@ def basin_series(item: Loaded | None, outline: object | None, unit: str | None =
     return series.groupby(level=0).mean()
 
 
+def on_each_day(series):
+    """A series coarser than daily, each sample repeated on the days it stands for.
+
+    A sample of a monthly or yearly record stands for its calendar month or year, another one
+    for the usual spacing from its date. A missing sample leaves its days out, as NaN.
+    Yearly totals, formulas and the closure count days.
+    """
+    import pandas as pd
+
+    if series is None or len(series) < 2:
+        return series
+    spacing = int(round(np.median(np.diff(series.index.values) / np.timedelta64(1, "D"))))
+    if spacing <= 1:
+        return series
+    periods = series.index.to_period("Y" if spacing >= 365 else "M")
+    if spacing >= 28 and periods.is_unique:
+        days = pd.date_range(periods[0].start_time, periods[-1].end_time.normalize(), freq="D")
+        values = series.set_axis(periods).reindex(days.to_period(periods.freq))
+        return pd.Series(values.to_numpy(), index=days)
+    last = series.index[-1] + pd.Timedelta(days=spacing - 1)
+    days = pd.date_range(series.index[0], last, freq="D")
+    return series.reindex(days, method="ffill", limit=spacing - 1)
+
+
 def gauge_mm_per_day(hydrometry: Loaded | None, area_km2: float | None):
     """The discharge of the outlet gauge as a depth over the catchment, mm/day by day."""
     if hydrometry is None or not hydrometry.records:
@@ -583,15 +629,15 @@ def volume_closure(
         )
     if options.factor is not None:
         return VolumeClosure(float(options.factor), "written")
-    recharge = basin_series(loaded["recharge"], outline)
+    recharge = on_each_day(basin_series(loaded["recharge"], outline))
     if recharge is None:
         raise DataError(
             "[data] closure reads a recharge series and [data] recharge loaded none, write a factor",
             code="E206",
         )
     station = closure_station(loaded.get("discharge"), options.station, gauge_id)
-    gauge = gauge_mm_per_day(station, area_km2)
-    runoff = basin_series(loaded.get("runoff"), outline)
+    gauge = on_each_day(gauge_mm_per_day(station, area_km2))
+    runoff = on_each_day(basin_series(loaded.get("runoff"), outline))
     first, last = run_window or (gauge.index[0].date(), gauge.index[-1].date())
     first, last = options.start or first, options.end or last
     series = [None if s is None else (s.index.values, s.values) for s in (gauge, recharge, runoff)]

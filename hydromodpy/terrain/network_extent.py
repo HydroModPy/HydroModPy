@@ -25,7 +25,6 @@ static receiver graph (`DownslopeMetric`).
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -47,7 +46,6 @@ SECONDS_PER_DAY = 86_400.0
 UNIX_EPOCH_YEAR = 1970
 # Guard ceil(q * n) against binary float overshoot such as 0.6 * 5 = 3.0000000000000004.
 QUORUM_ROUNDING_TOL = 1.0e-9
-_BARE_NUMBER = re.compile(r"^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*$")
 
 
 # 1. Instantaneous flowing and seeping masks.
@@ -268,26 +266,6 @@ def yearly_flow_counts(
 
 
 # 3. Duration rules, quorum and climatological extent masks.
-
-
-def parse_extent_duration(value: object, *, location: str = "duration") -> float | None:
-    """Parse a unit-bearing duration string (e.g. `'30 d'`, `'1 month'`) into days, or None."""
-    from hydromodpy.units import read_si
-
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, str):
-        raise TerrainError(
-            f"{location} = {value!r} is not a duration string; write e.g. '30 d'", code="E1003"
-        )
-    if not value.strip() or _BARE_NUMBER.match(value):
-        raise TerrainError(
-            f"{location} = {value!r} has no unit; write e.g. '30 d' or '1 month'", code="E1003"
-        )
-    days = read_si(value, "time") / SECONDS_PER_DAY
-    if not math.isfinite(days) or days < 0.0:
-        raise TerrainError(f"{location} = {value!r} must be finite and non-negative", code="E1003")
-    return days
 
 
 def _steps_in(duration_days: float, step_days: float) -> float:

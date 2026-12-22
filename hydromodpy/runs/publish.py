@@ -330,7 +330,7 @@ RO-Crate `{CRATE}` that describes all of it.
 {left}
 ## Read and check it
 
-- `verify` on this folder returns no problem when it is whole and offline.
+- `hmp verify <this folder>` says whether it is whole and offline.
 - A run reads with `hydromodpy.runs.open` on `runs/<name>`; its `config.toml` names
   `inputs/...`, so the folder itself is the project root and the replay needs no network.
 """

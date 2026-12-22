@@ -241,6 +241,14 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {},
+        {"crs": "EPSG:32630"},
+        TerrainError,
+        "E1003",
+        "differs from the DEM CRS",
+        id="site_crs_differs_from_dem",
+    ),
+    pytest.param(
+        {},
         {"polygon": "missing.shp", "buffer": "10 % of area"},
         NotFoundError,
         "E211",

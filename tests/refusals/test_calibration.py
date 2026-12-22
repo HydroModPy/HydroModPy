@@ -25,7 +25,13 @@ from hydromodpy.calibration.sharing import shared
 from hydromodpy.calibration.targets import NetworkTarget, check_the_exits
 from hydromodpy.config.load import load, read
 from hydromodpy.errors import CalibrationError, ConfigError, DataError, ResultsError
-from hydromodpy.pipeline.calibrate import calibrate, options_of, plan, promote
+from hydromodpy.pipeline.calibrate import (
+    SiteProject,
+    calibrate,
+    options_of,
+    plan,
+    promote,
+)
 from hydromodpy.pipeline.trial import bounds_in_si, si_at
 from tests.small_project import TEXT, small, small_file, write_record
 
@@ -696,3 +702,85 @@ def test_a_promote_without_its_trial_or_its_site_is_refused(scratch):
         promote(session, 99)
     with pytest.raises(Exception, match="E001.*name one"):
         promote(session, 1)
+
+
+SHARED_AND_NOT = (
+    '[calibration.parameters.Sy]\nbounds=[0.01, 0.3]\nacross="shared"\n'
+    '[calibration.targets.level]\nobserved=[1.0]\nvariable="head"\ncell=[0,5,8]\nmetric="rmse"\n'
+)
+
+
+@pytest.mark.parametrize(
+    "text, part",
+    [
+        (
+            '[calibration.targets.b]\nmetric="mean_gap"\ncheck_period=[2001-01-01, 2001-12-31]',
+            "check_period is read on a series, not on a balance",
+        ),
+        (
+            '[calibration.targets.n]\nobserved="data.hydrography"\nmetric="distance_gap"\n'
+            "check_period=[2001-01-01, 2001-12-31]",
+            "check_period is read on a series, not on a network",
+        ),
+        (
+            '[calibration.targets.b]\nmetric="mean_gap"\n[[calibration.phases]]\nname="soil"\n'
+            'parameters=["K"]\ntargets=["b"]\ncheck_period=[2001-01-01, 2001-12-31]',
+            "the phase soil has a check_period and no series target",
+        ),
+    ],
+)
+def test_a_check_period_nobody_reads_is_refused(scratch, text, part):
+    with pytest.raises(ConfigError, match="E101.*" + part):
+        plan(loaded(scratch, CAL_HEAD + text), prepare=False)
+
+
+def test_a_session_check_period_without_a_series_is_refused(scratch):
+    text = CAL_HEAD.replace(
+        "[calibration]\n", "[calibration]\ncheck_period=[2001-01-01, 2001-12-31]\n"
+    )
+    with pytest.raises(ConfigError, match="E101.*no phase has one"):
+        plan(loaded(scratch, text + '[calibration.targets.b]\nmetric="mean_gap"'), prepare=False)
+
+
+@pytest.mark.parametrize("dry", [plan, calibrate])
+def test_a_shared_value_beside_one_per_site_is_refused_before_any_solve(scratch, dry):
+    text = CAL_HEAD + SHARED_AND_NOT
+    project = loaded(scratch, text)
+    sites = {name: SiteProject(project) for name in ("a", "b")}
+    with pytest.raises(ConfigError, match="E101.*on each site beside a value"):
+        dry(project, sites=sites)
+    assert not list(scratch.glob("sessions/*/trials.jsonl"))
+
+
+def test_k_is_not_fitted_on_the_streams_when_the_floor_of_the_drains_holds(scratch):
+    """At 1e-6 m/s a cell of 100 m gives 1e-2 m2/s: a floor of 0.1 m2/s holds every drain."""
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    gpd.GeoDataFrame(
+        geometry=[LineString([(50.0, 550.0), (950.0, 550.0)])], crs="EPSG:2154"
+    ).to_file(scratch / "streams.gpkg")
+    project = loaded(
+        scratch,
+        '[data.hydrography]\nsources=[{ source = "file", path = "streams.gpkg" }]\n'
+        + CAL_HEAD
+        + '[calibration.targets.streams]\nobserved="data.hydrography"\nmetric="distance_gap"',
+    )
+    floored = load(project.root / "project.toml", set={"model.drain.floor": 0.1})
+    with pytest.raises(CalibrationError, match="E601.*floor = 0.1 m2/s holds"):
+        plan(floored)
+    plan(load(project.root / "project.toml", set={"model.drain.floor": 1e-8}))
+
+
+def test_a_session_check_period_read_by_a_later_phase_lets_the_first_one_play(scratch):
+    head = CAL_HEAD.replace(
+        "[calibration]\n", "[calibration]\ncheck_period=[2001-01-01, 2001-12-31]\n"
+    )
+    text = head + (
+        '[calibration.targets.b]\nmetric="mean_gap"\n'
+        '[calibration.targets.level]\nobserved=[1.0]\nvariable="head"\ncell=[0,5,8]\nmetric="rmse"\n'
+        '[[calibration.phases]]\nname="soil"\nparameters=["K"]\ntargets=["b"]\n'
+        '[[calibration.phases]]\nname="flow"\nparameters=["K"]\ntargets=["level"]\n'
+    )
+    rows = plan(loaded(scratch, text), until="soil", prepare=False)
+    assert [row["phase"] for row in rows] == ["soil"]

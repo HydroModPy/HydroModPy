@@ -237,7 +237,7 @@ def downstream_of_wall(line: LineString, points: np.ndarray) -> np.ndarray:
 
 def _drop_cutoff_wall_downstream_cells(
     grid: Grid,
-    wall_lines: Mapping[str, object],
+    wall_lines: Mapping[str, LineString],
     cells_by_lake: dict[str, list[int]],
     area_by_lake: dict[str, dict[int, float]],
 ) -> None:
@@ -245,7 +245,7 @@ def _drop_cutoff_wall_downstream_cells(
     centres = np.asarray(grid.centres, dtype=float)
     for lake_id, cells in list(cells_by_lake.items()):
         line = wall_lines.get(lake_id)
-        if line is None or getattr(line, "is_empty", True) or not cells:
+        if line is None or line.is_empty or not cells:
             continue
         ids = np.asarray(cells, dtype=np.int64)
         behind = downstream_of_wall(line, centres[ids])
@@ -269,7 +269,7 @@ def lake_cells_of_lakes(
     column: Column,
     polygons: Mapping[str, BaseGeometry | None],
     *,
-    wall_lines: Mapping[str, object] | None = None,
+    wall_lines: Mapping[str, LineString] | None = None,
     fill_enclosed: Mapping[str, bool] | None = None,
     shore_lines: Sequence[BaseGeometry] | None = None,
 ) -> tuple[dict[str, list[int]], dict[str, dict[int, float]]]:

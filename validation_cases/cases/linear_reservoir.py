@@ -88,7 +88,7 @@ def build_reservoir(h: float, mesh: str, rain_m_s: np.ndarray) -> Model:
         bottom=0.0,
         K=1.0e-4,
         time=stepped_time(DAY_S, NPER),
-        initial=HeadRule("custom", 0.0),
+        initial=HeadRule("top"),
         recharge=np.asarray(rain_m_s, dtype=float)[:, None],
     )
 

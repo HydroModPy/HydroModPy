@@ -35,7 +35,6 @@ from hydromodpy.terrain.routing import (
     accumulate_on_downhill_graph,
     build_downhill_graph,
     cell_adjacency_from_face_connectivity,
-    cell_centroids_from_mesh,
     domain_edge_cells,
     downslope_distance_to_mask,
     longest_descent_length,
@@ -44,7 +43,6 @@ from hydromodpy.terrain.routing import (
     resolve_outlet,
     route_release_to_discharge,
     shared_node_adjacency,
-    upstream_area,
 )
 
 # Small meshes. Cell (row, col) is numbered row * ncol + col.
@@ -69,7 +67,7 @@ def triangles(nrow: int, ncol: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]
     for a, b, c, d in quads.tolist():
         rows += [[a, b, c, -1], [a, c, d, -1]]
     connectivity = np.asarray(rows)
-    return vertices, connectivity, cell_centroids_from_mesh(vertices, connectivity)
+    return vertices, connectivity, vertices[connectivity[:, :3]].mean(axis=1)
 
 
 # The cases: one synthetic mesh and top per row.
@@ -340,9 +338,6 @@ def test_the_routed_release_at_the_outlet_is_the_basin_sum(name: str) -> None:
 
     assert routed[outlet] == pytest.approx(release[basin & graph.active].sum())
     assert (routed[~basin] == 0.0).all()
-    area = upstream_area(areas, graph, catchment_mask=basin)
-    assert area.m2[outlet] == pytest.approx(areas[basin & graph.active].sum())
-    assert area.largest_drainable_share == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("name", list(CASES))
@@ -536,12 +531,6 @@ def test_d8_falls_back_to_faces_off_a_quad_mesh() -> None:
     assert resolve_diagonal_neighbors(quads, n_cells=9, requested=True)
     assert not resolve_diagonal_neighbors(quads, n_cells=9, requested=False)
     assert not resolve_diagonal_neighbors(triangle_rows, n_cells=18, requested=True)
-
-
-def test_the_centroid_is_the_mean_of_the_vertices() -> None:
-    vertices, connectivity = quad_mesh(2, 3)
-
-    assert np.array_equal(cell_centroids_from_mesh(vertices, connectivity), centres(2, 3))
 
 
 # The channel tree A on the mesh.

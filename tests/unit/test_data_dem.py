@@ -413,3 +413,10 @@ def test_an_rge_alti_cache_hit_keeps_the_warning_and_another_mask_rule_rebuilds(
     cache.write_sidecar(row.path, older)
     dem.dem_rgealti(dem.DemRgeAlti(), request, call)
     assert len(drawn) == 2
+
+
+def test_a_second_dem_source_is_refused():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="at most 1"):
+        dem.DemData(sources=[{"source": "bdalti"}, {"source": "rgealti"}])

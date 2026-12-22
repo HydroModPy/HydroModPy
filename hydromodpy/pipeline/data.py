@@ -36,6 +36,7 @@ from hydromodpy.model.climate import (
     VolumeClosure,
     basin_series,
     grids_of,
+    on_each_day,
     scaled,
     scenario_of,
     volume_closure,
@@ -201,7 +202,7 @@ def _formula_recharge(
     outline: object | None,
 ) -> Loaded:
     """The steady recharge of `[data.recharge] formula` over the run window, mm/day."""
-    rain = basin_series(loaded.get("precipitation"), outline)
+    rain = on_each_day(basin_series(loaded.get("precipitation"), outline))
     if rain is None:
         raise DataError(
             f'[data.recharge] formula = "{formula}" computes the recharge from '
@@ -211,7 +212,7 @@ def _formula_recharge(
     steady = computed_recharge(
         formula,
         rain,
-        basin_series(loaded.get("temperature"), outline, unit=None),
+        on_each_day(basin_series(loaded.get("temperature"), outline, unit=None)),
         window or (rain.index[0], rain.index[-1]),
     )
     return Loaded("recharge", records=(steady.record,))

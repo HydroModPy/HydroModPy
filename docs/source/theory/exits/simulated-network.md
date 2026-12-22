@@ -134,7 +134,11 @@ persistence figures: a search in one steady state scores the closure alone.
 Over a transient run, the criterion counts, for each complete calendar year, the
 periods each cell flows, and builds a maximal and a minimal extent from those
 counts. The two rules are durations ({toml}`calibration.targets.<name>.flowing_at_least` and
-{toml}`calibration.targets.<name>.dry_at_most`), rounded to whole periods of the run. How a network is scored against a mapped one is on
+{toml}`calibration.targets.<name>.dry_at_most`), rounded to whole periods of the run. A monthly
+period counts 30.4375 days and a yearly one 365.25 days, so "1 month" is one monthly period.
+The days compared need at least one complete calendar year, else the run is refused
+(`HMPY.E1002`); {toml}`calibration.targets.<name>.state` = `"last"` reads the last period of
+these days instead. How a network is scored against a mapped one is on
 {doc}`../downslope-distance`.
 
 (network-diagnostics)=
@@ -148,6 +152,22 @@ counts. The two rules are durations ({toml}`calibration.targets.<name>.flowing_a
 
 A mapped network is never a model input: it enters a criterion or a figure, never the model top
 or the routing.
+
+Two of these networks are compared as lines, each widened by a tolerance of 50 m by default:
+
+```python
+from hydromodpy.terrain.network_overlap import network_overlap
+
+mapped = run.table("stream_network_observed")
+found = network_overlap(mapped, run.table("stream_network"), tolerance=50.0)
+print(found.reference_coverage, found.candidate_match, found.f1, found.hausdorff)
+```
+
+`reference_coverage` is the share of the mapped length inside the widened DEM network,
+`candidate_match` the share of the DEM network inside the widened mapped one, `f1` their harmonic
+mean and `hausdorff` the largest distance between the two, in metres. `matched`, `missing` and
+`extra` are the lines themselves, to map them. This comparison ignores the divides, the downslope
+distance of {doc}`../downslope-distance` does not.
 
 ## Assumptions
 

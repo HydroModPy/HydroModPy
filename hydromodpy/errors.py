@@ -1,4 +1,4 @@
-"""Errors of HydroModPy: fourteen categories, one stable code per refusal.
+"""Errors of HydroModPy: thirteen categories, one stable code per refusal.
 
 A refusal is `raise ConfigError("unknown key x", code="E101")`. The category says who
 has to act, the code says what is wrong, and `CODES` lists every code with its meaning.
@@ -144,12 +144,6 @@ class TerrainError(HmpError):
 
     default_code = "E1000"
     exit = 15
-
-
-class Interrupted(HmpError):
-    """The run was stopped by the user or by a stop flag."""
-
-    exit = 130
 
 
 class UnknownFieldError(ResultsError):

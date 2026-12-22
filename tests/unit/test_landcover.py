@@ -375,3 +375,25 @@ REFUSALS = [
 def test_a_source_is_refused_when_it_cannot_hold(section, source, match):
     with pytest.raises(ValueError, match=match):
         section.model_validate({"sources": [source]})
+
+
+def test_an_edited_land_cover_raster_gives_a_new_curve_number_map(tmp_path):
+    path = tmp_path / "clc.tif"
+
+    def write(code):
+        with rasterio.open(path, "w", driver="GTiff", width=1, height=1, count=1, dtype="uint16",
+                           crs="EPSG:4326", transform=from_origin(-1.0, 48.0, 0.1, 0.1),
+                           nodata=0) as out:  # fmt: skip
+            out.write(np.array([[code]], dtype=np.uint16), 1)
+
+    call = Call.local(tmp_path, data_root=tmp_path)
+    request = Request(
+        "curve_number", tmp_path / "data/curve_number",
+        bbox=(-1.0, 47.9, -0.9, 48.0), crs="EPSG:4326",
+    )  # fmt: skip
+    spec = lc.CurveNumberLandCover(path="clc.tif", nomenclature="clc", hsg="D")
+    seen = []
+    for code in (311, 111):
+        write(code)
+        seen.append(float(lc.curve_number_land_cover(spec, request, call).rasters[0].values[0, 0]))
+    assert seen[0] != seen[1]

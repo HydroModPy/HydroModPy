@@ -45,7 +45,7 @@ are not in it. A run with a key that exists is not computed again, unless you pa
 
 `hmp lock` writes `hydromodpy.lock` at the root of the project with the digest, the licence and the
 size of each cached file and of each file of yours. A run with `--frozen` reads only what the lock
-pins.
+pins. `hmp lock --check` lists what has changed since, and writes nothing.
 
 ## Handing a run to someone
 
@@ -55,7 +55,7 @@ known, which is the case for the public sources and for a URL source that states
 ({toml}`data.hydrography.sources.license`). A local file of yours has no licence, so it is left out, and the
 copy says where it came from. Send such a file yourself. `--no-inputs` leaves every input out, and
 `--archive tar` or `zip` writes one file. To check a copy you received, call
-`hydromodpy.runs.publish.verify(folder)` in Python, which returns the list of its problems. More on
+`hmp verify <folder>`, which stops with the list of its problems. More on
 this in {doc}`/get-started/share-a-simulation`.
 
 ## What this does not prove

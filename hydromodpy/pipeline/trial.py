@@ -34,6 +34,8 @@ from hydromodpy.calibration.targets import (
     Scene,
     TargetOptions,
     check_the_exits,
+    check_the_floor,
+    conductivities,
     is_signed,
     prepare,
     score,
@@ -105,10 +107,10 @@ def phase_document(
 
 def with_values(document: Document, values: Mapping[str, float]) -> Document:
     """The project with SI values by key laid over it."""
-    return laid_over(document, set={k: _written(document, k, v) for k, v in values.items()})
+    return laid_over(document, set={k: written_value(document, k, v) for k, v in values.items()})
 
 
-def _written(document: Document, key: str, value: float) -> float | str:
+def written_value(document: Document, key: str, value: float) -> float | str:
     """An SI value as the project writes it at a key: in the unit of its table, or with its own."""
     beside, inside = _units_at(document, key)
     if beside:
@@ -270,6 +272,7 @@ def prepare_case(
     if digest not in bench.inputs:
         _newest(bench.inputs, digest, prepare_inputs(project, call), INPUTS_KEPT)
     prepared = prepare_model(dataclasses.replace(bench.inputs[digest], project=project, call=call))
+    _check_the_floor(bench.inputs[digest], document, keys, options, phase, call)
     weights = (
         dict(phase.targets)
         if isinstance(phase.targets, dict)
@@ -319,6 +322,30 @@ def prepare_case(
     )
 
 
+def _check_the_floor(
+    inputs: Prepared,
+    document: Document,
+    keys: Mapping[str, str],
+    options: CalibrationOptions,
+    phase: PhaseOptions,
+    call: Call,
+) -> None:
+    """Build the model at the low bound of K, when a written floor could hold the conductance."""
+    drain = project_of(document).model.drain
+    moved = conductivities(keys.values())
+    networks = [n for n in phase.targets if options.targets[n].kind == "network"]
+    if not networks or not moved or drain is None or "floor" not in drain.model_fields_set:
+        return
+    low = {
+        key: bounds_in_si(document, key, phase.bounds.get(n) or options.parameters[n].bounds)[0]
+        for n, key in keys.items()
+        if key in moved
+    }
+    at_low = project_of(with_values(document, low))
+    model = prepare_model(dataclasses.replace(inputs, project=at_low, call=call)).model
+    check_the_floor(networks[0], model, drain)
+
+
 def _windows(
     targets: Mapping[str, TargetOptions],
     phase: PhaseOptions,
@@ -345,7 +372,9 @@ def _compared(ready: Ready, name: str) -> dict:
     target = ready.targets[name]
     # one signed number to bring to zero, a gap of a stream network or of a water balance
     signed = is_signed(target.options)
+    observed = getattr(target, "observed", None)
     return {
+        "step_days": observed[0].step_days if isinstance(observed, list) else None,
         "metric": target.options.metric,
         "share": ready.weights[name] / ready.scales[name],
         "accuracy": target.accuracy if signed or getattr(target, "known_accuracy", True) else None,
@@ -560,6 +589,7 @@ NEUTRAL = {"factor": 1.0, "scale": 1.0, "offset": 0.0}
 def fixed_values(project: ProjectBase, fitted: Collection[str]) -> dict[str, Any]:
     """Every number of [model] that no parameter fits, the defaults too, with its key."""
     out: dict[str, Any] = {}
+    fitted = {key.removesuffix(".value") for key in fitted}
 
     def walk(at: Any, path: tuple[str, ...]) -> None:
         if isinstance(at, Mapping):

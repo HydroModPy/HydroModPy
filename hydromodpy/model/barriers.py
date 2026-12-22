@@ -33,10 +33,18 @@ if TYPE_CHECKING:
     from shapely.geometry import LineString
 
 
-Leakance = Annotated[float, BeforeValidator(lambda value: read_si(value, "inverse_time"))]
+Leakance = Annotated[
+    float,
+    BeforeValidator(
+        lambda value: read_si(value, "inverse_time"), json_schema_input_type=float | str
+    ),
+]
 """A hydraulic characteristic [1/s]: a number in 1/s or a text such as "1e-4 1/day"."""
 
-Conductivity = Annotated[float, BeforeValidator(lambda value: read_si(value, "velocity"))]
+Conductivity = Annotated[
+    float,
+    BeforeValidator(lambda value: read_si(value, "velocity"), json_schema_input_type=float | str),
+]
 """A conductivity [m/s]: a number in m/s or a text such as "1 m/day"."""
 
 

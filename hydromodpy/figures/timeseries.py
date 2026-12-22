@@ -156,6 +156,8 @@ def series_table(
     `station`, a field is read at the cell of that station (the one `Run.score` reads) under a
     column of its name. `period` keeps the steps between two days, both included. The attribute
     `area` is the one a field was read over, in m2: of the zone, or of the cell of the station.
+    The attribute `at_outlet` names the columns of a gauge the solver gives no series at: their
+    values are the ones of the outlet.
     """
     shown(variable)  # refuses an unknown variable
     refuse_one_steady_period(run)
@@ -172,16 +174,22 @@ def series_table(
     table.attrs["dated"] = dated
     if variable in SERIES:
         frame, gauges = run.table("timeseries"), _gauges_of(run, variable)
+        table.attrs["at_outlet"] = []
         for name in _stations_of(run, variable, station):
             rows = frame[frame["variable"] == variable].sort_values("timestep")
             kept_at = rows["station_id"].astype(str)
             # a gauge that is no station of the solver measures the discharge of the catchment
-            rows = rows[kept_at == (name if (kept_at == name).any() else CATCHMENT)]
+            if not (kept_at == name).any() and name != CATCHMENT:
+                table.attrs["at_outlet"].append(name)
+                name_read = CATCHMENT
+            else:
+                name_read = name
+            rows = rows[kept_at == name_read]
             table[name] = rows["value"].to_numpy(dtype=float)[kept]
             # a catchment with several gauges is drawn alone, unless one of them is named
             alone = len(gauges) == 1 and (name == CATCHMENT or name.startswith("lake:"))
             if dated and (name in gauges or alone):
-                measured = _record_on(run, variable, name, starts_at, ends_at, period)
+                measured = record_on(run, variable, name, starts_at, ends_at, period)
                 if measured is not None:
                     table[f"observed:{name}"] = measured[kept]
     elif station is None:
@@ -198,6 +206,11 @@ def series_table(
         if measured is not None:
             table[f"observed:{str(station)}"] = measured[kept]
     return table
+
+
+def simulated_label(table: pd.DataFrame, name: str) -> str:
+    """The legend of a simulated column: a gauge may stand above the outlet it is compared with."""
+    return "simulated at the outlet" if name in table.attrs.get("at_outlet", ()) else "simulated"
 
 
 def shown_factor(table: pd.DataFrame, how: Shown) -> float:
@@ -252,7 +265,7 @@ def hydrograph_table(run: Run, station: str | None = None) -> pd.DataFrame:
     table["discharge"] = run.series("discharge", CATCHMENT).to_numpy()
     table["recharge"] = catchment_recharge(run)
     if dated:
-        measured = _record_on(
+        measured = record_on(
             run,
             "discharge",
             station,
@@ -322,7 +335,7 @@ def _stations_of(run: Run, variable: str, station: Stations) -> list[str]:
     return names
 
 
-def _record_on(
+def record_on(
     run: Run, variable: str, station: str | None, starts: np.ndarray, ends: np.ndarray, period
 ) -> np.ndarray | None:
     """The record of a variable on the steps of a run, None when the run keeps none of the variable,
@@ -353,7 +366,7 @@ def _at_station(
     place = place_of(ground_of_run(run), variable, station, _position_of(run, station))
     values = simulated(outputs_of_run(run), variable, place)
     held = station in _gauges_of(run, variable)
-    measured = _record_on(run, variable, station, starts, ends, period) if held else None
+    measured = record_on(run, variable, station, starts, ends, period) if held else None
     return measured, values, place.cell[1]
 
 
@@ -400,7 +413,7 @@ def series(
     colours = [theme.COLOURS["simulated"]] if len(names) == 1 else theme.colours(len(names))
     fig, axes = theme.new_figure(width, 0.4, len(names), sharex=True)
     for ax, name, colour in zip(axes[:, 0], names, colours, strict=True):
-        steps(ax, table, table[name] * factor, colour, label="simulated")
+        steps(ax, table, table[name] * factor, colour, label=simulated_label(table, name))
         key = f"observed:{name}"
         if observed and key in table:
             ax.plot(
@@ -416,7 +429,7 @@ def series(
         theme.title(ax, right=str(name))
         theme.legend(ax)
     if not table.attrs.get("dated", True):
-        _days_axis(axes[-1, 0])
+        days_axis(axes[-1, 0])
     return theme.signed(fig, run)
 
 
@@ -456,7 +469,7 @@ def hydrograph(
     below.set_yscale(scale)
     theme.dress(below, ylabel=flow.title)
     if not table.attrs.get("dated", True):
-        _days_axis(below)
+        days_axis(below)
     theme.legend(below, ncols=2)
     return theme.signed(fig, run)
 
@@ -488,7 +501,7 @@ def network_expansion(
     above, below = axes[:, 0]
     steps(above, share, share["share"] * 100.0, theme.COLOURS["streams"], fill=True)
     theme.dress(above, ylabel="Flowing cells\n(% of the catchment)")
-    steps(below, flow, flow[name], theme.COLOURS["simulated"], label="simulated")
+    steps(below, flow, flow[name], theme.COLOURS["simulated"], label=simulated_label(flow, name))
     key = f"observed:{name}"
     if key in flow:
         below.plot(
@@ -500,14 +513,14 @@ def network_expansion(
     theme.title(below, right=str(name))
     theme.legend(below)
     if not share.attrs.get("dated", True):
-        _days_axis(below)
+        days_axis(below)
     return theme.signed(fig, run)
 
 
 # -- the drawing ------------------------------------------------------------------------------
 
 
-def _days_axis(ax: Axes) -> None:
+def days_axis(ax: Axes) -> None:
     """The x axis of a run without dates: plain days since its start, no offset text."""
     ax.set_xlabel("day of the run", fontsize=theme.TEXT)
     ax.ticklabel_format(axis="x", style="plain", useOffset=False, scilimits=(-99, 99))

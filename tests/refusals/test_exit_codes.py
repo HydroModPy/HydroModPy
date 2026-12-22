@@ -16,7 +16,6 @@ from hydromodpy.errors import (
     ConfigError,
     DataError,
     HmpError,
-    Interrupted,
     MeshError,
     NotFoundError,
     PipelineError,
@@ -118,7 +117,6 @@ CASES.append(("ObjectiveError", CalibrationError("the objective failed"), 21))
 CASES.append(("OptimizerError", CalibrationError("the optimizer failed"), 21))
 CASES.append(("UncertaintyNotAvailableError", CalibrationError("no uncertainty"), 21))
 CASES.append(("FailedCasesError", PipelineError("cases failed", code="E511"), 23))
-CASES.append(("EXIT_SIGINT", Interrupted("stopped"), 130))
 CASES.append(("KeyboardInterrupt", KeyboardInterrupt(), 130))
 
 
@@ -136,4 +134,3 @@ def test_the_error_code_is_the_stable_one():
     assert error_code(ConfigError("bad", code="E100")) == "HMPY.E100"
     assert error_code(NotFoundError("gone")) == "HMPY.E002"
     assert error_code(KeyboardInterrupt()) == "HMPY.E000"
-    assert error_code(Interrupted("stop")) == "HMPY.E000"

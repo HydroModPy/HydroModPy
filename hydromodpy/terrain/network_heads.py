@@ -290,28 +290,6 @@ def trace_from_heads(
     )
 
 
-def concat_candidates(first: HeadCandidates, second: HeadCandidates) -> HeadCandidates:
-    """Combine candidates from two maps (for example permanent and complete networks).
-
-    Free ends closer than 1 cm are deduplicated so a head shared by both maps counts once.
-    Forced cells are merged without duplicates and cut-end counts are summed.
-    """
-    head_xy = np.concatenate([first.head_xy, second.head_xy])
-    reach_end_xy = np.concatenate([first.reach_end_xy, second.reach_end_xy])
-    if head_xy.shape[0]:
-        _, idx = np.unique(np.round(head_xy, ENDPOINT_MATCH_DECIMALS), axis=0, return_index=True)
-        keep = np.sort(idx)
-        head_xy = head_xy[keep]
-        reach_end_xy = reach_end_xy[keep]
-    return HeadCandidates(
-        head_xy=head_xy,
-        reach_end_xy=reach_end_xy,
-        map_points_xy=np.concatenate([first.map_points_xy, second.map_points_xy]),
-        forced_cells=np.concatenate([first.forced_cells, second.forced_cells]),
-        n_cut_ends=first.n_cut_ends + second.n_cut_ends,
-    )
-
-
 def head_indices(trace: HeadTrace) -> dict[str, float]:
     """Diagnostic indices published for a heads-rule trace."""
     landed = trace.snap_distance_m[np.isfinite(trace.snap_distance_m)]

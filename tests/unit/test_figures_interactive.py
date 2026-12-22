@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 
 from hydromodpy.errors import DisplayError
-from hydromodpy.figures import interactive
+from hydromodpy.figures import interactive, theme
 from hydromodpy.figures.animations import animation
 from hydromodpy.figures.interactive import MAX_CELLS, refuse_too_large
 from hydromodpy.figures.request import write
@@ -104,6 +104,11 @@ def test_a_dry_cell_says_dry_in_the_hover(scratch_dir: Path):
     assert fig.data[0].text[0].startswith("cell 0<br>")
     assert "dry" in fig.data[0].text[0]  # the pointer says the cell is dry
     assert "water table: 50 m" in fig.data[0].text[4]  # cell 1, after the 4 corners of cell 0
+    # the 2 triangles of the dry cell take the colour of no data, not one of the scale
+    coloured, dry = fig.data
+    assert (len(coloured.i), len(dry.i)) == (15 * 2, 2)
+    assert list(dry.i) == [0, 0] and dry.intensity is None
+    assert dry.color == theme.COLOURS["no_data"]
 
 
 def test_the_interactive_map_uses_the_shown_unit_and_scale(run: Run):
@@ -297,3 +302,43 @@ def test_the_animation_draws_the_seepage_of_each_period(run: Run, tmp_path: Path
     bare, wet = frames("bare.gif", ("outline",)), frames("wet.gif", ("outline", "seepage"))
     changed = [np.abs(a - b).max() > 30 for a, b in zip(bare, wet, strict=True)]
     assert changed == [bool((mask[t] == 1).any()) for t in (0, 11)]
+
+
+def with_field(root: Path, name: str, values: np.ndarray) -> Run:
+    run = make_run(root)
+    store = FolderStore(
+        run.path, run.run_id, n_cells=N_CELLS, n_layers=N_LAYERS, precision="exact", n_time=12
+    )
+    store.write_field(name, values)
+    return run
+
+
+def test_a_log_field_is_coloured_by_its_decades(scratch_dir: Path):
+    k = np.tile(np.where(np.arange(N_CELLS) % 2, 1.0e-5, 1.0e-8), (N_LAYERS, 1))
+    k[:, 2] = 1.0e-7
+    run = with_field(scratch_dir / "logk", "hydraulic_conductivity", k)
+    mesh = interactive.map_3d(run, "hydraulic_conductivity", layer=0).data[0]
+    assert (mesh.cmin, mesh.cmax) == pytest.approx((-8.0, -5.0))
+    assert np.allclose(mesh.intensity[:12:4], [-8.0, -5.0, -7.0])
+    assert list(mesh.colorbar.ticktext) == ["1e-08", "1e-07", "1e-06", "1e-05"]
+
+
+def test_a_category_with_one_class_present_keeps_its_colour(scratch_dir: Path):
+    run = with_field(scratch_dir / "dryseep", "seepage_mask", np.zeros((12, N_CELLS)))
+    mesh = interactive.interactive_map(run, "seepage_mask").data[0]
+    assert (mesh.cmin, mesh.cmax) == (-0.5, 1.5)  # 0 sits in the middle of the first band
+    stops, colours = zip(*mesh.colorscale)
+    assert stops == (0.0, 0.5, 0.5, 1.0) and colours[0] == colours[1] != colours[2]
+    assert len(mesh.colorbar.ticktext) == 2 and list(mesh.colorbar.tickvals) == [0, 1]
+
+
+def test_map_3d_says_the_date_of_the_water_table(run: Run):
+    assert "April 2002" in interactive.map_3d(run, time=3).layout.title.text
+
+
+@pytest.mark.parametrize(
+    "option", [{"layer": 1}, {"solute": "no3"}, {"limits": (0, 1)}, {"scale": "log"}]
+)
+def test_map_3d_refuses_to_colour_the_surfaces(run: Run, option: dict):
+    with pytest.raises(DisplayError, match=f"{next(iter(option))} colour a layered field"):
+        interactive.map_3d(run, **option)

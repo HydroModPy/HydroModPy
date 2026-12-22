@@ -14,9 +14,10 @@ from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.regular import quad_grid
-from hydromodpy.model import Model
+from hydromodpy.model import Model, ModelOptions
+from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.column import Column
-from hydromodpy.model.initial import HeadRule
+from hydromodpy.model.initial import CyclicStart, HeadRule
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.solvers import SOLVERS, mf6, nwt, rules, solve
 from hydromodpy.time import TimeAxis
@@ -192,3 +193,76 @@ def test_a_negative_recharge_is_refused_by_a_solver_without_evapotranspiration(n
     given = {"time_constant": "30 days"} if name == "linear_reservoir" else {}
     with pytest.raises(SolverError, match="E407.*negative recharge.*modflow6 or modflow_nwt"):
         solve(model, name, SOLVERS[name].Options(**given), Call.local(scratch))
+
+
+def on_one_cell(**changes) -> Model:
+    """The Model of a catchment of 1 km2, meshed as one cell."""
+    vertices, cells = quad_grid(1, 1, 1000.0, 1000.0, 0.0, 0.0)
+    grid = Grid(vertices, cells, vertices[cells].mean(axis=1), engine="catchment", crs="EPSG:2154")
+    return dataclasses.replace(small_model(ncol=1), grid=grid, K=None, **changes)
+
+
+def reservoir_options():
+    return SOLVERS["linear_reservoir"].Options(time_constant="30 days")
+
+
+@dataclasses.dataclass(frozen=True)
+class GeneralHead:
+    """A boundary no solver of the library reads."""
+
+    cells: np.ndarray
+
+
+WALL = Barrier("w", np.array([1]), np.array([2]), np.array([0]), np.array([1e-9]))
+
+
+@pytest.mark.parametrize(
+    ("name", "changes", "said"),
+    [
+        ("modflow_nwt", {"barriers": (WALL,)}, "flow_barriers"),
+        ("modflow_nwt", {"K22": np.full((1, 5), 1e-5)}, "k_tensor"),
+        ("modflow_nwt", {"angles": {"angle1": np.full((1, 5), 30.0)}}, "k_tensor"),
+        ("modflow_nwt", {"initial": CyclicStart()}, "cyclic_start"),
+        ("modflow_nwt", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
+        ("boussinesq", {"rivers": ("a network",)}, "sfr"),
+        ("boussinesq", {"lakes": ("a lake",)}, "lake"),
+        ("boussinesq", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
+        ("modflow6", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
+    ],
+)
+def test_a_model_part_the_solver_would_drop_is_refused(name, changes, said, scratch):
+    """A script can give any Model to any solver, after the rules of the project ran."""
+    model = small_model(**changes)
+    with pytest.raises(SolverError, match=f"{name} does not read {said} ") as caught:
+        solve(model, name, SOLVERS[name].Options(), Call.local(scratch), build_only=True)
+    assert caught.value.code == "E407"
+
+
+@pytest.mark.parametrize("start", [HeadRule("custom", 0.01), HeadRule("top_offset", 1.0)])
+def test_the_reservoir_refuses_a_start_level_it_does_not_read(start, scratch):
+    with pytest.raises(SolverError, match="does not read start_level") as caught:
+        solve(
+            on_one_cell(initial=start), "linear_reservoir", reservoir_options(), Call.local(scratch)
+        )
+    assert caught.value.code == "E407"
+
+
+def test_the_reservoir_refuses_a_model_without_recharge(scratch):
+    model = on_one_cell(recharge=None)
+    with pytest.raises(SolverError, match=r"set \[model\] recharge") as caught:
+        solve(model, "linear_reservoir", reservoir_options(), Call.local(scratch))
+    assert caught.value.code == "E405"
+
+
+@pytest.mark.parametrize(
+    ("options", "table", "said"),
+    [
+        (reservoir_options(), {"initial": {"head": 3.0}}, "start_level"),
+        (reservoir_options(), {"initial": {"depth": 1.0}}, "start_level"),
+        (SOLVERS["boussinesq"].Options(), {"drain": {"cells": "west"}}, "drain_cells"),
+    ],
+)
+def test_a_project_key_the_solver_would_ignore_is_refused(options, table, said):
+    with pytest.raises(SolverError, match=rf"\({said}\)") as caught:
+        rules.refuse_the_traits_the_solver_ignores(options, ModelOptions(**table))
+    assert caught.value.code == "E407"

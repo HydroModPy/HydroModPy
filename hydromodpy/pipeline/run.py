@@ -120,6 +120,7 @@ def run(
     on_step: Callable[[StepView], None] | None = None,
     forcing: Callable | None = None,
     draw: bool = True,
+    undelivered: list[Exception] | None = None,
 ) -> Run:
     """Play a project and give its run, under `runs/` of `call.root`.
 
@@ -129,7 +130,8 @@ def run(
     `on_step` sees each step of the flow as it ends. `forcing` sets the recharge, the wells or the
     lake runoff at the start of each step (`solvers/forcing.py`), and what it set is kept too.
     A project cut in windows gives its last window, and `Run.chain` gives them all.
-    `draw=False` leaves the figures of the project to the caller.
+    `draw=False` leaves the figures of the project to the caller. A delivery that fails is raised
+    at the end; a caller that still has work to do collects it in `undelivered` and raises it.
     """
     call = shared_time(call or Call.local(project.root))
     asked = Asked(model, force, resume, on_step, forcing)
@@ -137,12 +139,14 @@ def run(
         done, _ = _play(project, call, asked, project.run.name)
     else:
         done = _play_windows(project, call, asked)
+    failed: list[Exception] = []
     for request in project.export:
         parts = [part for part in done.chain() if reaches(part, request.time, request.period)]
         for part in parts or [done]:
-            export(part, request, call)
+            export(part, request, call, undelivered=failed)
     if draw:
         draw_run(project.figures, done)
+    _hand_over(failed, undelivered)
     return done
 
 
@@ -153,6 +157,7 @@ def record_solved(
     scores: pd.DataFrame | None = None,
     *,
     force: bool = False,
+    undelivered: list[Exception] | None = None,
 ) -> Run:
     """The run of a project whose Model is built and whose flow is solved, a trial for instance.
 
@@ -163,10 +168,20 @@ def record_solved(
     project = prepared.project
     asked = Asked(None, force, resume=False, solved=solved, facts=facts, scores=scores)
     done, _ = _play(project, prepared.call, asked, project.run.name, prepared=prepared)
+    failed: list[Exception] = []
     for request in project.export:
         if reaches(done, request.time, request.period):
-            export(done, request, prepared.call)
+            export(done, request, prepared.call, undelivered=failed)
+    _hand_over(failed, undelivered)
     return done
+
+
+def _hand_over(failed: list[Exception], to: list[Exception] | None) -> None:
+    """Give the failed deliveries to the caller that collects them, else raise the first one."""
+    if to is not None:
+        to.extend(failed)
+    elif failed:
+        raise failed[0]
 
 
 def shared_time(call: Call) -> Call:

@@ -100,3 +100,9 @@ def test_the_changes_file_reads(scratch):
     read = read_changes(file)
     assert read.conversions == (Conversion(2, "field", "a", "b", 2.0),)
     assert read.defects_of("3.0.1", "b") and not read.defects_of("3.0.3")
+
+
+def test_a_solute_whose_name_ends_another_is_found(scratch):
+    run = make_run(scratch, solutes=("b", "a_b"))
+    assert np.nanmax(run.field("concentration", solute="b").values) == 1.0
+    assert np.nanmax(run.field("concentration", solute="a_b").values) == 2.0

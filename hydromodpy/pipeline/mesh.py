@@ -23,12 +23,12 @@ from hydromodpy.call import Call
 from hydromodpy.data.lakes import lake_polygons
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, MeshError
-from hydromodpy.grid import Grid
+from hydromodpy.grid import Grid, amend
 from hydromodpy.mesh import ENGINES, MeshOptions
 from hydromodpy.mesh.inputs import GRADED, LUMPED, MeshInputs, RasterGrid, Triangulation
 from hydromodpy.mesh.msh import read_msh
 from hydromodpy.mesh.plan import plan
-from hydromodpy.mesh.quality import quality, quality_warnings
+from hydromodpy.mesh.quality import note_warnings, quality, quality_warnings
 from hydromodpy.mesh.sizing import RunField, ZoneRegion, lake_structures, refinement_regions
 from hydromodpy.model import ModelOptions
 from hydromodpy.model.barriers import barrier_line
@@ -78,27 +78,28 @@ class Structures:
     walls: dict = field(default_factory=dict)  # lake id -> wall LineString, for the lake sizes
     footprints: dict = field(default_factory=dict)  # lake id -> Polygon, for the lake sizes
     wells: tuple = ()  # (x, y) of each well, on the DEM grid
+    stream_boundary: bool = False  # True when [model.boundaries] carries a stream boundary
 
 
 def contacts_of(
     mesh: MeshOptions, model: ModelOptions, grid: RasterGrid, loaded: dict[str, Loaded]
 ) -> object | None:
-    """The contacts a parameter reads, for an engine that follows face lines exactly.
+    """The contacts a parameter reads.
 
-    The bands and rings of a `[model.zones]` entry give their cut lines; the vector
-    geology file of the user gives the shared edges of its polygons. A raster map and the
-    national maps give none, their zones are sampled on the cells: the hundreds of small
-    outcrops of a 1:50 000 map would set the size of the mesh.
+    For a generated graded mesh, the bands and rings of a `[model.zones]` entry give their
+    cut lines. For any non-lumped mesh, the user's vector geology file gives the shared
+    edges of its polygons. A raster map and the national maps give none, their zones are
+    sampled on the cells: the hundreds of small outcrops of a 1:50 000 map would set the
+    size of the mesh.
     """
-    if mesh.families.geology != "face" or mesh.engine not in GRADED:
-        return None
-    if mesh.path is not None:
+    if mesh.families.geology != "face" or mesh.engine in LUMPED:
         return None
     bounds = (grid.xmin, grid.ymin, grid.xmax, grid.ymax)
     read = [field.zones for field in properties_of(model, transient=False).values()]
-    for name in filter(None, read):
-        if name in model.zones:
-            return support_contacts(build_support(name, model.zones[name], bounds), bounds)
+    if mesh.engine in GRADED and mesh.path is None:
+        for name in filter(None, read):
+            if name in model.zones:
+                return support_contacts(build_support(name, model.zones[name], bounds), bounds)
     if "geology" not in read:
         return None
     geology = loaded.get("geology")
@@ -145,6 +146,7 @@ def structures_of(
         found.walls,
         found.footprints,
         well_points(model, raster_grid(site)),
+        "stream" in model.boundaries,
     )
 
 
@@ -164,17 +166,18 @@ def well_points(model: ModelOptions, grid: RasterGrid) -> tuple[tuple[float, flo
     return tuple(points)
 
 
-def follows_rivers(mesh: MeshOptions, synthetic: bool) -> bool:
+def follows_rivers(mesh: MeshOptions, synthetic: bool, *, stream_boundary: bool = False) -> bool:
     """Whether the mesh step needs the river network traced from the DEM.
 
     A graded engine that follows rivers on cells, or a refinement zone drawn by height
-    above the stream, needs the traced network. A regular or lumped mesh does not, and
-    neither does a triangulation read from a file, which carries its own lines.
+    above the stream, needs the traced network. A triangulation read from a file needs it
+    only when the model carries a `stream` boundary, to match the lines when the file has
+    no `river::` groups. A regular or lumped mesh does not.
     """
     if synthetic or mesh.engine == "regular" or mesh.engine in LUMPED:
         return False
     if mesh.path is not None:
-        return False
+        return stream_boundary
     above = any(zone.above_stream is not None for zone in mesh.zones)
     return mesh.families.rivers == "cell" or above
 
@@ -260,7 +263,7 @@ def mesh_inputs(
     elif lumped:
         catchment = domain
     rivers: tuple = ()
-    if follows_rivers(mesh, synthetic):
+    if follows_rivers(mesh, synthetic, stream_boundary=structures.stream_boundary):
         rivers = river_trace(site.network)
         if not rivers:
             raise MeshError(
@@ -271,6 +274,7 @@ def mesh_inputs(
             )
     outlet = None if options.outlet is None else Point(*options.outlet)
     zones: tuple = ()
+    zone_notes: tuple[str, ...] = ()
     if graded and not read and (mesh.zones or mesh.wells is not None):
         run_fields: dict[tuple[str, str], RunField] = {}
         for zone in mesh.zones:
@@ -286,7 +290,7 @@ def mesh_inputs(
             else zone
             for zone in mesh.zones
         ]
-        regions, _ = refinement_regions(
+        regions, zone_notes = refinement_regions(
             layered, grid, dem=site.dem, streams=rivers, run_fields=run_fields
         )
         regions = list(regions)
@@ -298,7 +302,7 @@ def mesh_inputs(
                 mesh.wells.radius if mesh.wells.radius is not None else 2.0 * mesh.wells.cell_size
             )
             disks = shapely.union_all([Point(x, y).buffer(radius) for x, y in structures.wells])
-            regions.append(ZoneRegion(disks, mesh.wells.cell_size, radius, "wells"))
+            regions.append(ZoneRegion(disks, mesh.wells.cell_size, radius))
         zones = tuple(regions)
     inputs = MeshInputs(
         domain=domain,
@@ -316,7 +320,7 @@ def mesh_inputs(
         triangulation=triangulation_of(project_file(mesh.path, call, "mesh.path"))
         if read
         else None,
-        dem=site.dem,
+        notes=zone_notes,
     )
     return inputs, outlet
 
@@ -338,9 +342,19 @@ def mesh_of(
         raise ConfigError(
             f"[mesh] engine {mesh.engine!r} is not one of {sorted(engines)}", code="E101"
         )
+    engine = engines[mesh.engine]
     inputs, outlet = mesh_inputs(mesh, options, site, call, structures)
-    grid = engines[mesh.engine](mesh, plan(mesh, inputs, outlet=outlet))
+    mesh_plan = plan(mesh, inputs, outlet=outlet)
+    grid = engine(mesh, mesh_plan)
+    missing = tuple(note for note in mesh_plan.notes if note not in grid.notes)
+    if missing:
+        grid = amend(grid, notes=(*grid.notes, *missing))
+    for note in note_warnings(grid.notes):
+        warnings.warn(f"mesh: {note}", UserWarning, stacklevel=2)
     # A mesh is never refused for its quality, but a cell crossing a threshold is said.
-    for sentence in quality_warnings(quality(grid, domain=inputs.domain)):
+    declarations = getattr(engine, "declarations", None)
+    for sentence in quality_warnings(
+        quality(grid, domain=inputs.domain, declarations=declarations)
+    ):
         warnings.warn(f"mesh quality: {sentence}", UserWarning, stacklevel=2)
     return grid

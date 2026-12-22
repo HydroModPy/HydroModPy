@@ -9,12 +9,16 @@ writes the RO-Crate, the citation and the README, and leaves nothing of the mach
 
 from __future__ import annotations
 
+import ftplib
 import getpass
 import json
 import os
 import re
 import socket
+import subprocess
+import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -23,6 +27,7 @@ import pandas as pd
 import pytest
 
 from hydromodpy.call import Call
+from hydromodpy.errors import DataError, StoreError, UsageError
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.pipeline.replay import replay
 from hydromodpy.pipeline.run import run
@@ -294,6 +299,14 @@ class FakeFTPServer:
         data: socket.socket | None = None
         pending = ""
         buffer = b""
+        cwd = "home/uploader"  # the login folder is not the root
+        (self.root / cwd).mkdir(parents=True, exist_ok=True)
+
+        def place(argument: str) -> str:
+            if argument.startswith("/") or not cwd:
+                return argument.lstrip("/")
+            return f"{cwd}/{argument}"
+
         while True:
             chunk = conn.recv(4096)
             if not chunk:
@@ -303,7 +316,6 @@ class FakeFTPServer:
                 line, buffer = buffer.split(b"\r\n", 1)
                 command, _, argument = line.decode().partition(" ")
                 command = command.upper()
-                argument = argument.lstrip("/")  # the client sends absolute paths
                 if command == "USER":
                     conn.sendall(b"331 password please\r\n")
                 elif command == "PASS":
@@ -314,10 +326,11 @@ class FakeFTPServer:
                     )
                 elif command == "PWD":
                     conn.sendall(b'257 "/" is the cwd\r\n')
-                elif command in ("CWD", "CDUP"):
+                elif command == "CWD":
+                    cwd = place(argument).rstrip("/")
                     conn.sendall(b"250 ok\r\n")
                 elif command == "MKD":
-                    (self.root / argument).mkdir(parents=True, exist_ok=True)
+                    (self.root / place(argument)).mkdir(exist_ok=True)
                     conn.sendall(b"257 made\r\n")
                 elif command == "PASV":
                     data = socket.socket()
@@ -328,6 +341,10 @@ class FakeFTPServer:
                         f"227 Entering Passive Mode (127,0,0,1,{port // 256},{port % 256})\r\n".encode()
                     )
                 elif command == "STOR":
+                    argument = place(argument)
+                    if not (self.root / argument).parent.is_dir():
+                        conn.sendall(b"550 no such folder\r\n")
+                        continue
                     conn.sendall(b"150 opening data connection\r\n")
                     transfer, _ = data.accept()
                     payload = b""
@@ -339,19 +356,18 @@ class FakeFTPServer:
                     transfer.close()
                     data.close()
                     data = None
-                    target = self.root / argument
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(payload)
+                    (self.root / argument).write_bytes(payload)
                     self.received[argument] = payload
                     conn.sendall(b"226 stored\r\n")
                 elif command == "SIZE":
-                    path = self.root / argument
+                    path = self.root / place(argument)
                     size = path.stat().st_size if path.is_file() else 0
                     conn.sendall(f"213 {size}\r\n".encode())
                 elif command == "RNFR":
-                    pending = argument
+                    pending = place(argument)
                     conn.sendall(b"350 ready for RNTO\r\n")
                 elif command == "RNTO":
+                    argument = place(argument)
                     os.replace(self.root / pending, self.root / argument)
                     self.received[argument] = self.received.pop(pending, b"")
                     conn.sendall(b"250 renamed\r\n")
@@ -412,8 +428,13 @@ def test_deliver_to_a_local_folder_needs_no_credentials(scratch):
     assert (target / PUBLISHED).is_file()
 
 
-def test_deliver_sftp_is_skipped_without_paramiko(scratch):
-    pytest.importorskip("paramiko")
+def test_an_sftp_delivery_without_paramiko_says_what_to_install(scratch, monkeypatch):
+    monkeypatch.setitem(sys.modules, "paramiko", None)
+    (scratch / "map.tif").write_bytes(b"map")
+    credentials = credentials_file(scratch, 21)
+    credentials.write_text('[[host]]\nprefix = "sftp://127.0.0.1/"\nuser = "u"\npassword = "p"\n')
+    with pytest.raises(UsageError, match="install the sftp extra"):
+        deliver([scratch / "map.tif"], "sftp://127.0.0.1/depot", credentials)
 
 
 def test_the_whole_chain_on_a_real_small_run(scratch):
@@ -425,3 +446,40 @@ def test_the_whole_chain_on_a_real_small_run(scratch):
     again, gaps = replay(open(target / RUNS / "small"), Call.local(target))
     np.testing.assert_array_equal(again.dataset()["head"].values, done.dataset()["head"].values)
     assert max(gaps.values()) == 0.0
+
+
+def test_ftps_without_a_port_is_explicit_tls_on_port_21(scratch, monkeypatch):
+    asked: list[int] = []
+
+    def connect(client, host, port, timeout):
+        asked.append(port)
+        raise OSError("no server here")
+
+    monkeypatch.setattr(ftplib.FTP_TLS, "connect", connect)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    file = scratch / "head.csv"
+    file.write_text("1")
+    credentials = scratch / "credentials.toml"
+    credentials.write_text('[[host]]\nprefix = "ftps://127.0.0.1/"\nuser = "u"\npassword = "p"\n')
+    credentials.chmod(0o600)
+    with pytest.raises(DataError, match="HMPY.E205"):
+        deliver(file, "ftps://127.0.0.1/depot/", credentials)
+    assert asked == [21, 21, 21]
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_privacy_clean_of_a_run_that_never_completed(scratch, live):
+    started = folder.open_run(scratch, "cut")  # its outcome says running, by this process
+    if not live:
+        outcome = folder.outcome_of(started.path)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        outcome["heartbeat"]["pid"] = gone.pid
+        (started.path / "outcome.json").write_text(json.dumps(outcome))
+        clean(started.path)
+        assert folder.status_of(started.path) == "dead"
+        assert "heartbeat" in folder.outcome_of(started.path)
+    else:
+        with pytest.raises(StoreError, match="HMPY.E804"):
+            clean(started.path)
+        assert folder.status_of(started.path) == "running"

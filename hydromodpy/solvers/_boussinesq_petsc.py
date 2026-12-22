@@ -145,7 +145,7 @@ def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) ->
     asm, rows = evaluate(np.concatenate([head, q_ex / rate_scale, q_dry / rate_scale]))
     norm = float(np.abs(rows).max())
     text = f"PETSc SNES {label}, residual {norm:.3e}"
-    return SolveResult(head, asm, code > 0 and norm <= rt.tol, iterations, norm, text, q_dry)
+    return SolveResult(head, asm, code > 0 and norm <= rt.tol, iterations, norm, text)
 
 
 def _fischer_burmeister(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -287,12 +287,13 @@ def _with_reactions(
         solver_residual=asm.solver_residual + extra,
         flow_residual=asm.flow_residual + extra,
         excess_rate=np.where(fixed, 0.0, q_ex),
+        dry_deficit=np.where(fixed, 0.0, q_dry),
     )
 
 
 def _close_bounds(
     mesh: Mesh, step: Step, raw: Assembly, head: np.ndarray, rt
-) -> tuple[Assembly, np.ndarray, float]:
+) -> tuple[Assembly, float]:
     """Reactions of the active bounds, and the residual the obstacle conditions do not allow.
 
     On the lower bound the balance may only be positive (water is missing), on the upper
@@ -309,7 +310,7 @@ def _close_bounds(
     on_lower = ~fixed & (head <= lower + margin)
     left[on_lower] = np.minimum(raw.solver_residual[on_lower], 0.0)
     left[at_top] = np.maximum(raw.solver_residual[at_top], 0.0)
-    return _with_reactions(mesh, raw, fixed, q_ex, q_dry), q_dry, float(np.abs(left).max())
+    return _with_reactions(mesh, raw, fixed, q_ex, q_dry), float(np.abs(left).max())
 
 
 def _bounded_result(
@@ -323,9 +324,9 @@ def _bounded_result(
 ) -> SolveResult:
     """The result of a bounded head, converged when the solver and the conditions agree."""
     raw = assemble(mesh, step, head, seepage=False)
-    asm, q_dry, norm = _close_bounds(mesh, step, raw, head, rt)
+    asm, norm = _close_bounds(mesh, step, raw, head, rt)
     text = f"{text}, projected residual {norm:.3e} m3/s"
-    return SolveResult(head, asm, solved and norm <= rt.tol, iterations, norm, text, q_dry)
+    return SolveResult(head, asm, solved and norm <= rt.tol, iterations, norm, text)
 
 
 def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
@@ -374,8 +375,8 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
         """Keep the fluxes of the TS step that ends at `time`."""
         length = time - times[-1]
         raw = balance(head, (head - heads[-1]) / length)
-        asm, q_dry, norm = _close_bounds(mesh, step, raw, head, rt)
-        taken.append((length, asm, q_dry, norm))
+        asm, norm = _close_bounds(mesh, step, raw, head, rt)
+        taken.append((length, asm, norm))
         times.append(time)
         heads.append(head)
 
@@ -419,10 +420,10 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     if not taken:
         record(step.dt, head)
         code = -1
-    _, _, q_dry, norm = taken[-1]
+    norm = taken[-1][-1]
     asm = mean_assembly([t[1] for t in taken], [t[0] for t in taken])
     text = f"PETSc TS {label}, projected residual {norm:.3e} m3/s{failure}"
-    return SolveResult(head, asm, code > 0 and norm <= rt.tol, sum(iterations), norm, text, q_dry)
+    return SolveResult(head, asm, code > 0 and norm <= rt.tol, sum(iterations), norm, text)
 
 
 def _petsc():

@@ -413,8 +413,8 @@ def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) ->
     return cropped
 
 
-def _department_gpkg(code: str, folder: Path, call: Call) -> Path | None:
-    """The 1:50K map of one department as a GPKG, or None when it cannot be read."""
+def _department_gpkg(code: str, folder: Path, call: Call) -> Path:
+    """The 1:50K map of one department as a GPKG. A map that misses one is no map."""
     from filelock import FileLock
 
     dept_dir = folder / f"GEO050K_HARM_{code}"
@@ -426,18 +426,29 @@ def _department_gpkg(code: str, folder: Path, call: Call) -> Path | None:
         if not archive.exists():
             try:
                 http.download(call, BRGM_50K_URL.format(dept=code), archive)
-            except DataError:
-                return None  # a department with no archive is left out
+            except DataError as error:
+                raise DataError(
+                    f"the 1:50K map of department {code} could not be downloaded "
+                    f"({error.message}). Run again later, or use source = 'brgm_1m'",
+                    code="E205",
+                ) from error
         dept_dir.mkdir(parents=True, exist_ok=True)
         try:
             with zipfile.ZipFile(str(archive)) as zf:
                 zf.extractall(str(dept_dir))
-        except zipfile.BadZipFile:
+        except zipfile.BadZipFile as error:
             archive.unlink(missing_ok=True)
-            return None
+            raise DataError(
+                f"the 1:50K archive of department {code} is no zip file. Run again to download it",
+                code="E204",
+            ) from error
         found = list(dept_dir.rglob(f"*{FGEOL_LAYER}.shp"))
         if not found:
-            return None
+            raise DataError(
+                f"the 1:50K archive of department {code} holds no {FGEOL_LAYER} layer. "
+                "Use source = 'brgm_1m'",
+                code="E204",
+            )
         import geopandas as gpd
 
         _write_gpkg(gpd.read_file(str(found[0])), gpkg)
@@ -462,16 +473,7 @@ def fetch_brgm_50k(folder: Path, bbox: tuple, call: Call, force: bool = False) -
         )
     cache_dir = folder / "departments_50k"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    frames = []
-    for code in codes:
-        path = _department_gpkg(code, cache_dir, call)
-        if path is not None:
-            frames.append(gpd.read_file(str(path)))
-    if not frames:
-        raise DataError(
-            f"no 1:50K archive of the departments {codes} could be read. Check the BRGM service",
-            code="E204",
-        )
+    frames = [gpd.read_file(str(_department_gpkg(code, cache_dir, call))) for code in codes]
     both = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True))
     both = _clip(both, bbox)
     if both.empty:

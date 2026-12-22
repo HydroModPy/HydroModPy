@@ -700,3 +700,67 @@ def test_the_rain_of_a_sim2_answer_is_the_whole_rain(scratch, monkeypatch, compo
     (rain,) = mclimate.grids_of(loaded)
     np.testing.assert_allclose(rain.values, 3.0)
     assert {p.source for p in loaded.provenance} == {"precipitation_sim2"}
+
+
+# -- the units a user writes -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("column", "unit"), [(False, "m/day"), (True, "m/day")])
+def test_the_unit_of_a_chronicle_source_is_applied(scratch, column, unit):
+    folder = scratch / "recharge"
+    folder.mkdir()
+    head, row = (
+        ("id,x,y,crs,unit", f"A,1,2,EPSG:2154,{unit}")
+        if column
+        else ("id,x,y,crs", "A,1,2,EPSG:2154")
+    )
+    (folder / "recharge_file_LOC.csv").write_text(f"{head}\n{row}\n")
+    (folder / "recharge_file_A_20200101_20200101_D.csv").write_text(
+        "datetime,value\n2020-01-01,0.001\n"
+    )
+    loaded = climate.SOURCES["recharge_file"](
+        climate.FileSeries(source="file", path=folder, unit=unit),
+        request(scratch, "recharge"),
+        Call.local(scratch),
+    )
+    assert loaded.records[0].values.tolist() == [1.0]  # 0.001 m/day is 1 mm/day
+
+
+JANUARY_AND_FEBRUARY = [0.0, 31.0]  # days since 2020-01-01
+
+
+@pytest.mark.parametrize(
+    ("unit", "times", "expected"),
+    [
+        ("mm/day", JANUARY_AND_FEBRUARY, [31.0, 29.0]),  # a rate stays a rate
+        ("mm", JANUARY_AND_FEBRUARY, [1.0, 1.0]),  # a monthly total is spread on its days
+        ("mm/month", JANUARY_AND_FEBRUARY, [1.0, 1.0]),
+        ("mm", [0.0, 1.0], [31.0, 29.0]),  # a daily file in mm holds the depth of each day
+    ],
+)
+def test_explore2_spreads_only_a_monthly_total_on_its_days(scratch, unit, times, expected):
+    import xarray as xr
+
+    file = scratch / "ex2.nc"
+    explore2_file(file)
+    base = xr.open_dataset(file, decode_times=False).isel(time=slice(0, 2)).load()
+    values = np.ones_like(base["prtotAdjust"].values)
+    values[0], values[1] = 31.0, 29.0
+    ds = xr.Dataset(
+        {"DRAINC": (("time", "y", "x"), values, {"units": unit})},
+        coords={"time": ("time", times, base["time"].attrs), "y": base["y"], "x": base["x"]},
+    )
+    ds.to_netcdf(scratch / "monthly.nc")
+    loaded = climate.SOURCES["recharge_explore2"](
+        climate.Explore2Series(source="explore2", path=scratch / "monthly.nc"),
+        request(
+            scratch,
+            "recharge",
+            datetime(2020, 1, 1),
+            datetime(2020, 3, 1),
+            (350000.0, 6788000.0, 352500.0, 6790500.0),
+        ),
+        Call.local(scratch),
+    )
+    got = loaded.fields[0]["recharge"].values[:, 0, 0]
+    assert got.tolist() == pytest.approx(expected)

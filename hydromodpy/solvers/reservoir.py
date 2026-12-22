@@ -13,7 +13,9 @@ and the released depth is R dt - (s(t + dt) - s(t)), so mass closes to round-off
 reservoir starts in equilibrium with the mean recharge, s0 = tau R_mean. When every period
 is steady, each sits at its own equilibrium s = tau R and Q = A R.
 
-A native recharge record is integrated on its own steps, cut at the period boundaries.
+A native recharge record is integrated on its own steps, cut at the period boundaries, as long
+as the recharge of the Model is the one built from it. A changed recharge is integrated instead. When
+every period is steady, only its mean over each period counts, and no water is stored.
 `sim.native` holds `tau`, `area`, `s0`, the pieces `rate` (m/s), `dur` (s) and `per` (period
 index), the period `lengths` and `steady`, then after `run` `stored`, `released` (m), the
 period `frame` and the `metrics`.
@@ -42,6 +44,7 @@ from hydromodpy.time import lengths as period_lengths
 KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset({"recharge", "steady_start", "head_rule"})
+BOUNDARY_TYPES = ()
 MESHES = frozenset({"catchment"})
 COLUMN = None
 MUTABLE = frozenset()
@@ -146,8 +149,15 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             f"a linear reservoir solves one cell, got {model.grid.n_cells}; use the catchment mesh",
             code="E405",
         )
+    if model.recharge is None:
+        raise SolverError(
+            "the linear reservoir needs a recharge, set [model] recharge", code="E405"
+        )
     lengths = period_lengths(model.time)
     record = model.recharge_native
+    if record is not None and record.periods is not None:
+        if not np.array_equal(record.periods, model.recharge):
+            record = None
     if record is not None:
         start = np.datetime64(model.time.start, "s")
         if record.rates.size == 0 or record.edges[0] > start:
@@ -162,6 +172,9 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     else:
         rate, dur, per = model.recharge[:, 0].copy(), lengths, np.arange(lengths.size)
         mean_rate = np.average(rate, weights=dur)
+    if np.all(model.time.steady):
+        rate = np.bincount(per, weights=rate * dur, minlength=lengths.size) / lengths
+        dur, per = lengths, np.arange(lengths.size)
     tau = tau_seconds(options)
     native = {
         "tau": tau,
@@ -260,6 +273,8 @@ def read(sim: Sim, store, keep=None) -> None:
     storage = frame["reservoir_storage_m"].to_numpy()
     prev = np.concatenate(([nat["s0"]], storage[:-1]))
     storage_rate = (storage - prev) * area / nat["lengths"]
+    if np.all(nat["steady"]):
+        storage_rate = np.zeros_like(storage)  # each period is an equilibrium of its own
     rows = []
     for t in range(len(frame)):
         rows.append((t, "budget_recharge", float(frame["recharge_m_s"].iloc[t]) * area, 0.0))

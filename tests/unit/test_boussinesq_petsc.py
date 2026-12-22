@@ -12,6 +12,7 @@ rows run in every environment):
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 from pathlib import Path
 
@@ -25,10 +26,12 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
+from hydromodpy.model.wells import Well
 from hydromodpy.solvers import _boussinesq_petsc as bp
 from hydromodpy.solvers import boussinesq as bq
 from hydromodpy.solvers import solve
 from hydromodpy.solvers._boussinesq_jacobian import Mesh, Step
+from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
 
 SURFACES = ("regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle")
@@ -206,7 +209,7 @@ def test_single_cell_pumping_activates_lower_obstacle_exactly() -> None:
     res = bp.solve_step(mesh, step, np.array([0.1]), _petsc_runtime(1.0e-10, 30))
     assert res.converged
     np.testing.assert_allclose(res.head, mesh.z_bot, atol=1.0e-12)
-    np.testing.assert_allclose(res.dry_deficit, [0.008], atol=1.0e-12)
+    np.testing.assert_allclose(res.assembly.dry_deficit, [0.008], atol=1.0e-12)
     np.testing.assert_allclose(res.assembly.excess_rate, [0.0], atol=1.0e-12)
 
 
@@ -252,19 +255,19 @@ def test_steep_hillslope_dries_under_zero_recharge_then_rewets() -> None:
 
     head = z_bot + 1.0
     s1 = bp.solve_step(mesh, _hillslope_step(mesh, head, 30.0, 0.0), head, rt)
-    assert s1.converged and np.count_nonzero(s1.dry_deficit > 1.0e-12) >= 1
+    assert s1.converged and np.count_nonzero(s1.assembly.dry_deficit > 1.0e-12) >= 1
 
     s2 = bp.solve_step(mesh, _hillslope_step(mesh, s1.head, 30.0, 0.0), s1.head, rt)
     assert s2.converged
     assert np.min(s2.head - z_bot) >= -1.0e-8
     assert np.max(s2.head - z_bot) < np.max(s1.head - z_bot)
-    assert np.count_nonzero(s2.dry_deficit > 1.0e-12) >= 3
-    assert s2.dry_deficit[-1] == pytest.approx(0.0)
+    assert np.count_nonzero(s2.assembly.dry_deficit > 1.0e-12) >= 3
+    assert s2.assembly.dry_deficit[-1] == pytest.approx(0.0)
 
     rewet = bp.solve_step(mesh, _hillslope_step(mesh, s2.head, 10.0, 2.0e-6), s2.head, rt)
     assert rewet.converged
     assert np.max(rewet.head - z_bot) > 0.5
-    assert np.count_nonzero(rewet.dry_deficit > 1.0e-12) == 0
+    assert np.count_nonzero(rewet.assembly.dry_deficit > 1.0e-12) == 0
 
 
 @needs_petsc
@@ -297,3 +300,30 @@ def test_petsc_option_refusals(options: bq.Options, code: str) -> None:
     with pytest.raises(SolverError) as caught:
         solve(model, "boussinesq", options, Call.local(Path(__file__).parent), build_only=True)
     assert caught.value.code == code
+
+
+@needs_petsc
+@pytest.mark.parametrize("surface", ["complementarity", "vi_obstacle"])
+def test_the_budget_closes_on_the_water_a_dry_cell_can_give(surface: str, scratch) -> None:
+    """A well asks 0.05 m3/s of a triangle that the recharge of the strip cannot feed."""
+    model, _ = _dupuit_strip(recharge=1.0e-9)
+    asked = Well(name="w", layer=0, cell=3, rate=np.array([-0.05]))
+    model = dataclasses.replace(model, wells=(asked,))
+    options = bq.Options(engine="petsc", surface=surface)
+    with pytest.warns(UserWarning, match="dry cells lack .* m3/s in period 1"):
+        sim = solve(model, "boussinesq", options, Call.local(scratch))
+    store = MemoryStore()
+    bq.read(sim, store)
+    assert abs(store.tables["mass_balance"]["percent_error"].iloc[0]) < 0.01
+    well, lack = (store.fields[f"budget_{t}"].sum() for t in ("well", "dry_deficit"))
+    assert well == pytest.approx(-0.05, abs=1e-6)  # stored in single precision
+    assert 0.0 < well + lack + 0.05 < 0.05  # some water is pumped, less than asked
+
+
+@needs_petsc
+def test_a_run_whose_wells_are_fed_writes_no_deficit(scratch) -> None:
+    model, _ = _dupuit_strip()
+    options = bq.Options(engine="petsc", surface="complementarity")
+    store = MemoryStore()
+    bq.read(solve(model, "boussinesq", options, Call.local(scratch)), store)
+    assert "budget_dry_deficit" not in store.fields

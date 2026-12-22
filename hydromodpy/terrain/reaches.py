@@ -399,8 +399,12 @@ def _topological_downstream_order(
             if indegree[down] == 0:
                 queue.append(down)
     if len(order) != len(info):
-        # D8 trees are acyclic; keep insertion order only as a safe fallback.
-        order = list(info)
+        cyclic = sorted(set(info) - set(order))
+        raise TerrainError(
+            f"stream reach graph holds a cycle among link(s) {cyclic}; "
+            "condition the DEM before building reaches",
+            code="E1002",
+        )
     return order
 
 

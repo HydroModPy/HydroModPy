@@ -78,7 +78,8 @@ Example 13 does this.
 A calibration on several states, or a transient run, reads one network per period.
 {toml}`calibration.targets.<name>.state` chooses the one that is scored. The default `auto` takes
 the largest yearly extent of a transient run with complete calendar years, and the last state
-otherwise.
+otherwise. When you give the days compared and they hold no complete year, the run is refused;
+`"last"` then reads the last period of these days.
 
 (other-exits)=
 ## Other ways out

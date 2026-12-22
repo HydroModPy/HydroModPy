@@ -584,18 +584,14 @@ def _piezo_series(call: Call, bss: str, product: str, start: datetime, end: date
         return _empty_frame()
     raw = pd.DataFrame(rows)
     out = pd.DataFrame()
-    for col in ("date_mesure", "timestamp_mesure"):
-        if col in raw.columns:
-            out["datetime"] = parse_datetime_column(raw[col])
-            break
-    if "datetime" not in out.columns:
+    if "date_mesure" in raw.columns:
+        out["datetime"] = parse_datetime_column(raw["date_mesure"])
+    elif "timestamp_mesure" in raw.columns:  # milliseconds since 1970, negative before
+        out["datetime"] = pd.to_datetime(raw["timestamp_mesure"], unit="ms", errors="coerce")
+    else:
         return _empty_frame()
     value_col = "niveau_nappe_eau" if product == "level" else "profondeur_nappe"
-    if value_col not in raw.columns:  # the other column is better than nothing
-        value_col = next(
-            (c for c in ("niveau_nappe_eau", "profondeur_nappe") if c in raw.columns), None
-        )
-    if value_col is None:
+    if value_col not in raw.columns:  # a level is not a depth: no data rather than the other one
         return _empty_frame()
     out["value"] = pd.to_numeric(raw[value_col], errors="coerce")
     out = out.dropna(subset=["datetime", "value"])
@@ -680,7 +676,9 @@ def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Lo
             series,
             reason=f"returned no observations between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}",
             params=params,
-            keep=lambda row: not (row.get("etat_station", "") or "").lower() == "gelée",
+            keep=(lambda row: (row.get("etat_station") or "").lower() != "gelée")
+            if spec.require_observations
+            else None,
             require_observations=spec.require_observations,
         ),
     )

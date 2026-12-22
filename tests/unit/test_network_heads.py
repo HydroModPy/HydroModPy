@@ -271,43 +271,6 @@ def test_network_head_candidates_noding_rings_and_cut_outline():
     assert np.allclose(cut.head_xy[0], [50.0, 50.0])
 
 
-def test_concat_candidates_deduplicates_heads_and_contains_both_traces():
-    _, _, centres, areas, metric = _v_valley()
-    p1 = _xy(centres, 7, 2, 3)
-    p2 = _xy(centres, 7, 4, 1)
-    end = _xy(centres, 7, 8, 3)
-    a = H.HeadCandidates(
-        head_xy=np.array([p1]),
-        reach_end_xy=np.array([end]),
-        map_points_xy=np.array([p1]),
-        forced_cells=np.array([3 * 7 + 3]),
-        n_cut_ends=1,
-    )
-    # Duplicate p1 within 1 mm plus a second distinct head p2.
-    b = H.HeadCandidates(
-        head_xy=np.array([[p1[0] + 0.001, p1[1]], p2]),
-        reach_end_xy=np.array([end, end]),
-        map_points_xy=np.array([p2]),
-        forced_cells=np.array([3 * 7 + 3, 5 * 7 + 3]),
-        n_cut_ends=2,
-    )
-    both = H.concat_candidates(a, b)
-    assert both.n_candidates == 2
-    assert both.n_cut_ends == 3
-    assert both.forced_cells.tolist() == [3 * 7 + 3, 5 * 7 + 3]
-
-    settings = H.HeadsSettings(snap_radius_m=8.0, min_drained_area_m2=0.0)
-    ta = H.trace_from_heads(metric, a, cell_area_m2=areas, settings=settings)
-    tb = H.trace_from_heads(metric, b, cell_area_m2=areas, settings=settings)
-    tab = H.trace_from_heads(metric, both, cell_area_m2=areas, settings=settings)
-    assert np.all(ta.traced <= tab.traced)
-    assert np.all(tb.traced <= tab.traced)
-
-    # Empty candidates concatenate cleanly.
-    empty = _candidates([])
-    assert H.concat_candidates(empty, empty).n_candidates == 0
-
-
 def test_build_network_geometry_with_heads_scores_zero_on_exact_match():
     top, conn, centres, areas, _ = _v_valley()
     line = LineString([_xy(centres, 7, 2, 3), _xy(centres, 7, 8, 3)])

@@ -34,13 +34,19 @@ from hydromodpy.budget import RELEASE_TERMS
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import CalibrationError
 from hydromodpy.model import Model
+from hydromodpy.model.boundaries import Drain, DrainOptions
 from hydromodpy.model.dated import Series
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.properties import CONDUCTIVITY_IDS
 from hydromodpy.options import Options
 from hydromodpy.registry import with_plugins
 from hydromodpy.runs.network import ground_of_model as network_ground
-from hydromodpy.runs.network import prepare_network, score_release, under_recharge
+from hydromodpy.runs.network import (
+    prepare_network,
+    score_release,
+    scored_window,
+    under_recharge,
+)
 from hydromodpy.runs.network_options import NetworkOptions
 from hydromodpy.runs.score import (
     Observed,
@@ -477,6 +483,13 @@ def _log_likelihood(metric: str, pair: Pairs, accuracy: float) -> float:
 # -- a stream network -------------------------------------------------------------------------------
 
 
+def _refuse_check_period(options: Any) -> Any:
+    """Refuse a check on a target that has no series to score on other days."""
+    if options.check_period is not None:
+        raise ValueError(f"check_period is read on a series, not on a {options.kind}: remove it")
+    return options
+
+
 class NetworkTarget(NetworkOptions, TargetOptions):
     """The simulated streams against the mapped ones, by the distance water runs between them.
 
@@ -494,6 +507,8 @@ class NetworkTarget(NetworkOptions, TargetOptions):
         "distance_gap", description="What is made small: the gap, with its sign, or the distance."
     )
 
+    _no_check = model_validator(mode="after")(_refuse_check_period)
+
 
 def fixed_exit(model: BaseModel) -> str | None:
     """The part of [model] whose conductance does not follow K, None when every exit does."""
@@ -510,6 +525,30 @@ def _is_zero(series: Series) -> bool:
     return read_si(series.value, "diffusivity") == 0.0  # zero in any unit
 
 
+def conductivities(keys: Collection[str]) -> list[str]:
+    """The keys that move a hydraulic conductivity."""
+    of_k = tuple(f"model.{name}" for name in CONDUCTIVITY_IDS)
+    return [key for key in keys if ".".join(key.split(".")[:2]) in of_k]
+
+
+def check_the_floor(name: str, model: Model, options: DrainOptions) -> None:
+    """Refuse to look for K on a stream network when the floor of the drains holds a conductance.
+
+    `model` is the one at the low bound of K. A drain at its floor does not follow K.
+    """
+    floor = options.floor
+    if options.band_depth > 0.0:  # the band divides the floor as it divides the conductance
+        floor *= options.bed_thickness / options.band_depth
+    for drain in (one for one in model.boundaries if isinstance(one, Drain)):
+        if np.any((drain.conductance > 0.0) & (drain.conductance <= floor * (1.0 + 1e-9))):
+            raise CalibrationError(
+                f"target {name}: at the low bound of K, [model.drain] floor = {options.floor:g} "
+                "m2/s holds a conductance, which then does not follow K: lower floor or raise "
+                "the low bound",
+                code="E601",
+            )
+
+
 def check_the_exits(
     targets: Mapping[str, TargetOptions], keys: Collection[str], model: BaseModel
 ) -> list[str]:
@@ -523,8 +562,7 @@ def check_the_exits(
     exit_ = fixed_exit(model) if names else None
     if exit_ is None:
         return []
-    of_k = tuple(f"model.{name}" for name in CONDUCTIVITY_IDS)
-    if any(".".join(key.split(".")[:2]) in of_k for key in keys):
+    if conductivities(keys):
         remedy = (
             "remove the conductance, which then follows K"
             if "drain" in exit_
@@ -583,6 +621,11 @@ def prepare_network_target(name: str, options: NetworkTarget, scene: Scene) -> R
     prepared = prepare_network(
         network_ground(scene.model, scene.site), lines, options, period=scene.period
     )
+    # refused here, before the search: a trial that fails is only a failed trial
+    begins, ends = _steps(scene.model)
+    if begins is not None:
+        edges = np.append(begins, ends[-1:])
+        scored_window(prepared.options.state, scene.period, edges, ends.size)
     return ReadyNetwork(options, prepared, prepared.accuracy_m)
 
 
@@ -615,8 +658,14 @@ class BalanceTarget(TargetOptions):
     """The water that leaves the soil against the discharge of a gauge, over whole years.
 
     Over several years what recharges the aquifer and what runs off end at the gauge, give or take
-    the change of storage. No solve is needed, so this fits the soil capacity before the aquifer.
-    The value found absorbs the error of the rain and of the gauge.
+    the change of storage. Both are taken on the delineated catchment:
+
+        Q = R A + Q_runoff        (m3/s)
+
+    with R the mean recharge in m/s on the cells of the basin, A the catchment area in m2 and
+    Q_runoff the land runoff in m3/s, also when streams or lakes route it. No solve is needed, so
+    this fits the soil capacity before the aquifer. The value found absorbs the error of the rain
+    and of the gauge.
     """
 
     kind: Literal["balance"] = "balance"
@@ -624,6 +673,8 @@ class BalanceTarget(TargetOptions):
     stations: list[str] | None = Field(None, description="The gauge, when several were loaded.")
     metric: Literal["mean_gap"] = Field("mean_gap", description="Gap between the two means, m3/s.")
     accuracy: float | str | None = Field(None, description="Standard error of the mean discharge.")
+
+    _no_check = model_validator(mode="after")(_refuse_check_period)
 
 
 @dataclass(frozen=True)
@@ -633,6 +684,7 @@ class ReadyBalance:
     options: BalanceTarget
     observed: Observed
     seconds: np.ndarray  # length of each period
+    area: float  # m2, the delineated catchment
     accuracy: float
     needs: frozenset[str] = frozenset()
     solves: bool = False
@@ -645,8 +697,15 @@ class ReadyBalance:
         return _one_number("catchment", float(mean))
 
 
+GAUGE_ERROR = 0.05
+"""Share of the mean discharge taken as its standard error: the usual error of a gauged volume."""
+
+
 def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBalance:
-    """Keep the calendar years a gauge covers."""
+    """Keep the calendar years a gauge covers.
+
+    A steady period is left out: it is solved under the mean of all periods, not under its own.
+    """
     as_series = SeriesTarget(observed=options.observed, metric="rmse", stations=options.stations)
     records = _records(name, as_series, "discharge", scene)
     if len(records) != 1:
@@ -660,39 +719,74 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
             'regime = "transient" to its phase',
             code="E601",
         )
-    observed = observed_on(
-        begins, ends, "discharge", _si_series(records[0], "discharge"), scene.period
-    )
+    series = _si_series(records[0], "discharge")
+    observed = observed_on(begins, ends, "discharge", series, scene.period)
+    values = np.where(scene.model.time.steady, np.nan, observed.values)
     seconds = (ends - begins).astype(np.int64).astype(float)
     middle = begins + (ends - begins) // 2
-    years = middle.astype("datetime64[Y]").astype(int) + 1970
+    years = middle.astype("datetime64[Y]")
+    days = _gauged_days(series)
+    period = np.minimum(np.searchsorted(ends, days, side="right"), ends.size - 1)
+    inside = (days >= begins[0]) & (days < ends[-1]) & np.isfinite(values)[period]
+    gauged = days[inside].astype("datetime64[Y]")
     kept = np.zeros(years.size, dtype=bool)
     for year in np.unique(years):
-        days = 365 + (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0))
-        gauged = seconds[(years == year) & np.isfinite(observed.values)].sum() / 86400.0
-        kept |= (years == year) & (gauged >= GAUGED_SHARE_OF_A_YEAR * days)
+        first, after = (np.datetime64(y, "D") for y in (year, year + np.timedelta64(1, "Y")))
+        whole = (after - first).astype(int)
+        if np.count_nonzero(gauged == year) >= GAUGED_SHARE_OF_A_YEAR * whole:
+            kept |= years == year
     if not kept.any():
         raise CalibrationError(
             f"target {name}: the gauge covers no calendar year of the run at 90 %", code="E601"
         )
-    values = np.where(kept, observed.values, np.nan)
+    values = np.where(kept, values, np.nan)
     accuracy = (
         read_si(options.accuracy, "discharge")
         if options.accuracy is not None
-        else 0.05 * float(np.nanmean(values))  # the usual error of a gauged volume
+        else GAUGE_ERROR * float(np.nanmean(values))
     )
     return ReadyBalance(
-        options, Observed(values, observed.days, observed.step_days), seconds, accuracy
+        options,
+        Observed(values, observed.days, observed.step_days),
+        seconds,
+        float(scene.site.metadata["catch_area"]) * 1.0e6,
+        accuracy,
+    )
+
+
+def _gauged_days(series: Any) -> np.ndarray:
+    """The days the record of a gauge holds a value for.
+
+    A value stands for the usual step of its record, and for its calendar month or year when the
+    step is that long.
+    """
+    import pandas as pd
+
+    step = 1.0  # a lone reading has no step, it stands for its day
+    if series.size > 1:
+        step = float(np.median(np.diff(series.index.values)) / np.timedelta64(1, "D"))
+    stamps = series.index[np.isfinite(series.to_numpy())]
+    if step < 28.0:
+        first = stamps.normalize().values.astype("datetime64[D]")
+        held = first[:, None] + np.arange(max(round(step), 1)).astype("timedelta64[D]")
+        return np.unique(held)
+    spans = stamps.to_period("M" if step < 300.0 else "Y")
+    return np.unique(
+        np.concatenate(
+            [pd.date_range(span.start_time, span.end_time, freq="D").values for span in spans]
+        ).astype("datetime64[D]")
     )
 
 
 def score_balance(ready: ReadyBalance, model: Model, outputs: Outputs | None) -> Misfit:
     """The mean of recharge and runoff over the years kept, minus the one of the gauge."""
     inside = catchment_cells(model.descent)
-    area = np.asarray(model.grid.area) * (1.0 if inside is None else inside)
-    water = np.asarray(model.recharge) @ area
-    if model.runoff is not None:
-        water = water + model.runoff
+    if inside is None:
+        inside = (np.asarray(model.column.idomain) > 0).any(axis=0)
+    area = np.asarray(model.grid.area) * inside
+    water = np.asarray(model.recharge) @ (area / area.sum()) * ready.area
+    if model.catchment_runoff is not None:
+        water = water + model.catchment_runoff
     kept = np.isfinite(ready.observed.values)
     weights = ready.seconds[kept]
     signed = float(np.average((water - ready.observed.values)[kept], weights=weights))

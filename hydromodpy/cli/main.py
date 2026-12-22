@@ -11,7 +11,9 @@ options, an option that takes a list may be repeated and a boolean is a flag. Th
 from __future__ import annotations
 
 import argparse
+import csv
 import inspect
+import io
 import json
 import sys
 import types
@@ -166,7 +168,9 @@ def printed(result: Any, form: str) -> str:
     if isinstance(result, dict):
         rows = [(k, v) for k, v in result.items() if v is not None]
         if form == "csv":
-            return "\n".join(f"{k},{v}" for k, v in rows)
+            text = io.StringIO()
+            csv.writer(text, lineterminator="\n").writerows(rows)
+            return text.getvalue().rstrip("\n")
         width = max((len(str(k)) for k, _ in rows), default=0)
         return "\n".join(f"{k!s:<{width}}  {v}" for k, v in rows)
     return "\n".join(map(str, result)) if isinstance(result, list) else str(result)

@@ -445,12 +445,29 @@ no mesh for its shape, it warns. The table lists the checks that the sections ab
 | What is checked | Rule | What happens |
 |---|---|---|
 | Solver and mesh | the solver reads the engine of `[mesh]` | refused when the file is read |
+| Refinement tables | {toml}`mesh.rivers`, {toml}`mesh.lakes`, {toml}`mesh.wells` and `[[mesh.zones]]` require a generated `triangle` or `voronoi` mesh | refused when the file is read |
 | River size | {toml}`mesh.rivers.cell_size` at most {toml}`mesh.cell_size` | refused |
 | Voronoi build | each cell covers its generator, the faces lie on their lines, river chains are connected, the areas add up to the domain | the build stops |
 | Top and bottom | one valid cell at least, and the bottom strictly below the top on every valid cell | refused with E101 |
 | Cell shape | no triangle corner under 20 degrees, no concave cell, and on a mesh that is not orthogonal no face crossed more than 0.25 of its length from its middle | warning at build |
 | Imported triangulation | no vertex inside an edge that does not hold it | a T-junction is refused with its coordinates, duplicate vertices warn |
 | Wells | a well given by coordinates lies in the mesh | refused with E101 |
+
+A script can inspect the geometry of any grid on demand from `run.grid()`. Calling
+`quality(grid)` returns a `MeshQA` summary with the quantiles of cell area, size, neighbor
+ratio, center offset, non-orthogonality, bisection offset and corner angles, and the counts of
+sharp triangles and concave cells. Calling `cell_quality(grid)` returns the eight per-cell
+arrays `cell_area`, `neighbour_ratio`, `center_offset`, `nonorthogonality`,
+`bisection_offset`, `min_angle`, `max_angle` and `concavity` (how far the largest corner
+exceeds 180 degrees, zero on convex cells).
+
+```python
+from hydromodpy.mesh.quality import cell_quality, quality
+
+grid = run.grid()
+report = quality(grid)
+fields = cell_quality(grid)
+```
 
 (mesh-catchment-fraction)=
 ## 10. The catchment of a cell

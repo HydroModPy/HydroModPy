@@ -55,7 +55,29 @@ OPTIONS = [
         {"engine": "triangle", "lakes": {"dam_cell_size": 30.0, "hfb_buffer": "10 m"}},
         id="lake_wall_zone_thinner_than_a_cell",
     ),
+    pytest.param({"engine": "regular", "rivers": "20 m"}, id="rivers_on_regular"),
+    pytest.param({"engine": "regular", "lakes": "20 m"}, id="lakes_on_regular"),
+    pytest.param({"engine": "regular", "wells": "20 m"}, id="wells_on_regular"),
+    pytest.param(
+        {"engine": "regular", "zones": [{"above_stream": "2 m", "cell_size": "20 m"}]},
+        id="zones_on_regular",
+    ),
+    pytest.param({"engine": "catchment", "rivers": "20 m"}, id="rivers_on_catchment"),
+    pytest.param({"engine": "catchment", "lakes": "20 m"}, id="lakes_on_catchment"),
+    pytest.param({"engine": "catchment", "wells": "20 m"}, id="wells_on_catchment"),
+    pytest.param(
+        {"engine": "catchment", "zones": [{"above_stream": "2 m", "cell_size": "20 m"}]},
+        id="zones_on_catchment",
+    ),
+    pytest.param(
+        {"engine": "triangle", "path": "x.msh", "rivers": "20 m"},
+        id="rivers_on_read_mesh",
+    ),
 ]
+
+
+def test_a_plugin_engine_is_not_refused_refinement_tables():
+    P.check(MeshOptions.model_validate({"engine": "custom", "rivers": "20 m", "wells": "15 m"}))
 
 
 @pytest.mark.parametrize("options", OPTIONS)

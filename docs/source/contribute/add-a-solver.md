@@ -1,6 +1,6 @@
 # Add a solver
 
-A solver is a module with eight names and three functions. It can stay a file next to your
+A flow solver is a module with nine names and three functions. It can stay a file next to your
 script while you work on it, because `hmp.solve` accepts a module where it accepts a name.
 The docstring of `hydromodpy/solvers/__init__.py` states the whole contract.
 
@@ -29,6 +29,7 @@ from hydromodpy.solvers.transport import Duration
 KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset({"properties", "recharge", "west", "east", "head_rule"})
+BOUNDARY_TYPES = (FixedHead,)
 MESHES = frozenset({"regular"})
 COLUMN = centre_column
 MUTABLE = frozenset()
@@ -107,6 +108,7 @@ any solve.
 | `KIND` | `"flow"`, or `"transport"` for a solute or particles |
 | `REQUIRES` | what a transport needs of its flow, empty for a flow |
 | `SUPPORTS` | the parts of a project the solver reads, anything else is refused |
+| `BOUNDARY_TYPES` | the classes of `model.boundaries` a flow reads, anything else is refused |
 | `MESHES` | the mesh engines it reads |
 | `COLUMN` | the rule that places the layers of the Model |
 | `MUTABLE` | the Model fields a rerun may change, empty when there is no rerun |

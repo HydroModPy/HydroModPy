@@ -94,7 +94,7 @@ class MeshInputs:
     zones: tuple = ()  # refinement regions of sizing.py
     lake_structures: tuple = ()  # size rules of sizing.py for lake refinement
     triangulation: Triangulation | None = None
-    dem: np.ndarray | None = None  # DEM on `grid`, for the height above the streams
+    notes: tuple[str, ...] = ()  # notes gathered while preparing the inputs
 
 
 @dataclass(frozen=True)

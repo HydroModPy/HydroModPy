@@ -303,3 +303,37 @@ def test_require_positive_storage_laws():
         convertible=active,
         steady=np.array([False]),
     )
+
+
+def test_a_table_that_is_not_in_the_project_folder_is_refused(tmp_path):
+    zonal = {"K": PropertyValue(zones="s", path="zones.csv")}
+    supports = {"s": _support(x=[X0 + 12.0])}
+    with pytest.raises(ConfigError, match=r"no file .*zones\.csv") as exc:
+        map_properties(zonal, _quad_grid(), _column(1, 4), supports=supports, folder=tmp_path)
+    assert exc.value.code == "E101"
+
+
+def test_a_vertical_conductivity_that_misses_an_active_cell_is_refused():
+    supports = {"s": _support(x=[X0 + 12.0])}
+    raster = Raster(
+        values=np.array([[1e-5, 1e-5], [-9999.0, -9999.0]]),
+        transform=(10.0, 0.0, X0, 0.0, -10.0, Y0 + 20.0),
+        crs="EPSG:2154",
+        nodata=-9999.0,
+    )
+    properties = {"K": PropertyValue(value=1e-4), "Kv": PropertyValue(map="m")}
+    with pytest.raises(SolverError, match="Kv is non-positive") as exc:
+        map_properties(
+            properties, _quad_grid(), _column(1, 4), supports=supports, maps={"m": raster}
+        )
+    assert exc.value.code == "E405"
+
+
+@pytest.mark.parametrize(
+    "cuts", [[800.0, "10 %"], ["90 %", 100.0], [500.0, "50 %"]], ids=["m%", "%m", "equal"]
+)
+def test_cuts_that_mix_metres_and_shares_increase_on_the_domain(cuts):
+    options = ZoneOptions(x=cuts, names=["a", "b", "c"])
+    with pytest.raises(ConfigError, match="must increase") as exc:
+        build_support("s", options, (0.0, 0.0, 1000.0, 1000.0))
+    assert exc.value.code == "E101"

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from hydromodpy.calibration.parameters import Parameter, Space
@@ -20,11 +21,13 @@ from hydromodpy.calibration.uncertainty import (
     Misfit,
     Signed,
     Width,
+    _cost_of_metric,
     linearised,
     steps,
     tolerance,
 )
-from hydromodpy.scoring import log_floor
+from hydromodpy.runs.score import Pairs, score_pairs
+from hydromodpy.scoring import cost_of, log_floor
 
 FORBIDDEN = ("posterior", "FOSM", "sandwich", "Jacobian")
 
@@ -511,3 +514,19 @@ def test_a_negative_discharge_does_not_break_the_logarithms():
     misfit = _misfit(simulated, observed, [simulated * 1.02], metric="nse_log", accuracy=None)
     width = linearised(space, np.array([5.0]), np.array([0.1]), [misfit]).widths["p0"]
     assert math.isfinite(width.low) and width.low < 5.0 < width.high
+
+
+@pytest.mark.parametrize("metric", ["nse_seasonal", "reservoir", "bfi_error"])
+def test_the_width_computes_the_cost_of_the_search_on_dated_values(metric):
+    days = pd.date_range("2001-01-31", periods=72, freq="ME")
+    times = (days - days[0]).days.to_numpy(dtype=float)
+    rng = np.random.default_rng(0)
+    observed = 2.0 + np.sin(2 * np.pi * times / 365.25) + 0.2 * rng.random(72)
+    simulated = observed + 0.3 * rng.random(72)
+    misfit = Misfit(
+        "t", metric, 1.0, simulated, observed, np.zeros(72, dtype=int), np.empty((1, 72)),
+        np.empty((0, 2, 72)), days=times, step_days=30.4,
+    )  # fmt: skip
+    searched = cost_of(metric, score_pairs(metric, Pairs(simulated, observed, times, 30.4)))
+    found = _cost_of_metric(misfit, simulated, observed)
+    assert found == pytest.approx(searched, nan_ok=True)
