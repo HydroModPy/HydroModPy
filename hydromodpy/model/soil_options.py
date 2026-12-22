@@ -1,45 +1,100 @@
-"""Pydantic options and cross-section refusal rules for ``[flow.sinks_sources.recharge.soil]``.
+"""Options and cross-section refusal rules for `[model.soil]`.
 
-Bare numeric depths are in mm and bare durations are in days; unit-tagged strings
-(``"12 cm"``, ``"1 week"``) are converted into those units at validation.
+Soil depths (`capacity`) and durations (`transit_time`, `runoff_time`, `runoff_lag`) require
+an explicit unit as text (`"100 mm"`, `"5 days"`); bare non-zero numbers are refused.
+Fractions accept a dimensionless float in `[0, 1]` or a percentage string (`"10 %"`).
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+import numpy as np
+from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from hydromodpy.model.soil_laws import LAWS
-from hydromodpy.units import parse, to_si
+from hydromodpy.options import Options
+from hydromodpy.units import parse, read_si, to_si
 
 SPINUP_MIN_RUN_DAYS = 52 * 7  # 52 weekly periods cover 364 days
 READS_ALPHA = frozenset({"fao56"})
-_SOIL = "[flow.sinks_sources.recharge.soil]"
-_UNIT = {
-    "ru": ("length", "mm"),
-    "runoff_time": ("time", "day"),
-    "runoff_lag": ("time", "day"),
-    "transit_time": ("time", "day"),
-}
+_SOIL = "[model.soil]"
 
 
-def _in_unit(name: str, text: str) -> float:
-    kind, unit = _UNIT[name]
-    try:
-        number, written = parse(text)
-    except ValueError as exc:
-        raise ValueError(f"{name} = {text!r} needs a number and unit like '120 {unit}'.") from exc
-    if not written:
-        raise ValueError(f'{name} = "{text}" has no unit; write a number ({unit}) or add a unit.')
-    factor, target = to_si(1.0, written, kind), to_si(1.0, unit, kind)
-    return number if factor == target else number * factor / target
+def _unit_value(value: Any, kind: str, target_unit: str, example: str) -> float:
+    """Convert a unit-tagged text (or bare 0) into `target_unit`; refuse bare non-zero numbers."""
+    if isinstance(value, bool):
+        raise ValueError(f'a boolean is not a quantity; write "{example}"')
+    if isinstance(value, str):
+        number, written = parse(value)
+        if not written.strip():
+            raise ValueError(f'write the unit, for example "{value.strip()} {target_unit}"')
+        factor = to_si(1.0, written, kind)
+        target = to_si(1.0, target_unit, kind)
+        out = number if factor == target else number * factor / target
+    else:
+        num = float(value)
+        if not np.isfinite(num):
+            raise ValueError("value must be finite")
+        if num != 0.0:
+            raise ValueError(f'write the unit, for example "{num:g} {target_unit}"')
+        out = 0.0
+    if not np.isfinite(out):
+        raise ValueError("value must be finite")
+    return float(out)
 
 
-class SeasonalKc(BaseModel):
+def as_soil_depth(value: Any) -> float:
+    """Soil depth in mm from a text like `"100 mm"` or `"12 cm"`, or bare `0`."""
+    return _unit_value(value, "length", "mm", "100 mm")
+
+
+def as_soil_days(value: Any) -> float:
+    """Soil routing duration in days from a text like `"5 days"` or `"1 week"`, or bare `0`."""
+    return _unit_value(value, "time", "days", "5 days")
+
+
+def as_fraction(value: Any) -> float:
+    """Dimensionless fraction from a float or a percentage string like `"10 %"`."""
+    if isinstance(value, bool):
+        raise ValueError('a boolean is not a fraction; write a number or "10 %"')
+    val = read_si(value, "fraction")
+    if not np.isfinite(val):
+        raise ValueError("fraction must be finite")
+    return val
+
+
+SoilDepth = Annotated[float, BeforeValidator(as_soil_depth)]
+SoilDays = Annotated[float, BeforeValidator(as_soil_days)]
+Fraction = Annotated[float, BeforeValidator(as_fraction)]
+
+
+class SoilCapacity(Options):
+    """Available water capacity: a depth with unit (`"100 mm"`), or a map of `[data.maps]`."""
+
+    shorthand = "value"
+    choices = ({"value": (), "map": ("mean",)},)
+
+    value: SoilDepth | None = Field(
+        None, ge=0.0, le=1000.0, description='Available water capacity with unit, e.g. "100 mm".'
+    )
+    map: str | None = Field(None, description="Name of a capacity map in [data.maps], in mm.")
+    mean: SoilDepth | None = Field(
+        None, ge=0.0, le=1000.0, description='Basin mean scaling the map, e.g. "120 mm".'
+    )
+
+    @model_validator(mode="after")
+    def _value_or_map(self) -> SoilCapacity:
+        if self.value is None and self.map is None:
+            raise ValueError('write a depth like "100 mm", or { map = "<name>" }')
+        if self.mean is not None and self.map is None:
+            raise ValueError("mean scales a capacity map: write map, or value alone")
+        return self
+
+
+class SeasonalKc(Options):
     """Trapezoidal seasonal crop coefficient over the 365-day year (ESPERE, BRGM RP-69538-FR)."""
 
-    model_config = ConfigDict(extra="forbid")
     low: float = Field(ge=0.0, le=2.0, description="Out-of-season kc, -.")
     high: float = Field(ge=0.0, le=2.0, description="Full-cover kc, -.")
     months: tuple[int, int, int, int] = Field(description="Planting, cover, senescence, harvest.")
@@ -48,188 +103,207 @@ class SeasonalKc(BaseModel):
     @classmethod
     def _ordered_season(cls, months: tuple[int, ...]) -> tuple[int, ...]:
         if any(not 1 <= m <= 12 for m in months) or len(set(months)) != 4:
-            raise ValueError(f"months = {list(months)}: write four distinct months (1-12).")
+            raise ValueError(f"months = {list(months)}: write four distinct months (1-12)")
         if sum(months[i] > months[(i + 1) % 4] for i in range(4)) != 1:
-            raise ValueError(f"months = {list(months)} do not follow one season in calendar order.")
+            raise ValueError(f"months = {list(months)} do not follow one season in calendar order")
         return months
 
 
-class SnowOptions(BaseModel):
-    """Linear snowpack accumulation and melt driven by daily air temperature."""
+class SnowOptions(Options):
+    """[model.soil.snow] linear snowpack accumulation and melt driven by daily temperature."""
 
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(description="Whether snowpack is active. Required.")
     melt_start: float = Field(0.0, ge=-10.0, le=10.0, description="Zero-melt temperature, degC.")
     melt_full: float = Field(6.0, ge=-5.0, le=15.0, description="Full-melt temperature, degC.")
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """`true` is the default snowpack."""
+        return {} if value is True else value
 
     @model_validator(mode="after")
     def _melt_order(self) -> SnowOptions:
         if self.melt_full <= self.melt_start:
             raise ValueError(
-                f"melt_full ({self.melt_full:g}) must exceed melt_start ({self.melt_start:g}) degC."
+                f"melt_full ({self.melt_full:g}) must exceed melt_start ({self.melt_start:g}) degC"
             )
         return self
 
 
-class SoilOptions(BaseModel):
-    """Configuration of the daily soil water balance reservoir."""
+class SoilOptions(Options):
+    """[model.soil] daily vertical soil water balance reservoir."""
 
-    model_config = ConfigDict(extra="forbid")
-    method: str = Field("fao56", description="Storage law (LAWS key).")
-    ru: float = Field(ge=0.0, le=1000.0, description="Available water capacity, mm.")
-    alpha: float = Field(
+    shorthand = "capacity"
+
+    method: str = Field(
+        "fao56", description="Storage law: fao56, thornthwaite, dingman, edijatno_michel."
+    )
+    capacity: SoilCapacity = Field(
+        description='Available water capacity, e.g. "100 mm" or { map = "ru_map" }.'
+    )
+    alpha: Fraction = Field(
         0.45,
         gt=0.0,
         le=1.0,
-        description="Share of RU above which ETR runs at the full rate (1 - FAO-56 p), -.",
+        description="Share of capacity above which ETR runs at full rate (fao56 only), -.",
     )
     kc: Annotated[float, Field(ge=0.0, le=2.0)] | SeasonalKc = Field(
-        1.0, description="Crop factor, -."
+        1.0, description="Crop coefficient, -."
     )
-    impervious_fraction: float = Field(0.0, ge=0.0, lt=1.0, description="Sealed surface share, -.")
-    bypass_fraction: float = Field(0.0, ge=0.0, lt=1.0, description="Soil bypass share, -.")
-    transit_time: float = Field(0.0, ge=0.0, le=30.0, description="Recharge transit time, days.")
+    impervious_fraction: Fraction = Field(
+        0.0, ge=0.0, lt=1.0, description='Sealed surface share, e.g. "10 %" or 0.1.'
+    )
+    bypass_fraction: Fraction = Field(0.0, ge=0.0, lt=1.0, description="Soil bypass share, -.")
+    transit_time: SoilDays = Field(
+        0.0, ge=0.0, le=30.0, description='Recharge transit time with unit, e.g. "5 days".'
+    )
     curve_number: float | None = Field(None, ge=30.0, le=98.0, description="SCS CN (AMC II), -.")
-    infiltration_ratio: float = Field(
-        1.0, ge=0.0, le=1.0, description="Aquifer share of excess, -."
+    infiltration_ratio: Fraction = Field(
+        1.0, ge=0.0, le=1.0, description="Aquifer share of soil excess, -."
     )
-    runoff_time: float = Field(1.0, ge=0.0, le=10.0, description="CN routing time, days.")
-    runoff_lag: float = Field(0.0, ge=0.0, le=5.0, description="CN pure lag, days.")
-    snow: SnowOptions | None = Field(None, description="Optional snowpack.")
+    runoff_time: SoilDays = Field(
+        1.0, ge=0.0, le=10.0, description='CN runoff routing time with unit, e.g. "1 day".'
+    )
+    runoff_lag: SoilDays = Field(
+        0.0, ge=0.0, le=5.0, description='CN runoff travel lag with unit, e.g. "1 day".'
+    )
+    snow: SnowOptions | None = Field(
+        None, description="Optional snowpack: true or { melt_start, melt_full }."
+    )
     spinup: Literal["first_year", "none"] = Field("first_year", description="Initial state mode.")
 
-    @field_validator(*_UNIT, mode="before")
+    @field_validator("snow", mode="before")
     @classmethod
-    def _parse_unit_text(cls, value: object, info) -> object:
-        return _in_unit(info.field_name, value) if isinstance(value, str) else value
-
-    @field_validator("snow")
-    @classmethod
-    def _disabled_snow_is_none(cls, snow: SnowOptions | None) -> SnowOptions | None:
-        return snow if snow is not None and snow.enabled else None
+    def _false_snow_is_none(cls, value: Any) -> Any:
+        return None if value is False else value
 
     @field_validator("method")
     @classmethod
     def _known_method(cls, method: str) -> str:
         if method not in LAWS:
-            raise ValueError(f"method = {method!r} is unknown; choose from {', '.join(LAWS)}.")
+            raise ValueError(f"method = {method!r} is unknown; choose from {', '.join(LAWS)}")
         return method
 
     @model_validator(mode="after")
     def _alpha_only_where_read(self) -> SoilOptions:
         if "alpha" in self.model_fields_set and self.method not in READS_ALPHA:
             raise ValueError(
-                f'alpha is read by {", ".join(sorted(READS_ALPHA))} only, not "{self.method}".'
+                f'alpha is read by {", ".join(sorted(READS_ALPHA))} only, not "{self.method}"'
             )
         return self
 
+    @property
+    def capacity_mm(self) -> float | None:
+        """Configured basin-mean capacity in mm, or None when taken directly from a map."""
+        return self.capacity.mean if self.capacity.map is not None else self.capacity.value
+
 
 def has_soil(soil: SoilOptions | None) -> bool:
-    """Trait ``soil``: true when the run declares a soil reservoir."""
+    """Trait `soil`: true when the run declares `[model.soil]`."""
     return soil is not None
 
 
-def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(
-    flow, data, recharge_estimates
-) -> str | None:
-    """Refuse loaded recharge/runoff beside the soil, or missing precipitation/ETP."""
-    if flow.sinks_sources.recharge.soil is None:
+def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(model, data) -> str | None:
+    """Refuse doubled forcing or missing weather beside `[model.soil]`."""
+    soil = model.soil
+    if soil is None:
         return None
-    kinds = set(data.types)
-    if recharge_estimates is not None and recharge_estimates.compare_loaded:
-        kinds -= {"recharge", "runoff"}
-    if "recharge" in kinds:
-        return f'{_SOIL} computes recharge; remove "recharge" from data.types or remove soil.'
-    if "runoff" in kinds:
-        return '[data.runoff] double-counts runoff in soil mode; remove "runoff" from data.types.'
-    if data.precipitation is None or not data.precipitation.sources:
-        return f"{_SOIL} requires daily precipitation; add [[data.precipitation.sources]]."
-    if data.etp is None or not (data.etp.sources or data.etp.formula):
+    if model.recharge is not None and model.recharge.has_series:
+        return f"{_SOIL} computes recharge while [model] recharge sets a value: remove one"
+    if model.recharge is not None and "spread" in model.recharge.model_fields_set:
+        return f"[model] recharge spread is not read with {_SOIL}: remove it"
+    if model.evapotranspiration is not None and model.evapotranspiration.rate is not None:
         return (
-            f"{_SOIL} requires daily ETP; add [[data.etp.sources]], or [data.etp] formula with "
-            "a daily temperature."
+            f"{_SOIL} supplies residual ETP while [model.evapotranspiration] sets rate: remove one"
         )
+    compare = model.recharge_estimates is not None and model.recharge_estimates.compare_loaded
+    if not compare and data.recharge is not None:
+        return f"{_SOIL} computes recharge while [data.recharge] loads it: remove [data.recharge] or {_SOIL}"
+    if not compare and data.runoff is not None:
+        return (
+            f"{_SOIL} computes runoff while [data.runoff] loads it: remove [data.runoff] or {_SOIL}"
+        )
+    if data.precipitation is None or not data.precipitation.sources:
+        return f"{_SOIL} requires daily precipitation: add [data.precipitation] or remove {_SOIL}"
+    if data.pet is None or not (data.pet.sources or data.pet.formula):
+        return (
+            f"{_SOIL} requires daily potential evapotranspiration: add [data.pet] or remove {_SOIL}"
+        )
+    if soil.snow is not None and data.temperature is None:
+        return f"{_SOIL} snow reads the daily temperature: add [data.temperature]"
+    if soil.capacity.map is not None:
+        if data.soil_capacity is not None:
+            return f"{_SOIL} capacity.map and [data.soil_capacity] both give a capacity map: remove one"
+        if soil.capacity.map not in data.maps:
+            return f"{_SOIL} reads map {soil.capacity.map!r}: add [data.maps.{soil.capacity.map}] or write a depth"
     return None
 
 
-def refuse_a_soil_recharge_that_cannot_reach_the_streams(flow) -> str | None:
-    """Refuse disabled recharge or a lake without drainage-routed streams in soil mode."""
-    sinks = flow.sinks_sources
-    if sinks.recharge.soil is None:
+def refuse_a_soil_recharge_that_cannot_reach_the_streams(model) -> str | None:
+    """Refuse a lake without drainage-routed streams in soil mode."""
+    if model.soil is None:
         return None
-    if not sinks.recharge.enabled:
-        return f"{_SOIL} computes recharge while recharge.enabled = false; enable recharge or remove soil."
-    lakes = {k: v for k, v in sinks.lakes.items() if v.enabled}
-    networks = {k: v for k, v in sinks.sfr.items() if v.enabled}
-    if lakes and not networks:
-        return "[flow.sinks_sources.lakes] needs a [flow.sinks_sources.sfr] network in soil mode."
-    for name, net in networks.items():
-        if lakes and not net.route_drainage:
-            return f"[flow.sinks_sources.sfr.{name}] sets route_drainage = false with a lake in soil mode."
+    if model.lakes and not model.streams:
+        return f"{_SOIL} with [model.lakes] needs a [model.streams] network: add [model.streams] or remove {_SOIL}"
+    for name, net in model.streams.items():
+        if model.lakes and not net.route_drainage:
+            return f"[model.streams.{name}] sets route_drainage = false beside [model.lakes] and {_SOIL}"
     return None
 
 
-def refuse_soil_precipitation_in_parts(flow, data) -> str | None:
-    """Refuse a precipitation that leaves the rain or the snow out of the balance."""
-    if flow.sinks_sources.recharge.soil is None or data.precipitation is None:
+def refuse_soil_precipitation_in_parts(model, data) -> str | None:
+    """Refuse precipitation that omits rain or snow in soil mode."""
+    if model.soil is None or data.precipitation is None:
         return None
     for src in data.precipitation.sources:
         asked = src.components
         if asked is not None and set(asked) not in ({"total"}, {"liquid", "solid"}):
-            return (
-                f"[data.precipitation] components = {list(asked)!r}: the soil needs the whole "
-                'rain, write ["total"].'
-            )
+            return f'[data.precipitation] components = {list(asked)!r} omits part of the rain for {_SOIL}: write ["total"]'
     return None
 
 
-def refuse_a_soil_run_the_time_cannot_carry(flow, simulation) -> str | None:
-    """Refuse missing time window, run shorter than spinup year, or steady first period."""
-    soil = flow.sinks_sources.recharge.soil
+def refuse_a_soil_run_the_time_cannot_carry(model, run) -> str | None:
+    """Refuse missing dates, a run shorter than one year for spinup, or a steady first period."""
+    soil = model.soil
     if soil is None:
         return None
-    time = simulation.time
-    if time is None:
-        return (
-            f"{_SOIL} requires [simulation.time] with start_datetime, end_datetime and step_value."
-        )
-    run_days = (time.end_datetime - time.start_datetime).days + 1
+    if run.start is None:
+        return f"{_SOIL} runs daily: write [run] start, end and step"
+    run_days = (run.end - run.start).days + 1
     if soil.spinup == "first_year" and run_days < SPINUP_MIN_RUN_DAYS:
         return (
-            f'spinup = "first_year" needs >= {SPINUP_MIN_RUN_DAYS} days (got {run_days}); '
-            'set spinup = "none" or extend [simulation.time].'
+            f'{_SOIL} spinup = "first_year" needs >= {SPINUP_MIN_RUN_DAYS} days (got {run_days}): '
+            'write [model.soil] spinup = "none" or widen [run] start/end'
         )
-    if flow.flow_regime == "transient" and flow.first_period_steady:
+    if run.regime == "transient" and run.first_period == "steady":
         return (
-            f"{_SOIL} cannot use first_period_steady = true (solves period 0 under one day's recharge); "
-            'set first_period_steady = false and [flow.ic] kind = "steady_state".'
+            f"{_SOIL} gives period 0 one day of recharge: "
+            'write [run] first_period = "transient" and [model] initial = "steady"'
         )
     return None
 
 
-def refuse_a_comparison_the_run_cannot_make(flow, data, recharge_estimates) -> str | None:
-    """Refuse inconsistent [recharge_estimates] soil_methods, soil or compare_loaded settings."""
-    if recharge_estimates is None:
+def refuse_a_comparison_the_run_cannot_make(model, data) -> str | None:
+    """Refuse inconsistent `[model.recharge_estimates]` soil_methods, soil or compare_loaded."""
+    estimates = model.recharge_estimates
+    if estimates is None:
         return None
-    soil = flow.sinks_sources.recharge.soil
-    methods = recharge_estimates.soil_methods
+    soil = model.soil
+    methods = estimates.soil_methods
     uses_laws = methods == "all" or any(m in LAWS for m in methods)
-    if uses_laws and soil is None and recharge_estimates.soil is None:
-        return (
-            "[recharge_estimates] soil_methods needs a soil section; add [recharge_estimates.soil]."
-        )
-    if recharge_estimates.soil is not None and soil is not None:
-        return f"[recharge_estimates.soil] duplicates {_SOIL}; remove [recharge_estimates.soil]."
-    if recharge_estimates.compare_loaded and soil is None:
-        return "[recharge_estimates] compare_loaded applies only to a soil run; remove it."
-    if recharge_estimates.compare_loaded and "recharge" not in set(data.types):
-        return '[recharge_estimates] compare_loaded requires "recharge" in data.types.'
+    if uses_laws and soil is None and estimates.soil is None:
+        return "[model.recharge_estimates] soil_methods needs a soil: add [model.recharge_estimates.soil] or [model.soil]"
+    if estimates.soil is not None and soil is not None:
+        return f"[model.recharge_estimates.soil] duplicates {_SOIL}: remove [model.recharge_estimates.soil]"
+    if estimates.compare_loaded and soil is None:
+        return f"[model.recharge_estimates] compare_loaded needs {_SOIL}: add {_SOIL} or remove compare_loaded"
+    if estimates.compare_loaded and data.recharge is None:
+        return "[model.recharge_estimates] compare_loaded needs [data.recharge]: add [data.recharge] or remove compare_loaded"
     return None
 
 
-def refuse_a_soil_raster_without_the_soil(flow, data) -> str | None:
-    """Refuse soil rasters declared when the run has no soil section."""
-    if flow.sinks_sources.recharge.soil is not None:
+def refuse_a_soil_raster_without_the_soil(model, data) -> str | None:
+    """Refuse soil rasters declared when the run has no `[model.soil]`."""
+    if model.soil is not None:
         return None
     for family, section in (
         ("soil_capacity", data.soil_capacity),
@@ -238,15 +312,13 @@ def refuse_a_soil_raster_without_the_soil(flow, data) -> str | None:
         ("infiltration_ratio", data.infiltration_ratio),
     ):
         if section is not None:
-            return (
-                f"[data.{family}] is used only by {_SOIL}; declare soil or remove [data.{family}]."
-            )
+            return f"[data.{family}] is read only by {_SOIL}: add {_SOIL} or remove [data.{family}]"
     return None
 
 
-def refuse_a_soil_value_its_map_replaces(flow, data) -> str | None:
-    """Refuse a scalar soil option written beside the spatial raster that replaces it."""
-    soil = flow.sinks_sources.recharge.soil
+def refuse_a_soil_value_its_map_replaces(model, data) -> str | None:
+    """Refuse a scalar soil option set beside the spatial raster that replaces it."""
+    soil = model.soil
     if soil is None:
         return None
     for family, field, section in (
@@ -255,5 +327,5 @@ def refuse_a_soil_value_its_map_replaces(flow, data) -> str | None:
         ("infiltration_ratio", "infiltration_ratio", data.infiltration_ratio),
     ):
         if field in soil.model_fields_set and section is not None:
-            return f"{_SOIL} sets {field} while [data.{family}] provides it spatially; remove one."
+            return f"{_SOIL} sets {field} while [data.{family}] provides it spatially: remove one"
     return None

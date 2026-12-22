@@ -17,20 +17,31 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.io import sha256_file
 from hydromodpy.terrain.dem import Raster, read_dem
+from hydromodpy.units import Length
 
 from . import cache, france, http
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import cached_row, declared_crs, first_file
-from .source import Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    CrsOptions,
+    DataSection,
+    Loaded,
+    MaskedOptions,
+    RefreshOptions,
+    Request,
+    UrlOptions,
+    source,
+    url_source,
+)
 
 IGN_LICENSE = "etalab-2.0"
 """The SPDX licence the IGN services state, declared at their sources."""
@@ -100,16 +111,8 @@ def bdalti_archives() -> dict[str, str]:
     return names
 
 
-class _Base(BaseModel):
-    """What every DEM source entry reads: the mask, the extent and the cache refresh."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    mask_path: Path | None = Field(None, description="Mask polygon file asked over.")
-    extent: Literal["watershed", "study_area"] | None = Field(
-        None, description="Ask over the project extent."
-    )
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
+class _Base(MaskedOptions, RefreshOptions):
+    """What every DEM source entry reads: the mask and the cache refresh."""
 
 
 State = Literal["raw", "conditioned"]
@@ -121,7 +124,7 @@ class DemFile(_Base):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="DEM file or folder. Relative: project folder, workspace:<name> reads data/dem/<name>."
+        description="DEM file or folder. Relative to the project file, or data:<path>."
     )
     state: State = Field("raw", description=_STATE)
 
@@ -133,7 +136,7 @@ class DemUrl(UrlOptions, _Base):
     state: State = Field("raw", description=_STATE)
 
 
-class DemBdAlti(_Base):
+class DemBdAlti(_Base, CrsOptions):
     """The IGN BD ALTI at 25 m, from the department archives of the Geoplateforme."""
 
     source: Literal["bdalti"] = "bdalti"
@@ -143,12 +146,6 @@ class DemBdAlti(_Base):
     )
     country: str = Field("FR", description="Country code of the administrative selectors.")
     regions: list[str] = Field(default_factory=list, description="French regions, as labels.")
-    file_format: str = Field("ASC", description="Archive format asked from the Geoplateforme.")
-    crs: str | None = Field(
-        None,
-        description="CRS filter of the Geoplateforme discovery. A spelling the service does not "
-        "know matches nothing, and the static index is used.",
-    )
 
     @model_validator(mode="after")
     def _regions(self) -> DemBdAlti:
@@ -165,13 +162,13 @@ class DemRgeAlti(_Base):
     """The IGN RGE ALTI at 1 m or 5 m, drawn tile by tile from the Geoplateforme WMS-Raster."""
 
     source: Literal["rgealti"] = "rgealti"
-    resolution_m: float | None = Field(
-        None, description="Pixel size in metres: 1 or 5. 5 when unset."
+    resolution: Length | None = Field(
+        None, description="Pixel size in metres: 1 or 5 (e.g. '5 m'). 5 m when unset."
     )
 
     @model_validator(mode="after")
     def _resolution(self) -> DemRgeAlti:
-        if self.resolution_m not in (None, *RGE_ALTI_RESOLUTIONS_M):
+        if self.resolution not in (None, *RGE_ALTI_RESOLUTIONS_M):
             raise ValueError("source 'rgealti' is served at 1 m or 5 m only.")
         return self
 
@@ -179,28 +176,20 @@ class DemRgeAlti(_Base):
 RETIRED_SOURCES = {
     "ign_geoplateforme_dem": (
         'source = "ign_geoplateforme_dem" is not accepted any more. Write source = "bdalti" for '
-        'the 25 m BD ALTI, or source = "rgealti" with resolution_m = 5 or 1 for the RGE ALTI, '
+        'the 25 m BD ALTI, or source = "rgealti" with resolution = "5 m" or "1 m" for the RGE ALTI, '
         "and delete dataset."
     ),
 }
 
 
-class DemData(BaseModel):
+class DemData(DataSection):
     """[data.dem]: the sources of the DEM, tried in order."""
 
-    model_config = ConfigDict(extra="forbid")
+    variable: ClassVar[str] = "dem"
+    retired_sources: ClassVar[Mapping[str, str]] = RETIRED_SOURCES
     sources: list[
         Annotated[DemFile | DemUrl | DemBdAlti | DemRgeAlti, Field(discriminator="source")]
     ] = Field(min_length=1, description="At least one DEM source.")
-
-    @field_validator("sources", mode="before")
-    @classmethod
-    def _retired(cls, value: Any) -> Any:
-        for row in value if isinstance(value, list) else ():
-            tag = row.get("source") if isinstance(row, Mapping) else None
-            if isinstance(tag, str) and tag in RETIRED_SOURCES:
-                raise ValueError(RETIRED_SOURCES[tag])
-        return value
 
 
 @dataclass(frozen=True)
@@ -274,7 +263,7 @@ def _ign_hit(
     processed = folder / "processed"
     processed.mkdir(parents=True, exist_ok=True)
     tif = processed / stem
-    row = cached_row(call, "dem", name, bbox, refresh=spec.force_refresh)
+    row = cached_row(call, "dem", name, bbox, refresh=spec.refresh)
     if row is not None and row.path.name == stem and row.product_version == version:
         return tif, row
     reject_frozen(locked_of(call), f"forbids a download: {key_of('dem', name, None)} is not cached")
@@ -322,7 +311,7 @@ def _discover_archive(call: Call, code: str, spec: DemBdAlti) -> str | None:
         return None
     params: dict[str, str] = {
         "zone": f"D{code}",
-        "format": spec.file_format.upper(),
+        "format": "ASC",
         "limit": "50",
     }
     if spec.crs:
@@ -361,12 +350,7 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
         folder.mkdir(parents=True, exist_ok=True)
         planned = _discover_archive(call, code, spec) or index.get(code)
         target = folder / f"{planned}.7z" if planned else None
-        if (
-            not spec.force_refresh
-            and target is not None
-            and target.is_file()
-            and target.stat().st_size
-        ):
+        if not spec.refresh and target is not None and target.is_file() and target.stat().st_size:
             paths.append(target)
             continue
         reject_frozen(
@@ -377,7 +361,7 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
         if not planned:
             raise DataError(f"no IGN DEM archive found for department {code}", code="E204")
         with FileLock(f"{target}.lock"):
-            if spec.force_refresh or not (target.is_file() and target.stat().st_size):
+            if spec.refresh or not (target.is_file() and target.stat().st_size):
                 http.download(call, f"{GEOPF}/download/BDALTI/{planned}/{planned}.7z", target)
         paths.append(target)
     return paths
@@ -452,10 +436,6 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
     import rasterio
     from rasterio.merge import merge
 
-    if spec.file_format.upper() != "ASC":
-        raise DataError(
-            "BD ALTI assembly supports only file_format = 'ASC' at 25 m. Use 'ASC'", code="E208"
-        )
     bbox = france.bbox_2154(request.bbox, request.crs)
     codes = bdalti_departments(spec, bbox)
     if not codes:
@@ -478,7 +458,7 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
     asc_files: list[Path] = []
     archives = _archives_of(call, spec, codes, folder / "raw_ign")
     for archive in archives:
-        asc_files.extend(_extract(archive, folder / "extracted_ign", spec.force_refresh))
+        asc_files.extend(_extract(archive, folder / "extracted_ign", spec.refresh))
     if not asc_files:
         raise DataError(f"no ASC file found in the archives of departments {codes}", code="E204")
     handles = [rasterio.open(str(p)) for p in asc_files]
@@ -665,13 +645,13 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
     from rasterio.windows import Window
 
     bbox = france.bbox_2154(request.bbox, request.crs)
-    res = RGE_ALTI_DEFAULT_RESOLUTION_M if spec.resolution_m is None else float(spec.resolution_m)
+    res = RGE_ALTI_DEFAULT_RESOLUTION_M if spec.resolution is None else float(spec.resolution)
     snapped = _snap(bbox, res)
     rows, cols = round((snapped[3] - snapped[1]) / res), round((snapped[2] - snapped[0]) / res)
     if rows <= 0 or cols <= 0:
         raise DataError(f"empty RGE ALTI request: box {bbox}", code="E207")
     if rows * cols > RGE_ALTI_MAX_PIXELS:
-        advice = " or use resolution_m = 5" if res == 1.0 else ""
+        advice = ' or use resolution = "5 m"' if res == 1.0 else ""
         raise DataError(
             f"RGE ALTI request of {cols} x {rows} pixels ({rows * cols / 1e6:.0f} million) at "
             f"{res:g} m is above the limit of {RGE_ALTI_MAX_PIXELS / 1e6:.0f} million pixels. "

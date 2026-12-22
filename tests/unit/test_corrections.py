@@ -25,13 +25,13 @@ from hydromodpy.terrain.corrections import (
     SKIP_REASONS,
     Channel,
     Crossings,
-    EnforceLakes,
     NotchReport,
     close_notch,
     first_pass_channel,
+    lake_polygons,
     notch_array,
     read_crossings,
-    read_lakes,
+    read_lake_file,
     report_document,
 )
 from hydromodpy.terrain.dem import Raster
@@ -510,37 +510,23 @@ def test_bad_crossings_options_are_refused(options) -> None:
         Crossings(**options)
 
 
-LAKE_MESSAGES = {
-    "slope": "the lake ramp of the routing DEM is removed, D already crosses the lake",
-    "buffer_m": "the lake ramp of the routing DEM is removed, D already crosses the lake",
-    "capture_radius_m": "the stream capture is removed, D already crosses the lake",
-    "capture_max_streams": "the stream capture is removed, D already crosses the lake",
-    "capture_min_acc_fraction": "the stream capture is removed, D already crosses the lake",
-}
-
-
-@pytest.mark.parametrize(("key", "message"), LAKE_MESSAGES.items())
-def test_removed_lake_keys_are_refused(key, message) -> None:
-    with pytest.raises(ValidationError) as raised:
-        EnforceLakes(**{"enabled": True, key: 1.0})
-    assert f"'{key}' is not accepted any more: {message}" in str(raised.value)
-
-
 def test_the_layers_are_refused(scratch) -> None:
-    with pytest.raises(ConfigError, match="HMPY.E102: .*without a path"):
+    with pytest.raises(ConfigError, match="HMPY.E102: .*has no path"):
         read_crossings(None, None)
     with pytest.raises(NotFoundError, match="points to nothing") as missing:
         read_crossings(scratch / "none.gpkg", None)
     assert missing.value.code == "E211"
-    with pytest.raises(ConfigError, match="HMPY.E102: .*lake_geometry_path"):
-        read_lakes(None, None)
-    with pytest.raises(NotFoundError, match="not found"):
-        read_lakes(scratch / "none.gpkg", None)
+    with pytest.raises(NotFoundError, match="points to nothing"):
+        read_lake_file(scratch / "none.gpkg", None)
     path = scratch / "nocrs.gpkg"
     gpd.GeoDataFrame(geometry=[road_along(ROW)]).to_file(path, driver="GPKG")
     with pytest.raises(DataError, match="carries no CRS") as no_crs:
         read_crossings(path, None)
     assert no_crs.value.code == "E201"
+    lake_path = scratch / "lakes_nocrs.gpkg"
+    gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10)]).to_file(lake_path, driver="GPKG")
+    with pytest.raises(DataError, match="carries no CRS"):
+        read_lake_file(lake_path, None)
 
 
 def test_the_layers_are_read_and_reprojected(scratch) -> None:
@@ -550,4 +536,4 @@ def test_the_layers_are_read_and_reprojected(scratch) -> None:
     assert frame.crs.to_epsg() == 4326
     lakes = scratch / "lakes.gpkg"
     gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10), None], crs=CRS).to_file(lakes, driver="GPKG")
-    assert len(read_lakes(lakes, None)) == 1
+    assert len(lake_polygons(read_lake_file(lakes, None), None)) == 1

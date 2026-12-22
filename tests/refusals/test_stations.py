@@ -22,7 +22,7 @@ START, END = datetime(2020, 1, 1), datetime(2020, 1, 31)
 BOX = (385087.5, 6814387.5, 396862.5, 6827287.5)
 
 
-def folder_of(scratch: Path, files: dict[str, str], loc: str | None = None, name="hydrometry"):
+def folder_of(scratch: Path, files: dict[str, str], loc: str | None = None, name="discharge"):
     folder = scratch / name
     folder.mkdir()
     default = (
@@ -35,8 +35,8 @@ def folder_of(scratch: Path, files: dict[str, str], loc: str | None = None, name
     return folder
 
 
-def read(folder: Path, *, ids=None, period=None, request=None, source="hydrometry_file", **keys):
-    spec = stations.StationFile(source="file", path=folder, station_ids=ids, **keys)
+def read(folder: Path, *, ids=None, period=None, request=None, source="discharge_file", **keys):
+    spec = stations.StationFile(source="file", path=folder, stations=ids, **keys)
     variable = source.removesuffix("_file")
     request = request or Request(
         variable, folder, start=period and period[0], end=period and period[1]
@@ -45,7 +45,7 @@ def read(folder: Path, *, ids=None, period=None, request=None, source="hydrometr
 
 
 CHRONICLE = "datetime,value\n2020-01-01,1.0\n2020-01-02,2.0\n"
-FILES = {"hydrometry_custom_S1.csv": CHRONICLE, "hydrometry_custom_S2.csv": CHRONICLE}
+FILES = {"discharge_custom_S1.csv": CHRONICLE, "discharge_custom_S2.csv": CHRONICLE}
 
 
 def case_absent_station(scratch):
@@ -68,24 +68,24 @@ def case_not_a_csv(scratch):
 
 def case_chronicle_of_several_stations(scratch):
     folder = folder_of(scratch, FILES)
-    return lambda: read(folder / "hydrometry_custom_S1.csv")
+    return lambda: read(folder / "discharge_custom_S1.csv")
 
 
 def case_chronicle_of_another_station(scratch):
-    name = "hydrometry_custom_S2_20200101_20200102_D.csv"
+    name = "discharge_custom_S2_20200101_20200102_D.csv"
     folder = folder_of(scratch, {**FILES, name: CHRONICLE})
     return lambda: read(folder / name, ids=["S1"])
 
 
 def case_two_chronicles(scratch):
-    files = {**FILES, "hydrometry_custom_S1_20200101_20200102_D.csv": CHRONICLE}
+    files = {**FILES, "discharge_custom_S1_20200101_20200102_D.csv": CHRONICLE}
     return lambda: read(folder_of(scratch, files), ids=["S1"])
 
 
 def case_no_chronicle_covers(scratch):
     files = {
-        "hydrometry_custom_S1_20000101_20001231_D.csv": CHRONICLE,
-        "hydrometry_custom_S1_20010101_20011231_D.csv": CHRONICLE,
+        "discharge_custom_S1_20000101_20001231_D.csv": CHRONICLE,
+        "discharge_custom_S1_20010101_20011231_D.csv": CHRONICLE,
     }
     return lambda: read(folder_of(scratch, files), ids=["S1"], period=(START, END))
 
@@ -96,11 +96,11 @@ def case_no_unit(scratch):
 
 
 def case_unit_disagrees(scratch):
-    return lambda: read(folder_of(scratch, FILES), ids=["S1"], source_unit="L/s")
+    return lambda: read(folder_of(scratch, FILES), ids=["S1"], unit="L/s")
 
 
 def case_no_value_column(scratch):
-    folder = folder_of(scratch, {"hydrometry_custom_S1.csv": "datetime,flow\n2020-01-01,1.0\n"})
+    folder = folder_of(scratch, {"discharge_custom_S1.csv": "datetime,flow\n2020-01-01,1.0\n"})
     return lambda: read(folder, ids=["S1"])
 
 
@@ -111,14 +111,14 @@ def case_no_id_column(scratch):
 
 def case_every_station_outside_the_mask(scratch):
     folder = folder_of(scratch, FILES)
-    request = Request("hydrometry", folder, crs="EPSG:2154", mask=box(0, 0, 10, 10))
+    request = Request("discharge", folder, crs="EPSG:2154", mask=box(0, 0, 10, 10))
     return lambda: read(folder, request=request)
 
 
 def case_unknown_mask_format(scratch):
     folder = folder_of(scratch, FILES)
     (scratch / "mask.txt").write_text("x")
-    return lambda: read(folder, ids=["S1"], mask_path=scratch / "mask.txt")
+    return lambda: read(folder, ids=["S1"], mask=scratch / "mask.txt")
 
 
 FILE_ROWS = [
@@ -153,15 +153,15 @@ def test_a_file_refusal(scratch, case, error, code):
 
 
 OPTION_ROWS = [
-    (stations.HydrometryHubeau, {"source": "hubeau", "product": "HmnJ"}),
-    (stations.HydrometryHubeau, {"source": "hubeau", "max_stations": 0}),
-    (stations.HydrometryHubeau, {"source": "hubeau", "fallback_search_radius_km": 0}),
-    (stations.HydrometryHubeau, {"source": "hubeau", "sensor": 1}),
-    (stations.PiezometryHubeau, {"source": "hubeau"}),
-    (stations.PiezometryHubeau, {"source": "hubeau", "product": "head"}),
+    (stations.DischargeHubeau, {"source": "hubeau", "product": "HmnJ"}),
+    (stations.DischargeHubeau, {"source": "hubeau", "max_stations": 0}),
+    (stations.DischargeHubeau, {"source": "hubeau", "search_radius": "0 km"}),
+    (stations.DischargeHubeau, {"source": "hubeau", "sensor": 1}),
+    (stations.GroundwaterLevelHubeau, {"source": "hubeau"}),
+    (stations.GroundwaterLevelHubeau, {"source": "hubeau", "product": "head"}),
     (stations.StationFile, {"source": "file"}),
     (stations.StationFile, {"source": "file", "path": "x", "product": "QmnJ"}),
-    (stations.HydrometryHubeau, {"source": "hubeau", "path": "x"}),
+    (stations.DischargeHubeau, {"source": "hubeau", "path": "x"}),
     (stations.StationFile, {"source": "hubeau", "path": "x"}),
     (stations.WaterQualityHubeau, {"source": "hubeau", "site_type": "lake"}),
 ]
@@ -175,17 +175,19 @@ def test_an_option_refusal(cls, keys):
 
 def test_a_section_entry_names_its_source():
     with pytest.raises(ValidationError):
-        stations.HydrometryData(sources=[{"station_ids": ["J001401001"]}])
+        stations.DischargeData(sources=[{"stations": ["J001401001"]}])
     with pytest.raises(ValidationError):
-        stations.HydrometryData(sources=[{"source": "custom", "path": "x"}])
+        stations.DischargeData(sources=[{"source": "custom", "path": "x"}])
 
 
-def test_a_section_needs_a_source_and_both_dates_or_none():
+def test_a_section_needs_a_source_and_ordered_dates():
     with pytest.raises(ValidationError):
-        stations.HydrometryData(sources=[])
+        stations.DischargeData(sources=[])
     with pytest.raises(ValidationError):
-        stations.HydrometryData(
-            date_start="2020-01-01", sources=[{"source": "file", "path": "data/hydrometry"}]
+        stations.DischargeData(
+            start="2021-01-01",
+            end="2020-01-01",
+            sources=[{"source": "file", "path": "data/discharge"}],
         )
 
 
@@ -194,7 +196,7 @@ def test_a_section_needs_a_source_and_both_dates_or_none():
 
 def request_of(root: Path, **keys) -> Request:
     keys = {"start": START, "end": END, **keys}
-    return Request("hydrometry", root / "hydrometry", crs="EPSG:2154", **keys)
+    return Request("discharge", root / "discharge", crs="EPSG:2154", **keys)
 
 
 def online(scratch: Path) -> Call:
@@ -202,27 +204,27 @@ def online(scratch: Path) -> Call:
 
 
 REQUEST_ROWS = [
-    ({"spec": {"station_ids": ["A"]}, "request": {"start": None, "end": None}}, DataError, "E207"),
+    ({"spec": {"stations": ["A"]}, "request": {"start": None, "end": None}}, DataError, "E207"),
     ({"spec": {}, "request": {}}, DataError, "E207"),
-    ({"spec": {"station_ids": ["A"]}, "request": {"bbox": BOX}}, DataError, "E208"),
+    ({"spec": {"stations": ["A"]}, "request": {"bbox": BOX}}, DataError, "E208"),
 ]
 
 
 @pytest.mark.parametrize(("keys", "error", "code"), REQUEST_ROWS)
 def test_a_malformed_hub_eau_request_is_refused_before_any_request(scratch, keys, error, code):
-    spec = stations.HydrometryHubeau(source="hubeau", **keys["spec"])
+    spec = stations.DischargeHubeau(source="hubeau", **keys["spec"])
     with pytest.raises(error) as raised:
-        stations.SOURCES["hydrometry_hubeau"](
+        stations.SOURCES["discharge_hubeau"](
             spec, request_of(scratch / "data", **keys["request"]), online(scratch)
         )
     assert raised.value.code == code
 
 
 def test_a_cache_miss_with_no_allowed_host_is_refused(scratch):
-    spec = stations.HydrometryHubeau(source="hubeau", station_ids=["J000000001"], product="QmnJ")
+    spec = stations.DischargeHubeau(source="hubeau", stations=["J000000001"], product="QmnJ")
     call = Call.bounded(scratch, hosts=(), data_root=scratch / "data")
     with pytest.raises(ConfigError) as raised:
-        stations.SOURCES["hydrometry_hubeau"](spec, request_of(scratch / "data"), call)
+        stations.SOURCES["discharge_hubeau"](spec, request_of(scratch / "data"), call)
     assert raised.value.code == "E107" and "hubeau.eaufrance.fr" in str(raised.value)
 
 
@@ -266,19 +268,19 @@ class Reply:
 
 
 def test_every_named_station_without_data_is_refused(scratch, empty_wire):
-    spec = stations.HydrometryHubeau(
-        source="hubeau", station_ids=["J000000001", "J000000002"], product="QmnJ"
+    spec = stations.DischargeHubeau(
+        source="hubeau", stations=["J000000001", "J000000002"], product="QmnJ"
     )
     with pytest.raises(DataError) as raised:
-        stations.SOURCES["hydrometry_hubeau"](spec, request_of(scratch / "data"), online(scratch))
+        stations.SOURCES["discharge_hubeau"](spec, request_of(scratch / "data"), online(scratch))
     assert raised.value.code == "E204" and "every named station" in str(raised.value)
 
 
 def test_a_search_that_finds_no_data_only_warns(scratch, empty_wire):
-    spec = stations.HydrometryHubeau(source="hubeau", product="QmnJ")
+    spec = stations.DischargeHubeau(source="hubeau", product="QmnJ")
     request = request_of(scratch / "data", bbox=BOX)
     with pytest.warns(UserWarning, match="the variable is empty"):
-        loaded = stations.SOURCES["hydrometry_hubeau"](spec, request, online(scratch))
+        loaded = stations.SOURCES["discharge_hubeau"](spec, request, online(scratch))
     assert loaded.records == () and len(loaded.dropped) == 1
 
 
@@ -311,8 +313,8 @@ def outside_wire(monkeypatch):
 
 
 def test_a_search_whose_stations_all_lie_outside_the_mask_only_warns(scratch, outside_wire):
-    spec = stations.HydrometryHubeau(source="hubeau", product="QmnJ")
+    spec = stations.DischargeHubeau(source="hubeau", product="QmnJ")
     request = request_of(scratch / "data", bbox=BOX, mask=box(0, 0, 10, 10))
     with pytest.warns(UserWarning, match="the variable is empty"):
-        loaded = stations.SOURCES["hydrometry_hubeau"](spec, request, online(scratch))
+        loaded = stations.SOURCES["discharge_hubeau"](spec, request, online(scratch))
     assert loaded.records == () and len(loaded.dropped) == 1

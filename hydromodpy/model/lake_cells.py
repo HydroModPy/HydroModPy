@@ -112,7 +112,7 @@ def resolve_lake_cells(
     Closed shores: the enclosed regions whole. Open shores or no lake faces: the
     overlapped cells.
     """
-    where = f"flow.sinks_sources.lakes.{lake_id}"
+    where = f"model.lakes.{lake_id}"
     if _has_lake_faces(grid):
         if shores_closed:
             cells = interior_cells(grid, "lakes", polygon)
@@ -172,7 +172,7 @@ def _resolve_shared_lake_cells(
     emptied = [lid for lid, cells in cells_by_lake.items() if not cells]
     if emptied:
         raise ConfigError(
-            f"flow.sinks_sources.lakes: {sorted(emptied)} lost every grid cell to an "
+            f"model.lakes: {sorted(emptied)} lost every grid cell to an "
             "overlapping neighbour; separate the lake polygons or refine the mesh across "
             "the sill.",
             code="E101",
@@ -289,7 +289,7 @@ def lake_cells_of_lakes(
     for lake_id, polygon in polygons.items():
         if polygon is None:
             raise ConfigError(
-                f"flow.sinks_sources.lakes.{lake_id} has no polygon geometry; load the "
+                f"model.lakes.{lake_id} has no polygon geometry; load the "
                 "lake_geometry data family before pre-processing.",
                 code="E101",
             )
@@ -305,12 +305,8 @@ def lake_cells_of_lakes(
 
 
 def resolve_occupied_layers(lakes: Mapping[str, LakeOptions]) -> dict[str, int]:
-    """The occupied-layer count (>= 1) of each enabled lake."""
-    return {
-        lake_id: max(1, int(options.occupied_layers or 1))
-        for lake_id, options in lakes.items()
-        if options.enabled
-    }
+    """The occupied-layer count (>= 1) of each declared lake."""
+    return {lake_id: options.occupied_layers for lake_id, options in lakes.items()}
 
 
 def apply_lake_mask(
@@ -331,7 +327,7 @@ def apply_lake_mask(
     nlay = column.idomain.shape[0]
     idomain = np.array(column.idomain, copy=True)
     for lake_id, cell_ids in cells_by_lake.items():
-        where = f"flow.sinks_sources.lakes.{lake_id}"
+        where = f"model.lakes.{lake_id}"
         per_cell = (occupied_layers_by_cell or {}).get(lake_id)
         lake_layers = int(
             occupied_layers
@@ -362,8 +358,7 @@ def apply_lake_mask(
             raise ConfigError(
                 f"{where} leaves {len(bottomless)} column(s) with no active cell under the "
                 f"lake (first cell {bottomless[0]}): the lake would rest on the model base "
-                "there. Lower occupied_layers or set [domain.layers] pinch_out = "
-                '"keep_min_thickness".',
+                'there. Lower occupied_layers or set [model.layers] pinch_out = "keep_min_thickness".',
                 code="E101",
             )
     return dataclasses.replace(column, idomain=idomain)

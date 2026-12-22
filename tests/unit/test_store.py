@@ -148,29 +148,29 @@ def test_check_table_refusals():
 
 def test_table_columns_follow_the_stored_order():
     assert table_columns("budgets") == [
-        "sim_id",
+        "run_id",
         "timestep",
         "zone_id",
-        "component",
+        "term",
         "flux_in",
         "flux_out",
         "unit",
     ]
 
 
-def test_conform_orders_columns_fills_absent_ones_and_sets_sim_id():
-    frame = pd.DataFrame({"unit": ["m3 s-1"], "timestep": [3], "component": ["drain"]})
-    out = conform("budgets", frame, sim_id="s1")
+def test_conform_orders_columns_fills_absent_ones_and_sets_run_id():
+    frame = pd.DataFrame({"unit": ["m3 s-1"], "timestep": [3], "term": ["budget_drain"]})
+    out = conform("budgets", frame, run_id="s1")
     assert list(out.columns) == table_columns("budgets")
-    assert out.loc[0, "sim_id"] == "s1"
+    assert out.loc[0, "run_id"] == "s1"
     assert out.loc[0, "timestep"] == 3
     assert out["flux_in"].isna().all()
-    assert list(frame.columns) == ["unit", "timestep", "component"]  # the input is not touched
+    assert list(frame.columns) == ["unit", "timestep", "term"]  # the input is not touched
 
 
-def test_conform_without_sim_id_leaves_it_null():
+def test_conform_without_run_id_leaves_it_null():
     out = conform("budgets", pd.DataFrame({"timestep": [1]}))
-    assert out["sim_id"].isna().all()
+    assert out["run_id"].isna().all()
 
 
 def test_conform_floors_timestamps_to_the_millisecond_in_utc():

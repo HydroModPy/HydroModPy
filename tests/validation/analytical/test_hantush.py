@@ -8,7 +8,7 @@ bed above a leaky aquitard, and the pumped confined aquifer below. The same
 sandwich runs on MODFLOW-NWT and on DISV discs of triangles or Voronoi
 polygons. Tolerances are the v2 numbers of tests/TOLERANCES.md row 6: NSE above
 0.99 and max pointwise relative error below 2 %. Each MF6 workspace is also
-compared bit for bit with its oracle snapshot (case ``val_hantush``).
+against the Hantush (1956) closed form.
 
 Scope: the model is built directly on the flopy SDK, so this test validates
 MODFLOW against the Hantush solution, not the hydromodpy pipeline.
@@ -25,7 +25,6 @@ from flow_helpers import (
     DisvMesh,
     assert_metric_above,
     assert_metric_below,
-    compare_workspace_to_oracle,
     radial_mesh,
     require_binaries,
     solver_binary,
@@ -460,6 +459,3 @@ def test_hantush_leaky_aquifer_matches_analytical_reference(solver: str, tmp_pat
     assert_metric_below(
         "Largest relative drawdown error at a probe", max_rel, HANTUSH_MAX_REL_ERROR
     )
-
-    if solver != "modflow_nwt":  # the oracle holds the MF6 workspaces only
-        compare_workspace_to_oracle("val_hantush", tmp_path, tmp_path / "hantush.hds")

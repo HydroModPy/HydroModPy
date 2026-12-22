@@ -1,7 +1,7 @@
 """The cutoff wall: snapping on the shore, its barrier rows, the seal check, mesh lines.
 
 The kernels are checked against the geometry of small hand-made grids and boxes; the
-wall hydchr is checked against the law K / thickness for any positive K and thickness.
+wall leakance is checked against the law K / thickness for any positive K and thickness.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def column_of(grid: Grid, nlay: int = 2, top: float = 5.0) -> Column:
 
 
 def wall_options(**kw) -> CutoffWallOptions:
-    base = {"enabled": True, "depths": [2.0], "hydchr": 1e-12}
+    base = {"depth": [2.0], "leakance": 1e-12, "line": [[0.0, 0.0], [1.0, 1.0]]}
     base.update(kw)
     return CutoffWallOptions.model_validate(base)
 
@@ -159,16 +159,9 @@ def test_mesh_lines_cuts_the_polygon_and_snaps_the_wall():
     lakes = {
         "r": LakeOptions.model_validate(
             {
-                "enabled": True,
-                "bedleak": 1e-6,
+                "bed_leakance": 1e-6,
                 "initial_stage": "10 m",
-                "cutoff_wall": {
-                    "enabled": True,
-                    "line": trace,
-                    "depths": [2.0],
-                    "k": 1e-12,
-                    "thickness": 1.0,
-                },
+                "cutoff_wall": {"line": trace, "depth": 2.0, "K": 1e-12, "thickness": 1.0},
             }
         )
     }
@@ -207,8 +200,8 @@ def test_wall_rows_weight_and_band():
     # The band [crest - depth, crest] = [3, 5] cuts layer 0 only (layer 0 is (botm 5, top 5)
     # = empty at the wall cells... the band [3, 5] overlaps layer 0 interval (-5, 5)). The two
     # faces of the line have total length 40 m, the trace inside the footprint also 40 m,
-    # so the weight is 1 and hydchr = k / thickness = 1e-12.
-    grid, wall = _wall_on_quads(hydchr=None, k=1e-12, thickness=1.0)
+    # so the weight is 1 and hydchr = K / thickness = 1e-12.
+    grid, wall = _wall_on_quads(leakance=None, K=1e-12, thickness=1.0)
     rows = wall_rows({"r": wall}, grid, column_of(grid), {"r": [0, 3]})
     assert len(rows) == 1
     barrier = rows[0]
@@ -219,13 +212,13 @@ def test_wall_rows_weight_and_band():
     np.testing.assert_allclose(barrier.hydchr, 1e-12)
 
 
-@given(k=st.floats(1e-14, 1e-2), thickness=st.floats(0.01, 100.0))
-def test_wall_hydchr_is_k_over_thickness(k, thickness):
+@given(K=st.floats(1e-14, 1e-2), thickness=st.floats(0.01, 100.0))
+def test_wall_hydchr_is_k_over_thickness(K, thickness):
     # The hydraulic characteristic of the wall is its conductivity over its thickness;
     # the face rows carry it scaled by L_trace / L_faces, here 40 m / 40 m = 1.
-    grid, wall = _wall_on_quads(hydchr=None, k=k, thickness=thickness)
+    grid, wall = _wall_on_quads(leakance=None, K=K, thickness=thickness)
     rows = wall_rows({"r": wall}, grid, column_of(grid), {"r": [0, 3]})
-    np.testing.assert_allclose(rows[0].hydchr, k / thickness, rtol=1e-12)
+    np.testing.assert_allclose(rows[0].hydchr, K / thickness, rtol=1e-12)
 
 
 def _bare_lake(conn_cells, conn_kinds) -> Lake:
@@ -261,7 +254,7 @@ def test_check_wall_seal_passes_and_refuses():
     # open past the dam: refused. A bank connection only to non-downstream cells passes.
     grid = quads(2, 3, 10.0, 20.0)
     column = column_of(grid)
-    _, wall = _wall_on_quads(hydchr=None, k=1e-12, thickness=1.0)
+    _, wall = _wall_on_quads(leakance=None, K=1e-12, thickness=1.0)
     hfb = wall_rows({"r": wall}, grid, column, {"r": [0, 3]})
     cells_by_lake = {"r": [0, 3]}
     sealed = _bare_lake([2], ["HORIZONTAL"])

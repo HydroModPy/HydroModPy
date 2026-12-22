@@ -21,20 +21,19 @@ from __future__ import annotations
 
 import calendar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+import pandas as pd
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DataError
 from hydromodpy.model.climate import DAYS_PER_YEAR, basin_series, gauge_mm_per_day
 from hydromodpy.model.soil_laws import LAWS
 from hydromodpy.model.soil_options import SoilOptions
+from hydromodpy.options import Options
 from hydromodpy.scoring import wallingford
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 GAP_DAYS_DISCHARGE = 3  # max discharge gap filled linearly (days)
 GAP_DAYS_HEAD = 5  # max piezometer gap filled linearly (days)
@@ -216,7 +215,7 @@ def computed_recharge(
     if yearly.empty:
         raise DataError(
             f"[data.recharge] formula={formula!r} yielded no complete year in "
-            f"{start.date()}..{end.date()}; widen [simulation.time].",
+            f"{start.date()}..{end.date()}; widen [run] start and end.",
             code="E201",
         )
     days = pd.date_range(start.normalize(), end.normalize(), freq="D")
@@ -435,7 +434,7 @@ def _wtf_rows(options: WtfOptions, piezometry: Loaded | None, cut) -> list[dict]
     import pandas as pd
 
     if piezometry is None or not piezometry.records:
-        raise DataError("no [data.piezometry] loaded, add it", code="E206")
+        raise DataError("no [data.groundwater_level] loaded, add it", code="E206")
     rows = []
     for record in piezometry.records:
         head = pd.Series(np.asarray(record.values, dtype=float), pd.DatetimeIndex(record.stamps))
@@ -479,7 +478,7 @@ def estimate_recharge(
         return series[(series.index >= start) & (series.index <= end)]
 
     def gauge():
-        return cut(gauge_mm_per_day(loaded.get("hydrometry"), area_km2))
+        return cut(gauge_mm_per_day(loaded.get("discharge"), area_km2))
 
     rain = cut(basin_series(loaded.get("precipitation"), outline))
     temperature = cut(basin_series(loaded.get("temperature"), outline, unit=None))
@@ -491,7 +490,7 @@ def estimate_recharge(
                 yearly = weather_estimate(name, rain, temperature)
                 found = _yearly_rows(name, ESTIMATORS[name][1], yearly)
             elif name == "wtf":
-                found = _wtf_rows(options.wtf, loaded.get("piezometry"), cut)
+                found = _wtf_rows(options.wtf, loaded.get("groundwater_level"), cut)
             elif name == "closing_factor":
                 if run_water is None:
                     raise DataError("the run has no daily recharge to scale", code="E206")
@@ -514,8 +513,8 @@ def estimate_recharge(
         for method, water in everything.items():
             for quantity, daily in zip(("recharge", "runoff"), water, strict=True):
                 rows += _monthly_rows(method, quantity, cut(daily))
-        etp = cut(basin_series(loaded.get("etp"), outline))
-        for quantity, daily in (("precipitation", rain), ("etp", etp)):
+        etp = cut(basin_series(loaded.get("pet"), outline))
+        for quantity, daily in (("precipitation", rain), ("pet", etp)):
             if daily is not None:
                 rows += _monthly_rows("input", quantity, daily)
     if rain_minus_etr is not None:
@@ -534,38 +533,36 @@ def estimate_recharge(
 # -- options and registries --------------------------------------------------------------
 
 
-class ChapmanMaxwellOptions(BaseModel):
-    """[recharge_estimates.chapman_maxwell] daily recession constant k (estimated if unset)."""
+class ChapmanMaxwellOptions(Options):
+    """[model.recharge_estimates.chapman_maxwell] daily recession constant k (estimated if unset)."""
 
-    model_config = ConfigDict(extra="forbid")
     k: float | None = Field(None, gt=0.0, lt=1.0, description="Daily recession constant, -.")
 
 
 class EckhardtOptions(ChapmanMaxwellOptions):
-    """[recharge_estimates.eckhardt] recession constant k and BFI_max (estimated if unset)."""
+    """[model.recharge_estimates.eckhardt] recession constant k and BFI_max (estimated if unset)."""
 
     bfi_max: float | None = Field(None, gt=0.0, lt=1.0, description="Maximum baseflow index, -.")
 
 
-class WtfOptions(BaseModel):
-    """[recharge_estimates.wtf] water-table fluctuation parameters."""
+class WtfOptions(Options):
+    """[model.recharge_estimates.wtf] water-table fluctuation parameters."""
 
-    model_config = ConfigDict(extra="forbid")
     specific_yield: float = Field(..., gt=0.0, le=0.5, description="Specific yield, -.")
     correction: Literal["recession", "none"] = "recession"
 
 
-class RechargeEstimatesOptions(BaseModel):
-    """[recharge_estimates] independent recharge estimation settings."""
+class RechargeEstimatesOptions(Options):
+    """[model.recharge_estimates] independent recharge estimation settings."""
 
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
     methods: list[str] | Literal["all"] = "all"
     chapman_maxwell: ChapmanMaxwellOptions = Field(default_factory=ChapmanMaxwellOptions)
     eckhardt: EckhardtOptions = Field(default_factory=EckhardtOptions)
-    wtf: WtfOptions | None = None
+    wtf: WtfOptions | None = Field(None, description="Water table fluctuation, needs a yield.")
     soil_methods: list[str] | Literal["all"] = Field(default_factory=list)
-    soil: SoilOptions | None = None
+    soil: SoilOptions | None = Field(
+        None, description="Soil column of `soil_methods`, the one of [model.soil] when unset."
+    )
     compare_loaded: bool = False
 
     @field_validator("methods")
@@ -602,12 +599,14 @@ class RechargeEstimatesOptions(BaseModel):
     def _cross_checks(self) -> RechargeEstimatesOptions:
         chosen = self.soil_methods == "all" or any(name in LAWS for name in self.soil_methods)
         if self.soil is not None and not chosen:
-            raise ValueError("[recharge_estimates.soil] requires soil_methods.")
+            raise ValueError("[model.recharge_estimates.soil] requires soil_methods.")
         if self.soil is not None and "method" in self.soil.model_fields_set:
-            raise ValueError("[recharge_estimates.soil] method is overridden by soil_methods.")
+            raise ValueError(
+                "[model.recharge_estimates.soil] method is overridden by soil_methods."
+            )
         if isinstance(self.methods, list) and "wtf" in self.methods and self.wtf is None:
             raise ValueError(
-                "methods includes 'wtf'; provide [recharge_estimates.wtf] specific_yield."
+                "methods includes 'wtf'; provide [model.recharge_estimates.wtf] specific_yield."
             )
         return self
 
@@ -621,11 +620,11 @@ ESTIMATORS = {
         guttman_zuckerman,
     ),
     "kessler": (("precipitation",), "recharge", "Kessler (1967)", kessler),
-    "wallingford": (("hydrometry",), "recharge", "Gustard et al. (1992)", wallingford),
-    "chapman_maxwell": (("hydrometry",), "recharge", "Chapman and Maxwell (1996)", chapman_maxwell),
-    "eckhardt": (("hydrometry",), "recharge", "Eckhardt (2005)", eckhardt),
-    "wtf": (("piezometry",), "recharge", "Healy and Cook (2002)", wtf),
-    "closing_factor": (("hydrometry",), "factor", "Abherve (2022), eq. 12", closing_factor),
+    "wallingford": (("discharge",), "recharge", "Gustard et al. (1992)", wallingford),
+    "chapman_maxwell": (("discharge",), "recharge", "Chapman and Maxwell (1996)", chapman_maxwell),
+    "eckhardt": (("discharge",), "recharge", "Eckhardt (2005)", eckhardt),
+    "wtf": (("groundwater_level",), "recharge", "Healy and Cook (2002)", wtf),
+    "closing_factor": (("discharge",), "factor", "Abherve (2022), eq. 12", closing_factor),
 }
 
 WEATHER_ESTIMATORS = tuple(

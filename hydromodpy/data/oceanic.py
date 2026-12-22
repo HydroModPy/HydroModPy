@@ -2,8 +2,8 @@
 
 A constant is one value over every day of the run. A file entry is a folder of
 chronicles read by `chronicles.read_chronicles`. A SHOM entry names its gauges with
-`station_ids`, or searches the gauge nearest to the centre of the mask. The hourly
-series of a gauge is kept in the data folder as `sealevel_shom_<id>_<start>_<end>_H.csv`.
+`stations`, or searches the gauge nearest to the centre of the mask. The hourly
+series of a gauge is kept in the data folder as `sea_level_shom_<id>_<start>_<end>_H.csv`.
 
 The sea level is an optional boundary: a file source whose stations all lie outside
 the watershed mask warns and answers empty, and the model step refuses later if an
@@ -14,13 +14,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
+from hydromodpy.options import Options
+from hydromodpy.units import Length
 
 from . import http
 from .chronicles import naive_utc, read_chronicles
@@ -32,7 +34,7 @@ from .source import (
     Loaded,
     Record,
     Request,
-    StationName,
+    StationSearch,
     Window,
     source,
 )
@@ -42,52 +44,41 @@ API_BASE = "https://services.data.shom.fr/maregraphie"
 CHUNK_DAYS = 31
 
 
-class OceanicFile(FileOptions):
+class SeaLevelFile(FileOptions):
     """A folder of sea level chronicles with their location file, or one chronicle."""
 
     source: Literal["file"] = "file"
     path: Path = Field(description="Folder of chronicles and its location file, or one .csv.")
 
 
-class OceanicConstant(BaseModel):
+class SeaLevelConstant(Options):
     """A fixed mean sea level over the whole run."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["constant"] = "constant"
-    value: float = Field(description="Mean sea level in m.")
+    value: Length = Field(description="Mean sea level in m.")
 
 
-class OceanicShom(BaseModel):
+class SeaLevelShom(StationSearch):
     """The hourly sea level of a SHOM tide gauge, in m above the vertical reference."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["shom"] = "shom"
-    station_ids: list[StationName] | None = Field(
-        None, description="Gauge ids. Unset: the nearest to the mask centre."
-    )
-    mask_path: Path | None = Field(
-        None, description="Mask whose centre the nearest gauge is searched from."
-    )
-    fallback_search_radius_km: float | None = Field(
-        None, gt=0.0, description="Search radius in km. Unset: no limit."
-    )
     require_observations: bool = Field(True, description="Refuse a gauge that answers nothing.")
-    force_refresh: bool = Field(False, description="Download again.")
 
 
-class OceanicData(Window):
-    """[data.oceanic]"""
+class SeaLevelData(Window):
+    """[data.sea_level]"""
 
+    variable: ClassVar[str] = "sea_level"
     sources: list[
-        Annotated[OceanicFile | OceanicConstant | OceanicShom, Field(discriminator="source")]
+        Annotated[SeaLevelFile | SeaLevelConstant | SeaLevelShom, Field(discriminator="source")]
     ] = Field(min_length=1, description="At least one sea level source.")
 
 
 # -- constant -------------------------------------------------------------------------------
 
 
-@source("oceanic", "constant", kind="files", period="required")
-def oceanic_constant(spec: OceanicConstant, request: Request, call: Call) -> Loaded:
+@source("sea_level", "constant", kind="files", period="required")
+def sea_level_constant(spec: SeaLevelConstant, request: Request, call: Call) -> Loaded:
     """One value on every day from the first to the last day of the run."""
     import pandas as pd
 
@@ -95,26 +86,31 @@ def oceanic_constant(spec: OceanicConstant, request: Request, call: Call) -> Loa
     record = Record(
         stamps=days.to_numpy().astype("datetime64[s]"),
         values=np.full(len(days), float(spec.value)),
-        unit=INTERNAL_UNIT["oceanic"],
+        unit=INTERNAL_UNIT["sea_level"],
         source="constant",
         variable="mean_sea_level",
         station_id="constant",
     )
-    return Loaded("oceanic", records=(record,))
+    return Loaded("sea_level", records=(record,))
 
 
 # -- file -----------------------------------------------------------------------------------
 
 
-@source("oceanic", "file", kind="points")
-def oceanic_file(spec: OceanicFile, request: Request, call: Call) -> Loaded:
+@source("sea_level", "file", kind="points")
+def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
     """The chronicles of the folder, in metres.
 
     The sea level is an optional boundary: a gauge lies on the coast, so an empty
     result inside the basin warns and answers empty instead of refusing.
     """
     return read_chronicles(
-        spec, request, call, variable="oceanic", unit=INTERNAL_UNIT["oceanic"], refuse_empty=False
+        spec,
+        request,
+        call,
+        variable="sea_level",
+        unit=INTERNAL_UNIT["sea_level"],
+        refuse_empty=False,
     )
 
 
@@ -131,9 +127,7 @@ def _gauges(call: Call):
 def _gauge_by_id(gauges, station_id: str) -> str:
     match = gauges[gauges["shom_id"].astype(str) == str(station_id)]
     if match.empty:
-        raise DataError(
-            f"no SHOM tide gauge with id {station_id!r}. Check station_ids", code="E204"
-        )
+        raise DataError(f"no SHOM tide gauge with id {station_id!r}. Check stations", code="E204")
     return str(match.iloc[0]["shom_id"])
 
 
@@ -148,7 +142,7 @@ def _find_nearest(gauges, *, lat: float, lon: float, radius_km: float | None) ->
         gauges = gauges[gauges["_dist_km"] <= radius_km]
         if gauges.empty:
             raise DataError(
-                f"no SHOM tide gauge within {radius_km} km of ({lat}, {lon}). Raise fallback_search_radius_km",
+                f"no SHOM tide gauge within {radius_km} km of ({lat}, {lon}). Raise search_radius",
                 code="E204",
             )
     return str(gauges.loc[gauges["_dist_km"].idxmin()]["shom_id"])
@@ -182,30 +176,29 @@ def _download(call: Call, gauge: str, start: datetime, end: datetime):
 
 
 def _one_gauge(
-    call: Call, spec: OceanicShom, request: Request, gauge: str | None, point
+    call: Call, spec: SeaLevelShom, request: Request, gauge: str | None, point
 ) -> tuple[Record | None, Path | None]:
     """The series of one gauge: from its file in the data folder, else from the service."""
     import pandas as pd
 
     def path_of(gauge_id: str) -> Path:
-        name = f"sealevel_shom_{gauge_id}_{request.start:%Y%m%d}_{request.end:%Y%m%d}_H.csv"
+        name = f"sea_level_shom_{gauge_id}_{request.start:%Y%m%d}_{request.end:%Y%m%d}_H.csv"
         return request.folder / name
 
     def cached(gauge_id: str) -> bool:
-        return not spec.force_refresh and path_of(gauge_id).is_file()
+        return not spec.refresh and path_of(gauge_id).is_file()
 
     if gauge is None or not cached(gauge):
         reject_frozen(
             locked_of(call),
-            f"forbids a download: {key_of('oceanic', 'shom', gauge)} is not in the data cache",
+            f"forbids a download: {key_of('sea_level', 'shom', gauge)} is not in the data cache",
         )
         gauges = _gauges(call)
         if gauge is not None:
             gauge = _gauge_by_id(gauges, gauge)
         else:
-            gauge = _find_nearest(
-                gauges, lat=point[1], lon=point[0], radius_km=spec.fallback_search_radius_km
-            )
+            radius_km = None if spec.search_radius is None else float(spec.search_radius) / 1000.0
+            gauge = _find_nearest(gauges, lat=point[1], lon=point[0], radius_km=radius_km)
     target = path_of(gauge)
     if cached(gauge):
         frame = pd.read_csv(target, parse_dates=["timestamp"])
@@ -225,7 +218,7 @@ def _one_gauge(
     record = Record(
         stamps=stamps,
         values=frame["value"].to_numpy(dtype=float),
-        unit=INTERNAL_UNIT["oceanic"],
+        unit=INTERNAL_UNIT["sea_level"],
         source="shom",
         variable="sea_level",
         station_id=gauge,
@@ -234,32 +227,37 @@ def _one_gauge(
 
 
 @source(
-    "oceanic", "shom", hosts=lambda spec: (), kind="files", period="required", license="etalab-2.0"
+    "sea_level",
+    "shom",
+    hosts=lambda spec: (),
+    kind="files",
+    period="required",
+    license="etalab-2.0",
 )
-def oceanic_shom(spec: OceanicShom, request: Request, call: Call) -> Loaded:
+def sea_level_shom(spec: SeaLevelShom, request: Request, call: Call) -> Loaded:
     """Named gauges, else the gauge nearest to the centre of the mask, in WGS84."""
     point = None
-    if not spec.station_ids:
+    if not spec.stations:
         if request.bbox is None and request.mask is None:
             raise DataError(
-                "a SHOM source reads one gauge: name it with station_ids, or give a mask whose "
+                "a SHOM source reads one gauge: name it with stations, or give a mask whose "
                 "centre is the point to search from",
                 code="E207",
             )
         xmin, ymin, xmax, ymax = box_in(request, "EPSG:4326")
         point = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0)
     records, files = [], []
-    for gauge in spec.station_ids or [None]:
+    for gauge in spec.stations or [None]:
         record, path = _one_gauge(call, spec, request, gauge, point)
         if record is not None:
             records.append(record)
             files.append(path)
-    return Loaded("oceanic", records=tuple(records), files=tuple(files))
+    return Loaded("sea_level", records=tuple(records), files=tuple(files))
 
 
 SOURCES = {
-    "oceanic_file": oceanic_file,
-    "oceanic_constant": oceanic_constant,
-    "oceanic_shom": oceanic_shom,
+    "sea_level_file": sea_level_file,
+    "sea_level_constant": sea_level_constant,
+    "sea_level_shom": sea_level_shom,
 }
-SECTIONS = {"oceanic": OceanicData}
+SECTIONS = {"sea_level": SeaLevelData}

@@ -15,8 +15,7 @@ Processes run in physical order:
 4. Outflow ``X + bypass`` splits by ``infiltration_ratio`` into quick runoff and aquifer
    inflow, optionally delayed by a linear reservoir (``transit_time``).
 
-The storage and runoff laws live in ``soil_laws.py``; the ``soil.npz`` product I/O lives in
-``soil_store.py``. Units: mm, days, mm/day, degC.
+The storage and runoff laws live in ``soil_laws.py``. Units: mm, days, mm/day, degC.
 """
 
 from __future__ import annotations
@@ -381,25 +380,6 @@ def spinup_state(
     return Spinup(state, cycles_run, settled, change, never_full, last_cn)
 
 
-def balance_residual(precipitation: np.ndarray, fluxes: SoilFluxes) -> np.ndarray:
-    """Daily mass-balance residual ``P - ETR - R - Q - sum(dS)`` in mm/day (near machine epsilon)."""
-
-    def delta(stored: np.ndarray, start: np.ndarray) -> np.ndarray:
-        return stored - np.concatenate([start[np.newaxis, :], stored[:-1]], axis=0)
-
-    return (
-        precipitation
-        - fluxes.etr
-        - fluxes.recharge
-        - fluxes.runoff
-        - delta(fluxes.soil_storage, fluxes.soil_storage_start)
-        - delta(fluxes.transit_storage, fluxes.transit_storage_start)
-        - delta(fluxes.cn_storage, fluxes.cn_storage_start)
-        - delta(fluxes.lag_storage, fluxes.lag_storage_start)
-        - delta(fluxes.snow_storage, fluxes.snow_storage_start)
-    )
-
-
 # -- gridded driver and forcing guards ------------------------------------------------------
 
 
@@ -433,7 +413,7 @@ def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
             f"{sec} never exceeds {peak:g} mm/day over {len(values)} days; check unit", code="E201"
         )
     limit = MAX_PLAUSIBLE_MM_DAY if family == "precipitation" else MAX_DAILY_ETP_MM_DAY
-    if family in ("precipitation", "etp") and peak > limit:
+    if family in ("precipitation", "pet") and peak > limit:
         raise DataError(
             f"{sec} peaks at {peak:g} mm/day on {first(values == peak)}, above {limit:g}; check unit",
             code="E201",
@@ -465,6 +445,11 @@ def soil_parameters(
     )
 
 
+def mean_capacity_mm(options: SoilOptions, columns: SoilColumns) -> float:
+    """Basin mean available water capacity (mm): the written one, else the mean of the map."""
+    return columns.raster_mean_mm if options.capacity_mm is None else options.capacity_mm
+
+
 def column_balance(
     options: SoilOptions,
     columns: SoilColumns,
@@ -475,7 +460,9 @@ def column_balance(
     temperature: np.ndarray | None,
 ) -> tuple[SoilParameters, Spinup | None, SoilFluxes | None]:
     """Spin up and integrate the ``(T, N)`` columns; no fluxes when the spin-up does not settle."""
-    params = soil_parameters(options, options.ru * columns.ru_shape, columns)
+    params = soil_parameters(
+        options, mean_capacity_mm(options, columns) * columns.ru_shape, columns
+    )
     if options.spinup == "none":
         initial, spun = full_soil(params), None
     else:
@@ -526,7 +513,7 @@ def compute_soil(
         )
     if options.snow is not None and temperature is None:
         raise DataError(
-            "[flow.sinks_sources.recharge.soil] enables snow but [data.temperature] is missing",
+            "[model.soil] enables snow but [data.temperature] is missing",
             code="E206",
         )
     n_cells = ny * nx
@@ -537,7 +524,7 @@ def compute_soil(
         temp_cells = np.asarray(temperature, dtype=np.float64).reshape(n_days, n_cells)
         guard_forcing(temp_cells, "temperature", days)
     guard_forcing(precip, "precipitation", days)
-    guard_forcing(etp_cells, "etp", days)
+    guard_forcing(etp_cells, "pet", days)
 
     weights = cell_weights(x, y, outline)
     columns = (
@@ -594,6 +581,21 @@ def compute_soil(
     )
 
 
+def _capacity_raster(loaded: dict[str, Loaded], options: SoilOptions) -> Raster | None:
+    """Capacity raster from `[data.maps]` when `capacity.map` is named, else `[data.soil_capacity]`."""
+    if options.capacity.map is not None:
+        item = loaded.get("maps")
+        found = {r.name: r for r in (item.rasters if item is not None else ())}
+        if options.capacity.map not in found:
+            raise ConfigError(
+                f"[model.soil] reads capacity map {options.capacity.map!r}, declare it under [data.maps]",
+                code="E101",
+            )
+        return found[options.capacity.map]
+    capacity = loaded.get("soil_capacity")
+    return capacity.rasters[0] if capacity is not None and capacity.rasters else None
+
+
 def soil_of(
     loaded: dict[str, Loaded], options: SoilOptions, time: TimeAxis, site: Site
 ) -> SoilProduct:
@@ -601,7 +603,6 @@ def soil_of(
     first = np.asarray(time.start, dtype="datetime64[D]")
     days = np.arange(first, np.asarray(time.ends[-1], dtype="datetime64[D]"))
     precipitation, etp, temperature = weather_grids(loaded, days, site.crs)
-    capacity = loaded.get("soil_capacity")
     maps = {n: loaded[n].rasters[0] for n in SOILMAPS if n in loaded and loaded[n].rasters}
     return compute_soil(
         precipitation.values,
@@ -613,7 +614,7 @@ def soil_of(
         site.crs,
         bbox=site.bounds,
         temperature=None if temperature is None else temperature.values,
-        capacity=capacity.rasters[0] if capacity is not None and capacity.rasters else None,
+        capacity=_capacity_raster(loaded, options),
         outline=(site.polygons or {}).get("watershed"),
         maps=maps or None,
     )
@@ -628,7 +629,7 @@ def weather_grids(
     missing day is refused. The temperature is None when none is loaded.
     """
     found: dict[str, Gridded] = {}
-    for name in ("precipitation", "etp", "temperature"):
+    for name in ("precipitation", "pet", "temperature"):
         grids = grids_of(loaded[name]) if name in loaded else []
         if len(grids) > 1:
             raise DataError(
@@ -651,7 +652,7 @@ def weather_grids(
                     "from one product",
                     code="E209",
                 )
-    return rain, found["etp"], found.get("temperature")
+    return rain, found["pet"], found.get("temperature")
 
 
 def _on_run_days(name: str, grid: Gridded, days: np.ndarray) -> Gridded:
@@ -672,32 +673,32 @@ def _on_run_days(name: str, grid: Gridded, days: np.ndarray) -> Gridded:
 
 # -- registries -----------------------------------------------------------------------------
 
-TRAITS = {"soil": ("flow.sinks_sources.recharge.soil", has_soil)}
+TRAITS = {"soil": ("model.soil", has_soil)}
 
 RULES = {
     "refuse_the_soil_forcing_a_file_doubles_or_leaves_out": (
-        ("flow", "data", "recharge_estimates"),
+        ("model", "data"),
         refuse_the_soil_forcing_a_file_doubles_or_leaves_out,
     ),
     "refuse_a_soil_recharge_that_cannot_reach_the_streams": (
-        ("flow",),
+        ("model",),
         refuse_a_soil_recharge_that_cannot_reach_the_streams,
     ),
-    "refuse_soil_precipitation_in_parts": (("flow", "data"), refuse_soil_precipitation_in_parts),
+    "refuse_soil_precipitation_in_parts": (("model", "data"), refuse_soil_precipitation_in_parts),
     "refuse_a_soil_run_the_time_cannot_carry": (
-        ("flow", "simulation"),
+        ("model", "run"),
         refuse_a_soil_run_the_time_cannot_carry,
     ),
     "refuse_a_comparison_the_run_cannot_make": (
-        ("flow", "data", "recharge_estimates"),
+        ("model", "data"),
         refuse_a_comparison_the_run_cannot_make,
     ),
     "refuse_a_soil_raster_without_the_soil": (
-        ("flow", "data"),
+        ("model", "data"),
         refuse_a_soil_raster_without_the_soil,
     ),
     "refuse_a_soil_value_its_map_replaces": (
-        ("flow", "data"),
+        ("model", "data"),
         refuse_a_soil_value_its_map_replaces,
     ),
 }

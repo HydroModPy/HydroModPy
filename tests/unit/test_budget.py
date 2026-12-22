@@ -69,7 +69,7 @@ def test_the_per_cell_outflow_sums_to_the_outflow_of_the_step(stack):
 
 @given(stack=STACK, drain=STACK)
 def test_only_the_release_terms_feed_the_release(stack, drain):
-    budget = {"recharge": np.asarray(stack), "drain": np.asarray(drain)}
+    budget = {"budget_recharge": np.asarray(stack), "budget_drain": np.asarray(drain)}
     expected = outflow_per_cell(np.asarray(drain))
     np.testing.assert_allclose(release_per_cell(budget), expected, rtol=1e-12)
 
@@ -126,7 +126,7 @@ def test_a_bad_stack_or_support_is_refused(stack, support, match):
 
 
 def test_the_release_is_none_without_a_release_term():
-    assert release_per_cell({"recharge": np.ones((1, 2))}) is None
+    assert release_per_cell({"budget_recharge": np.ones((1, 2))}) is None
 
 
 # A cell seeps when the water table sits at or above ground minus half the band.
@@ -165,7 +165,7 @@ RELEASE_2L = np.array(
 
 
 def test_the_dry_top_layer_does_not_leave_its_nan_in_the_seepage():
-    release = release_per_layer({"drain": RELEASE_2L})
+    release = release_per_layer({"budget_drain": RELEASE_2L})
     # step 0: cell 0 releases 3 m3/s of layer 1 at 2 mass/m3, cell 1 releases 1 m3/s of
     # layer 0 at 5; step 1: cell 0 releases 1 and 3 at 1 and 2, cell 1 releases 2 and 4 at 5 and 8
     np.testing.assert_allclose(
@@ -179,7 +179,7 @@ def test_the_dry_top_layer_does_not_leave_its_nan_in_the_seepage():
 def test_the_mass_over_the_outflow_gives_back_a_uniform_concentration():
     conc = np.full((2, 3, 4), 7.0)  # uniform over time, layers and cells
     release = release_per_layer(
-        {"drain": np.full((2, 3, 4), -2.0), "stream": np.full((2, 3, 4), -1.0)}
+        {"budget_drain": np.full((2, 3, 4), -2.0), "budget_stream": np.full((2, 3, 4), -1.0)}
     )
     # each layer releases 3 m3/s, so the seepage carries 3 layers * 3 m3/s * 7 mass/m3
     np.testing.assert_allclose(concentration_seepage(conc, release), 7.0, rtol=1e-15)
@@ -194,10 +194,14 @@ def test_a_cell_that_releases_nothing_carries_no_mass_and_an_unknown_one_reads_n
 
 
 def test_the_per_layer_release_sums_to_the_release_per_cell():
-    budget = {"drain": RELEASE_2L, "stream": -RELEASE_2L, "recharge": np.ones((2, 2, 2))}
+    budget = {
+        "budget_drain": RELEASE_2L,
+        "budget_stream": -RELEASE_2L,
+        "budget_recharge": np.ones((2, 2, 2)),
+    }
     per_layer = release_per_layer(budget)
     np.testing.assert_allclose(per_layer.sum(axis=1), release_per_cell(budget), rtol=1e-15)
-    assert release_per_layer({"recharge": np.ones((2, 2, 2))}) is None
+    assert release_per_layer({"budget_recharge": np.ones((2, 2, 2))}) is None
     np.testing.assert_allclose(
         outflow_per_layer(RELEASE_2L), [[[0.0, 1.0], [3.0, 0.0]], [[1.0, 2.0], [3.0, 4.0]]]
     )

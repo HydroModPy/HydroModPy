@@ -70,7 +70,7 @@ def errors(grid, h: float, times: np.ndarray, heads: np.ndarray) -> dict[str, fl
 
 CASE = Case(
     id="linearized_unconfined_recharge_step_1d",
-    needs=frozenset({"west_side", "east_side", "recharge", "head_rule"}),
+    needs=frozenset({"west", "east", "recharge", "head_rule"}),
     h=H_M,
     primary="space_time_rmse",
     build=build,

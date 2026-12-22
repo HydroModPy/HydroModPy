@@ -22,7 +22,7 @@ from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.barriers import Barrier, barrier_line, barrier_rows
-from hydromodpy.model.boundaries import Drain, DrainRule, FixedHead, build_boundaries
+from hydromodpy.model.boundaries import Drain, FixedHead, build_boundaries
 from hydromodpy.model.climate import (
     Gridded,
     catchment_rate,
@@ -31,9 +31,8 @@ from hydromodpy.model.climate import (
     stations_on_cells,
     uniform_grid,
 )
-from hydromodpy.model.column import Column, ConstantThickness, DomainOptions, top_active_layer
+from hydromodpy.model.column import DEFAULT_THICKNESS_M, Column, top_active_layer
 from hydromodpy.model.descent import Descent, closed_depressions, descent_of
-from hydromodpy.model.flow import FlowOptions
 from hydromodpy.model.initial import PriorState, initial_of
 from hydromodpy.model.lake_bed import LakeBed, carve_lake_bed
 from hydromodpy.model.lake_cells import (
@@ -50,15 +49,14 @@ from hydromodpy.model.lakes import (
     lake_runoff_areas,
     spillway_seeds,
 )
+from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.properties import (
-    check_params,
     declared_values,
     map_properties,
+    properties_of,
     require_positive_storage,
-    with_transient_storage,
 )
 from hydromodpy.model.recharge import (
-    EtpOptions,
     Evaporation,
     Native,
     etp_evaporation,
@@ -67,6 +65,7 @@ from hydromodpy.model.recharge import (
     recharge_rates,
     soil_evaporation,
 )
+from hydromodpy.model.recharge_options import EtpOptions, RechargeOptions
 from hydromodpy.model.soil import soil_of
 from hydromodpy.model.streams import (
     ReachNetwork,
@@ -86,7 +85,7 @@ from hydromodpy.model.transfers import (
     sfr_to_lake_transfers,
 )
 from hydromodpy.model.wells import Well, build_wells
-from hydromodpy.terrain.dem import Site
+from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.reaches import ReachRule, reach_traces
 from hydromodpy.time import TimeAxis, mean_on_periods
 from hydromodpy.units import to_si
@@ -102,7 +101,7 @@ class Model:
     column: Column
     ground: np.ndarray  # (n,) m
     K: np.ndarray | None  # (nlay, n) m/s
-    K33: np.ndarray | None  # (nlay, n) m/s; None uses K / vka
+    K33: np.ndarray | None  # (nlay, n) m/s; None uses K / K_over_Kv
     Sy: np.ndarray | None  # (nlay, n) -
     Ss: np.ndarray | None  # (nlay, n) 1/m
     K22: np.ndarray | None = None  # (nlay, n) m/s
@@ -113,6 +112,7 @@ class Model:
     evaporation: Evaporation | None = None
     recharge_native: Native | None = None
     etp: np.ndarray | None = None  # (nper, n) m/s
+    runoff: np.ndarray | None = None  # (nper,) m3/s, land runoff no lake nor stream takes
     initial: object = field(default_factory=lambda: None)
     boundaries: tuple = ()  # FixedHead rows then Drain
     wells: tuple[Well, ...] = ()
@@ -122,6 +122,7 @@ class Model:
     rivers: tuple[ReachNetwork, ...] = ()
     transfers: tuple[Transfer, ...] = ()
     descent: Descent | None = None
+    K_over_Kv: float = 1.0
     thickness: float | None = None  # uniform aquifer thickness, m
     # what the user declared, before the vertical profile: {property: {zone: SI value}}
     params: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -174,39 +175,36 @@ def _same(a, b) -> bool:
     return bool(a == b)
 
 
-def _maps_of(loaded: dict[str, Loaded]) -> dict:
-    item = loaded.get("property_map")
-    return (
-        {}
-        if item is None
-        else {Path(p).stem: r for p, r in zip(item.files, item.rasters, strict=False)}
-    )
+def _maps_of(loaded: dict[str, Loaded]) -> dict[str, Raster]:
+    """The property maps by the name their source declares, whatever their file is called."""
+    item = loaded.get("maps")
+    return {} if item is None else {raster.name: raster for raster in item.rasters}
 
 
 def _cells_of(loaded, variable, time, grid, options, policy, outline) -> tuple:
-    """The records of a loaded family or its rates on the cells, as `spatial_mode` says.
+    """The records of a loaded family or its rates on the cells, as `spread` says.
 
-    `homogeneous` gives every cell the catchment mean of the grids.
+    `uniform` gives every cell the catchment mean of the grids.
     """
     item = loaded.get(variable) if loaded else None
     if item is None:
         return None, None
     grids = grids_of(item)
-    if options.spatial_mode == "homogeneous":
+    if options.spread == "uniform":
         grids = [uniform_grid(g, outline) for g in grids]
     if grids:
         cells = grids_on_cells(
             grids,
             time,
             grid,
-            options.interpolation_method,
+            options.interpolation,
             policy=policy,
             peak_label=f"[data.{variable}]",
         )
         return None, cells
-    if options.spatial_mode == "heterogeneous" and item.records:
+    if options.spread == "distributed" and item.records:
         return None, stations_on_cells(
-            item.records, time, grid, options.interpolation_method, policy=policy
+            item.records, time, grid, options.interpolation, policy=policy
         )
     return item.records or None, None
 
@@ -225,14 +223,14 @@ def _soil_cells(
     return on_cells(product.recharge), on_cells(product.residual_etp), runoff
 
 
-def _traces_of(site: Site, flow: FlowOptions, polygons: dict) -> dict:
+def _traces_of(site: Site, options: ModelOptions, polygons: dict) -> dict:
     rasters = site.rasters
     if any(k not in rasters for k in ("dem_stream_link_id_full", "dem_acc_cells")):
         return {}
     networks = {
         sid: ReachRule(min_slope=opts.min_slope, min_reach_length_m=opts.min_reach_length)
-        for sid, opts in flow.sinks_sources.sfr.items()
-        if opts.enabled and not opts.reaches
+        for sid, opts in options.streams.items()
+        if not opts.reaches
     }
     if not networks:
         return {}
@@ -243,7 +241,7 @@ def _traces_of(site: Site, flow: FlowOptions, polygons: dict) -> dict:
         top=site.routed,
         networks=networks,
         strahler=rasters.get("dem_stream_order_strahler_full"),
-        lakes=[polygons.get(lid) for lid, o in flow.sinks_sources.lakes.items() if o.enabled],
+        lakes=[polygons.get(lid) for lid in options.lakes],
         watershed=[site.polygons["watershed"]]
         if site.polygons.get("watershed") is not None
         else (),
@@ -263,8 +261,8 @@ def lake_series_of(
             lake_id = str(record.station_id or "")
             if lake_id not in lakes:
                 raise ConfigError(
-                    f"[data.{variable}] station {lake_id!r} matches no enabled lake; "
-                    "rename the station to a lake id or remove the source.",
+                    f"[data.{variable}] station {lake_id!r} names no lake of [model.lakes]; "
+                    "rename the station or remove the source.",
                     code="E101",
                 )
             values = to_si(record.values, record.unit, "discharge")
@@ -315,69 +313,68 @@ def lake_climate_of(
     return catchment_lake_series(
         lake_ids,
         catchment_rate(time, loaded.get("precipitation"), "precipitation", policy, watershed),
-        catchment_rate(time, loaded.get("etp"), "etp", policy, watershed),
+        catchment_rate(time, loaded.get("pet"), "pet", policy, watershed),
         runoff_rate,
         areas,
     )
 
 
 def with_sea_level(bc: dict, oceanic: Loaded | None) -> dict:
-    """Update the `ocean` boundary head (m) from loaded mean sea level or tide-gauge mean."""
+    """Give `ocean = { level = "mean" }` the mean sea level (m) of the loaded record."""
     ocean = bc.get("ocean")
-    if oceanic is None or ocean is None:
+    if oceanic is None or ocean is None or ocean.level is None:
         return bc
     constant = [r for r in oceanic.records if r.variable == "mean_sea_level"]
-    gauges = [r for r in oceanic.records if r.variable in ("sea_level", "oceanic")]
+    gauges = [r for r in oceanic.records if r.variable == "sea_level"]
     if constant:
         level = float(constant[0].values[0])
     elif gauges:
         level = float(np.nanmean(gauges[0].values))
     else:
         return bc
-    return {**bc, "ocean": ocean.model_copy(update={"value": level})}
+    return {**bc, "ocean": ocean.model_copy(update={"value": level, "level": None})}
 
 
 def build(
-    flow: FlowOptions,
-    domain: DomainOptions,
+    options: ModelOptions,
     time: TimeAxis,
     grid: Grid,
     site: Site,
     column_rule,
-    drain_rule: DrainRule = DrainRule(),
     *,
-    vka: float = 1.0,
     loaded: dict[str, Loaded] | None = None,
+    surfaces: dict[str, np.ndarray] | None = None,
     folder: Path = Path("."),
     prior: PriorState | None = None,
-    coverage_policy: str = "error",
-    domain_extent: str = "box",
+    coverage_policy: str = "refuse",
+    extent: str = "box",
     traces: dict | None = None,
-    substratum: np.ndarray | None = None,
-    layer_bases: dict[str, np.ndarray] | None = None,
 ) -> Model:
-    """Assemble the frozen SI `Model` from typed `[flow]` and `[domain]` sections."""
+    """Assemble the frozen SI `Model` from the typed `[model]` section.
+
+    `surfaces` holds the maps the column reads, on the DEM grid of the site.
+    """
     loaded, folder, n = loaded or {}, Path(folder), grid.n_cells
-    ss = flow.sinks_sources
-    lakes_opts = {lid: o for lid, o in ss.lakes.items() if o.enabled}
-    bc = with_sea_level(flow.bc, loaded.get("oceanic"))
+    bc = with_sea_level(options.boundaries, loaded.get("sea_level"))
 
     # 1-2. Column and hydraulic properties on uncarved ground.
-    column = column_rule(grid, site, domain, substratum=substratum, layer_bases=layer_bases)
-    if flow.param or flow.param_list:
-        param_list = check_params(flow.param_list, flow.param)
-        params = flow.param
-        if flow.flow_regime == "transient":
-            param_list, params = with_transient_storage(param_list, params)
+    column = column_rule(grid, site, options, surfaces)
+    transient = not np.all(time.steady)
+    properties = properties_of(options, transient=transient)
+    props = {}
+    if properties:
+        supports = {name: build_support(name, o, site.bounds) for name, o in options.zones.items()}
         geology = geology_zones(loaded.get("geology"))
-        zones = {} if geology is None else {"geology": geology}
-        supports = {
-            sid: build_support(sid, o, site.bounds, zones) for sid, o in domain.supports.items()
-        }
+        if geology is not None:
+            supports["geology"] = geology
         props = map_properties(
-            params, param_list, grid, column, supports=supports, maps=_maps_of(loaded), vka=vka
+            properties,
+            grid,
+            column,
+            supports=supports,
+            maps=_maps_of(loaded),
         )
-        if not np.all(time.steady):
+        if transient:
             # The solvers of the tree read every cell as convertible (iconvert = 1), so the
             # confined branch of the storage check is empty today; the mask keeps the law.
             active = np.asarray(column.idomain) > 0
@@ -387,10 +384,8 @@ def build(
                 active=active,
                 convertible=active,
                 steady=time.steady,
-                params=params,
+                properties=properties,
             )
-    else:
-        param_list, params, props = [], {}, {}
     angles = {pid: props[pid] for pid in ("angle1", "angle2", "angle3") if pid in props} or None
     k0 = props["K"][0] if "K" in props else np.zeros(n)
 
@@ -398,29 +393,29 @@ def build(
     def lake_var(name: str) -> list:
         return [loaded[name]] if name in loaded else []
 
-    polygons = lake_polygons(lake_var("lake_geometry"), list(lakes_opts))
-    lines = mesh_lines(ss.lakes, polygons, folder, site.outlet, crs=site.crs)
+    polygons = lake_polygons(lake_var("lake_geometry"), list(options.lakes))
+    lines = mesh_lines(options.lakes, polygons, folder, site.outlet, crs=site.crs)
     cells_by_lake, area_by_lake = lake_cells_of_lakes(
         grid,
         column,
         lines.polygons,
         wall_lines=lines.walls,
-        fill_enclosed={lid: bool(o.fill_enclosed_cells) for lid, o in ss.lakes.items()},
+        fill_enclosed={lid: bool(o.fill_enclosed_cells) for lid, o in options.lakes.items()},
     )
     column, beds = carve_lake_bed(
         column,
         grid,
         cells_by_lake,
         area_by_lake,
-        ss.lakes,
-        bathymetry=lake_bathymetry(lake_var("lake_bathymetry"), list(lakes_opts)),
+        options.lakes,
+        bathymetry=lake_bathymetry(lake_var("lake_bathymetry"), list(options.lakes)),
         abacus=lake_abacus(lake_var("lake_abacus")),
     )
     marnage = {lid for lid, bed in beds.items() if bed.marnage}
     column = apply_lake_mask(
         column,
         {lid: cells for lid, cells in cells_by_lake.items() if lid not in marnage},
-        occupied_layers_by_lake=resolve_occupied_layers(ss.lakes),
+        occupied_layers_by_lake=resolve_occupied_layers(options.lakes),
         occupied_layers_by_cell={lid: bed.occupied_by_cell for lid, bed in beds.items()},
     )
     lake_cells = np.zeros(n, dtype=bool)
@@ -438,7 +433,6 @@ def build(
         grid,
         column.ground,
         k0,
-        drain_rule,
         column=column,
         time=time,
         folder=folder,
@@ -457,28 +451,27 @@ def build(
     lake_of = np.full(n, -1, dtype=np.int64)
     for num, cells in enumerate(cells_by_lake.values()):
         lake_of[np.asarray(list(cells), dtype=np.int64)] = num
-    seeds = spillway_seeds(grid, column, cells_by_lake, ss.lakes, lines.walls, site.outlet)
+    seeds = spillway_seeds(grid, column, cells_by_lake, options.lakes, lines.walls, site.outlet)
     descent = descent_of(
         grid,
         column,
         lake_of=lake_of,
         constant_head=chd_cells,
         site=site,
-        domain_extent=domain_extent,
+        extent=extent,
         spillway_seeds=seeds,
     )
-    sink = closed_depressions(grid, column, covered) if drain_rule.sink_fill else None
+    skip_pits = options.drain is not None and options.drain.skip_depressions
+    sink = closed_depressions(grid, column, covered) if skip_pits else None
 
     # 6-8. Stream networks, top drains, and wells.
     if traces is None:
-        traces = _traces_of(site, flow, lines.polygons)
+        traces = _traces_of(site, options, lines.polygons)
     lake_number_of = {
         int(c): num for num, cells in enumerate(cells_by_lake.values()) for c in cells
     }
     rivers: list[ReachNetwork] = []
-    for sid, opts in ss.sfr.items():
-        if not opts.enabled:
-            continue
+    for sid, opts in options.streams.items():
         trace = traces.get(sid)
         net = resolve_network(
             grid,
@@ -486,7 +479,7 @@ def build(
             opts,
             None if trace is None else trace.reaches,
             name=sid,
-            location=f"flow.sinks_sources.sfr.{sid}",
+            location=f"model.streams.{sid}",
             lake_cell2d=frozenset(lake_number_of),
             # a reach names its lake from 1, -1 being a reach that ends in no lake
             lake_number_of={cell: num + 1 for cell, num in lake_number_of.items()},
@@ -498,7 +491,7 @@ def build(
             net,
             time,
             folder,
-            location=f"flow.sinks_sources.sfr.{sid}",
+            location=f"model.streams.{sid}",
             coverage_policy=coverage_policy,
         )
         forcings |= diversion_records(
@@ -506,7 +499,7 @@ def build(
             net,
             time,
             folder,
-            location=f"flow.sinks_sources.sfr.{sid}",
+            location=f"model.streams.{sid}",
             coverage_policy=coverage_policy,
         )
         rivers.append(dataclasses.replace(net, **forcings) if forcings else net)
@@ -518,7 +511,7 @@ def build(
         grid,
         column.ground,
         k0,
-        drain_rule,
+        options.drain,
         column=column,
         time=time,
         folder=folder,
@@ -527,71 +520,62 @@ def build(
         drop_mask=lake_cells | reach_cells,
         sink=sink,
     )
-    wells = build_wells(ss.wells, grid, column, time, folder, coverage_policy)
+    wells = build_wells(options.wells, grid, column, time, folder, coverage_policy)
 
     # 9. Recharge, soil water balance, and evapotranspiration.
-    rch, outline = ss.recharge, site.polygons.get("watershed")
+    rch, outline = options.recharge or RechargeOptions(), site.polygons.get("watershed")
     record, cells = _cells_of(loaded, "recharge", time, grid, rch, coverage_policy, outline)
-    soil_runoff = None
-    if rch.soil is not None:
+    soil_runoff = residual = None
+    if options.soil is not None:
         cells, residual, soil_runoff = _soil_cells(
-            loaded, rch.soil, time, grid, site, rch.interpolation_method, coverage_policy
+            loaded, options.soil, time, grid, site, rch.interpolation, coverage_policy
         )
-    else:
-        residual = None
     rates = recharge_rates(
-        rch, time, n, record, cells=cells, no_recharge=lake_cells, policy=coverage_policy
+        rch,
+        time,
+        n,
+        record,
+        cells=cells,
+        no_recharge=lake_cells,
+        folder=folder,
+        policy=coverage_policy,
     )
-    native = (
-        native_rates(record, time, rch.factor)
-        if rch.enabled and record is not None and rch.soil is None
-        else None
-    )
-    etp_opts = ss.etp
-    etp_record, etp_cells = (
-        _cells_of(loaded, "etp", time, grid, etp_opts, coverage_policy, outline)
-        if etp_opts
-        else (None, None)
-    )
-    etp = (
-        etp_rates(etp_opts, time, n, etp_record, cells=etp_cells, policy=coverage_policy)
-        if etp_opts is not None and etp_opts.enabled
-        else None
-    )
+    native = None
+    if record is not None and options.soil is None:
+        native = native_rates(record, time)
+    etp_opts, etp = options.evapotranspiration, None
+    if etp_opts is not None:
+        etp_record, etp_cells = _cells_of(
+            loaded, "pet", time, grid, etp_opts, coverage_policy, outline
+        )
+        etp = etp_rates(etp_opts, time, n, etp_record, etp_cells, folder, coverage_policy)
     skip = lake_cells.copy()
     for b in boundaries:
         if isinstance(b, FixedHead) and b.name in ("ocean", "stream"):
             skip[np.asarray(b.cells, dtype=np.int64)] = True
-    if rch.soil is not None:
-        evaporation = soil_evaporation(
-            residual,
-            column,
-            skip,
-            etp_opts or EtpOptions(enabled=False),
-            band_depth=drain_rule.band_depth,
-            drain_active=any(isinstance(b, Drain) for b in boundaries),
-        )
+    if options.soil is not None:
+        band = 0.0 if options.drain is None else options.drain.band_depth
+        evaporation = soil_evaporation(residual, column, skip, etp_opts or EtpOptions(), band)
     else:
         evaporation = etp_evaporation(etp, rates.deficit, column, etp_opts, skip)
 
     # 10. The catchment climate on the streams and the lakes. The runoff of the soil
     # balance replaces the loaded one.
-    runoff_rate = None
-    if lakes_opts or rivers:
-        source = soil_runoff if soil_runoff is not None else loaded.get("runoff")
-        runoff_rate = catchment_rate(time, source, "runoff", coverage_policy, outline)
+    source = soil_runoff if soil_runoff is not None else loaded.get("runoff")
+    runoff_rate = catchment_rate(time, source, "runoff", coverage_policy, outline)
     lake_cells = np.unique([c for cells in cells_by_lake.values() for c in cells]).astype(int)
     land_area = 0.0
     if runoff_rate is not None:
         land_area = land_area_of(site, float(geometry(grid).areas[lake_cells].sum()))
+    alone = runoff_rate is not None and not options.lakes and not rivers
     routed = bool(rivers)
     if routed and runoff_rate is not None:
         rivers = list(route_catchment_runoff(rivers, runoff_rate * land_area))
-    lake_series = lake_series_of(loaded, time, lakes_opts)
+    lake_series = lake_series_of(loaded, time, options.lakes)
     climate = lake_climate_of(
         loaded,
         time,
-        list(lakes_opts),
+        list(options.lakes),
         site,
         lines.polygons,
         runoff_rate,
@@ -605,9 +589,7 @@ def build(
     # 11-12. Barriers, lakes, transfers, and initial state.
     walls = wall_rows(lines.walls, grid, column, cells_by_lake)
     barrier_entries = [
-        (sid, barrier_line(opt, folder, crs=site.crs), opt)
-        for sid, opt in ss.flow_barriers.items()
-        if opt.enabled
+        (sid, barrier_line(opt, folder, crs=site.crs), opt) for sid, opt in options.barriers.items()
     ]
     barriers = walls + barrier_rows(barrier_entries, grid, column)
     sealed = {
@@ -615,7 +597,7 @@ def build(
         for lid, w in lines.walls.items()
     }
     lakes = lake_records(
-        ss.lakes,
+        options.lakes,
         grid,
         column,
         cells_by_lake,
@@ -632,7 +614,7 @@ def build(
     check_wall_seal(grid, column, cells_by_lake, lines.walls, lakes, barriers)
     rows: list[Transfer] = []
     drain = next((b for b in boundaries if isinstance(b, Drain)), None)
-    if drain is not None and any(ss.sfr[net.name].route_drainage for net in rivers):
+    if drain is not None and any(options.streams[net.name].route_drainage for net in rivers):
         geo = geometry(grid)
         adj = [
             set(
@@ -671,11 +653,12 @@ def build(
                 for o in lake.outlets
                 if o.mover_receiver is not None
             ],
-            location=f"flow.sinks_sources.lakes.{lake.id}.outlets",
+            location=f"model.lakes.{lake.id}.outlets",
         )
     lake_cells_by_num = dict(enumerate(cells_by_lake.values()))
+    lake_number = {name: number for number, name in enumerate(options.lakes, start=1)}
     for net in rivers:
-        opts = ss.sfr[net.name]
+        opts = options.streams[net.name]
         rows += sfr_to_lake_transfers(
             reach_cell=net.cell,
             terminal=net.terminal,
@@ -684,30 +667,31 @@ def build(
             centroids=grid.centres,
             lake_cells_by_number=lake_cells_by_num,
             outlet_xy=site.outlet,
-            outflow_to_lake=opts.outflow_to_lake,
-            rule=opts.outflow_mvrtype,
+            outflow_to_lake=None
+            if opts.outflow_to_lake is None
+            else lake_number[opts.outflow_to_lake],
+            rule=opts.outflow_rule,
             value=opts.outflow_value,
             feeder_snap_m=float(opts.lake_feeder_snap),
             keepout_m=float(opts.outlet_keepout),
-            location=f"flow.sinks_sources.sfr.{net.name}",
+            location=f"model.streams.{net.name}",
         )
     check_transfers(
         rows, n_reaches=sum(net.n for net in rivers) or None, n_lakes=len(lakes) or None
     )
 
-    declared = declared_values({name: params[name] for name in param_list})
-    thickness = (
-        float(domain.depth_model.thickness)
-        if isinstance(domain.depth_model, ConstantThickness)
-        else None
-    )
+    thickness = None
+    if options.bottom is None:
+        given = options.thickness
+        thickness = DEFAULT_THICKNESS_M if given is None else given.value
     return frozen(
         Model(
             grid=grid,
             column=column,
             ground=np.asarray(column.ground, dtype=float),
             K=props.get("K"),
-            K33=props["K33"] if "Kv" in param_list else None,
+            K33=props.get("K33"),
+            K_over_Kv=options.K_over_Kv or 1.0,
             Sy=props.get("Sy"),
             Ss=props.get("Ss"),
             K22=props.get("K22"),
@@ -718,7 +702,8 @@ def build(
             evaporation=evaporation,
             recharge_native=native,
             etp=etp,
-            initial=initial_of(flow.ic, prior),
+            runoff=runoff_rate * land_area if alone else None,
+            initial=initial_of(options.initial, prior),
             boundaries=boundaries,
             wells=wells,
             barriers=barriers,
@@ -728,6 +713,6 @@ def build(
             transfers=tuple(rows),
             descent=descent,
             thickness=thickness,
-            params=declared,
+            params=declared_values(properties),
         )
     )

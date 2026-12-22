@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -11,27 +11,35 @@ from pydantic import ValidationError
 from hydromodpy.model.soil import RULES
 from hydromodpy.model.soil_options import SoilOptions
 
+
+def table(**keys) -> dict:
+    return {"capacity": "150 mm"} | keys
+
+
 OPTION_ROWS = [
-    pytest.param({"ru": 150, "method": "gr4j"}, "method", id="unknown_method"),
-    pytest.param({"ru": 150, "method": "dingman", "alpha": 0.5}, "alpha", id="alpha_without_fao56"),
-    pytest.param({"ru": 150, "spinup": "cyclic"}, "spinup", id="bad_spinup"),
-    pytest.param({"ru": "150"}, "has no unit", id="bare_number_in_string"),
-    pytest.param({"ru": 2000}, "less than or equal to 1000", id="ru_above_1000"),
-    pytest.param({"ru": 150, "impervious_fraction": 1.0}, "less than 1", id="fully_sealed"),
+    pytest.param(table(method="gr4j"), "method", id="unknown_method"),
+    pytest.param(table(method="dingman", alpha=0.5), "alpha", id="alpha_without_fao56"),
+    pytest.param(table(spinup="cyclic"), "spinup", id="bad_spinup"),
+    pytest.param({"capacity": "150"}, "write the unit", id="bare_number_in_string"),
+    pytest.param({"capacity": 150}, "write the unit", id="bare_number"),
+    pytest.param(table(transit_time=5), "write the unit", id="bare_duration"),
+    pytest.param({"capacity": "2000 mm"}, "less than or equal to 1000", id="capacity_above_1000"),
+    pytest.param({}, "capacity", id="no_capacity"),
+    pytest.param({"capacity": {"value": "1 mm", "map": "ru"}}, "keep one", id="value_and_map"),
+    pytest.param({"capacity": {"value": "1 mm", "mean": "1 mm"}}, "mean", id="mean_without_map"),
+    pytest.param(table(impervious_fraction=1.0), "less than 1", id="fully_sealed"),
+    pytest.param(table(snow={"melt_start": 6.0}), "melt_full", id="melt_order"),
     pytest.param(
-        {"ru": 150, "snow": {"enabled": True, "melt_start": 6.0}}, "melt_full", id="melt_order"
-    ),
-    pytest.param(
-        {"ru": 150, "kc": {"low": 0.6, "high": 1.15, "months": [4, 3, 2, 1]}},
+        table(kc={"low": 0.6, "high": 1.15, "months": [4, 3, 2, 1]}),
         "one season",
         id="months_out_of_season",
     ),
     pytest.param(
-        {"ru": 150, "kc": {"low": 0.6, "high": 1.15, "months": [1, 1, 2, 3]}},
+        table(kc={"low": 0.6, "high": 1.15, "months": [1, 1, 2, 3]}),
         "four distinct months",
         id="repeated_month",
     ),
-    pytest.param({"ru": 150, "bogus": 1}, "Extra inputs are not permitted", id="unknown_key"),
+    pytest.param(table(bogus=1), "Extra inputs are not permitted", id="unknown_key"),
 ]
 
 
@@ -41,178 +49,157 @@ def test_soil_options_refuses(body, pattern):
         SoilOptions.model_validate(body)
 
 
-SOIL = SoilOptions(ru=150.0, spinup="none")
+SOIL = SoilOptions(capacity="150 mm", spinup="none")
+RATE = SimpleNamespace(has_series=True, model_fields_set=set())
 
 
-def flow(soil=SOIL, enabled=True, lakes=None, sfr=None, regime="transient", steady=False):
-    recharge = SimpleNamespace(enabled=enabled, soil=soil)
-    sinks = SimpleNamespace(recharge=recharge, lakes=lakes or {}, sfr=sfr or {})
-    return SimpleNamespace(sinks_sources=sinks, flow_regime=regime, first_period_steady=steady)
+def model(
+    soil=SOIL, recharge=None, etp=None, estimates=None, lakes=None, streams=None
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        soil=soil,
+        recharge=recharge,
+        evapotranspiration=etp,
+        recharge_estimates=estimates,
+        lakes=lakes or {},
+        streams=streams or {},
+    )
 
 
 def data(
-    types=("precipitation", "etp"),
-    precipitation=("total",),
-    etp_none=False,
-    etp_formula=None,
-    **sections,
-):
+    precipitation=("total",), pet_none=False, pet_formula=None, maps=(), **sections
+) -> SimpleNamespace:
     sources = [SimpleNamespace(components=list(c)) for c in precipitation]
-    base = dict.fromkeys(("soil_capacity", "impervious", "curve_number", "infiltration_ratio"))
+    empty = ("recharge", "runoff", "soil_capacity", "impervious", "curve_number")
+    base = dict.fromkeys((*empty, "infiltration_ratio"))
     base.update(sections)
-    if etp_none:
-        etp = None
-    elif etp_formula is not None:
-        etp = SimpleNamespace(sources=[], formula=etp_formula)
+    if pet_none:
+        pet = None
+    elif pet_formula is not None:
+        pet = SimpleNamespace(sources=[], formula=pet_formula)
     else:
-        etp = SimpleNamespace(sources=[SimpleNamespace(components=None)], formula=None)
-    return SimpleNamespace(
-        types=list(types),
-        precipitation=SimpleNamespace(sources=sources),
-        etp=etp,
-        **base,
-    )
+        pet = SimpleNamespace(sources=[SimpleNamespace(components=None)], formula=None)
+    precipitation = SimpleNamespace(sources=sources) if precipitation else None
+    return SimpleNamespace(precipitation=precipitation, pet=pet, maps=dict.fromkeys(maps), **base)
 
 
-def estimates(compare_loaded=False, soil_methods=(), soil=None):
+def estimates(compare_loaded=False, soil_methods=(), soil=None) -> SimpleNamespace:
     return SimpleNamespace(compare_loaded=compare_loaded, soil_methods=soil_methods, soil=soil)
 
 
-def simulation(days=400):
-    start = datetime(2015, 1, 1)
-    return SimpleNamespace(
-        time=SimpleNamespace(
-            start_datetime=start,
-            end_datetime=start + timedelta(days=days - 1),
-            step_value=1,
-            step_unit="day",
-        )
-    )
+def run(days=400, start=date(2015, 1, 1), regime="transient", first="transient") -> SimpleNamespace:
+    end = None if start is None else start + timedelta(days=days - 1)
+    return SimpleNamespace(start=start, end=end, regime=regime, first_period=first)
 
+
+FORCING = "refuse_the_soil_forcing_a_file_doubles_or_leaves_out"
+STREAMS = "refuse_a_soil_recharge_that_cannot_reach_the_streams"
+TIME = "refuse_a_soil_run_the_time_cannot_carry"
+COMPARE = "refuse_a_comparison_the_run_cannot_make"
+LAKES = {"pond": object()}
+MAP = SoilOptions(capacity={"map": "ru"})
 
 RULE_ROWS = [
+    pytest.param(FORCING, (model(), data()), None, id="valid_soil_forcing"),
+    pytest.param(FORCING, (model(soil=None, recharge=RATE), data()), None, id="no_soil"),
+    pytest.param(FORCING, (model(recharge=RATE), data()), "sets a value", id="written_recharge"),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(types=("precipitation", "etp", "recharge")), estimates()),
-        "recharge",
-        id="loaded_recharge",
+        FORCING,
+        (model(recharge=SimpleNamespace(has_series=False, model_fields_set={"spread"})), data()),
+        "spread",
+        id="spread_of_a_record",
     ),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(types=("precipitation", "etp", "runoff")), estimates()),
-        "runoff",
-        id="loaded_runoff",
+        FORCING,
+        (model(etp=SimpleNamespace(rate=object())), data()),
+        "sets rate",
+        id="written_potential_rate",
     ),
+    pytest.param(FORCING, (model(), data(recharge=object())), "recharge", id="loaded_recharge"),
+    pytest.param(FORCING, (model(), data(runoff=object())), "runoff", id="loaded_runoff"),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(), estimates()),
-        None,
-        id="valid_soil_forcing",
-    ),
-    pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(types=("precipitation", "etp", "recharge")), estimates(compare_loaded=True)),
+        FORCING,
+        (model(estimates=estimates(compare_loaded=True)), data(recharge=object())),
         None,
         id="compare_loaded_allows_loaded_recharge",
     ),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(precipitation=()), estimates()),
-        "precipitation",
-        id="missing_precipitation",
+        FORCING, (model(), data(precipitation=())), "precipitation", id="missing_precipitation"
+    ),
+    pytest.param(FORCING, (model(), data(pet_none=True)), "[data.pet]", id="missing_pet"),
+    pytest.param(FORCING, (model(), data(pet_formula="oudin")), None, id="pet_by_a_formula"),
+    pytest.param(
+        FORCING, (model(soil=MAP), data()), "[data.maps.ru]", id="capacity_map_not_declared"
     ),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(types=("precipitation",), etp_none=True), estimates()),
-        "ETP",
-        id="missing_etp",
+        FORCING,
+        (model(soil=MAP), data(maps=("ru",), soil_capacity=object())),
+        "both give",
+        id="two_capacity_maps",
     ),
+    pytest.param(STREAMS, (model(lakes=LAKES),), "model.streams", id="lake_without_streams"),
     pytest.param(
-        "refuse_the_soil_forcing_a_file_doubles_or_leaves_out",
-        (flow(), data(types=("precipitation",), etp_formula="oudin"), estimates()),
-        None,
-        id="etp_computed_by_a_formula",
-    ),
-    pytest.param(
-        "refuse_a_soil_recharge_that_cannot_reach_the_streams",
-        (flow(enabled=False),),
-        "enabled = false",
-        id="recharge_disabled",
-    ),
-    pytest.param(
-        "refuse_a_soil_recharge_that_cannot_reach_the_streams",
-        (flow(lakes={"pond": SimpleNamespace(enabled=True)}),),
-        "sfr",
-        id="lake_without_sfr",
-    ),
-    pytest.param(
-        "refuse_a_soil_recharge_that_cannot_reach_the_streams",
-        (
-            flow(
-                lakes={"pond": SimpleNamespace(enabled=True)},
-                sfr={"main": SimpleNamespace(enabled=True, route_drainage=False)},
-            ),
-        ),
+        STREAMS,
+        (model(lakes=LAKES, streams={"main": SimpleNamespace(route_drainage=False)}),),
         "route_drainage",
         id="drainage_not_routed",
     ),
     pytest.param(
+        STREAMS,
+        (model(lakes=LAKES, streams={"main": SimpleNamespace(route_drainage=True)}),),
+        None,
+        id="routed_drainage",
+    ),
+    pytest.param(
         "refuse_soil_precipitation_in_parts",
-        (flow(), data(precipitation=(["liquid"],))),
+        (model(), data(precipitation=(["liquid"],))),
         '["total"]',
         id="liquid_only",
     ),
+    pytest.param(TIME, (model(), run(start=None)), "[run] start", id="no_time_window"),
     pytest.param(
-        "refuse_a_soil_run_the_time_cannot_carry",
-        (flow(), SimpleNamespace(time=None)),
-        "[simulation.time]",
-        id="no_time_window",
-    ),
-    pytest.param(
-        "refuse_a_soil_run_the_time_cannot_carry",
-        (flow(soil=SoilOptions(ru=150.0)), simulation(days=100)),
+        TIME,
+        (model(soil=SoilOptions(capacity="150 mm")), run(days=100)),
         "spinup",
         id="shorter_than_spinup_year",
     ),
+    pytest.param(TIME, (model(), run(first="steady")), "first_period", id="steady_first_period"),
     pytest.param(
-        "refuse_a_soil_run_the_time_cannot_carry",
-        (flow(steady=True), simulation()),
-        "first_period_steady",
-        id="steady_first_period",
-    ),
-    pytest.param(
-        "refuse_a_comparison_the_run_cannot_make",
-        (flow(soil=None), data(), estimates(soil_methods="all")),
+        COMPARE,
+        (model(soil=None, estimates=estimates(soil_methods="all")), data()),
         "soil_methods",
         id="laws_without_soil",
     ),
     pytest.param(
-        "refuse_a_comparison_the_run_cannot_make",
-        (flow(), data(), estimates(soil=SoilOptions(ru=150.0))),
-        "[recharge_estimates.soil]",
+        COMPARE,
+        (model(estimates=estimates(soil=SOIL)), data()),
+        "[model.recharge_estimates.soil]",
         id="two_soils",
     ),
     pytest.param(
-        "refuse_a_comparison_the_run_cannot_make",
-        (flow(soil=None), data(), estimates(compare_loaded=True)),
+        COMPARE,
+        (model(soil=None, estimates=estimates(compare_loaded=True)), data()),
         "compare_loaded",
         id="compare_loaded_without_soil",
     ),
     pytest.param(
-        "refuse_a_comparison_the_run_cannot_make",
-        (flow(), data(types=("precipitation", "etp")), estimates(compare_loaded=True)),
-        "recharge",
+        COMPARE,
+        (model(estimates=estimates(compare_loaded=True)), data()),
+        "[data.recharge]",
         id="compare_loaded_without_recharge",
     ),
     pytest.param(
         "refuse_a_soil_raster_without_the_soil",
-        (flow(soil=None), data(soil_capacity=object())),
+        (model(soil=None), data(soil_capacity=object())),
         "[data.soil_capacity]",
         id="capacity_without_soil",
     ),
     pytest.param(
         "refuse_a_soil_value_its_map_replaces",
-        (flow(soil=SoilOptions(ru=150.0, impervious_fraction=0.1)), data(impervious=object())),
+        (
+            model(soil=SoilOptions(capacity="150 mm", impervious_fraction=0.1)),
+            data(impervious=object()),
+        ),
         "impervious_fraction",
         id="scalar_beside_map",
     ),

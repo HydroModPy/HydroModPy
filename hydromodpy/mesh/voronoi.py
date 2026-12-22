@@ -52,7 +52,7 @@ end of the file.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -76,6 +76,7 @@ from hydromodpy.grid import (
 )
 from hydromodpy.mesh.cells import annotate_side_cells, components_without
 from hydromodpy.mesh.families import (
+    LAKE_FAMILY_NAME,
     EdgeLookup,
     FamilyEdges,
     box_side_edges,
@@ -88,10 +89,25 @@ from hydromodpy.mesh.families import zone_names as zone_names_of
 from hydromodpy.mesh.inputs import RIVERS, MeshPlan, SizeField
 from hydromodpy.mesh.linework import resample_families
 from hydromodpy.mesh.options import MeshOptions
-from hydromodpy.mesh.quality import RELATIVE_FACE_TOLERANCE, mixed_cells
+from hydromodpy.mesh.quality import (
+    RELATIVE_FACE_TOLERANCE,
+    check_domain_coverage,
+    check_imposed_faces,
+    check_stream_chains,
+    mixed_cells,
+)
 from hydromodpy.mesh.triangle import families_from_labels, families_from_matching
-from hydromodpy.mesh.voronoi_constraints import ConstraintPlan, place_constraints
-from hydromodpy.mesh.voronoi_lines import LocalFrame, SizeSampler, local_frame
+from hydromodpy.mesh.voronoi_constraints import (
+    BOUNDARY_TOL_REL,
+    ConstraintPlan,
+    place_constraints,
+)
+from hydromodpy.mesh.voronoi_lines import (
+    LocalFrame,
+    SizeSampler,
+    clip_families_to_domain,
+    local_frame,
+)
 
 
 def _generation_error(message: str) -> MeshError:
@@ -109,9 +125,18 @@ MAX_DRAW_BLOCKS = 1000
 # The Morton cells are 1 m: below any local cell size, so the order follows the
 # geometry, and above the resolution of the local frame.
 MORTON_STEP_M = 1.0
+# Largest distance [m] between a generator and its clipped cell (boundary seeds
+# sit on the ring within floating-point rounding).
+SEED_COVER_TOLERANCE_M = 1.0e-6
 # A point can lie in a disk only if its centre is among the nearest ones; the
 # kissing number in the plane is 6, 8 leaves a margin.
 _NEAREST_DISKS = 8
+# Relative push past a disk circle during projection so floating-point rounding
+# never leaves a projected seed strictly inside `DiskSet.contains`.
+_DISK_PUSH_REL = 1.0e-9
+# Hard-disk projection passes per Lloyd step so overlapping Berge/Gabriel disks
+# push a seed out of every circle cleanly.
+_HARD_PROJECT_PASSES = 3
 # 32 bits per axis on 1 m cells spans 2^32 m, more than any domain; above that
 # the Morton key overflows.
 _MORTON_BITS = 32
@@ -220,7 +245,9 @@ class DiskSet:
         moved = points.copy()
         stuck = length == 0.0
         length[stuck] = 1.0
-        moved[rows] = centre + offset * (self.radius[disk] / length)[:, None]
+        moved[rows] = (
+            centre + offset * (self.radius[disk] * (1.0 + _DISK_PUSH_REL) / length)[:, None]
+        )
         moved[rows[stuck]] = previous[rows[stuck]]
         return moved
 
@@ -259,9 +286,6 @@ def _spread(value: np.ndarray) -> np.ndarray:
 
 # -- step 3: the Lloyd relaxation of the free seeds ------------------------------------
 
-# The relaxation stops when the rms move of the free seeds, divided by the
-# local size, drops below this share.
-LLOYD_TOLERANCE = 0.01
 # Cap on the Lloyd iterations; the seeds move by less than the tolerance
 # long before.
 LLOYD_CAP = 25
@@ -365,8 +389,11 @@ def relax(
         cells = voronoi_cells(points, domain, envelope)
         previous = points[fixed:]
         target = weighted_centroids(cells[fixed:], previous, h)
-        target = hard.project_out(target, previous)
         target = protect.project_out(target, previous)
+        for _ in range(_HARD_PROJECT_PASSES):
+            if not hard.contains(target).any():
+                break
+            target = hard.project_out(target, previous)
         refused = hard.contains(target) | ~shapely.contains_xy(domain, target[:, 0], target[:, 1])
         target[refused] = previous[refused]
         move = np.hypot(*(target - previous).T) / h(target)
@@ -867,12 +894,20 @@ def padded(rings: Sequence[np.ndarray]) -> np.ndarray:
 
 
 def _prepared(plan: MeshPlan) -> tuple[SizeField, tuple]:
-    """The size field of the plan (a constant one at `nominal_size` when it has none) and the resampled lines."""
+    """The size field of the plan (a constant one at `nominal_size` when it has none) and the resampled lines.
+
+    The lines are clipped to the domain once here, in the world frame, within
+    `BOUNDARY_TOL_REL` times the domain extent: a line within that tolerance outside the
+    domain is kept whole.
+    """
     size_field = plan.size_field
     if size_field is None:
         grid = plan.grid
         size_field = SizeField(np.full((grid.nrow, grid.ncol), plan.nominal_size), grid)
-    lines = resample_families(plan.lines, domain=plan.domain, size_field=size_field).families
+    xmin, ymin, xmax, ymax = plan.domain.bounds
+    boundary_tol = BOUNDARY_TOL_REL * max(xmax - xmin, ymax - ymin)
+    clipped = clip_families_to_domain(plan.lines, plan.domain, boundary_tol)
+    lines = resample_families(clipped, domain=plan.domain, size_field=size_field).families
     return size_field, lines
 
 
@@ -887,11 +922,16 @@ def _generated(options: MeshOptions, plan: MeshPlan) -> Grid:
     constraints = place_constraints(
         plan.domain, lines, zones, max(plan.grid.dx, plan.grid.dy), frame, h
     )
+    face_lines = {
+        family.name: tuple(frame.to_local(line) for line in family.lines)
+        for family in lines
+        if family.intent == "face"
+    }
     domain = shapely.normalize(frame.to_local(plan.domain))
     shapely.prepare(domain)
     free = _free_seeds(plan, domain, constraints, h)
     seeds = _relaxed_seeds(options, constraints, free, h, domain)
-    return _grid_of_seeds(plan, constraints, seeds, frame, h, domain, zones)
+    return _grid_of_seeds(plan, constraints, seeds, frame, h, domain, zones, face_lines)
 
 
 def _free_seeds(
@@ -899,13 +939,20 @@ def _free_seeds(
 ) -> np.ndarray:
     """Step 2: the free seeds at the h^-2 density, in Morton order, local frame [m]."""
     n_constraint = len(constraints.seeds.xy)
+    hard, _ = constraint_disks(constraints)
+    if len(hard.center):
+        excl_xy = np.vstack([constraints.seeds.xy, hard.center])
+        excl_radius = np.concatenate([constraints.seeds.size, hard.radius])
+    else:
+        excl_xy = constraints.seeds.xy
+        excl_radius = constraints.seeds.size
     rng = np.random.Generator(np.random.PCG64(plan.seed))
     free = sample_free_seeds(
         rng,
         h,
         domain,
-        constraints.seeds.xy,
-        constraints.seeds.size,
+        excl_xy,
+        excl_radius,
         free_seed_count(h, domain, n_constraint),
     )
     return free[morton_order(free)]
@@ -920,7 +967,7 @@ def _relaxed_seeds(
 ) -> np.ndarray:
     """Step 3: the constraint seeds followed by the relaxed free seeds, local frame [m]."""
     n_constraint = len(constraints.seeds.xy)
-    tolerance = options.voronoi.lloyd_tolerance if options.voronoi else LLOYD_TOLERANCE
+    tolerance = options.lloyd_tolerance
     return relax(
         np.vstack([constraints.seeds.xy, free]),
         n_constraint,
@@ -931,6 +978,107 @@ def _relaxed_seeds(
     )
 
 
+def imposed_face_lines(plan: ConstraintPlan) -> dict[str, tuple[object, ...]]:
+    """Per family of `plan`, the line stretches its mirror pairs must realise as faces, local frame.
+
+    A run of consecutive conformal segments sharing one mirror pair is one face, from the
+    start of its first segment to the end of its last; a run counts only when both its end
+    vertices are conformal (Berge 2019, def. 2), because only there the face of the pair
+    spans the run. Segments that yielded to a higher-priority line or a river are not part
+    of the commitment. For the lake family every segment counts, because an open shore
+    only warns. A line crossed by a river is checked like any other: its crossing segment
+    keeps its pair.
+    """
+    import shapely
+
+    faces = plan.faces
+    nodes = faces.segment_nodes
+    out: dict[str, list] = {name: [] for name in plan.family_names}
+    segments = np.flatnonzero(faces.segment_conformal & (faces.segment_seeds >= 0).all(axis=1))
+    kept: np.ndarray = np.empty((0, 2), dtype=np.int64)
+    if segments.size:
+        pairs = faces.segment_seeds[segments]
+        _, group, count = np.unique(pairs, axis=0, return_inverse=True, return_counts=True)
+        group = group.ravel()
+        runs = np.column_stack([segments, segments])
+        single = count[group] == 1
+        merged = []
+        for g in np.unique(group[~single]).tolist():
+            members = segments[group == g]
+            starts, stops = nodes[members, 0], nodes[members, 1]
+            head = members[~np.isin(starts, stops)]
+            tail = members[~np.isin(stops, starts)]
+            merged.append(
+                [head[0] if head.size else members[0], tail[0] if tail.size else members[-1]]
+            )
+        if merged:
+            runs = np.vstack([runs[single], np.asarray(merged, dtype=np.int64)])
+            runs = runs[np.argsort(runs[:, 0], kind="stable")]
+        else:
+            runs = runs[single]
+        keep = (
+            faces.vertex_conformal[nodes[runs[:, 0], 0]]
+            & faces.vertex_conformal[nodes[runs[:, 1], 1]]
+        )
+        kept = runs[keep]
+        for first, last in kept.tolist():
+            name = plan.family_names[int(faces.segment_family[first])]
+            out[name].append(
+                shapely.LineString(
+                    [faces.vertices[nodes[first, 0]], faces.vertices[nodes[last, 1]]]
+                )
+            )
+    in_kept_run = np.zeros(len(nodes), dtype=bool)
+    for first, last in kept.tolist():
+        in_kept_run[first : last + 1] = True
+    for segment, family in zip(
+        faces.shared_segment.tolist(), faces.shared_family.tolist(), strict=True
+    ):
+        if in_kept_run[segment]:
+            a, b = nodes[segment]
+            out[plan.family_names[int(family)]].append(
+                shapely.LineString([faces.vertices[a], faces.vertices[b]])
+            )
+    if LAKE_FAMILY_NAME in out:
+        lake = plan.family_names.index(LAKE_FAMILY_NAME)
+        for segment in np.flatnonzero(faces.segment_family == lake).tolist():
+            a, b = nodes[segment]
+            out[LAKE_FAMILY_NAME].append(shapely.LineString([faces.vertices[a], faces.vertices[b]]))
+    return {name: tuple(lines) for name, lines in out.items()}
+
+
+def _check_voronoi_build(
+    plan: ConstraintPlan,
+    local: Grid,
+    domain: object,
+    frame: LocalFrame,
+    cells: np.ndarray,
+    seeds: np.ndarray,
+    face_lines: Mapping[str, tuple],
+) -> None:
+    """Cheap build checks: cell validity and coverage, generator containment, chains, imposed faces."""
+    import shapely
+
+    check_domain_coverage(local, domain, origin=frame.origin)
+    # A generator within `boundary_tol` of the domain sits on the ring like the boundary
+    # seeds; only a farther one lies outside its clipped cell.
+    xmin, ymin, xmax, ymax = domain.bounds
+    boundary_tol = BOUNDARY_TOL_REL * max(xmax - xmin, ymax - ymin)
+    points = shapely.points(seeds)
+    far = ~shapely.dwithin(cells, points, SEED_COVER_TOLERANCE_M) & ~shapely.dwithin(
+        domain, points, boundary_tol
+    )
+    if far.any():
+        idx = int(np.flatnonzero(far)[0])
+        x, y = frame.to_world(seeds[idx])
+        raise _generation_error(
+            f"{int(far.sum())} generator(s) lie outside their clipped cell, first seed {idx} "
+            f"at ({x:.3f}, {y:.3f}): clip constraint lines to the domain or raise cell_size"
+        )
+    check_stream_chains(local, chains=plan.chains, lines=plan.source_lines, origin=frame.origin)
+    check_imposed_faces(local, face_lines, committed=imposed_face_lines(plan), origin=frame.origin)
+
+
 def _grid_of_seeds(
     plan: MeshPlan,
     constraints: ConstraintPlan,
@@ -939,6 +1087,7 @@ def _grid_of_seeds(
     h: SizeSampler,
     domain: object,
     zones: tuple[str, ...],
+    face_lines: Mapping[str, tuple],
 ) -> Grid:
     """Steps 4 to 6: the tessellation, the topology, the families, the `Grid` in world coordinates."""
     n_constraint = len(constraints.seeds.xy)
@@ -949,6 +1098,8 @@ def _grid_of_seeds(
     geometry_of(local)
     table = face_family_table(constraints, local)
     zone_of_cell = cell_zones(constraints, local, table, bool(zones))
+    local = amend(local, faces=table, cell_zone=zone_of_cell)
+    _check_voronoi_build(constraints, local, domain, frame, tess.cells, tess.seeds, face_lines)
     return Grid(
         vertices=frame.to_world(topology.vertices),
         cells=rows,
@@ -1235,6 +1386,7 @@ def _dual_tessellation(tri: ReadTriangulation, plan: MeshPlan, frame: LocalFrame
     centres = np.vstack([generators, frame.to_world(tess.seeds[len(generators) :])])
     local = Grid(vertices=topology.vertices, cells=rows, centres=tess.seeds, engine="voronoi")
     geometry_of(local)
+    check_domain_coverage(local, domain, origin=frame.origin)
     grid = Grid(
         vertices=frame.to_world(topology.vertices),
         cells=rows,

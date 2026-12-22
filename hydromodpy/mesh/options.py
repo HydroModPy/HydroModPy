@@ -1,45 +1,157 @@
-"""The [mesh] section: the engine, the cell sizes in m, the line families, the refinement."""
+"""The [mesh] section: the engine, the cell size, the refinements, the line families.
+
+A bare number is SI (m). A length written with another unit is a text ("75 m"). The
+keys of one engine sit in the table of [mesh] itself: `path` reads a mesh file, `shape`
+fixes the regular grid, `algorithm`, `seeds` and `lloyd_tolerance` go to their engine.
+A refinement that is present is on: `rivers`, `lakes`, `wells`, `zones`.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import ConfigDict, Field, PositiveInt, model_validator
+
+from hydromodpy.options import Options
+from hydromodpy.units import Length, as_length, as_rate
 
 
-class RefinementZone(BaseModel):
-    """[[mesh.refinement_zone]] a region meshed at `cell_size` m."""
+class ZoneOptions(Options):
+    """[[mesh.zones]] one region meshed at its own cell_size."""
 
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    path: Path | None = None
-    where: Literal["height_above_stream", "watertable_depth", "seepage"] | None = None
-    below: float | None = Field(None, gt=0)
-    above: float | None = Field(None, ge=0)
-    run: str | None = None
-    cell_size: float = Field(gt=0)
-    buffer: float | None = Field(None, gt=0)
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    choices = (
+        {
+            "polygon": ("buffer",),
+            "run": ("field", "below", "above", "buffer"),
+            "above_stream": ("buffer",),
+        },
+    )
+    """The three ways to draw the zone; `cell_size` is read by every way."""
+
+    polygon: Path | None = Field(
+        None,
+        description="Vector layer of the zone (gpkg, shp, GeoJSON): polygons refine as "
+        "they are, points and lines become corridors of `buffer`.",
+    )
+    run: str | None = Field(
+        None, description="A previous run whose field draws the zone, outlined in polygons."
+    )
+    field: Literal["water_table_depth", "seepage"] | None = Field(
+        None, description="The field of `run` that draws the zone."
+    )
+    below: float | str | None = Field(
+        None,
+        description="The zone holds the cells where the field went below this at some step: "
+        'm for water_table_depth, a rate like "0.5 mm/day" for seepage.',
+    )
+    above: float | str | None = Field(
+        None,
+        description="The zone holds the cells where the field went above this at some step.",
+    )
+    above_stream: Length | None = Field(
+        None,
+        gt=0,
+        description="Height in m above the stream below which the ground refines, computed "
+        "from the DEM and the traced river network.",
+    )
+    cell_size: Length = Field(gt=0, description="Cell size inside the zone, m.")
+    buffer: Length | None = Field(
+        None,
+        gt=0,
+        description="Distance over which the size ramps back outside the zone, and corridor "
+        "half-width of `polygon`. Default 2 * cell_size.",
+    )
+
+    @model_validator(mode="after")
+    def _one_source_and_si_thresholds(self) -> ZoneOptions:
+        if self.polygon is None and self.run is None and self.above_stream is None:
+            raise ValueError(
+                '[[mesh.zones]] draws the zone with one of polygon = "file", '
+                'run = "name" or above_stream = "2 m"'
+            )
+        if self.run is not None:
+            if self.field is None:
+                raise ValueError(
+                    f'[[mesh.zones]] run = {self.run!r} takes field = "water_table_depth" '
+                    'or "seepage"'
+                )
+            if (self.below is None) == (self.above is None):
+                raise ValueError(
+                    f"[[mesh.zones]] run = {self.run!r} takes one threshold: below or above"
+                )
+            parse = as_length if self.field == "water_table_depth" else as_rate
+            self.below = None if self.below is None else parse(self.below)
+            self.above = None if self.above is None else parse(self.above)
+            if (self.below is not None and self.below <= 0) or (self.above or 0) < 0:
+                raise ValueError("[[mesh.zones]] below is above 0, and above is 0 or more")
+        if self.buffer is not None and self.buffer < self.cell_size:
+            raise ValueError(
+                "[[mesh.zones]] buffer is thinner than one cell and slips between the size "
+                "nodes: give buffer >= cell_size"
+            )
+        return self
 
 
-class LakeRefinement(BaseModel):
-    """[mesh.lake_refinement] finer cells on lake shores, dams and cutoff walls, in m."""
+class RiversOptions(Options):
+    """[mesh.rivers] finer cells along the rivers."""
 
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    enabled: bool
-    cell_size: float = Field(40.0, gt=0)
-    shoreline_band: float | None = Field(None, gt=0)
-    buffer: float = Field(200.0, gt=0)
-    interior_size: float | None = Field(None, gt=0)
-    dam_cell_size: float = Field(30.0, gt=0)
-    dam_buffer: float = Field(150.0, gt=0)
-    hfb_buffer: float | None = Field(None, gt=0)
-    dam_outlet_disk: bool | None = None
+    shorthand = "cell_size"
+
+    cell_size: Length | None = Field(
+        None, gt=0, description="Cell size along the rivers, m; default the pixel of the DEM."
+    )
+    band: Length | None = Field(
+        None,
+        gt=0,
+        description="Distance over which the size ramps back from a river, m. "
+        "Default 2 * cell_size of [mesh].",
+    )
 
 
-class Families(BaseModel):
+class LakesOptions(Options):
+    """[mesh.lakes] finer cells on the lake shores, dams and cutoff walls."""
+
+    shorthand = "cell_size"
+
+    cell_size: Length = Field(40.0, gt=0, description="Cell size on the lake shores, m.")
+    shoreline_band: Length | None = Field(
+        None, gt=0, description="Width of the shore band, m. Default 2 * cell_size."
+    )
+    buffer: Length = Field(200.0, ge=0, description="Ramp from the lake interior size, m.")
+    interior_size: Length | None = Field(
+        None, gt=0, description="Cell size inside the lakes, m; none leaves the shore size."
+    )
+    dam_cell_size: Length = Field(30.0, gt=0, description="Cell size on the dams, m.")
+    dam_buffer: Length = Field(150.0, gt=0, description="Ramp around the dams, m.")
+    hfb_buffer: Length | None = Field(
+        None,
+        gt=0,
+        description="Half-width of the corridor around the cutoff walls, m. "
+        "Default 2 * dam_buffer.",
+    )
+    dam_outlet_disk: bool | None = Field(
+        None,
+        description="Refine a disk at the outlet of the lake, default when no wall reaches it.",
+    )
+
+
+class WellsOptions(Options):
+    """[mesh.wells] finer cells around each well of [model.wells]."""
+
+    shorthand = "cell_size"
+
+    cell_size: Length = Field(gt=0, description="Cell size inside the disk around each well, m.")
+    radius: Length | None = Field(
+        None, gt=0, description="Radius of the disk around each well, m. Default 2 * cell_size."
+    )
+
+
+class Families(Options):
     """[mesh.families] which line families the mesh follows."""
 
-    model_config = ConfigDict(extra="forbid")
     rivers: Literal["cell", "none"] = "cell"
     geology: Literal["face", "none"] = "face"
     lakes: Literal["face", "none"] = "face"
@@ -47,46 +159,59 @@ class Families(BaseModel):
     watershed_boundary: Literal["none", "face"] = "none"
 
 
-class TriangleOptions(BaseModel):
-    """[mesh.triangle] a gmsh .msh file to read, or the gmsh algorithm."""
+class MeshOptions(Options):
+    """[mesh] the cells of the model."""
 
-    model_config = ConfigDict(extra="forbid")
-    path: Path | None = None
-    algorithm: Literal["delaunay", "frontal", "meshadapt"] = "delaunay"
+    model_config = ConfigDict(allow_inf_nan=False)
 
-
-class VoronoiOptions(BaseModel):
-    """[mesh.voronoi] where the generators come from."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    seeds: Literal["generated", "triangulation"] | None = None
-    lloyd_tolerance: float = Field(0.01, gt=0)
-
-
-class RegularOptions(BaseModel):
-    """[mesh.regular] the (rows, columns) shape of a regular grid."""
-
-    model_config = ConfigDict(extra="forbid")
-    shape: tuple[PositiveInt, PositiveInt]
-
-
-class MeshOptions(BaseModel):
-    """[mesh] the engine and the cell sizes in m; a bare number is SI (m)."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    engine: str = "regular"
-    cell_size: float | None = Field(None, gt=0)
-    river_cell_size: float | None = Field(None, gt=0)
-    river_band: float | None = Field(None, gt=0)
-    refinement_zone: list[RefinementZone] = Field(default_factory=list)
-    lake_refinement: LakeRefinement | None = None
-    families: Families = Field(default_factory=Families)
-    triangle: TriangleOptions | None = None
-    voronoi: VoronoiOptions | None = None
-    regular: RegularOptions | None = None
-    seed: int = Field(0, ge=0)
-    outside_factor: float = Field(2.0, ge=1)
-    transition_distance: float = Field(500.0, ge=0)
-    max_slope: float = Field(0.5, gt=0, le=1)
-    gap_cells: float = Field(2.0, ge=0)
-    export: list[str] = Field(default_factory=list)
+    engine: str = Field(
+        "regular", description="Mesh engine: regular, triangle, voronoi, catchment."
+    )
+    cell_size: Length | None = Field(
+        None, gt=0, description="Cell size in m; default the pixel of the DEM."
+    )
+    path: Path | None = Field(
+        None,
+        description="A mesh file (.msh, or a bundle folder) read instead of generated; "
+        "triangle and voronoi engines.",
+    )
+    algorithm: Literal["delaunay", "frontal", "meshadapt"] = Field(
+        "delaunay", description="gmsh algorithm of the triangle engine."
+    )
+    shape: tuple[PositiveInt, PositiveInt] | None = Field(
+        None, description="[rows, cols] of a regular grid; regular engine."
+    )
+    seeds: Literal["generated", "triangulation"] | None = Field(
+        None,
+        description="Where the voronoi generators come from: generated, or the "
+        "triangulation of `path`.",
+    )
+    lloyd_tolerance: float = Field(
+        0.01, gt=0, description="Lloyd relaxation tolerance of the voronoi engine."
+    )
+    rivers: RiversOptions | None = Field(
+        None, description="Refinement along the rivers, on when present."
+    )
+    lakes: LakesOptions | None = Field(
+        None, description="Refinement on the lake shores, dams and cutoff walls, on when present."
+    )
+    wells: WellsOptions | None = Field(
+        None, description="Refinement around each well of [model.wells], on when present."
+    )
+    zones: list[ZoneOptions] = Field(
+        default_factory=list, description="Regions meshed at their own cell_size."
+    )
+    families: Families = Field(
+        default_factory=Families, description="Which line families the mesh follows."
+    )
+    seed: int = Field(0, ge=0, description="Random seed of the engines that draw.")
+    outside_factor: float = Field(2.0, ge=1, description="Coarsening factor outside the catchment.")
+    transition_distance: Length = Field(
+        500.0, ge=0, description="Distance over which the outside size ramps back, m."
+    )
+    max_slope: float = Field(
+        0.5, gt=0, le=1, description="Largest slope of a size ramp, size per distance."
+    )
+    gap_cells: float = Field(
+        2.0, ge=0, description="Cells the size follows across a gap between face lines, 0 for none."
+    )

@@ -1,10 +1,10 @@
 """Vertical discretization of an aquifer column into layers: bottoms (m) and idomain.
 
 Between cell top elevation `top` (m) and aquifer base `bottom` (m), layer interfaces follow:
-- `constant`: equal shares, cumulative fraction p_k = k / nlay;
-- `decay`: geometric thickening with ratio r = lay_decay > 1, p_k = (1 - r^k) / (1 - r^nlay);
-- `list`: explicit fractions w_k summing to 1, p_k = sum_{j<=k} w_j;
-- `surfaces`: explicit base per layer (thickness, depth below ground, elevation, or raster),
+- `n` alone: equal shares, cumulative fraction p_k = k / n;
+- `n` with `growth`: geometric thickening of ratio r = growth > 1, p_k = (1 - r^k) / (1 - r^n);
+- `shares`: explicit fractions w_k summing to 1, p_k = sum_{j<=k} w_j;
+- `surfaces`: explicit base per layer (thickness, depth below ground, altitude, or map),
   clamped between `bottom` and the interface above.
 
 Where a surface-defined layer is thinner than `min_thickness`, `pinch_out` marks it as a
@@ -16,13 +16,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isclose
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.options import Options
 from hydromodpy.units import Length
+
+NODATA_M = -9999.0
+"""Elevation of a cell outside the domain, below any land surface."""
 
 
 @dataclass(frozen=True)
@@ -35,13 +39,13 @@ class LayerStack:
 
 def layer_proportions(layers: Layers) -> np.ndarray:
     """Cumulative fraction of column thickness reached at the bottom of each layer."""
-    if layers.genmtd_lay == "list":
-        return np.cumsum(np.asarray(layers.lay_proportions, dtype=float))
-    n = int(layers.nlay)
+    if layers.shares is not None:
+        return np.cumsum(np.asarray(layers.shares, dtype=float))
+    n = layers.n
     k = np.arange(1, n + 1, dtype=float)
-    if layers.genmtd_lay == "constant":
+    if layers.growth is None:
         return k / n
-    r = float(layers.lay_decay)
+    r = layers.growth
     return (1.0 - r**k) / (1.0 - r**n)
 
 
@@ -56,10 +60,10 @@ def base_interfaces(
             raw = above - float(layer.thickness)
         elif layer.depth is not None:
             raw = top - float(layer.depth)
-        elif layer.elevation is not None:
-            raw = np.full_like(top, float(layer.elevation))
+        elif layer.altitude is not None:
+            raw = np.full_like(top, float(layer.altitude))
         else:
-            raw = np.asarray(bases[layer.surface], dtype=float).reshape(top.shape)
+            raw = np.asarray(bases[layer.map], dtype=float).reshape(top.shape)
         missing = ~np.isfinite(raw)
         if missing.any():
             raise ConfigError(
@@ -105,34 +109,34 @@ def layer_stack(
 ) -> LayerStack:
     """Build layer bottoms (m) and `idomain` for all cells; invalid cells get nodata and 0."""
     top, bottom = np.asarray(top, dtype=float), np.asarray(bottom, dtype=float)
-    invalid, nodata = np.asarray(invalid, dtype=bool), float(layers.nodata)
-    if layers.genmtd_lay == "surfaces":
+    invalid = np.asarray(invalid, dtype=bool)
+    if layers.surfaces is not None:
         valid = ~invalid
         cells = {}
         for name, values in (bases or {}).items():
             sample = np.asarray(values, dtype=float)[valid]
-            cells[name] = np.where(sample <= nodata, np.nan, sample)
-        interfaces = base_interfaces(top[valid], bottom[valid], layers.layer, cells)
+            cells[name] = np.where(sample <= NODATA_M, np.nan, sample)
+        interfaces = base_interfaces(top[valid], bottom[valid], layers.surfaces, cells)
         stack = pinch_out(
-            interfaces, [layer.min_thickness for layer in layers.layer], layers.pinch_out
+            interfaces, [layer.min_thickness for layer in layers.surfaces], layers.pinch_out
         )
-        botm = np.full((len(layers.layer), *invalid.shape), nodata)
-        idomain = np.zeros((len(layers.layer), *invalid.shape), dtype=int)
+        botm = np.full((len(layers.surfaces), *invalid.shape), NODATA_M)
+        idomain = np.zeros((len(layers.surfaces), *invalid.shape), dtype=int)
         botm[:, valid], idomain[:, valid] = stack.botm, stack.idomain
         return LayerStack(botm=botm, idomain=idomain)
     props = layer_proportions(layers).reshape(-1, *([1] * top.ndim))
     botm = top[None, ...] - (top - bottom)[None, ...] * props
-    botm[:, invalid] = nodata
+    botm[:, invalid] = NODATA_M
     idomain = np.broadcast_to(np.where(invalid, 0, 1), botm.shape).astype(int)
     return LayerStack(botm=botm, idomain=idomain)
 
 
-def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray, nodata: float) -> None:
+def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray) -> None:
     """Refuse columns with no valid cells or with `bottom >= top` on any valid cell."""
-    valid = np.isfinite(top) & np.isfinite(bottom) & (top > nodata) & (bottom > nodata)
+    valid = np.isfinite(top) & np.isfinite(bottom) & (top > NODATA_M) & (bottom > NODATA_M)
     if not np.any(valid):
         raise ConfigError(
-            "No finite valid cell overlaps top and bottom; check DEM and [domain.depth_model].",
+            "No finite valid cell overlaps top and bottom; check the DEM and [model] thickness or bottom.",
             code="E101",
         )
     bad = bottom[valid] >= top[valid]
@@ -140,7 +144,7 @@ def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray, nodata: float) 
         worst = float(np.max(bottom[valid] - top[valid]))
         raise ConfigError(
             f"Bottom is at or above top on {int(bad.sum())}/{bad.size} cell(s) "
-            f"(max bottom - top = {worst:.6g} m); check [domain.depth_model].",
+            f"(max bottom - top = {worst:.6g} m); check [model] thickness or bottom.",
             code="E101",
         )
 
@@ -165,145 +169,100 @@ def check_interfaces(top: np.ndarray, botm: np.ndarray, idomain: np.ndarray) -> 
 # -- options, traits and rules -----------------------------------------------------------
 
 
-class SurfaceLayer(BaseModel):
-    """[[domain.layers.layer]] one layer entry for `genmtd_lay = 'surfaces'`."""
+class SurfaceLayer(Options):
+    """One entry of `layers.surfaces`: a named layer and where its base lies.
 
-    model_config = ConfigDict(extra="forbid")
+    The last layer has no base of its own, it ends on the aquifer bottom.
+    """
+
+    choices = ({"thickness": (), "depth": (), "altitude": (), "map": ()},)
+
     name: str
-    thickness: Length | None = Field(None, gt=0, description="Thickness below upper base, m.")
-    depth: Length | None = Field(None, gt=0, description="Base depth below terrain, m.")
-    elevation: Length | None = Field(None, description="Base elevation, m.")
-    surface: str | None = None
-    min_thickness: Length = Field(0.1, gt=0, description="Minimum thickness before pinch-out, m.")
-
-    def _given_bases(self) -> list[str]:
-        return [
-            key
-            for key, val in (
-                ("thickness", self.thickness),
-                ("depth", self.depth),
-                ("elevation", self.elevation),
-                ("surface", self.surface),
-            )
-            if val is not None
-        ]
+    thickness: Length | None = Field(None, gt=0, description="Thickness under the layer above, m.")
+    depth: Length | None = Field(None, gt=0, description="Depth of the base below the ground, m.")
+    altitude: Length | None = Field(None, description="Altitude of the base, m.")
+    map: str | None = Field(None, description="Name of a map of [data.maps], base altitude in m.")
+    min_thickness: Length = Field(0.1, gt=0, description="Thickness under which it pinches out, m.")
 
     @property
-    def base_key(self) -> str | None:
-        given = self._given_bases()
-        return given[0] if given else None
-
-    @model_validator(mode="after")
-    def _one_base_at_most(self) -> SurfaceLayer:
-        given = self._given_bases()
-        if len(given) > 1:
-            raise ValueError(
-                f"Layer {self.name!r} sets its base with {' and '.join(given)}; keep one key only."
-            )
-        return self
+    def has_base(self) -> bool:
+        """Whether the entry places its own base."""
+        return any(v is not None for v in (self.thickness, self.depth, self.altitude, self.map))
 
 
-class Layers(BaseModel):
-    """[domain.layers] vertical discretization between terrain top and aquifer bottom."""
+class Layers(Options):
+    """[model.layers] how the column is cut in layers between the top and the aquifer bottom."""
 
-    model_config = ConfigDict(extra="forbid")
-    genmtd_lay: Literal["constant", "decay", "list", "surfaces"] = "constant"
-    nlay: int | None = 1
-    lay_decay: float | None = None
-    lay_proportions: list[float] | None = None
-    layer: list[SurfaceLayer] | None = None
-    pinch_out: Literal["pass_through", "keep_min_thickness"] = "pass_through"
-    nodata: float = Field(-9999.0, description="No-data sentinel elevation, m.")
+    shorthand = "n"
+    choices = ({"n": ("growth",), "shares": (), "surfaces": ("pinch_out",)},)
 
-    @property
-    def layer_count(self) -> int:
-        if self.genmtd_lay == "list":
-            return len(self.lay_proportions or ())
-        if self.genmtd_lay == "surfaces":
-            return len(self.layer or ())
-        return int(self.nlay or 0)
+    n: int | None = Field(None, ge=1, description="Number of layers, 1 when nothing is written.")
+    growth: float | None = Field(
+        None, gt=1, description="Ratio of the thickness of a layer to the one above."
+    )
+    shares: list[float] | None = Field(
+        None, min_length=1, description="Share of the column per layer, they sum to 1."
+    )
+    surfaces: list[SurfaceLayer] | None = Field(
+        None, min_length=1, description="Named layers, from the top down."
+    )
+    pinch_out: Literal["pass_through", "keep_min_thickness"] = Field(
+        "pass_through",
+        description="A layer too thin lets water through, or keeps its min_thickness.",
+    )
 
     @property
-    def base_names(self) -> tuple[str, ...]:
-        if self.genmtd_lay != "surfaces":
-            return ()
-        return tuple(layer.surface for layer in self.layer or () if layer.surface is not None)
+    def count(self) -> int:
+        """The number of layers."""
+        return len(self.shares or self.surfaces or ()) or int(self.n)
 
-    @field_validator("lay_proportions")
-    @classmethod
-    def _proportions(cls, value: list[float] | None) -> list[float] | None:
-        if value is None:
-            return None
-        if not value or any(v <= 0 for v in value):
-            raise ValueError("lay_proportions must be a non-empty list of positive numbers.")
-        if not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=1e-6):
-            raise ValueError("lay_proportions must sum to 1.0.")
-        return value
+    @property
+    def map_names(self) -> tuple[str, ...]:
+        """The maps of [data.maps] the bases read."""
+        return tuple(layer.map for layer in self.surfaces or () if layer.map is not None)
 
     @model_validator(mode="before")
     @classmethod
-    def _nlay_of_a_list(cls, value):
-        if isinstance(value, dict) and value.get("genmtd_lay") in ("list", "surfaces"):
-            return {**value, "nlay": None}
+    def _one_layer_by_default(cls, value: Any) -> Any:
+        if isinstance(value, dict) and all(
+            value.get(k) is None for k in ("n", "shares", "surfaces")
+        ):
+            return {**value, "n": 1}
         return value
 
-    @model_validator(mode="after")
-    def _cross_fields(self) -> Layers:
-        if self.genmtd_lay in ("constant", "decay") and (self.nlay is None or self.nlay < 1):
-            raise ValueError("nlay must be an integer >= 1.")
-        if self.genmtd_lay == "decay" and (self.lay_decay is None or self.lay_decay <= 1.0):
-            raise ValueError("lay_decay > 1.0 is required when genmtd_lay='decay'.")
-        if self.genmtd_lay == "list" and self.lay_proportions is None:
-            raise ValueError("lay_proportions is required when genmtd_lay='list'.")
-        if self.genmtd_lay == "surfaces":
-            self._check_layer_tables()
-        elif self.layer is not None:
+    @field_validator("shares")
+    @classmethod
+    def _shares_of_one_column(cls, value: list[float] | None) -> list[float] | None:
+        if value is None:
+            return None
+        if any(v <= 0 for v in value) or not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=1e-6):
             raise ValueError(
-                f"[[domain.layers.layer]] requires genmtd_lay='surfaces', got {self.genmtd_lay!r}."
+                f"the shares must be positive and sum to 1, they sum to {sum(value):g}"
             )
-        return self
+        return value
 
-    def _check_layer_tables(self) -> None:
-        layers = self.layer or []
-        if not layers:
-            raise ValueError("genmtd_lay='surfaces' requires at least one [[domain.layers.layer]].")
-        names = [layer.name for layer in layers]
+    @field_validator("surfaces")
+    @classmethod
+    def _each_base_but_the_last(cls, value: list[SurfaceLayer] | None) -> list[SurfaceLayer] | None:
+        if value is None:
+            return None
+        names = [layer.name for layer in value]
         if len(set(names)) != len(names):
-            doubles = sorted({n for n in names if names.count(n) > 1})
-            raise ValueError(f"Duplicate layer names in [[domain.layers.layer]]: {doubles}.")
-        for layer in layers[:-1]:
-            if layer.base_key is None:
+            raise ValueError(f"two layers have the same name in {names}")
+        for layer in value[:-1]:
+            if not layer.has_base:
                 raise ValueError(
-                    f"Layer {layer.name!r} needs a base (thickness, depth, elevation, or surface)."
+                    f"layer {layer.name!r} needs a thickness, a depth, an altitude or a map"
                 )
-        if layers[-1].base_key is not None:
-            raise ValueError(
-                f"Last layer {layers[-1].name!r} must not set {layers[-1].base_key}; "
-                "it ends on [domain.depth_model]."
-            )
-
-
-def layer_bases_match(domain, data) -> str | None:
-    """Verify [domain.layers] base rasters and [data.layer_base] declare the same names."""
-    declared = (
-        set() if data.layer_base is None else {source.name for source in data.layer_base.sources}
-    )
-    read = set(domain.layers.base_names)
-    if missing := sorted(read - declared):
-        return f"[domain.layers] reads base rasters {missing} missing from [data.layer_base]."
-    if unused := sorted(declared - read):
-        return f"[data.layer_base] declares unused rasters {unused}; assign or remove them."
-    return None
+        if value[-1].has_base:
+            raise ValueError(f"layer {names[-1]!r} is the last one, it ends on the aquifer bottom")
+        return value
 
 
 TRAITS = {
-    "layers": ("domain.layers", lambda lay: lay.genmtd_lay == "surfaces" or lay.layer_count > 1),
+    "layers": ("model.layers", lambda layers: layers.surfaces is not None or layers.count > 1),
     "pass_through": (
-        "domain.layers",
-        lambda lay: lay.genmtd_lay == "surfaces" and lay.pinch_out == "pass_through",
+        "model.layers",
+        lambda layers: layers.surfaces is not None and layers.pinch_out == "pass_through",
     ),
-}
-
-RULES = {
-    "refuse_layer_bases_that_do_not_match": (("domain", "data"), layer_bases_match),
 }

@@ -75,7 +75,7 @@ def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequen
     missing one, because it can be a tributary of the lake. A reach whose water comes back
     to the same lake is refused, the overflow would circulate around the loop.
     """
-    where = f"flow.sinks_sources.lakes.{lake_id} outlet mover to_downstream_reach"
+    where = f"model.lakes.{lake_id} outlet mover downstream_reach"
     for network in networks:
         on_foot = np.flatnonzero(network.cell == foot) if foot is not None else []
         if not len(on_foot):
@@ -90,7 +90,7 @@ def dam_foot_reach(lake_id: str, number: int, foot: int | None, networks: Sequen
             if network.terminal[here] and network.terminal_lake[here] == number:
                 raise ConfigError(
                     f"{where} finds reach {reach + 1}, whose water flows back to the lake; "
-                    "give the point under the dam with mover.discharge_xy",
+                    "give the point under the dam with mover.discharge_at",
                     code="E101",
                 )
             below.extend(int(i) for i in network.downstream_of(here))

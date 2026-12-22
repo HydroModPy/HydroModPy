@@ -13,7 +13,7 @@ from shapely.geometry import LineString, Point, box
 from hydromodpy.errors import MeshError
 from hydromodpy.mesh import sizing
 from hydromodpy.mesh.inputs import LineFamily, MeshInputs, RasterGrid
-from hydromodpy.mesh.options import LakeRefinement, MeshOptions, RefinementZone
+from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
 from hydromodpy.mesh.sizing import (
     LakeStructure,
     OutsideCoarsening,
@@ -22,7 +22,6 @@ from hydromodpy.mesh.sizing import (
     SizeTerm,
     ZoneRegion,
     build_size_field,
-    cells_on_grid,
     gap_terms,
     height_above_stream,
     lake_structures,
@@ -144,7 +143,7 @@ def test_floor_notes_name_the_clipped_terms():
 
 def test_options_set_the_river_and_outside_terms():
     options = MeshOptions(
-        engine="triangle", cell_size=60.0, river_cell_size=5.0, outside_factor=3.0
+        engine="triangle", cell_size=60.0, rivers={"cell_size": 5.0}, outside_factor=3.0
     )
     river = LineFamily("rivers", "cell", (LineString([(0, 0), (100, 0)]),))
     (term,) = sizing.river_terms(options, [river], 60.0, 20.0)
@@ -169,7 +168,7 @@ def test_structures_and_zones_become_terms():
     options = MeshOptions(
         engine="triangle",
         cell_size=60.0,
-        lake_refinement=LakeRefinement(enabled=True, cell_size=30.0, interior_size=20.0),
+        lakes=LakesOptions(cell_size=30.0, interior_size=20.0),
     )
     disk = LakeStructure("dam_outlet", None, Point(100.0, 100.0), 15.0, 60.0)
     lake = box(0, 0, 50, 50)
@@ -258,21 +257,19 @@ def _two_lakes(gap: float):
 
 
 def test_a_sill_sizes_under_the_gap_of_two_lakes():
-    (sill,) = lake_structures(
-        {}, _two_lakes(40.0), None, LakeRefinement(enabled=True, dam_cell_size=60.0)
-    )
+    (sill,) = lake_structures({}, _two_lakes(40.0), None, LakesOptions(dam_cell_size=60.0))
     assert (sill.label, sill.size_m, sill.buffer_m) == ("sill:a-b", 16.0, 60.0)
     assert sill.geometry.area > 0.0
 
 
 @pytest.mark.parametrize("gap", [0.0, -50.0], ids=["touching", "overlapping"])
 def test_no_sill_for_touching_lakes(gap):
-    assert lake_structures({}, _two_lakes(gap), None, LakeRefinement(enabled=True)) == ()
+    assert lake_structures({}, _two_lakes(gap), None, LakesOptions()) == ()
 
 
 def test_the_outlet_disk_follows_dam_outlet_disk():
     wall = LineString([(300.0, 5000.0), (400.0, 5000.0)])
-    lake = LakeRefinement(enabled=True, dam_cell_size=60.0, dam_buffer=130.0)
+    lake = LakesOptions(dam_cell_size=60.0, dam_buffer=130.0)
     near = lake_structures({"r": wall}, {"r": box(0, 0, 1000, 600)}, Point(400.0, 5000.0), lake)
     assert [s.label for s in near] == ["voile:r"]  # the wall reaches the outlet: no disk
     far = lake_structures({"r": wall}, {"r": box(0, 0, 1000, 600)}, Point(100.0, 100.0), lake)
@@ -302,34 +299,27 @@ RUN_VERTICES = np.array(
 RUN_CELLS = np.array([[0, 1, 2, 3], [1, 4, 5, 2], [4, 6, 7, 5]], dtype=np.int64)
 
 
-def test_cells_on_grid_marks_the_pixels_inside_the_selected_cells():
-    mask = cells_on_grid(RUN_VERTICES, RUN_CELLS, np.array([True, False, True]), grid(20, 40, 10.0))
-    assert int(mask.sum()) == 200
-
-
-def test_a_threshold_zone_selects_the_pixels_where_the_field_passes():
-    zone = RefinementZone(
-        where="watertable_depth", below=1.0, run="r1", cell_size=15.0, buffer=45.0
-    )
+def test_a_run_zone_outlines_the_cells_whose_field_passed_the_threshold():
+    zone = ZoneOptions(run="r1", field="water_table_depth", below=1.0, cell_size=15.0, buffer=45.0)
     runs = {
-        ("r1", "watertable_depth"): RunField(
+        ("r1", "water_table_depth"): RunField(
             "sim1",
             RUN_VERTICES,
             RUN_CELLS,
-            np.array([0.5, 3.0, np.nan]),
+            np.array([0.5, 3.0, np.nan]),  # only the first cell ever went below 1 m
             np.array([2.0, 4.0, np.nan]),
         )
     }
     (region,), notes = refinement_regions([zone], ZONE_GRID, np.ones((40, 50)), None, runs)
     assert notes == ()
     assert (region.cell_size_m, region.ramp_m, region.source_run) == (15.0, 45.0, "sim1")
-    assert int(region.region.mask.sum()) == 100  # the cells whose minimum went below 1 m
+    assert region.region.equals(box(0.0, 0.0, 100.0, 100.0))
 
 
-def test_a_threshold_that_selects_nothing_adds_a_note_and_no_term():
-    zone = RefinementZone(where="watertable_depth", below=0.1, run="r1", cell_size=20.0)
+def test_a_run_zone_that_selects_nothing_adds_a_note_and_no_term():
+    zone = ZoneOptions(run="r1", field="water_table_depth", below=0.1, cell_size=20.0)
     runs = {
-        ("r1", "watertable_depth"): RunField(
+        ("r1", "water_table_depth"): RunField(
             "sim1",
             RUN_VERTICES,
             RUN_CELLS,
@@ -350,7 +340,7 @@ def test_a_layer_zone_dilates_a_line_by_its_buffer(tmp_path):
     path = tmp_path / "zone.geojson"
     gpd.GeoDataFrame(geometry=[LineString([(0, 0), (100, 0)])], crs="EPSG:2154").to_file(path)
     g = RasterGrid(0.0, 500.0, 0.0, 400.0, 10.0, 10.0, 40, 50, "EPSG:2154")
-    (region,), notes = refinement_regions([RefinementZone(path=path, cell_size=10.0)], g)
+    (region,), notes = refinement_regions([ZoneOptions(polygon=path, cell_size=10.0)], g)
     assert region.region.bounds == pytest.approx((-20.0, -20.0, 120.0, 20.0))
     assert (region.cell_size_m, region.ramp_m) == (10.0, 20.0)
     assert notes == ()
@@ -359,7 +349,7 @@ def test_a_layer_zone_dilates_a_line_by_its_buffer(tmp_path):
 def test_height_above_stream_needs_a_traced_network():
     with pytest.raises(MeshError) as caught:
         refinement_regions(
-            [RefinementZone(where="height_above_stream", below=2.0, cell_size=20.0)],
+            [ZoneOptions(above_stream=2.0, cell_size=20.0)],
             ZONE_GRID,
             np.ones((40, 50)),
             None,
@@ -406,7 +396,7 @@ REFUSALS = [
     ),
     pytest.param(
         lambda: refinement_regions(
-            [RefinementZone(where="seepage", above=1.0, run="r9", cell_size=20.0)],
+            [ZoneOptions(run="r9", field="seepage", above="1 mm/day", cell_size=20.0)],
             ZONE_GRID,
             np.ones((40, 50)),
             None,

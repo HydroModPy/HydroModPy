@@ -8,7 +8,7 @@ equation on the DIS grid,
 through the packages written here: BAS6 (active cells, start heads), UPW (K, Kv, Sy, Ss),
 RCH (recharge rate), EVT (evapotranspiration, its extinction depth the Model's), DRN
 (Q = C (h - elev), one row per drain the Model holds), CHD (fixed head), WEL (well rate),
-OC, and LMT, the flow between the cells, when `runtime.lmt.write` asks it for MT3DMS. A `SteadyStart` first
+OC, and LMT, the flow between the cells, when `link` asks it for MT3DMS. A `SteadyStart` first
 solves one auxiliary steady model in `<folder>/_steady_state_initialization`, forced by
 the duration-weighted mean of every time-varying forcing of the run
 (`model.initial.steady_forcing`), and starts the run from its final head.
@@ -27,47 +27,53 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field
 
+from hydromodpy.budget import budget_rows, outflow_per_cell, percent_error, water_table_altitude
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain, FixedHead, by_precedence
-from hydromodpy.model.column import SgridOptions, modflow_column
+from hydromodpy.model.column import modflow_column
 from hydromodpy.model.column import top_active_layer as column_top_active_layer
+from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import SteadyStart, start_heads, steady_forcing
+from hydromodpy.options import Options as OptionsBase
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import (
-    DEPTH_REFUSAL,
-    EXTINCTION_DEPTH_M,
     Request,
     Sim,
     StepView,
     execute,
+    time_limit,
     work_folder,
 )
 from hydromodpy.solvers import _mf6_read as mf6_read
+from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s, lengths
-from hydromodpy.units import Length
 
 KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset(
-    "west_side east_side north_side south_side ocean drainage sink_fill "
-    "drain_band_depth_m drain_bed_thickness_m drain_conductance_floor_m2_s "
+    "west east north south ocean drain skip_depressions "
+    "drain_band_depth drain_bed_thickness drain_floor "
     "head_rule steady_start recharge wells etp properties layers".split()
 )
-"""The traits of [flow] and [domain] this solver honors; the rest are refused by `rules`."""
+"""The traits of [model] this solver honors; the rest are refused by `rules`."""
 
 MESHES = frozenset({"regular"})
 COLUMN = modflow_column
+MODEL_NAME = "model"
 MUTABLE = frozenset()
 WRITES = tuple(
-    "head recharge drain evapotranspiration constant_head well storage "
-    "idomain layer_thickness budgets mass_balance metrics".split()
+    "head water_table_altitude budget_recharge budget_drain budget_evapotranspiration "
+    "budget_constant_head budget_well budget_storage cell_activity ground_altitude "
+    "layer_top layer_bottom budgets mass_balance checks".split()
 )
+BINARIES = ("mfnwt",)
 
 ITMUNI_SECONDS = 1
 """The DIS time unit the run writes: seconds, the launcher unit, so SI rates go unchanged."""
@@ -89,14 +95,6 @@ NOT_A_FLUX_RECORDS = frozenset(
     )
 )
 """Budget records that are intercell flows or diagnostics, not a volumetric stress flux."""
-
-Z_INTERFACE_ATTRS = {
-    "long_name": "Altitude of layer interfaces",
-    "units": "m",
-    "standard_name": "altitude",
-    "positive": "up",
-}
-"""The attrs of `mesh/z_interfaces`, as the pipeline writes them for the other solvers."""
 
 
 def safe_name(name: str) -> str:
@@ -142,7 +140,7 @@ def _bas_payload(model: Model, nrow: int, ncol: int) -> tuple[np.ndarray, np.nda
     if (idomain < 0).any():
         raise ConfigError(
             "idomain -1 pass-through cells are a MODFLOW 6 feature; set "
-            '[domain.layers] pinch_out = "keep_min_thickness" or run MODFLOW 6',
+            '[model] layers pinch_out = "keep_min_thickness" or run MODFLOW 6',
             code="E101",
         )
     ibound = np.where(idomain > 0, 1, 0).astype(np.int64).reshape(nlay, nrow, ncol)
@@ -267,7 +265,6 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
     """Build every package of the flopy `Modflow` model in `folder`, and return it with ibound."""
     import flopy
 
-    r = options.runtime
     exe = bin_dir() / binary_name("mfnwt")
     nrow, ncol, delr, delc, xul, yul = _grid_geometry(model)
     col = model.column
@@ -280,24 +277,24 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
     mf = flopy.modflow.Modflow(
         sim_name,
         exe_name=str(exe),
-        version=r.nwt.version,
-        listunit=r.nwt.listunit,
-        verbose=r.nwt.verbose,
+        version=options.version,
+        listunit=2,
+        verbose=False,
         model_ws=str(folder),
     )
     flopy.modflow.ModflowNwt(
         mf,
-        headtol=r.nwt.headtol,
-        fluxtol=r.nwt.fluxtol,
-        maxiterout=r.nwt.maxiterout,
-        thickfact=r.nwt.thickfact,
-        linmeth=r.nwt.linmeth,
-        iprnwt=r.nwt.iprnwt,
-        ibotav=r.nwt.ibotav,
-        options=r.nwt.options,
-        Continue=r.nwt.continue_run,
-        backflag=r.nwt.backflag,
-        stoptol=r.nwt.stoptol,
+        headtol=options.headtol,
+        fluxtol=options.fluxtol,
+        maxiterout=options.maxiterout,
+        thickfact=options.thickfact,
+        linmeth=options.linmeth,
+        iprnwt=1,
+        ibotav=options.ibotav,
+        options=options.complexity,
+        Continue=options.continue_run,
+        backflag=options.backflag,
+        stoptol=options.stoptol,
     )
     flopy.modflow.ModflowDis(
         mf,
@@ -320,23 +317,16 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
     )
     ibound, strt, chd = _bas_payload(model, nrow, ncol)
     _refuse_heads_below_bottom(model, ibound, strt, chd)
-    flopy.modflow.ModflowBas(mf, ibound=ibound, strt=strt, hnoflo=r.bas.hnoflo)
+    flopy.modflow.ModflowBas(mf, ibound=ibound, strt=strt, hnoflo=options.hnoflo)
     if chd:
         flopy.modflow.ModflowChd(mf, stress_period_data=chd)
     hk = np.asarray(model.K, dtype=float).reshape(nlay, nrow, ncol)
     sy = np.asarray(model.Sy, dtype=float).reshape(nlay, nrow, ncol)
     ss = np.asarray(model.Ss, dtype=float).reshape(nlay, nrow, ncol)
     if model.K33 is not None:
-        ratio = float(options.process_specific.vka)
-        if ratio != 1.0:
-            raise ConfigError(
-                f"A flow Kv and a vertical anisotropy ratio vka={ratio} both set the vertical "
-                "conductivity of MODFLOW-NWT. Remove one of them.",
-                code="E101",
-            )
         layvka, vka = np.zeros(nlay, dtype=int), model.K33.reshape(nlay, nrow, ncol)
     else:
-        layvka, vka = r.upw.layvka, float(options.process_specific.vka)
+        layvka, vka = 1, model.K_over_Kv  # LAYVKA 1: VKA is the ratio K / Kv
     flopy.modflow.ModflowUpw(
         mf,
         laytyp=np.ones(nlay, dtype=int),
@@ -345,8 +335,8 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         sy=sy,
         ss=ss,
         vka=vka,
-        iphdry=r.upw.iphdry,
-        hdry=r.upw.hdry,
+        iphdry=options.iphdry,
+        hdry=options.hdry,
         layvka=layvka,
         extension="upw",
         unitnumber=None,
@@ -360,31 +350,31 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
             mf,
             evtr=_package_periods(evaporation.rate, nrow, ncol),
             surf=np.asarray(evaporation.surface, dtype=float).reshape(nrow, ncol),
-            nevtop=r.evt.nevtop,
+            nevtop=options.nevtop,
             exdp=float(evaporation.depth),
-            ievt=r.evt.ievt,
-            ipakcb=r.evt.ipakcb,
+            ievt=options.ievt,
+            ipakcb=1,
         )
     drn = _drain_spd(model, nrow, ncol)
     if drn is not None:
         flopy.modflow.ModflowDrn(mf, stress_period_data=drn)
     wel = _well_spd(model, ncol)
     if wel is not None:
-        flopy.modflow.ModflowWel(mf, ipakcb=r.wel.ipakcb, stress_period_data=wel)
+        flopy.modflow.ModflowWel(mf, ipakcb=1, stress_period_data=wel)
     oc = flopy.modflow.ModflowOc(
         mf,
         stress_period_data=output_control_words(t.nstp),
         extension=["oc", "hds", "cbc"],
         unitnumber=None,
-        compact=r.oc.compact,
+        compact=options.compact,
     )
     oc.reset_budgetunit(fname=f"{sim_name}.cbc")
     if link:
         flopy.modflow.ModflowLmt(
             mf,
-            output_file_name=r.lmt.output_file_name,
-            extension=r.lmt.extension,
-            output_file_format=r.lmt.output_format,
+            output_file_name=link,
+            extension="lmt8",
+            output_file_format="unformatted",
             unitnumber=None,
         )
     return mf, ibound
@@ -399,11 +389,11 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             code="E407",
         )
     if model.K is None or not np.all(np.isfinite(model.K)):
-        raise SolverError("modflow_nwt reads K on every cell, set [flow.param.K]", code="E405")
-    name = options.name
+        raise SolverError("modflow_nwt reads K on every cell, set [model.K]", code="E405")
+    name = MODEL_NAME
     sim_name = safe_name(name)
     with work_folder(call, name) as folder:
-        link = options.runtime.lmt.write
+        link = options.link
         mf, ibound = _flopy_model(model, options, folder, sim_name, link=link)
     native = {
         "name": name,
@@ -438,9 +428,7 @@ def _steady_start(sim: Sim) -> np.ndarray:
     root.mkdir(parents=True, exist_ok=True)
     mf, _ = _flopy_model(steady, sim.options, root, aux_name, link=False)
     mf.write_input()
-    limit = sim.options.solve_time_limit_s
-    if limit is None and sim.call.bounds.seconds is not None:
-        limit = float(sim.call.bounds.seconds)
+    limit = time_limit(sim.options, sim.call)
     execute([native["exe"], f"{aux_name}.nam"], root, sim.call, limit, "MODFLOW-NWT")
     head_file = flopy.utils.HeadFile(str(root / f"{aux_name}.hds"))
     try:
@@ -457,7 +445,7 @@ def _steady_start(sim: Sim) -> np.ndarray:
         sim.folder / "_steady_state_initial_conditions.npz",
         head_m=head,
         solver=np.asarray(["modflow_nwt"]),
-        source=np.asarray(["flow.ic.steady_state"]),
+        source=np.asarray(["model.initial.steady_state"]),
     )
     return head
 
@@ -475,9 +463,7 @@ def run(sim: Sim, on_step=None) -> Sim:
         write(sim)
     elif steady:
         native["flopy"].write_input()
-    limit = sim.options.solve_time_limit_s
-    if limit is None and sim.call.bounds.seconds is not None:
-        limit = float(sim.call.bounds.seconds)
+    limit = time_limit(sim.options, sim.call)
     native["stdout"] = execute(
         [native["exe"], f"{native['sim_name']}.nam"], sim.folder, sim.call, limit, "MODFLOW-NWT"
     )
@@ -574,40 +560,10 @@ def budget(cbc: Path, stamps: list, nlay: int, n: int) -> tuple[dict[str, np.nda
     return terms, order
 
 
-def budget_rows(terms: dict[str, np.ndarray], order: list[str], catchment=None):
-    """One row per saved stamp and term, in m3/s; a stamp a term was not saved at has no row."""
-    import pandas as pd
-
-    rows = []
-    n_time = next(iter(terms.values())).shape[0] if terms else 0
-    for t in range(n_time):
-        for term in order:
-            a = terms[term][t]
-            if np.all(np.isnan(a)):
-                continue
-            zones = [("domain", a)]
-            if catchment is not None:
-                zones.append(("catchment", a[:, catchment]))
-            for zone_id, block in zones:
-                rows.append(
-                    (
-                        t,
-                        zone_id,
-                        term,
-                        float(np.sum(np.maximum(block, 0.0))),
-                        abs(float(np.sum(np.minimum(block, 0.0)))),
-                    )
-                )
-    cols = ["timestep", "zone_id", "component", "flux_in", "flux_out"]
-    return pd.DataFrame(rows, columns=cols).assign(unit="m3 s-1")
-
-
 def listing_balance(lst: Path, stamps: list):
     """The water balance of the listing, one row per stamp, from its RATES table, in m3/s."""
     import flopy
     import pandas as pd
-
-    from hydromodpy.budget import percent_error
 
     inc, _ = flopy.utils.MfListBudget(str(lst)).get_budget()
     keys = [int(r["stress_period"]) for r in inc]
@@ -659,7 +615,7 @@ def _dis_readback(sim: Sim, nlay: int, n: int):
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Hand the heads, the per-cell budget, the budget tables and the metrics to the store."""
+    """Hand heads, water-table altitude, budgets, vertical mesh, and checks to the store."""
     import pandas as pd
 
     native = sim.native
@@ -675,57 +631,67 @@ def read(sim: Sim, store, keep=None) -> None:
     else:
         stamps = native["stamps"]
     heads = np.array(heads, dtype=np.float64, copy=True)
-    hdry = float(sim.options.runtime.upw.hdry)
-    hnoflo = float(sim.options.runtime.bas.hnoflo)
+    hdry = float(sim.options.hdry)
+    hnoflo = float(sim.options.hnoflo)
     heads[np.isclose(heads, hdry, atol=1.0) | np.isclose(heads, hnoflo, atol=1.0)] = np.nan
     written = set(WRITES) if keep is None else keep
-    store.write_time(ends_epoch_s(model.time)[: heads.shape[0]])
+    ends_s = ends_epoch_s(model.time)[: heads.shape[0]]
+    start_s = int(model.time.start.astype("datetime64[s]").astype(np.int64))
+    starts_s = (
+        np.concatenate([[start_s], ends_s[:-1]]) if ends_s.size else np.zeros(0, dtype=np.int64)
+    )
+    bounds_s = (
+        np.column_stack([starts_s, ends_s]) if ends_s.size else np.zeros((0, 2), dtype=np.int64)
+    )
+    steady = np.asarray(model.time.steady, dtype=np.int8)[: ends_s.size]
+    store.write_time(ends_s, bounds_s, steady, dated=model.time.dated)
     if "head" in written:
         store.write_field("head", heads)
+    if "water_table_altitude" in written:
+        store.write_field("water_table_altitude", water_table_altitude(heads, model.column.botm))
     cbc = folder / f"{name}.cbc"
     terms, order = budget(cbc, stamps, nlay, n) if cbc.is_file() else ({}, [])
-    descent = model.descent
-    catchment = None
-    if descent is not None and descent.basin is not None and descent.basin_rule != "largest_basin":
-        mask = np.asarray(descent.basin, dtype=bool).reshape(-1)
-        catchment = mask if mask.size == n and mask.any() else None
+    catchment = catchment_cells(model.descent)
     for term in order:
         if term in written:
             store.write_field(term, terms[term])
+    if hasattr(store, "write_budget_policy"):
+        kept_terms = sorted(t for t in order if t in written and t.startswith("budget_"))
+        store.write_budget_policy("all" if keep is None else "subset", kept_terms)
     if terms:
-        store.write_table("budgets", budget_rows(terms, order, catchment))
-    if "idomain" in written:
-        store.write_field("idomain", np.asarray(model.column.idomain, dtype=np.int8))
+        store.write_table("budgets", budget_rows({term: terms[term] for term in order}, catchment))
+    if "cell_activity" in written:
+        store.write_field("cell_activity", np.asarray(model.column.idomain, dtype=np.int8))
     # The DIS the run wrote carries E15.6 values, so the solver reads it back and has
     # the last word on the vertical mesh.
     if (folder / f"{name}.nam").is_file():
         top, botm, _ibound = _dis_readback(sim, nlay, n)
-        interfaces = np.vstack([top.reshape(1, -1), botm])
-        if keep is None or "topography" in keep:
-            store.write_field("topography", top)
-            store.write_array(
-                "mesh/z_interfaces", interfaces, ("layer_interface", "face"), Z_INTERFACE_ATTRS
-            )
-        if "layer_thickness" in written:
-            store.write_field("layer_thickness", interfaces[:-1] - interfaces[1:])
+        layer_top = np.vstack([top.reshape(1, -1), botm[:-1]])
+        if "ground_altitude" in written:
+            store.write_field("ground_altitude", top)
+        if "layer_top" in written:
+            store.write_field("layer_top", layer_top)
+        if "layer_bottom" in written:
+            store.write_field("layer_bottom", botm)
     lst = folder / f"{name}.list"
     if lst.is_file():
         store.write_table("mass_balance", listing_balance(lst, stamps))
         found = mf6_read.listing_discrepancies(lst)
         if found:
-            metrics = pd.DataFrame(
+            checks = pd.DataFrame(
                 {
-                    "metric": [
+                    "solver": "modflow_nwt",
+                    "name": [
                         "water_budget_percent_discrepancy",
                         "water_budget_worst_percent_discrepancy",
                     ],
                     "value": [found[-1], max(found, key=abs)],
+                    "unit": "%",
                 }
             )
-            store.write_table("metrics", metrics.assign(station_id=None, variable="runtime"))
+            store.write_table("checks", checks)
     at = str(model.time.ends[-1].astype("datetime64[s]")) if model.time.dated else None
-    store.write_state("head", heads[-1], {"at": at})
-    store.write_state("lake_stage", np.zeros(0), {"at": at})
+    store.write_state("head", heads[-1], {"at": at}, ("layer", "face"))
 
 
 def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
@@ -745,7 +711,6 @@ def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
     """One batch of `solvers.Request` after a run: head at a cell, a budget term, the drain discharge."""
-    from hydromodpy.budget import outflow_per_cell
     from hydromodpy.store import mask_sentinels
 
     native = sim.native
@@ -780,9 +745,9 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
                 np.asarray([heads[i, request.cell[0], flat] for i in idx], dtype=np.float64)
             )
         elif request.name == "discharge" and request.support == "domain":
-            if "drain" not in terms:
+            if "budget_drain" not in terms:
                 raise SolverError("the budget of this run holds no drain term", code="E406")
-            answers[request.id] = outflow_per_cell(terms["drain"])[idx]
+            answers[request.id] = outflow_per_cell(terms["budget_drain"])[idx]
         elif request.name in terms:
             stack = terms[request.name]
             if request.support == "domain":
@@ -841,133 +806,38 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
     return max(int(layers[cell]), 0)
 
 
-class NwtOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.nwt] the NWT solver package."""
+class Options(OptionsBase):
+    """[solver] with name = "modflow_nwt": MODFLOW-NWT on a regular grid, flat.
 
-    model_config = ConfigDict(extra="forbid")
-    version: str = "mfnwt"
-    listunit: int = 2
-    verbose: bool = False
-    headtol: float = Field(1e-4, description="Head closure of the outer loop, m.")
-    fluxtol: float = Field(FLUXTOL_M3_S, description="Flux closure, m3/s.")
-    maxiterout: int = 5000
-    thickfact: float = Field(1e-5, ge=0, lt=0.5)
-    linmeth: int = Field(2, description="1 GMRES, 2 chi-MD.")
-    iprnwt: int = 1
-    ibotav: int = 1
-    options: str = Field("MODERATE", description="SIMPLE, MODERATE or COMPLEX.")
-    continue_run: bool = False
-    backflag: int = 0
-    stoptol: float = 1e-10
+    The words are the ones of the MODFLOW-NWT input files, lower case, one per package where
+    two packages share no word: the NWT package (`headtol`, `fluxtol`, `complexity` for its
+    OPTIONS keyword, ...), BAS6 (`hnoflo`), UPW (`hdry`, `iphdry`), EVT (`nevtop`, `ievt`), OC
+    (`compact`) and the LMT link file MT3D-USGS reads (`link`).
+    """
 
-
-class DisOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.dis] recorded, not obeyed: the run writes seconds."""
-
-    model_config = ConfigDict(extra="forbid")
-    itmuni: int = 0
-
-
-class BasOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.bas] the BAS6 package."""
-
-    model_config = ConfigDict(extra="forbid")
-    hnoflo: float = Field(-9999.0, description="Head of an inactive cell, m.")
-
-
-class UpwOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.upw] the UPW package."""
-
-    model_config = ConfigDict(extra="forbid")
-    iphdry: int = 1
-    hdry: float = Field(-100.0, description="Head of a dry cell, m.")
-    layvka: int = 1
-
-
-class EvtOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.evt] the EVT package."""
-
-    model_config = ConfigDict(extra="forbid")
-    nevtop: int = 3
-    ievt: int = 1
-    ipakcb: int = 1
-
-
-class OcOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.oc] the OC package."""
-
-    model_config = ConfigDict(extra="forbid")
-    compact: bool = True
-
-
-class WelOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.wel] the WEL package."""
-
-    model_config = ConfigDict(extra="forbid")
-    ipakcb: int = 1
-
-
-class LmtOptions(BaseModel):
-    """[solver.modflow_nwt.runtime.lmt] the LMT link file for MT3DMS."""
-
-    model_config = ConfigDict(extra="forbid")
-    write: bool = Field(False, description="Write the file; a run with mt3dms turns it on.")
-    output_file_name: str = "mt3d_link.ftl"
-    extension: str = "lmt8"
-    output_format: str = "unformatted"
-
-
-class Runtime(BaseModel):
-    """[solver.modflow_nwt.runtime] the package options, grouped by package."""
-
-    model_config = ConfigDict(extra="forbid")
-    nwt: NwtOptions = Field(default_factory=NwtOptions)
-    dis: DisOptions = Field(default_factory=DisOptions)
-    bas: BasOptions = Field(default_factory=BasOptions)
-    upw: UpwOptions = Field(default_factory=UpwOptions)
-    evt: EvtOptions = Field(default_factory=EvtOptions)
-    oc: OcOptions = Field(default_factory=OcOptions)
-    wel: WelOptions = Field(default_factory=WelOptions)
-    lmt: LmtOptions = Field(default_factory=LmtOptions)
-
-
-class ProcessSpecific(BaseModel):
-    """[solver.modflow_nwt.process_specific] constants of the flow packages."""
-
-    model_config = ConfigDict(extra="forbid")
-    vka: float = Field(1.0, gt=0, description="Ratio K / K33 of the vertical conductivity.")
-    exdp: Length = Field(1.0, description="Kept at 1 m, see [flow.sinks_sources.etp].")
-
-    @field_validator("exdp")
-    @classmethod
-    def _depth_belongs_to_the_model(cls, value: float) -> float:
-        if value != EXTINCTION_DEPTH_M:
-            raise ValueError(DEPTH_REFUSAL)
-        return value
-
-
-class Options(BaseModel):
-    """[solver.modflow_nwt]"""
-
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field("model", description="Model name, the run fills it with [simulation] name.")
-    runtime: Runtime = Field(default_factory=Runtime)
-    process_specific: ProcessSpecific = Field(default_factory=ProcessSpecific)
-    sgrid: SgridOptions = Field(
-        default_factory=SgridOptions, description="How the solver grid is read from the DEM."
+    name: Literal["modflow_nwt"] = "modflow_nwt"
+    version: str = Field("mfnwt", description="Program version flopy writes.")
+    headtol: float = Field(1e-4, gt=0, description="NWT head closure of the outer loop, m.")
+    fluxtol: float = Field(FLUXTOL_M3_S, gt=0, description="NWT flux closure, m3/s.")
+    maxiterout: int = Field(5000, gt=0, description="NWT outer iterations.")
+    thickfact: float = Field(1e-5, ge=0, lt=0.5, description="NWT thickness factor for a dry cell.")
+    linmeth: Literal[1, 2] = Field(2, description="NWT linear method: 1 GMRES, 2 chi-MD.")
+    ibotav: Literal[0, 1] = Field(1, description="NWT averages the bottom of a cell.")
+    complexity: Literal["simple", "moderate", "complex"] = Field(
+        "moderate", description="NWT OPTIONS keyword: SIMPLE, MODERATE or COMPLEX."
     )
-    wall_clock_limit_s: float | None = Field(None, gt=0)
-    solve_time_limit_s: float | None = Field(
-        None, gt=0, description="Wall-clock limit of each NWT process, s."
+    continue_run: bool = Field(False, description="NWT CONTINUE: start from the last heads.")
+    backflag: int = Field(0, description="NWT BACKFLAG.")
+    stoptol: float = Field(1e-10, description="NWT stop tolerance of the nonlinear loop.")
+    hnoflo: float = Field(-9999.0, description="BAS6 head of an inactive cell, m.")
+    iphdry: Literal[0, 1] = Field(1, description="UPW writes HDRY in a dry cell.")
+    hdry: float = Field(-100.0, description="UPW head of a dry cell, m.")
+    nevtop: int = Field(3, description="EVT reads the surface from the layer tops.")
+    ievt: int = Field(1, description="EVT extinction depth in the top layer.")
+    compact: bool = Field(True, description="OC writes its budget in the compact form.")
+    link: str | None = Field(
+        None, description='Path of the LMT link file to write for MT3D-USGS, e.g. "mt3d_link.ftl".'
     )
-
-    @field_validator("sgrid")
-    @classmethod
-    def _zonal_top_reads_no_channel(cls, sgrid: SgridOptions) -> SgridOptions:
-        sampling = sgrid.top_sampling
-        if sampling.mode == "zonal" and sampling.channel_source != "none":
-            raise ValueError(
-                "MODFLOW-NWT reads no channel for a zonal top, set "
-                "top_sampling.channel_source = 'none' or run MODFLOW 6"
-            )
-        return sgrid
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    )

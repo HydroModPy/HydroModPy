@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -22,14 +22,7 @@ from hydromodpy.errors import ConfigError, DataError, NotFoundError, TerrainErro
 from hydromodpy.terrain import products, vectors
 from hydromodpy.terrain.dem import DEM_NODATA, Raster, Site, synthetic_site
 from hydromodpy.terrain.engine import Engine
-from hydromodpy.terrain.site import (
-    SQRT_AREA_FORM,
-    CappedBreach,
-    GeographicOptions,
-    OutletCatchment,
-    PolygonCatchment,
-)
-from hydromodpy.units import read_si
+from hydromodpy.terrain.site import SiteOptions
 
 RESOLUTION_TOLERANCE = 1.0e-6  # relative gap under which dem_resolution is the DEM pixel
 MIN_RESOLUTION, MAX_RESOLUTION = 1.0, 250.0  # m, the routed DEM contract
@@ -131,7 +124,7 @@ def crop(
     if col0 < 0 or row0 < 0 or col1 > cols or row1 > rows or col1 <= col0 or row1 <= row0:
         left, bottom, right, top = dem.bounds
         raise TerrainError(
-            f"geographic.catchment: the rectangle ({xmin:.0f}, {ymin:.0f}, {xmax:.0f}, {ymax:.0f}) "
+            f"site.bbox: the rectangle ({xmin:.0f}, {ymin:.0f}, {xmax:.0f}, {ymax:.0f}) "
             f"reaches past the DEM, which covers ({left:.0f}, {bottom:.0f}, {right:.0f}, {top:.0f}). "
             "Give a rectangle inside the DEM, or a larger DEM",
             code="E1003",
@@ -152,7 +145,7 @@ def aggregate(dem: Raster, resolution: float) -> Raster:
     native = max(abs(dem.transform[0]), abs(dem.transform[4]))
     if resolution < native * (1.0 - RESOLUTION_TOLERANCE):
         raise TerrainError(
-            f"dem_resolution = {resolution:g} m is finer than the {native:g} m pixel of the DEM. "
+            f"site.resolution = {resolution:g} m is finer than the {native:g} m pixel of the DEM. "
             "Give a cell size at least the DEM's own, or a finer DEM",
             code="E1003",
         )
@@ -221,7 +214,7 @@ def capped_breach_report(
 
 
 def _flow_of(
-    dem: Raster, options: GeographicOptions, engine: Engine, work: Path, dem_state: str
+    dem: Raster, options: SiteOptions, engine: Engine, work: Path, dem_state: str
 ) -> tuple[Raster, Raster, Raster, dict[str, str]]:
     """Condition the DEM, then point it downhill and accumulate: the conditioned DEM,
     the D8 pointer, the ln accumulation and the breach record."""
@@ -229,11 +222,9 @@ def _flow_of(
     if dem_state == "conditioned":
         conditioned = dem
     else:
-        limits: dict[str, float] = {}
-        if options.dem_correc_type == "capped_breach":
-            capped = options.capped_breach or CappedBreach()
-            limits = {"max_depth": capped.max_depth, "max_distance": capped.max_distance}
-        conditioned = engine.condition(dem, options.dem_correc_type, work, **limits)
+        capped = options.breach_limits
+        limits = {} if capped is None else capped.model_dump()
+        conditioned = engine.condition(dem, options.conditioning, work, **limits)
         if limits:
             report = capped_breach_report(dem, conditioned, **limits)
             record = {f"capped_breach_realised_{k}": str(v) for k, v in report.items()}
@@ -243,7 +234,7 @@ def _flow_of(
 
 def _flow(
     dem: Raster,
-    options: GeographicOptions,
+    options: SiteOptions,
     engine: Engine,
     work: Path,
     dem_state: str,
@@ -252,12 +243,11 @@ def _flow(
     """The flow chain, read from the product store when the same DEM was routed before."""
     if store is None:
         return _flow_of(dem, options, engine, work, dem_state)
-    capped = (
-        options.capped_breach or CappedBreach()
-        if options.dem_correc_type == "capped_breach"
-        else None
-    )
-    # the key hashes the routed DEM and everything that conditions it
+    # a DEM given conditioned is routed as it is, so no conditioning setting reaches it
+    method = None if dem_state == "conditioned" else options.conditioning
+    capped = None if method is None else options.breach_limits
+    # the key hashes the routed DEM and everything that conditions it: the DEM itself,
+    # its grid, the state it comes in, the conditioning and its limits, the engine
     key = products.product_key(
         "terrain",
         {
@@ -269,7 +259,7 @@ def _flow(
             "crs": str(dem.crs),
             "nodata": dem.nodata,
             "state": dem_state,
-            "method": options.dem_correc_type,
+            "method": method,
             "limits": capped.model_dump() if capped is not None else None,
             "engine": options.terrain_engine,
         },
@@ -279,7 +269,7 @@ def _flow(
         return (*found, products.get_record(store, key))
     conditioned, pointer, accumulation, record = _flow_of(dem, options, engine, work, dem_state)
     products.put_terrain(
-        store, key, options.dem_correc_type, conditioned, pointer, accumulation, record
+        store, key, method or "provided", conditioned, pointer, accumulation, record
     )
     return conditioned, pointer, accumulation, record
 
@@ -287,78 +277,49 @@ def _flow(
 # -- the outlet and its basin -----------------------------------------------------------------
 
 
-def stream_threshold_cells(options: GeographicOptions, resolution: float) -> float:
-    """The stream threshold of the Jenson snap, in cells."""
-    network = options.river_network
-    if network.threshold_mode == "area_km2":
-        return float(network.threshold_area_km2) * 1_000_000.0 / (resolution * resolution)
-    return float(network.threshold_cells)
+def stream_threshold_cells(options: SiteOptions, resolution: float) -> float:
+    """The stream threshold of the nearest-stream snap, in cells."""
+    streams = options.streams
+    if streams is None:
+        raise ConfigError("site.snap_to = 'nearest_stream' needs site.streams", code="E102")
+    area_m2 = streams.threshold_area_m2
+    if area_m2 is not None:
+        return area_m2 / (resolution * resolution)
+    return float(streams.threshold_count)
 
 
 def _snap_and_delineate(
-    catch: OutletCatchment,
-    options: GeographicOptions,
+    options: SiteOptions,
     engine: Engine,
     pointer: Raster,
     resolution: float,
     work: Path,
 ) -> tuple[tuple[float, float], np.ndarray]:
     """Snap the outlet inside its window, then the mask of the cells that drain to it."""
-    xy = (float(catch.x_outlet), float(catch.y_outlet))
+    xy = (float(options.outlet[0]), float(options.outlet[1]))
+    window = float(options.snap_window)
     # The snap window ranks the raw counts: the log ranks the same, and the counts keep
     # neighbours apart that the float32 log rounds together.
     ranked = engine.accumulation(pointer, work, log=False)
     streams = (
         engine.streams(ranked, stream_threshold_cells(options, resolution), work)
-        if catch.snap_method == "jenson"
+        if options.snap_to == "nearest_stream"
         else None
     )
     try:
-        return engine.delineate(pointer, ranked, xy, float(catch.snap_dist), work, streams)
+        return engine.delineate(pointer, ranked, xy, window, work, streams)
     except TerrainError as error:
         hint = (
-            " or lower the threshold of geographic.river_network, which draws the stream "
+            " or lower the threshold of site.streams, which draws the stream "
             "network the outlet snaps onto"
             if streams is not None
             else ""
         )
         raise type(error)(
-            f"{error.message}. Check geographic.catchment.x_outlet and y_outlet, increase "
-            f"geographic.catchment.snap_dist{hint}, or verify the DEM covers the outlet",
+            f"{error.message}. Check site.outlet, increase "
+            f"site.snap_window{hint}, or verify the DEM covers the outlet",
             code=error.code,
         ) from error
-
-
-@dataclass(frozen=True)
-class SubBasin:
-    """The catchment of one named outlet inside the site."""
-
-    name: str
-    outlet: tuple[float, float]  # the snapped outlet
-    polygon: object  # the basin, on the pixel edges
-    contour: object  # the outline of the basin, as a line
-    dem: Raster  # the buffered DEM of the site, clipped to the basin
-
-
-def sub_basins(
-    site: Site,
-    outlets: dict[str, tuple[float, float]],
-    snap_dist: float,
-    engine: Engine,
-    work: Path,
-) -> list[SubBasin]:
-    """The catchment of each named outlet, on the routing of the site.
-
-    `snap_dist` is the side in m of the square snap window each outlet moves in.
-    """
-    ranked = engine.accumulation(site.pointer, work, log=False)
-    found = []
-    for name, xy in outlets.items():
-        snapped, mask = engine.delineate(site.pointer, ranked, xy, float(snap_dist), work)
-        polygon = outline_of(mask, site.pointer.transform)
-        clipped = vectors.clip_raster(site.rasters["watershed_buff_dem"], polygon, True)
-        found.append(SubBasin(name, snapped, polygon, polygon.boundary, clipped))
-    return found
 
 
 # -- the domain polygons and the buffer -------------------------------------------------------
@@ -385,31 +346,32 @@ def outline_of(mask: np.ndarray, transform: tuple[float, ...]) -> object:
     return clockwise(unary_union([shape(geometry) for geometry, _ in parts]))
 
 
-def raw_buffer_distance(outline: object, buff_area: str | float) -> float:
+def raw_buffer_distance(outline: object, buffer: float | str) -> float:
     """Buffer distance in m before snapping to the grid.
 
-    "10%" asks for an area increase of 10 %, "150.0 m" is a distance, and "10% of
-    sqrt(area)" or a bare number p give d = p/100 * sqrt(A [km2]) km, rounded to 1 m.
+    A float is a distance in m. "150 %" asks for d = 1.5 * sqrt(A [km2]) km, rounded to
+    1 m. "20 % of area" asks for the distance whose buffer covers 20 % more area, solved
+    on the real polygon.
     """
-    if isinstance(buff_area, str) and not (form := SQRT_AREA_FORM.match(buff_area)):
-        if buff_area.strip().endswith("%"):
-            raw = _distance_for_area_increase(outline, float(buff_area.strip()[:-1]) / 100.0)
+    if isinstance(buffer, str):
+        if buffer.endswith("% of area"):
+            raw = _distance_for_area_increase(outline, float(buffer[: -len("% of area")]) / 100.0)
         else:
-            raw = read_si(buff_area, "length")
+            percent = float(buffer[:-1])  # "N %", a share of sqrt(area)
+            area_km2 = float(outline.area) / 1e6  # type: ignore[attr-defined]
+            raw = float(int(round(math.sqrt(area_km2) * percent / 100.0 * 1000.0)))
     else:
-        percent = float(form.group(1)) if isinstance(buff_area, str) else float(buff_area)
-        area_km2 = float(outline.area) / 1e6  # type: ignore[attr-defined]
-        raw = float(int(round(math.sqrt(area_km2) * percent / 100.0 * 1000.0)))
+        raw = float(buffer)
     if not raw > 0.0:
         raise TerrainError(
-            f"buff_area {buff_area!r} gives a distance of {raw} m. Use a positive one", code="E1003"
+            f"site.buffer {buffer!r} gives a distance of {raw} m. Use a positive one", code="E1003"
         )
     return raw
 
 
-def buffer_distance(outline: object, buff_area: str | float, resolution: float) -> float:
+def buffer_distance(outline: object, buffer: float | str, resolution: float) -> float:
     """Buffer distance in m, on a multiple of the DEM resolution (at least one cell)."""
-    raw = raw_buffer_distance(outline, buff_area)
+    raw = raw_buffer_distance(outline, buffer)
     lower = math.floor(raw / resolution) * resolution
     upper = math.ceil(raw / resolution) * resolution
     nearest = lower if abs(lower - raw) <= abs(upper - raw) else upper  # a tie goes down
@@ -437,11 +399,11 @@ def _distance_for_area_increase(outline: object, fraction: float) -> float:
     raise TerrainError("no buffer distance gives the area increase asked for", code="E1002")
 
 
-def polygon_catchment(catch: PolygonCatchment, crs: str | None) -> tuple[object, float]:
-    """The union and the area in m2 of the rows of a polygon file, in the CRS of the project."""
+def polygon_catchment(options: SiteOptions, crs: str | None) -> tuple[object, float]:
+    """The union and the area in m2 of the rows of the polygon file, in the CRS of the project."""
     import geopandas as gpd
 
-    frame = gpd.read_file(catch.polyg_shp_path)
+    frame = gpd.read_file(options.polygon)
     frame = frame.loc[:, ~frame.columns.duplicated()]
     if frame.empty:
         raise TerrainError("the watershed polygon file holds no polygon", code="E1003")
@@ -533,37 +495,47 @@ def clip_rasters(
 # -- the site -----------------------------------------------------------------------------------
 
 
-def _routing_dem(catch: object, dem: Raster, crs: str) -> tuple[Raster, float]:
+def _routing_dem(options: SiteOptions, dem: Raster, crs: str) -> tuple[Raster, float]:
     """The DEM the terrain chain routes: cropped to the rectangle or to the box of the polygon,
-    then aggregated if the catchment asks for it. Its resolution comes with it."""
+    then aggregated if [site] resolution asks for it. Its resolution comes with it."""
     resolution = abs(dem.transform[0])
     routed = dem
-    if catch.kind == "bbox":  # type: ignore[attr-defined]
-        box_xy = (catch.xmin, catch.ymin, catch.xmax, catch.ymax)  # type: ignore[attr-defined]
-        routed = crop(dem, box_xy, crs, within=False)
-    elif catch.kind == "from_polyg_shp":  # type: ignore[attr-defined]
+    if options.bbox is not None:
+        routed = crop(dem, tuple(options.bbox), crs, within=False)
+    elif options.polygon is not None:
         import geopandas as gpd
 
-        path = catch.polyg_shp_path  # type: ignore[attr-defined]
+        path = options.polygon
         if not path.exists():
-            raise NotFoundError(
-                f"geographic.catchment.polyg_shp_path {path} is not a file", code="E211"
-            )
+            raise NotFoundError(f"site.polygon {path} is not a file", code="E211")
         polygon = gpd.read_file(path)
         if polygon.crs is not None:
             polygon = polygon.to_crs(dem.crs)
         union = polygon.geometry.union_all()
-        margin = DOMAIN_EDGE_MARGIN + raw_buffer_distance(union, catch.buff_area)  # type: ignore[attr-defined]
+        margin = DOMAIN_EDGE_MARGIN + raw_buffer_distance(union, options.buffer)
         x0, y0, x1, y1 = (float(v) for v in union.bounds)
         routed = crop(dem, (x0 - margin, y0 - margin, x1 + margin, y1 + margin), None, within=True)
-    target = catch.dem_resolution  # type: ignore[attr-defined]
+    target = options.resolution
     if target is not None and abs(target - resolution) > RESOLUTION_TOLERANCE * resolution:
         return aggregate(routed, float(target)), float(target)
     return routed, resolution
 
 
+def _domain_kind(options: SiteOptions) -> str:
+    """The word the step stores for the way the domain is given."""
+    if options.synthetic is not None:
+        return "synthetic"
+    if options.outlet is not None:
+        return "outlet"
+    if options.polygon is not None:
+        return "polygon"
+    if options.bbox is not None:
+        return "bbox"
+    return "dem"
+
+
 def _metadata(
-    options: GeographicOptions,
+    options: SiteOptions,
     crs: str,
     epsg: int | None,
     area_km2: float,
@@ -573,16 +545,15 @@ def _metadata(
     undrained: tuple[int, int] | None,
     record: dict[str, str],
 ) -> dict[str, str]:
-    """What the geographic step stores, every value as a text."""
-    catch = options.catchment
+    """What the site step stores, every value as a text."""
     meta: dict[str, object] = {
         "crs_proj": crs,
         "epsg": epsg,
         "catch_area": area_km2,
         "dem_res": resolution,
     }
-    if isinstance(catch, OutletCatchment):
-        x, y = float(catch.x_outlet), float(catch.y_outlet)
+    if options.outlet is not None:
+        x, y = float(options.outlet[0]), float(options.outlet[1])
         meta |= {"x_outlet": x, "y_outlet": y}
         if snapped is not None:
             meta |= {
@@ -590,11 +561,11 @@ def _metadata(
                 "y_outlet_snapped": snapped[1],
                 "outlet_snap_distance_m": math.hypot(snapped[0] - x, snapped[1] - y),
             }
-    meta |= {"catch_def": catch.kind, "dem_correc_type": options.dem_correc_type}
+    meta |= {"catch_def": _domain_kind(options), "conditioning": options.conditioning}
     if undrained is not None:
         meta |= {"dem_cells_without_descent": undrained[0], "dem_strict_pits": undrained[1]}
-    if options.dem_correc_type == "capped_breach":
-        capped = options.capped_breach or CappedBreach()
+    capped = options.breach_limits
+    if capped is not None:
         meta |= {
             "capped_breach_max_depth_m": capped.max_depth,
             "capped_breach_max_distance_m": capped.max_distance,
@@ -603,18 +574,19 @@ def _metadata(
     return out | record | {"nrow": str(shapes[0]), "ncol": str(shapes[1])}
 
 
-def synthetic_domain(options: GeographicOptions) -> Site:
+def synthetic_domain(options: SiteOptions) -> Site:
     """The synthetic site with its polygons, rasters and metadata."""
     from shapely.geometry import box
 
-    site = synthetic_site(options.synthetic)
-    grid = options.synthetic.grid
+    domain = options.synthetic
+    site = synthetic_site(domain, options.crs)
     rows, cols = site.shape
-    square = clockwise(box(grid.xmin, grid.ymin, grid.xmin + grid.length_x, site.ymax))
+    xmin, ymin = float(domain.corner[0]), float(domain.corner[1])
+    square = clockwise(box(xmin, ymin, xmin + float(domain.size[0]), site.ymax))
     # The stored raster files are float32, half the disk of a float64 GeoTIFF; the site
     # of the run keeps its DEM in float64 (`site.dem`).
     rasters = {
-        name: Raster(site.dem.astype(np.float32), site.transform, site.crs, float(grid.nodata))
+        name: Raster(site.dem.astype(np.float32), site.transform, site.crs, DEM_NODATA)
         for name in ("watershed_dem", "watershed_buff_dem", "watershed_box_buff_dem")
     }
     # The outline of a grid-aligned rectangle runs along the cell edges, where a
@@ -629,7 +601,7 @@ def synthetic_domain(options: GeographicOptions) -> Site:
         for name in ("watershed", "watershed_buff", "watershed_box", "watershed_box_buff")
     }
     polygons["watershed_contour"] = box(
-        grid.xmin, grid.ymin, grid.xmin + grid.length_x, site.ymax
+        xmin, ymin, xmin + float(domain.size[0]), site.ymax
     ).boundary
     meta = {
         "crs_proj": str(site.crs),
@@ -642,8 +614,24 @@ def synthetic_domain(options: GeographicOptions) -> Site:
     return replace(site, polygons=polygons, rasters=rasters, metadata=meta)
 
 
+def _refuse_keys_without_their_domain(options: SiteOptions) -> None:
+    """Refuse an outlet or buffer setting that the declared domain would leave unread."""
+    if options.outlet is not None:
+        return
+    for key in ("snap_window", "snap_to"):
+        if key in options.model_fields_set:
+            raise ConfigError(
+                f"site.{key} moves an outlet: write site.outlet or delete it", code="E102"
+            )
+    if options.buffer is not None and options.polygon is None:
+        raise ConfigError(
+            "site.buffer widens a catchment: write site.outlet or site.polygon, or delete it",
+            code="E102",
+        )
+
+
 def build_site(
-    options: GeographicOptions,
+    options: SiteOptions,
     dem: Raster | None,
     engine: Engine,
     work: Path,
@@ -656,27 +644,28 @@ def build_site(
     conditioned, pointed downhill and accumulated, the outlet is snapped and its
     basin taken, the domain is buffered and the rasters are cropped to it.
     """
-    if options.source_mode == "synthetic":
+    # checked here, not on the table: the base file of many sites leaves the outlet to each site
+    _refuse_keys_without_their_domain(options)
+    if options.synthetic is not None:
         return synthetic_domain(options)
     if dem is None:
-        raise ConfigError("[geographic] source_mode = 'standard' needs a DEM", code="E102")
+        raise ConfigError("[site] without a synthetic site needs a DEM in [data.dem]", code="E102")
     if dem_state not in ("raw", "conditioned"):
         raise TerrainError(f"dem_state {dem_state!r} is not raw or conditioned", code="E1003")
     from rasterio.crs import CRS
     from shapely.geometry import box
 
-    catch = options.catchment
     epsg = CRS.from_user_input(dem.crs).to_epsg() if dem.crs else None
-    crs = options.crs_project or dem.crs
-    routed, resolution = _routing_dem(catch, dem, crs)
-    outlet = (catch.x_outlet, catch.y_outlet) if catch.kind == "from_outlet_coord" else None
+    crs = options.crs or dem.crs
+    routed, resolution = _routing_dem(options, dem, crs)
+    outlet = tuple(options.outlet) if options.outlet is not None else None
     check_dem(routed, resolution, outlet)
     conditioned, pointer, accumulation, record = _flow(
         routed, options, engine, work, dem_state, store
     )
     undrained = undrained_cells(conditioned) if dem_state == "conditioned" else None
     snapped = None
-    if catch.kind in ("dem", "bbox"):
+    if options.outlet is None and options.polygon is None:
         footprint = _footprint(routed)
         square = clockwise(box(*routed.bounds))
         polygons = {
@@ -687,13 +676,13 @@ def build_site(
         }
         outline, area = square, float(footprint.area)
     else:
-        if catch.kind == "from_outlet_coord":
-            snapped, mask = _snap_and_delineate(catch, options, engine, pointer, resolution, work)
+        if options.outlet is not None:
+            snapped, mask = _snap_and_delineate(options, engine, pointer, resolution, work)
             shed = outline_of(mask, pointer.transform)
             area = float(abs(shed.area))
         else:
-            shed, area = polygon_catchment(catch, crs)
-        distance = buffer_distance(shed, catch.buff_area, resolution)
+            shed, area = polygon_catchment(options, crs)
+        distance = buffer_distance(shed, options.buffer, resolution)
         corners = box(*shed.bounds)
         polygons = {
             "watershed": shed,
@@ -768,6 +757,14 @@ def geographic_fields(site: Site) -> dict[str, np.ndarray]:
     return out
 
 
+CATCHMENT_TABLES = {
+    "catchment": ("watershed", True),
+    "catchment_box": ("watershed_box_buff", False),
+    "catchment_outline": ("watershed_contour", True),
+}
+"""Table of a run -> the polygon of the site it holds, and whether it keeps the columns of the raster."""
+
+
 def geographic_tables(site: Site, terrain_engine: str | None = None) -> dict[str, object]:
     """The layers of the geographic step: watershed, box and contour. The watershed of an
     outlet and its contour carry FID and VALUE (Whitebox) or `value` (numpy_d8), the box
@@ -776,14 +773,10 @@ def geographic_tables(site: Site, terrain_engine: str | None = None) -> dict[str
     import geopandas as gpd
 
     columns = {"id": [1]}
-    if site.metadata.get("catch_def") == "from_outlet_coord":
+    if site.metadata.get("catch_def") == "outlet":
         columns = {"value": [1]} if terrain_engine == "numpy_d8" else {"FID": [1], "VALUE": [1.0]}
     out: dict[str, object] = {}
-    for table, key, own in (
-        ("geographic_watershed", "watershed", True),
-        ("geographic_watershed_box_buff", "watershed_box_buff", False),
-        ("geographic_watershed_contour", "watershed_contour", True),
-    ):
+    for table, (key, own) in CATCHMENT_TABLES.items():
         geometry = site.polygons.get(key)
         if geometry is not None:
             out[table] = gpd.GeoDataFrame(

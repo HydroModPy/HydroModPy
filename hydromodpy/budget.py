@@ -17,14 +17,28 @@ NO_FLUX_BELOW = -9000.0
 """A value at or below this is a no-flux marker of a solver, never a flux."""
 
 RELEASE_TERMS = (
-    "drain",
-    "drain_to_mover",
-    "stream",
-    "lake",
+    "budget_drain",
+    "budget_drain_to_mover",
+    "budget_stream",
+    "budget_lake",
     "constant_head_stream",
-    "surface_excess",
+    "budget_surface_excess",
 )
 """Budget terms whose outflow is water released to the surface."""
+
+
+def mean_rate(
+    rates: np.ndarray, areas: np.ndarray, lengths: np.ndarray, where: np.ndarray
+) -> float:
+    """The mean of a rate (time, cell) in m/s over the cells of `where` (cell,).
+
+    Each cell counts by its area and each period by its length. NaN when nothing is finite.
+    """
+    stack = np.asarray(rates, dtype=float)
+    weights = np.outer(lengths, np.where(where, areas, 0.0))
+    weights = np.where(np.isfinite(stack) & np.isfinite(weights), weights, 0.0)
+    total = weights.sum()
+    return float((np.nan_to_num(stack) * weights).sum() / total) if total > 0.0 else float("nan")
 
 
 def holds_flux(signed: np.ndarray) -> np.ndarray:
@@ -97,9 +111,95 @@ def percent_error(total_in: float, total_out: float, in_minus_out: float) -> flo
     return 100.0 * in_minus_out / half if half else 0.0
 
 
+def water_table_altitude(head: np.ndarray, layer_bottom: np.ndarray | None = None) -> np.ndarray:
+    """Altitude of the water table at the topmost saturated layer: (time, cell) or (cell,).
+
+    `head` is (time, layer, cell) or (layer, cell) in m, with inactive or dry cells as NaN.
+    When `layer_bottom` (layer, cell) is given, a layer is saturated where `head > layer_bottom`.
+    A column with no saturated layer returns NaN.
+    """
+    values = np.asarray(head, dtype="float64")
+    if values.ndim == 2 and layer_bottom is None:
+        return values.copy()
+    single = values.ndim == 2
+    stack = values[None, :, :] if single else values
+    if stack.ndim != 3:
+        raise ValueError(f"expected a (time, layer, cell) head stack, got shape {values.shape}")
+    wet = np.isfinite(stack)
+    if layer_bottom is not None:
+        botm = np.atleast_2d(np.asarray(layer_bottom, dtype="float64"))
+        if botm.shape != stack.shape[1:]:
+            raise ValueError(
+                f"layer_bottom has shape {botm.shape} and head has layers x cells {stack.shape[1:]}"
+            )
+        wet = wet & (stack > botm[None, :, :])
+    wt = np.full((stack.shape[0], stack.shape[2]), np.nan, dtype="float64")
+    for layer in range(stack.shape[1]):
+        pick = np.isnan(wt) & wet[:, layer, :]
+        wt[pick] = stack[:, layer, :][pick]
+    return wt[0] if single else wt
+
+
 def seepage_mask(watertable: np.ndarray, topography: np.ndarray, band_depth: float) -> np.ndarray:
     """Cells where the water table outcrops: ``watertable >= topography - band_depth / 2``."""
     return np.asarray(watertable) >= np.asarray(topography) - 0.5 * band_depth
+
+
+def budget_rows(terms: dict[str, np.ndarray], catchment: np.ndarray | None = None):
+    """The table `budgets`: inflow and outflow of each term over the domain and the catchment, m3/s.
+
+    A term is (time, layer, cell) or (time, cell), and each cell counts on its own side. A step the
+    solver did not save a term at has no row.
+    """
+    import pandas as pd
+
+    zones = [("domain", None)] + ([] if catchment is None else [("catchment", catchment)])
+    rows = [
+        (step, zone, term, inflow, outflow)
+        for term, stack in terms.items()
+        for zone, cells in zones
+        for step, (inflow, outflow) in enumerate(zip(*inflow_outflow(stack, cells), strict=True))
+        if np.isfinite(inflow)
+    ]
+    columns = ["timestep", "zone_id", "term", "flux_in", "flux_out"]
+    out = pd.DataFrame(rows, columns=columns).assign(unit="m3 s-1")
+    return out.sort_values(["timestep", "zone_id"], kind="stable", ignore_index=True)
+
+
+SURFACE_TERMS = ("budget_drain", "budget_surface_excess")
+"""Terms whose outflow reaches the surface by itself. What a drain hands to the mover comes back in
+the external outflow of the streams and the lakes."""
+
+
+def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """What leaves the catchment, from the tables `budgets` and `timeseries` of a run, in m3/s.
+
+    With streams or lakes the discharge is what they send out of the model, plus the drains when no
+    stream takes their water. Without them it is the outflow of the drains and of the seepage face,
+    plus the `runoff` of the land, (time,). The wells are counted with the sign of the budget,
+    negative when they pump. The catchment is the one of the table, else the whole domain.
+    """
+    zones = set(budgets["zone_id"])
+    rows = budgets[budgets["zone_id"] == ("catchment" if "catchment" in zones else "domain")]
+    steps = np.unique(budgets["timestep"])
+
+    def per_step(frame, column: str) -> np.ndarray:
+        return frame.groupby("timestep")[column].sum(min_count=1).reindex(steps).to_numpy(float)
+
+    out = {}
+    surface = rows[rows["term"].isin(SURFACE_TERMS)]
+    drained = per_step(surface, "flux_out") if len(surface) else None
+    routed = series[series["variable"] == "external_outflow"] if series is not None else ()
+    if len(routed):
+        out["discharge"] = per_step(routed, "value")
+        if drained is not None and "budget_drain_to_mover" not in set(rows["term"]):
+            out["discharge"] += drained
+    elif drained is not None:
+        out["discharge"] = drained if runoff is None else drained + runoff
+    wells = rows[rows["term"] == "budget_well"]
+    if len(wells):
+        out["well_flow"] = per_step(wells, "flux_in") - per_step(wells, "flux_out")
+    return out
 
 
 # -- the solute the release terms carry out of the aquifer ---------------------------------

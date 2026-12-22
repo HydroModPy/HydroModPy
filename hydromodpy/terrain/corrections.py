@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 
 from hydromodpy.errors import ConfigError, DataError, NotFoundError
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.units import Length
@@ -31,13 +32,15 @@ if TYPE_CHECKING:
     import geopandas as gpd
 
 
-class Crossings(BaseModel):
-    """[geographic.crossings] notch the DEM where a road, a railway or a bridge crosses a stream."""
+SNAP_RADIUS_M = 30.0
+"""Search radius from a crossing to the stream, in m, the default of [site.crossings]."""
 
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(False, description="Notch the DEM at the crossings.")
+
+class Crossings(Options):
+    """[site.crossings] notch the DEM where a road, a railway or a bridge crosses a stream."""
+
     path: Path | None = Field(
-        None, description="Crossings layer, filled by [[data.crossings.sources]] when unset."
+        None, description="Crossings layer, filled by [data.crossings] when unset."
     )
     kinds: list[Literal["road", "railway", "bridge"]] = Field(
         default_factory=lambda: ["road", "railway", "bridge"],
@@ -50,40 +53,8 @@ class Crossings(BaseModel):
     )
     max_depth: Length = Field(3.0, gt=0, description="Deepest notch, in m.")
     snap_radius: Length = Field(
-        30.0, gt=0, description="Search radius from a crossing to the stream, in m."
+        SNAP_RADIUS_M, gt=0, description="Search radius from a crossing to the stream, in m."
     )
-
-
-_LAKE_RAMP = "the lake ramp of the routing DEM is removed, D already crosses the lake"
-_LAKE_CAPTURE = "the stream capture is removed, D already crosses the lake"
-REFUSED_LAKE_KEYS: Mapping[str, str] = {
-    "slope": _LAKE_RAMP,
-    "buffer_m": _LAKE_RAMP,
-    "capture_radius_m": (
-        f"{_LAKE_CAPTURE}; raise flow.sinks_sources.sfr.<id>.lake_feeder_snap to feed a lake "
-        "from a dead-end reach"
-    ),
-    "capture_max_streams": _LAKE_CAPTURE,
-    "capture_min_acc_fraction": _LAKE_CAPTURE,
-}
-"""Keys that no step reads any more, with the advice given in their place."""
-
-
-class EnforceLakes(BaseModel):
-    """[geographic.enforce_lakes] lake polygons read by the notch and the bed fit."""
-
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(False, description="Read the lake polygons.")
-    lake_geometry_path: Path | None = Field(None, description="Lake polygons layer.")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_removed_keys(cls, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            for key, advice in REFUSED_LAKE_KEYS.items():
-                if key in data:
-                    raise ValueError(f"{key!r} is not accepted any more: {advice}")
-        return data
 
 
 FILE_KINDS = ("road", "railway", "bridge", "weir", "dam", "other")
@@ -211,40 +182,40 @@ def read_crossings(path: Path | None, crs: str | None) -> gpd.GeoDataFrame:
 
     if path is None:
         raise ConfigError(
-            "geographic.crossings is enabled without a path: set "
-            "geographic.crossings.path or declare a [[data.crossings.sources]]",
+            "site.crossings has no path: set site.crossings.path or declare a [data.crossings]",
             code="E102",
         )
     if not Path(path).exists():
         raise NotFoundError(
-            f"geographic.crossings.path points to nothing: {path}, give an existing file",
+            f"site.crossings.path points to nothing: {path}, give an existing file",
             code="E211",
         )
     frame = gpd.read_file(path)
     if frame.crs is None:
         raise DataError(
-            f"geographic.crossings.path {path} carries no CRS, save it with a CRS", code="E201"
+            f"site.crossings.path {path} carries no CRS, save it with a CRS", code="E201"
         )
     return frame if crs is None else frame.to_crs(crs)
 
 
-def read_lakes(path: Path | None, crs: str | None) -> list:
-    """The lake polygons of a layer, in `crs` when given."""
+def read_lake_file(path: Path, crs: str | None) -> gpd.GeoDataFrame:
+    """Read a lake polygons layer, in `crs` when given."""
     import geopandas as gpd
 
-    if path is None:
-        raise ConfigError(
-            "geographic.enforce_lakes is enabled without lake_geometry_path: "
-            "set geographic.enforce_lakes.lake_geometry_path",
-            code="E102",
-        )
     if not Path(path).exists():
         raise NotFoundError(
-            f"geographic.enforce_lakes.lake_geometry_path not found: {path}, give an existing file",
+            f"site.lakes.path points to nothing: {path}, give an existing file",
             code="E211",
         )
     frame = gpd.read_file(path)
-    if crs is not None:
+    if frame.crs is None:
+        raise DataError(f"site.lakes.path {path} carries no CRS, save it with a CRS", code="E201")
+    return frame if crs is None else frame.to_crs(crs)
+
+
+def lake_polygons(frame, crs: str | None) -> list:
+    """The lake polygons of a loaded [data.lake_geometry] frame, in `crs` when given."""
+    if frame.crs is not None and crs is not None and str(frame.crs) != str(crs):
         frame = frame.to_crs(crs)
     return [g for g in frame.geometry if g is not None and not g.is_empty]
 
@@ -367,7 +338,7 @@ def _normalised_kinds(crossings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """The frame with `kind` stripped and lower case; an unknown kind is refused."""
     if "kind" not in crossings.columns:
         raise DataError(
-            f"geographic.crossings.path holds no 'kind' column: give one of {list(FILE_KINDS)} "
+            f"the crossings layer holds no 'kind' column: give one of {list(FILE_KINDS)} "
             "to each feature",
             code="E201",
         )
@@ -375,7 +346,7 @@ def _normalised_kinds(crossings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     unknown = sorted(set(kind) - set(FILE_KINDS))
     if unknown:
         raise DataError(
-            f"geographic.crossings.path: 'kind' value(s) {unknown} are not allowed, "
+            f"the crossings layer: 'kind' value(s) {unknown} are not allowed, "
             f"use {list(FILE_KINDS)}",
             code="E201",
         )

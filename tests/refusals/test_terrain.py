@@ -1,6 +1,6 @@
 """Terrain refusals: one input per row with its error class and code.
 
-The options of [geographic] are refused when the project loads (a pydantic error). The
+The options of [site] are refused when the project loads (a pydantic error). The
 rest is refused by `build_site` before any engine runs.
 """
 
@@ -15,136 +15,121 @@ from hydromodpy.errors import ConfigError, DataError, NotFoundError, TerrainErro
 from hydromodpy.terrain import whitebox as wb
 from hydromodpy.terrain.delineate import aggregate, build_site, crop, raw_buffer_distance
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.terrain.site import GeographicOptions
+from hydromodpy.terrain.site import SiteOptions
 
-OUTLET = {"kind": "from_outlet_coord", "x_outlet": 1300.0, "y_outlet": 1700.0, "snap_dist": 75.0}
-OUTLET_10 = {**OUTLET, "buff_area": "10%"}
-RIVER = {"enabled": True, "threshold_area_km2": 0.1}
+OUTLET = {"outlet": [1300.0, 1700.0], "snap_window": 75.0}
+OUTLET_10 = {**OUTLET, "buffer": "10 % of area"}
+STREAMS = {"threshold": "0.1 km2"}
 
-# ([geographic] table, a fragment of the message)
+# ([site] table, a fragment of the message)
 OPTION_ROWS = [
-    pytest.param({}, "catchment.kind is required", id="standard_without_catchment"),
+    pytest.param({"outlet": [1, 2], "bbox": [0, 0, 1, 1]}, "say the same thing", id="two_ways"),
     pytest.param(
-        {"catchment": {"kind": "txt", "cell_size": 25}},
-        "does not match any of the expected",
-        id="txt_catchment",
-    ),
-    pytest.param({"catchment": {"kind": "ring"}}, "does not match any of the expected", id="kind"),
-    pytest.param({"catchment": OUTLET}, "buff_area", id="outlet_without_buffer"),
-    pytest.param(
-        {"catchment": {**OUTLET_10, "snap_dist": 0}}, "snap_dist", id="snap_distance_zero"
+        {"outlet": [1, 2], "polygon": "a.shp"}, "say the same thing", id="outlet_and_polygon"
     ),
     pytest.param(
-        {"catchment": {**OUTLET_10, "snap_method": "nearest"}}, "snap_method", id="snap_method"
+        {"outlet": [1, 2], "synthetic": {"size": [10, 10], "cells": [2, 2]}},
+        "say the same thing",
+        id="outlet_and_synthetic",
     ),
+    pytest.param({"outlet": [1, 2]}, "site.snap_window", id="outlet_without_window"),
     pytest.param(
-        {"catchment": {**OUTLET_10, "buff_area": "0%"}},
-        "percent must be > 0",
-        id="buffer_zero_percent",
+        {"outlet": [1, 2], "snap_window": 75.0}, "site.buffer", id="outlet_without_buffer"
     ),
+    pytest.param({"polygon": "a.shp"}, "site.buffer", id="polygon_without_buffer"),
     pytest.param(
-        {"catchment": {**OUTLET_10, "buff_area": "-5 m"}},
-        "distance must be > 0",
-        id="buffer_negative",
+        {"bbox": [1000, 1400, 1600, 2000], "buffer": "2 km"},
+        "buffer goes with outlet, not with bbox",
+        id="buffer_on_a_bbox",
     ),
+    pytest.param({**OUTLET_10, "snap_window": 0}, "snap_window", id="snap_window_zero"),
+    pytest.param({**OUTLET_10, "snap_to": "nearest"}, "snap_to", id="snap_to_value"),
+    pytest.param({**OUTLET_10, "buffer": "0 %"}, "percent must be > 0", id="buffer_zero_percent"),
+    pytest.param({**OUTLET_10, "buffer": "-5 m"}, "distance must be > 0", id="buffer_negative"),
+    pytest.param({**OUTLET_10, "buffer": " "}, "cannot be empty", id="buffer_empty"),
+    pytest.param({"resolution": 0}, "resolution", id="resolution_zero"),
+    pytest.param({"bbox": [5, 0, 1, 1]}, "xmin < xmax", id="bbox_swapped"),
+    pytest.param({"x": 1}, "Extra inputs are not permitted", id="unknown_key"),
     pytest.param(
-        {"catchment": {**OUTLET_10, "buff_area": " "}}, "cannot be empty", id="buffer_empty"
-    ),
-    pytest.param(
-        {"catchment": {"kind": "dem", "dem_resolution": 0}}, "dem_resolution", id="resolution_zero"
-    ),
-    pytest.param(
-        {"catchment": {"kind": "bbox", "xmin": 5, "xmax": 1, "ymin": 0, "ymax": 1}},
-        "xmin < xmax",
-        id="bbox_swapped",
-    ),
-    pytest.param(
-        {"catchment": {"kind": "dem", "x": 1}}, "Extra inputs are not permitted", id="flat_key"
-    ),
-    pytest.param(
-        {"catchment": {"kind": "dem"}, "enforce_streams": {"enabled": True}},
+        {"enforce_streams": {"enabled": True}},
         "'enforce_streams' is not accepted any more",
         id="enforce_streams",
     ),
+    pytest.param({"dam_carve": {}}, "'dam_carve' is not accepted any more", id="dam_carve"),
+    pytest.param({"conditioning": "smooth"}, "Input should be", id="unknown_conditioning"),
     pytest.param(
-        {"catchment": {"kind": "dem"}, "dam_carve": {}},
-        "'dam_carve' is not accepted any more",
-        id="dam_carve",
-    ),
-    pytest.param(
-        {
-            "catchment": {"kind": "dem"},
-            "dem_correc_type": "fill",
-            "capped_breach": {"max_depth": 0.8},
-        },
-        "[geographic.capped_breach] is for dem_correc_type = 'capped_breach'",
-        id="limits_of_another_method",
-    ),
-    pytest.param(
-        {"catchment": {"kind": "dem"}, "dem_correc_type": "smooth"},
-        "Input should be",
-        id="unknown_method",
-    ),
-    pytest.param(
-        {
-            "catchment": {"kind": "dem"},
-            "dem_correc_type": "capped_breach",
-            "capped_breach": {"max_depth": 0},
-        },
+        {"conditioning": "capped_breach", "breach": {"max_depth": 0}},
         "max_depth",
         id="capped_depth_zero",
     ),
+    pytest.param({"breach": {"max_depth": 1.0}}, "capped_breach", id="breach_without_capped"),
     pytest.param(
-        {"catchment": {**OUTLET_10, "snap_method": "jenson"}},
-        "snap_method = 'jenson' needs the river network",
-        id="jenson_without_threshold",
+        {**OUTLET_10, "streams": STREAMS, "lakes": True},
+        "read by site.crossings and site.bed only",
+        id="lakes_without_a_correction",
     ),
     pytest.param(
-        {"catchment": OUTLET_10, "crossings": {"enabled": True}},
-        "[geographic.crossings] enabled = true needs [geographic.river_network]",
-        id="crossings_without_network",
+        {**OUTLET_10, "snap_to": "nearest_stream"},
+        "needs the river network",
+        id="nearest_stream_without_streams",
     ),
     pytest.param(
-        {"catchment": {"kind": "dem"}, "crossings": {"enabled": True}, "river_network": RIVER},
-        "not kind = dem",
-        id="crossings_on_a_dem_domain",
+        {**OUTLET_10, "crossings": {}},
+        "site.crossings needs the river network",
+        id="crossings_without_streams",
     ),
     pytest.param(
-        {"catchment": OUTLET_10, "bed_regularization": {"enabled": True}},
-        "[geographic.bed_regularization] enabled = true needs [geographic.river_network]",
-        id="bed_without_network",
+        {"crossings": {}, "streams": STREAMS},
+        "needs site.outlet or site.polygon",
+        id="crossings_on_the_whole_dem",
     ),
     pytest.param(
-        {"catchment": {"kind": "bbox", "xmin": 0, "xmax": 1, "ymin": 0, "ymax": 1}}
-        | {"bed_regularization": {"enabled": True}, "river_network": RIVER},
-        "not kind = bbox",
+        {**OUTLET_10, "bed": {}}, "site.bed needs the river network", id="bed_without_streams"
+    ),
+    pytest.param(
+        {"bbox": [0, 0, 1, 1], "bed": {}, "streams": STREAMS},
+        "needs site.outlet or site.polygon",
         id="bed_on_a_bbox_domain",
     ),
     pytest.param(
-        {"source_mode": "synthetic", "crossings": {"enabled": True}, "river_network": RIVER},
-        "not a synthetic support",
+        {"synthetic": {"size": [10, 10], "cells": [2, 2]}, "crossings": {}, "streams": STREAMS},
+        "needs site.outlet or site.polygon",
         id="crossings_on_a_synthetic_site",
     ),
     pytest.param(
-        {"source_mode": "synthetic", "synthetic": {"grid": {"length_y": 40, "ny": 2}}},
+        {"synthetic": {"size": [10, 10], "cells": [2, 2]}, "streams": STREAMS},
+        "builds the site without one",
+        id="streams_on_a_synthetic_site",
+    ),
+    pytest.param(
+        {"synthetic": {"size": [100.0, 40.0], "cells": [10, 2]}},
         "needs square cells",
         id="synthetic_cells_not_square",
     ),
     pytest.param(
-        {
-            "source_mode": "synthetic",
-            "synthetic": {"topography": {"kind": "radial_island", "base_elevation": 2}},
-        },
+        {"synthetic": {"shape": "radial_island", "base_elevation": 2}},
         "base_elevation",
         id="island_above_the_sea",
+    ),
+    pytest.param(
+        {"synthetic": {"shape": "flat", "crest_elevation": 5.0}},
+        "another shape than 'flat'",
+        id="height_of_another_shape",
+    ),
+    pytest.param({"synthetic": {"cells": [0, 0]}}, "greater than 0", id="synthetic_no_cell"),
+    pytest.param({"synthetic": {"size": [-100, 100]}}, "greater than 0", id="synthetic_below_zero"),
+    pytest.param({"streams": {}}, "threshold", id="streams_without_threshold"),
+    pytest.param({"streams": {"threshold": 500}}, "needs its unit", id="threshold_bare_number"),
+    pytest.param(
+        {"lakes": {"slope": 1.0}}, "Extra inputs are not permitted", id="removed_lake_key"
     ),
 ]
 
 
 @pytest.mark.parametrize(("table", "fragment"), OPTION_ROWS)
-def test_a_refused_geographic_table(table, fragment):
+def test_a_refused_site_table(table, fragment):
     with pytest.raises(ValidationError) as raised:
-        GeographicOptions.model_validate(table)
+        SiteOptions.model_validate(table)
     assert fragment in str(raised.value)
 
 
@@ -157,12 +142,28 @@ def _dem(**changes) -> Raster:
     return Raster(**{**vars(base), **changes})
 
 
-def _options(catchment: dict) -> GeographicOptions:
-    return GeographicOptions.model_validate({"catchment": catchment})
+def _options(domain: dict) -> SiteOptions:
+    return SiteOptions.model_validate(domain)
 
 
-# (DEM changes, catchment, error class, code, a fragment of the message)
+# (DEM changes, domain, error class, code, a fragment of the message)
 BUILD_ROWS = [
+    pytest.param(
+        {},
+        {"buffer": "2 km"},
+        ConfigError,
+        "E102",
+        "site.buffer widens",
+        id="buffer_without_outlet",
+    ),
+    pytest.param(
+        {},
+        {"snap_window": 75.0},
+        ConfigError,
+        "E102",
+        "site.snap_window",
+        id="window_without_outlet",
+    ),
     pytest.param(
         {"crs": None}, OUTLET_10, DataError, "E201", "the DEM declares no CRS", id="no_crs"
     ),
@@ -192,7 +193,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {"transform": (300.0, 0.0, 1000.0, 0.0, -300.0, 2000.0)},
-        {"kind": "dem"},
+        {},
         DataError,
         "E201",
         "resolution 300 m is outside",
@@ -200,7 +201,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {"values": np.full((8, 8), 12000.0, dtype=np.float32)},
-        {"kind": "dem"},
+        {},
         DataError,
         "E201",
         "elevation range",
@@ -208,7 +209,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {},
-        {**OUTLET_10, "x_outlet": 5000.0},
+        {**OUTLET_10, "outlet": [5000.0, 1700.0]},
         DataError,
         "E201",
         "falls outside the raster",
@@ -216,7 +217,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {"values": np.where(np.arange(64).reshape(8, 8) == 20, np.nan, 100.0).astype(np.float32)},
-        {**OUTLET_10, "x_outlet": 1000.0 + 4.5 * 75.0, "y_outlet": 2000.0 - 2.5 * 75.0},
+        {**OUTLET_10, "outlet": [1000.0 + 4.5 * 75.0, 2000.0 - 2.5 * 75.0]},
         DataError,
         "E201",
         "falls on a cell that holds no value",
@@ -224,7 +225,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {},
-        {"kind": "bbox", "xmin": 900, "ymin": 1500, "xmax": 1300, "ymax": 1900},
+        {"bbox": [900, 1500, 1300, 1900]},
         TerrainError,
         "E1003",
         "reaches past the DEM",
@@ -232,7 +233,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {},
-        {"kind": "dem", "dem_resolution": 30},
+        {"resolution": 30},
         TerrainError,
         "E1003",
         "finer than the 75 m pixel",
@@ -240,7 +241,7 @@ BUILD_ROWS = [
     ),
     pytest.param(
         {},
-        {"kind": "from_polyg_shp", "polyg_shp_path": "missing.shp", "buff_area": "10%"},
+        {"polygon": "missing.shp", "buffer": "10 % of area"},
         NotFoundError,
         "E211",
         "is not a file",
@@ -249,33 +250,33 @@ BUILD_ROWS = [
 ]
 
 
-@pytest.mark.parametrize(("changes", "catchment", "error", "code", "fragment"), BUILD_ROWS)
-def test_a_refused_site(scratch, changes, catchment, error, code, fragment):
-    options = _options(catchment)
-    if catchment["kind"] == "from_polyg_shp":
-        options = _options({**catchment, "polyg_shp_path": str(scratch / "missing.shp")})
+@pytest.mark.parametrize(("changes", "domain", "error", "code", "fragment"), BUILD_ROWS)
+def test_a_refused_site(scratch, changes, domain, error, code, fragment):
+    options = _options(domain)
+    if "polygon" in domain:
+        options = _options({**domain, "polygon": str(scratch / "missing.shp")})
     with pytest.raises(error) as raised:
         build_site(options, _dem(**changes), wb.ENGINE, scratch)
     assert raised.value.code == code
     assert fragment in str(raised.value)
 
 
-def test_a_standard_site_needs_a_dem(scratch):
+def test_a_site_without_a_synthetic_one_needs_a_dem(scratch):
     with pytest.raises(ConfigError) as raised:
-        build_site(_options({"kind": "dem"}), None, wb.ENGINE, scratch)
+        build_site(_options({}), None, wb.ENGINE, scratch)
     assert raised.value.code == "E102"
 
 
 def test_a_dem_state_is_raw_or_conditioned(scratch):
     with pytest.raises(TerrainError) as raised:
-        build_site(_options({"kind": "dem"}), _dem(), wb.ENGINE, scratch, "burnt")
+        build_site(_options({}), _dem(), wb.ENGINE, scratch, "burnt")
     assert raised.value.code == "E1003"
 
 
-@pytest.mark.parametrize("buff_area", [0.0, "0.0 m", "0% of sqrt(area)"])
-def test_a_buffer_distance_of_zero_is_refused(buff_area):
+@pytest.mark.parametrize("buffer", [0.0, "0.0 m", "0 %", "0 % of area"])
+def test_a_buffer_distance_of_zero_is_refused(buffer):
     with pytest.raises(TerrainError) as raised:
-        raw_buffer_distance(box(0, 0, 1000, 1000), buff_area)
+        raw_buffer_distance(box(0, 0, 1000, 1000), buffer)
     assert raised.value.code == "E1003"
 
 

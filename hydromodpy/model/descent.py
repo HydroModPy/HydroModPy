@@ -74,6 +74,16 @@ class Descent:
     lake_of: np.ndarray  # int64 (n,), -1 off the lakes
 
 
+def catchment_cells(descent: Descent | None) -> np.ndarray | None:
+    """The cells that drain to the outlet, bool (n,), the support of what a gauge sees.
+
+    None without a delineated catchment: the largest basin of a synthetic domain has no gauge.
+    """
+    if descent is None or descent.basin is None or descent.basin_rule == "largest_basin":
+        return None
+    return descent.basin if descent.basin.any() else None
+
+
 def channel_exits_of(grid: Grid, site: Site) -> object | None:
     """The river network A read on the cells of `grid`, None when the run traced none.
 
@@ -118,7 +128,7 @@ def descent_of(
     lake_of: np.ndarray | None = None,
     constant_head: np.ndarray | None = None,
     site: Site | None = None,
-    domain_extent: str = "box",
+    extent: str = "box",
     spillway_seeds: dict[str, int] | None = None,
 ) -> Descent:
     """Build the descent on the final column: the filled top, the receivers, the basin, the dam feet.
@@ -126,7 +136,7 @@ def descent_of(
     `lake_of` numbers the lake cells (0-based, in the lake order of the build), -1 off
     them; a column is routable when it is active or holds a lake cell. `constant_head`
     marks the fixed-head cells, the seeds of the flood beside the rim. When the domain is
-    the catchment (`domain_extent = "watershed"`), the descent is flooded twice: once on
+    the catchment (`extent = "catchment"`), the descent is flooded twice: once on
     the rim to find the outlet, once seeded at it. `spillway_seeds` maps each lake with a
     spillway to its dam-toe cell.
     """
@@ -170,7 +180,7 @@ def descent_of(
             within = None
     kernel = flood(None)
     seeded = False
-    if domain_extent == "watershed" and (near is not None or within is not None):
+    if extent == "catchment" and (near is not None or within is not None):
         outlet = resolve_outlet(
             kernel.metric,
             near=near,

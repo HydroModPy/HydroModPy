@@ -9,6 +9,7 @@ USGS TM 6-A56.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,21 +17,31 @@ from typing import Any
 import numpy as np
 
 from hydromodpy.errors import MeshError
-from hydromodpy.grid import Chain, FaceTable, Geometry, Grid, cell_polygons, edge_between, geometry
+from hydromodpy.grid import (
+    VERTEX_MERGE_M,
+    Chain,
+    FaceTable,
+    Geometry,
+    Grid,
+    cell_polygons,
+    edge_between,
+    edge_ids,
+    geometry,
+)
 from hydromodpy.mesh.cells import side_center_offset_m
+from hydromodpy.mesh.families import LAKE_FAMILY_NAME
 
-DECLARATION_KEYS = frozenset({"graded", "exact_faces", "deterministic", "needs_cache"})
+DECLARATION_KEYS = frozenset({"graded", "exact_faces", "deterministic"})
 """Engine statements every QA carries."""
 
 DECLARATIONS = {
-    "regular": {"graded": False, "exact_faces": False, "deterministic": True, "needs_cache": False},
-    "triangle": {"graded": True, "exact_faces": True, "deterministic": False, "needs_cache": True},
-    "voronoi": {"graded": True, "exact_faces": True, "deterministic": True, "needs_cache": False},
+    "regular": {"graded": False, "exact_faces": False, "deterministic": True},
+    "triangle": {"graded": True, "exact_faces": True, "deterministic": False},
+    "voronoi": {"graded": True, "exact_faces": True, "deterministic": True},
     "catchment": {
         "graded": False,
         "exact_faces": False,
         "deterministic": True,
-        "needs_cache": False,
     },
 }
 """What each engine states about its mesh, by engine name."""
@@ -64,6 +75,24 @@ BISECTION_OFFSET_WARNING = 0.25
 
 ORTHOGONAL_P95_DEG = 1.0
 """A mesh whose 95th percentile of non-orthogonality is under this angle is orthogonal."""
+
+AREA_TOLERANCE_REL = 1.0e-9
+"""Largest relative gap between the sum of cell areas and the domain area.
+
+Double-precision shoelace sums on metre-scale local coordinates agree to 1e-12..1e-10
+after the 1 mm vertex merge; a gap above 1e-9 means a missing sliver, an overlap, or an
+unclipped cell.
+"""
+
+CLOSED_SHORE_SHARE = 1.0 - 1.0e-6
+"""Minimum covered length share of a closed lake shore before warning that it stays open."""
+
+CHAIN_COVER_MIN_SHARE = 0.95
+"""Minimum share of its river line the cells of a stream chain must cover.
+
+Where a river crosses a face line (a contact, a shore, a barrier) the chain bridges the
+crossing and up to about 2% of the line can stay outside its cells on a right mesh; a
+truncated chain leaves tens of percent uncovered."""
 
 
 @dataclass(frozen=True)
@@ -558,3 +587,403 @@ def quality(
         if target_size is None
         else _stats(size / target_size, ("p5", "p50", "p95")),
     )
+
+
+def _world_xy(point: np.ndarray, origin: tuple[float, float]) -> tuple[float, float]:
+    """Shift a local point (x, y) [m] by `origin` into the project CRS."""
+    return float(point[0]) + origin[0], float(point[1]) + origin[1]
+
+
+def _coverage_fault_xy(
+    grid: Grid, domain: object, origin: tuple[float, float]
+) -> tuple[float, float]:
+    """Locate a gap, overhang or overlap in project CRS [m]; called only on refusal."""
+    import shapely
+    from shapely.strtree import STRtree
+
+    polys = cell_polygons(grid.vertices, grid.cells)
+    valid = [poly for poly in polys if poly is not None]
+    gap = domain.symmetric_difference(shapely.union_all(valid)) if valid else domain
+    if not gap.is_empty:
+        return _world_xy(
+            np.asarray([gap.representative_point().x, gap.representative_point().y]), origin
+        )
+    if len(valid) > 1:
+        pairs = STRtree(valid).query(valid, predicate="intersects")
+        for a, b in pairs.T.tolist():
+            if a < b:
+                inter = valid[a].intersection(valid[b])
+                if not inter.is_empty and inter.area > 0.0:
+                    pt = inter.representative_point()
+                    return _world_xy(np.asarray([pt.x, pt.y]), origin)
+    pt = domain.representative_point()
+    return _world_xy(np.asarray([pt.x, pt.y]), origin)
+
+
+def _convex_cells(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
+    """True per cell whose corners all turn the same way, i.e. a convex ring."""
+    rows = np.asarray(padded, dtype=np.int64)
+    held = rows >= 0
+    count = held.sum(axis=1)
+    column = np.arange(rows.shape[1])[None, :]
+    last = np.maximum(count - 1, 0)[:, None]
+    previous = np.where(held, np.where(column == 0, last, column - 1), 0)
+    following = np.where(held, np.where(column == last, 0, column + 1), 0)
+    nodes = np.where(held, rows, 0)
+    here = vertices[nodes]
+    incoming = here - vertices[np.take_along_axis(nodes, previous, axis=1)]
+    outgoing = vertices[np.take_along_axis(nodes, following, axis=1)] - here
+    cross = incoming[..., 0] * outgoing[..., 1] - incoming[..., 1] * outgoing[..., 0]
+    cross = np.where(held, cross, 0.0)
+    return ~((cross > 0.0).any(axis=1) & (cross < 0.0).any(axis=1))
+
+
+def check_domain_coverage(
+    grid: Grid,
+    domain: object,
+    *,
+    origin: tuple[float, float] = (0.0, 0.0),
+) -> None:
+    """Verify that the cells cover `domain` and that every cell is a sound polygon.
+
+    No cell has a zero or negative area, every cell ring is simple (a cell cut by the
+    outline may be concave, an interior one is convex), and the cell areas sum to the
+    domain area to `AREA_TOLERANCE_REL`. `grid` and `domain` are in the same frame;
+    `origin` shifts reported coordinates into the project CRS [m]. Refuses with
+    `MeshError` (E301) naming the first fault location and remediation.
+    """
+    import shapely
+
+    geo = geometry(grid)
+    areas = geo.areas
+    corners = (geo.padded >= 0).sum(axis=1)
+    bad = np.flatnonzero(~np.isfinite(areas) | (areas <= 0.0) | (corners < 3))
+    if bad.size:
+        idx = int(bad[0])
+        x, y = _world_xy(np.asarray(grid.centres[idx], dtype=float), origin)
+        raise MeshError(
+            f"{int(bad.size)} cell(s) have zero or negative area, first cell {idx} at "
+            f"({x:.3f}, {y:.3f}): raise cell_size there or move constraint lines apart",
+            code="E301",
+        )
+    domain_area = float(domain.area)
+    if domain_area <= 0.0:
+        raise MeshError(
+            "the mesh domain has zero or negative area: check the catchment polygon",
+            code="E301",
+        )
+    area_sum = float(areas.sum())
+    area_rel = abs(area_sum - domain_area) / domain_area
+    if area_rel > AREA_TOLERANCE_REL:
+        x, y = _coverage_fault_xy(grid, domain, origin)
+        raise MeshError(
+            f"cells cover {area_sum:.3f} m2 for a domain of {domain_area:.3f} m2 "
+            f"(relative gap {area_rel:.2e} > {AREA_TOLERANCE_REL:.0e}) near ({x:.3f}, {y:.3f}): "
+            "check domain rings for touching holes or raise cell_size",
+            code="E301",
+        )
+    # A moved interior vertex conserves the area sum, so the cells are checked one by one.
+    # A cell cut by the domain outline can be concave, an interior Voronoi cell cannot.
+    vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
+    polygons = cell_polygons(grid.vertices, grid.cells, keep_invalid=True)
+    sound = shapely.lib.is_valid(polygons) & ~shapely.is_empty(polygons)
+    on_boundary = np.zeros(areas.size, dtype=bool)
+    on_boundary[geo.edge_cells[geo.edge_cells[:, 1] < 0, 0]] = True
+    sound &= _convex_cells(geo.padded, vertices) | on_boundary
+    bad = np.flatnonzero(~sound)
+    if bad.size:
+        idx = int(bad[0])
+        x, y = _world_xy(np.asarray(grid.centres[idx], dtype=float), origin)
+        raise MeshError(
+            f"{int(bad.size)} cell(s) are not valid polygons or not convex away from the "
+            f"boundary, first cell {idx} at ({x:.3f}, {y:.3f}): move the constraint lines "
+            "apart or raise cell_size there",
+            code="E301",
+        )
+
+
+def check_stream_chains(
+    grid: Grid,
+    *,
+    chains: Sequence[Chain] | None = None,
+    lines: Mapping[str, Sequence] | None = None,
+    origin: tuple[float, float] = (0.0, 0.0),
+) -> None:
+    """Verify the stream chains: face adjacency, cell ids in range, and line coverage.
+
+    Consecutive distinct cells of every chain share a mesh face, every cell id lies in
+    ``0..n_cells-1`` (a wrong number is a refusal, not an `IndexError`), and, when `lines`
+    is given, each chain covers its own line: the chains of a family are paired with its
+    lines in order, and a chain whose cells cover less than `CHAIN_COVER_MIN_SHARE` of its
+    line is refused. `lines` maps a family name to its lines in chain order, in the same
+    frame as `grid`; `origin` shifts reported coordinates into the project CRS [m].
+    Refuses with `MeshError` (E301) naming the first fault and its coordinates.
+    """
+    import shapely
+
+    chain_list = grid.chains if chains is None else chains
+    if not chain_list:
+        return
+    n_cells = grid.n_cells
+    for chain in chain_list:
+        ids = np.asarray(chain.cells, dtype=np.int64)
+        bad = np.flatnonzero((ids < 0) | (ids >= n_cells))
+        if bad.size:
+            family_lines = lines.get(chain.family, ()) if lines is not None else ()
+            ref = next((ln for ln in family_lines if ln.length > 0.0), None)
+            if ref is not None:
+                x, y = _world_xy(np.asarray(_line_point(ref)), origin)
+            else:
+                x, y = origin
+            raise MeshError(
+                f"{chain.family!r} chain {chain.chain_id} names cell {int(ids[bad[0]])} "
+                f"outside 0..{n_cells - 1} near ({x:.3f}, {y:.3f}): fix the chain cells",
+                code="E301",
+            )
+    starts, stops, owner = [], [], []
+    for index, chain in enumerate(chain_list):
+        ids = np.asarray(chain.cells, dtype=np.int64)
+        if ids.size < 2:
+            continue
+        step = ids[:-1] != ids[1:]
+        if step.any():
+            starts.append(ids[:-1][step])
+            stops.append(ids[1:][step])
+            owner.append(np.full(int(step.sum()), index, dtype=np.int64))
+    if starts:
+        src = np.concatenate(starts)
+        dst = np.concatenate(stops)
+        chain_of = np.concatenate(owner)
+        linked = edge_between(grid, src, dst) >= 0
+        bad = np.flatnonzero(~linked)
+        if bad.size:
+            first = int(bad[0])
+            chain = chain_list[int(chain_of[first])]
+            c_a, c_b = int(src[first]), int(dst[first])
+            mid = 0.5 * (
+                np.asarray(grid.centres[c_a], dtype=float)
+                + np.asarray(grid.centres[c_b], dtype=float)
+            )
+            x, y = _world_xy(mid, origin)
+            raise MeshError(
+                f"{int(bad.size)} stream link(s) share no face, first on {chain.family!r} chain "
+                f"{chain.chain_id} between cells {c_a} and {c_b} near ({x:.3f}, {y:.3f}): "
+                "refine cell_size along the stream or move nearby lines apart",
+                code="E301",
+            )
+    if lines is None:
+        return
+    by_family: dict[str, list] = {}
+    for chain in chain_list:
+        by_family.setdefault(chain.family, []).append(chain)
+    for name, family_chains in by_family.items():
+        family_lines = [ln for ln in lines.get(name, ()) if ln.length > 0.0]
+        for chain, line in zip(family_chains, family_lines, strict=False):
+            ids = np.asarray(chain.cells, dtype=np.int64)
+            if ids.size:
+                polys = [p for p in cell_polygons(grid.vertices, grid.cells[ids]) if p is not None]
+                cells_union = shapely.union_all(polys) if polys else None
+            else:
+                cells_union = None
+            uncovered = (
+                line
+                if cells_union is None
+                else line.difference(shapely.buffer(cells_union, VERTEX_MERGE_M))
+            )
+            share = 1.0 - float(uncovered.length) / float(line.length)
+            if share < CHAIN_COVER_MIN_SHARE:
+                pt = uncovered.representative_point() if not uncovered.is_empty else None
+                if pt is None:
+                    pt = line.interpolate(0.5, normalized=True)
+                x, y = _world_xy(np.asarray([pt.x, pt.y]), origin)
+                raise MeshError(
+                    f"{name!r} chain {chain.chain_id} covers only {100.0 * share:.1f}% of its "
+                    f"{line.length:.1f} m line, first gap at ({x:.3f}, {y:.3f}): refine "
+                    "cell_size along the stream or move nearby lines apart",
+                    code="E301",
+                )
+
+
+def _line_point(geom: object) -> tuple[float, float]:
+    """One representative point (x, y) [m] on a line or multi-line geometry."""
+    if geom.geom_type == "LineString" and geom.length > 0.0:
+        pt = geom.interpolate(0.5, normalized=True)
+    else:
+        pt = geom.representative_point()
+    return float(pt.x), float(pt.y)
+
+
+def _warn_open_shore(x: float, y: float, share: float) -> None:
+    """The one `UserWarning` of an open lake shore, with its place in the project CRS."""
+    warnings.warn(
+        f"lakes: shore left open ({100.0 * share:.1f}% followed, first at ({x:.3f}, {y:.3f})): "
+        "refine mesh.lakes.cell_size to close narrow arms",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+def check_imposed_faces(
+    grid: Grid,
+    lines: Mapping[str, Sequence],
+    *,
+    committed: Mapping[str, Sequence] | None = None,
+    origin: tuple[float, float] = (0.0, 0.0),
+) -> None:
+    """Verify that the imposed face families in `lines` are followed by mesh faces in `grid`.
+
+    Every face recorded for a family must be an edge of `grid` whose two cells are the
+    two cells of that edge (a boundary row where the edge is a boundary edge), sit within
+    `VERTEX_MERGE_M` [m] of the imposed lines, and cover them without gaps. A gap on
+    `lakes` emits a `UserWarning` with its coordinates; any other gap or misplaced face
+    raises `MeshError` (E301) with its coordinates and remediation.
+
+    `committed` optionally maps a family to the stretches its faces must cover, default
+    the lines themselves; the build passes the conformal stretches there, because a
+    lower-priority line may yield to a river over part of its length. Pass the resampled
+    lines clipped to the domain: with a raw coarse ring a right mesh can read as off the
+    line, and a line that extends outside the domain reads as a gap. `grid` and `lines`
+    are in the same frame; `origin` shifts reported coordinates into the project CRS [m].
+    """
+    import shapely
+
+    vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
+    table = grid.faces
+    for name, family_lines in lines.items():
+        source_list = [ln for ln in family_lines if not ln.is_empty and ln.length > 0.0]
+        if not source_list:
+            continue
+        source = shapely.union_all(source_list)
+        if committed is not None and name in committed:
+            committed_list = [ln for ln in committed[name] if not ln.is_empty and ln.length > 0.0]
+            cover_source = shapely.union_all(committed_list) if committed_list else source
+        else:
+            cover_source = source
+        rows = (
+            np.flatnonzero(table.family == table.names.index(name))
+            if table is not None and name in table.names
+            else np.empty(0, dtype=np.int64)
+        )
+        if not rows.size:
+            x, y = _world_xy(np.asarray(_line_point(source)), origin)
+            if name == LAKE_FAMILY_NAME:
+                _warn_open_shore(x, y, 0.0)
+                continue
+            raise MeshError(
+                f"imposed line family {name!r} has no mesh faces near ({x:.3f}, {y:.3f}): "
+                "refine cell_size along the line or check the line geometry",
+                code="E301",
+            )
+        _faces_exist(grid, name, rows, vertices)
+        _faces_on_line(grid, name, rows, source, vertices, origin)
+        _faces_cover(grid, name, rows, cover_source, vertices, origin)
+
+
+def _faces_exist(grid: Grid, name: str, rows: np.ndarray, vertices: np.ndarray) -> None:
+    """Every face row is a mesh edge, its cells are the two cells of that edge, its zones fit."""
+    table = grid.faces
+    node_a, node_b = table.node_a[rows], table.node_b[rows]
+    edges = edge_ids(grid, node_a, node_b)
+    missing = np.flatnonzero(edges < 0)
+    if missing.size:
+        k = int(missing[0])
+        mid = 0.5 * (vertices[node_a[k]] + vertices[node_b[k]])
+        raise MeshError(
+            f"{int(missing.size)} {name!r} face(s) are not edges of the mesh, first at "
+            f"({mid[0]:.3f}, {mid[1]:.3f}): rebuild the mesh",
+            code="E301",
+        )
+    cell_a, cell_b = table.cell_a[rows], table.cell_b[rows]
+    inner = cell_b >= 0
+    if inner.any():
+        shared = edge_between(grid, cell_a[inner], cell_b[inner])
+        wrong = np.flatnonzero(shared != edges[inner])
+        if wrong.size:
+            k = int(np.flatnonzero(inner)[wrong[0]])
+            mid = 0.5 * (vertices[node_a[k]] + vertices[node_b[k]])
+            raise MeshError(
+                f"{int(wrong.size)} {name!r} face(s) do not join their own cells, first at "
+                f"({mid[0]:.3f}, {mid[1]:.3f}): rebuild the mesh",
+                code="E301",
+            )
+    outer = np.flatnonzero(~inner)
+    if outer.size and not (geometry(grid).edge_cells[edges[outer], 1] < 0).all():
+        k = int(outer[0])
+        mid = 0.5 * (vertices[node_a[k]] + vertices[node_b[k]])
+        raise MeshError(
+            f"{name!r} face at ({mid[0]:.3f}, {mid[1]:.3f}) is marked as on the domain "
+            "boundary but is an interior edge: rebuild the mesh",
+            code="E301",
+        )
+    zone = grid.cell_zone
+    if zone is not None:
+        zone_left, zone_right = table.zone_left[rows], table.zone_right[rows]
+        right_cell = np.where(inner, cell_b, 0)
+        wrong = (zone_left >= 0) & (zone[cell_a] >= 0) & (zone_left != zone[cell_a])
+        wrong |= (
+            (zone_right >= 0) & inner & (zone[right_cell] >= 0) & (zone_right != zone[right_cell])
+        )
+        hit = np.flatnonzero(wrong)
+        if hit.size:
+            k = int(hit[0])
+            mid = 0.5 * (vertices[node_a[k]] + vertices[node_b[k]])
+            raise MeshError(
+                f"{name!r} face at ({mid[0]:.3f}, {mid[1]:.3f}) carries a zone its cell does "
+                "not have: rebuild the mesh",
+                code="E301",
+            )
+
+
+def _faces_on_line(
+    grid: Grid, name: str, rows: np.ndarray, source: object, vertices: np.ndarray, origin: tuple
+) -> None:
+    """Every face row touches its imposed line within `VERTEX_MERGE_M` [m].
+
+    A row that only crosses the line at one end can bridge a degenerate stretch (a
+    pinched shore); a row wholly off the line is a misplaced face.
+    """
+    import shapely
+
+    table = grid.faces
+    row_lines = shapely.linestrings(
+        np.stack([vertices[table.node_a[rows]], vertices[table.node_b[rows]]], axis=1)
+    )
+    offsets = shapely.distance(row_lines, source)
+    off = np.flatnonzero(offsets > VERTEX_MERGE_M)
+    if off.size:
+        k = int(off[0])
+        mid = 0.5 * (vertices[table.node_a[rows[k]]] + vertices[table.node_b[rows[k]]])
+        x, y = _world_xy(mid, origin)
+        raise MeshError(
+            f"{name!r} face lies {offsets[k]:.2e} m off its imposed line (tolerance "
+            f"{VERTEX_MERGE_M:.0e} m) at ({x:.3f}, {y:.3f}): refine cell_size or rebuild",
+            code="E301",
+        )
+
+
+def _faces_cover(
+    grid: Grid, name: str, rows: np.ndarray, source: object, vertices: np.ndarray, origin: tuple
+) -> None:
+    """The imposed lines are covered by the face rows; a lake gap warns, any other refuses."""
+    import shapely
+
+    table = grid.faces
+    start, stop = vertices[table.node_a[rows]], vertices[table.node_b[rows]]
+    face_lines = shapely.multilinestrings(shapely.linestrings(np.stack([start, stop], axis=1)))
+    uncovered = source.difference(shapely.buffer(face_lines, VERTEX_MERGE_M))
+    covered_share = 1.0 - float(uncovered.length) / float(source.length)
+    if covered_share < CLOSED_SHORE_SHARE:
+        pt = (
+            uncovered.representative_point()
+            if not uncovered.is_empty
+            else source.representative_point()
+        )
+        x, y = _world_xy(np.asarray([pt.x, pt.y]), origin)
+        if name == LAKE_FAMILY_NAME:
+            _warn_open_shore(x, y, covered_share)
+        else:
+            raise MeshError(
+                f"imposed line family {name!r} has a face gap ({100.0 * covered_share:.1f}% "
+                f"followed) at ({x:.3f}, {y:.3f}): refine cell_size there or move nearby lines apart",
+                code="E301",
+            )

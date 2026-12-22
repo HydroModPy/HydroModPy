@@ -36,12 +36,12 @@ _PNAME_MAP = {"SFR-1": "SFR", "LAK-1": "LAK"}
 @pytest.mark.binary
 @pytest.mark.slow
 @pytest.mark.allow_subprocess
-def test_sfr_lak_mvr_p02_matches_published_stages(tmp_path: Path) -> None:
+def test_sfr_lak_mvr_p02_matches_published_stages(scratch: Path) -> None:
     tolerances = P02_TOLERANCES
     published = tolerances["published"]
 
     model = p02_model()
-    sim = solve_case(model, "lakp02", tmp_path, **p02_runtime())
+    sim = solve_case(model, "lakp02", scratch, **p02_runtime())
     store = MemoryStore()
     mf6.read(sim, store)
     assert "head" in store.fields
@@ -67,7 +67,7 @@ def test_sfr_lak_mvr_p02_matches_published_stages(tmp_path: Path) -> None:
     assert int(mvr.maxpackages.get_data()) == 2
 
     # The published final lake stages.
-    header, rows = mf6_read.read_obs(sim.folder / "lakp02.lak.obs.bin")
+    header, rows = mf6_read.read_obs(sim.folder / f"{sim.native['sim_name']}.lak.obs.bin")
     col = {name: i for i, name in enumerate(header)}
     last = rows[-1]
     lake1_stage_ft = float(last[col["LAKE1_STAGE"]]) / FEET_TO_M
@@ -77,7 +77,7 @@ def test_sfr_lak_mvr_p02_matches_published_stages(tmp_path: Path) -> None:
     assert lake2_stage_ft == pytest.approx(float(published["lake2_final_stage_ft"]), abs=stage_tol)
 
     # All four movers carry water at the end.
-    header, rows = mf6_read.read_obs(sim.folder / "lakp02.sfr.obs.bin")
+    header, rows = mf6_read.read_obs(sim.folder / f"{sim.native['sim_name']}.sfr.obs.bin")
     col = {name: i for i, name in enumerate(header)}
     last = rows[-1]
     transfers_cfd = {
@@ -90,7 +90,7 @@ def test_sfr_lak_mvr_p02_matches_published_stages(tmp_path: Path) -> None:
     for name, value in transfers_cfd.items():
         assert value > min_transfer, f"mover '{name}' carried no water ({value} cfd)"
 
-    discrepancies = mf6_read.listing_discrepancies(sim.folder / "lakp02.lst")
+    discrepancies = mf6_read.listing_discrepancies(sim.folder / f"{sim.native['sim_name']}.lst")
     assert discrepancies, "no budget percent discrepancy in the listing"
     budget_percent_discrepancy = float(discrepancies[-1])
     assert abs(budget_percent_discrepancy) <= float(

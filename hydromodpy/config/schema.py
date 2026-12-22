@@ -1,100 +1,101 @@
-"""The TOML schema of a project: one section per options class, nothing defined here.
+"""The project: one section per step of a run, each read by the options class of that step.
 
-`ProjectConfig` gathers the options classes of the library under the section keys of
-the project file. A section the run does not read yet (`display`, `observation`,
-`workflow`, `export`) is kept as given.
+Nothing is defined here but the list of the sections. `project_class` gathers them once, since
+[solver] and [transport] list the solvers that are installed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cache
-from typing import Literal
+from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import Field, PrivateAttr, create_model
 
-from hydromodpy.data import SECTIONS
-from hydromodpy.data.climate import VolumeClosureOptions
+from hydromodpy.data.options import data_class
 from hydromodpy.mesh import MeshOptions
-from hydromodpy.model import DomainOptions, FlowOptions
-from hydromodpy.model.estimates import RechargeEstimatesOptions
-from hydromodpy.model.initial import SpinupOptions
-from hydromodpy.runs.record import ResultsOptions
-from hydromodpy.solvers import ProcessOptions, solver_section, transport_section
-from hydromodpy.terrain.site import GeographicOptions
-from hydromodpy.time import TimeOptions
+from hydromodpy.model import ModelOptions
+from hydromodpy.options import FolderName, Options
+from hydromodpy.runs.export import ExportOptions
+from hydromodpy.runs.options import RunOptions
+from hydromodpy.runs.zarr_store import Study
+from hydromodpy.solvers import DEFAULT_SOLVER, known_solvers, options_class
+from hydromodpy.terrain.site import SiteOptions
+
+from .sites import SitesOptions
 
 
-class SiteOptions(BaseModel):
-    """[site] the name of the site the project models."""
+@dataclass(frozen=True)
+class Document:
+    """The tables of a project once its files are laid over one another, and who wrote each key."""
 
-    model_config = ConfigDict(extra="forbid")
-    name: str | None = None
+    root: Path  # the folder of the project file, every relative path is read from it
+    values: Mapping[str, Any]
+    origins: Mapping[tuple[str, ...], str]  # path of a key -> file, overlay or --set
+
+
+class ProjectBase(Options):
+    """A whole project."""
+
+    _document: Document | None = PrivateAttr(None)
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """A [solver] table that names no solver sets the options of the default one."""
+        if isinstance(value, dict) and isinstance(value.get("solver"), dict):
+            return value | {"solver": {"name": DEFAULT_SOLVER} | value["solver"]}
+        return value
+
+    @property
+    def document(self) -> Document | None:
+        """The files the project was read from, None for a project built in a script."""
+        return self._document
+
+    def placed(self, document: Document) -> ProjectBase:
+        """This project, which was read from `document`."""
+        self._document = document
+        return self
+
+    @property
+    def root(self) -> Path:
+        """The folder the relative paths are read from: the one of the file, else the current one."""
+        return self._document.root if self._document is not None else Path.cwd()
 
 
 @cache
-def data_class() -> type[BaseModel]:
-    """[data]: the kinds of data a run loads, then one optional section per kind of `SECTIONS`."""
-    sections = {
-        name: (cls | None, Field(None, description=(cls.__doc__ or "").split("\n")[0]))
-        for name, cls in SECTIONS.items()
-    }
+def project_class() -> type[ProjectBase]:
+    """The class of a whole project."""
     return create_model(
-        "DataOptions",
-        __config__=ConfigDict(extra="forbid"),
-        __doc__="[data] the data sources of the run.",
-        types=(list[str], Field(default_factory=list, description="Kinds of data the run loads.")),
-        inference_mode=(
-            Literal["warn", "strict"],
+        "Project",
+        __base__=ProjectBase,
+        __doc__="A whole project.",
+        study=(Study, Field(default_factory=Study, description="Who did the study, and why.")),
+        run=(RunOptions, Field(default_factory=RunOptions, description="Name, time, outputs.")),
+        site=(SiteOptions, Field(description="Where the catchment is.")),
+        data=(data_class(), Field(default_factory=data_class(), description="Records and maps.")),
+        mesh=(MeshOptions, Field(default_factory=MeshOptions, description="Cells of the model.")),
+        model=(ModelOptions, Field(default_factory=ModelOptions, description="The aquifer.")),
+        solver=(
+            options_class("flow"),
             Field(
-                "warn",
-                description="A data type the run needs but does not declare: warn and go on, or refuse.",
+                default_factory=known_solvers()[DEFAULT_SOLVER].Options, description="Flow solver."
             ),
         ),
-        volume_closure=(VolumeClosureOptions | None, Field(None)),
-        **sections,
-    )
-
-
-class SimulationOptions(BaseModel):
-    """[simulation] the name of the run, its window and its processes."""
-
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(
-        "run",
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$",
-        description="Name of the run and of its folder under runs/, letters, digits, _ . -.",
-    )
-    description: str = ""
-    time: TimeOptions | None = None
-    process: list[ProcessOptions] = Field(default_factory=lambda: [ProcessOptions()])
-    results: ResultsOptions = Field(default_factory=ResultsOptions)
-
-
-@cache
-def project_class() -> type[BaseModel]:
-    """The class of a whole project file. Built once, since [solver] and [transport] read the solvers."""
-    raw = (dict, Field(default_factory=dict, description="Kept as given, not read yet."))
-    return create_model(
-        "ProjectConfig",
-        __config__=ConfigDict(extra="forbid"),
-        __doc__="A whole project file.",
-        export=(list, Field(default_factory=list, description="Kept as given, not read yet.")),
-        workflow=raw,
-        site=(SiteOptions, Field(default_factory=SiteOptions)),
-        geographic=(GeographicOptions, Field(description="The site of the model.")),
-        domain=(DomainOptions, Field(default_factory=DomainOptions)),
-        data=(data_class(), Field(default_factory=data_class())),
-        flow=(FlowOptions, Field(default_factory=FlowOptions)),
-        recharge_estimates=(RechargeEstimatesOptions | None, Field(None)),
-        transport=(transport_section(), Field(default_factory=transport_section())),
-        simulation=(SimulationOptions, Field(default_factory=SimulationOptions)),
-        solver=(solver_section(), Field(default_factory=solver_section())),
-        mesh=(MeshOptions, Field(default_factory=MeshOptions)),
-        display=raw,
-        observation=raw,
-        spinup=(
-            SpinupOptions | None,
-            Field(None, description="[spinup] the cyclic spin-up loop of the project."),
+        transport=(
+            dict[FolderName, options_class("transport")],
+            Field(default_factory=dict, description="Solutes and particles carried by the flow."),
+        ),
+        calibration=(dict, Field(default_factory=dict, description="Parameters to fit.")),
+        figures=(dict, Field(default_factory=dict, description="Figures of the run.")),
+        export=(
+            list[ExportOptions],
+            Field(default_factory=list, description="Files written at the end of the run."),
+        ),
+        sites=(
+            SitesOptions | None,
+            Field(None, description="Many catchments played with this project."),
         ),
     )
 

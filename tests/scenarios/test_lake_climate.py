@@ -7,6 +7,7 @@ record of 2 mm/day of rain and of runoff. The TOML declares neither. The square 
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -17,10 +18,7 @@ from hydromodpy.config.load import load
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.grid import geometry
 from hydromodpy.model.lakes import LakeOptions
-from hydromodpy.pipeline.data import data_of
-from hydromodpy.pipeline.mesh import mesh_of
-from hydromodpy.pipeline.run import model_of, solver_of
-from hydromodpy.pipeline.site import site_of
+from hydromodpy.pipeline.prepare import model_of, prepare, solver_of
 from hydromodpy.solvers import solve
 
 PROJECTS = Path(__file__).parent / "projects"
@@ -35,23 +33,20 @@ def test_the_loaded_rain_and_runoff_reach_the_lake(scratch: Path):
     from shapely.geometry import box
 
     # a second layer under the lake: its bed connection needs a cell to leak into
-    text = (PROJECTS / "demo_mf6.toml").read_text() + "\n[domain.layers]\nnlay = 2\n"
+    text = (PROJECTS / "demo_mf6.toml").read_text() + "\n[model.layers]\nn = 2\n"
     (scratch / "project.toml").write_text(text)
-    config = load(scratch / "project.toml")
-    call = Call.local(scratch)
-    site = site_of(config.geographic, config.data, call)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    name, options = solver_of(config)
-    step = data_of(config, site, call)
-    plain = model_of(config, call, site, grid, name, options, step)
+    project = load(scratch / "project.toml")
+    prepared = prepare(project)
+    call, site, grid, step = prepared.call, prepared.site, prepared.grid, prepared.step
+    name, options = solver_of(project)
+    plain = model_of(project, call, site, grid, step)
 
     cell = int(np.argmin(np.hypot(*(grid.centres - grid.centres.mean(axis=0)).T)))
     x, y = grid.centres[cell]
     ground = float(plain.column.top[cell])
-    lake = LakeOptions(enabled=True, initial_stage=ground, bedleak=1e-6)
-    sinks = config.flow.sinks_sources.model_copy(update={"lakes": {"l0": lake}})
-    config = config.model_copy(
-        update={"flow": config.flow.model_copy(update={"sinks_sources": sinks})}
+    lake = LakeOptions(initial_stage=ground, bed_leakance=1e-6)
+    project = project.model_copy(
+        update={"model": project.model.model_copy(update={"lakes": {"l0": lake}})}
     )
     days = np.arange(plain.time.start, plain.time.ends[-1], np.timedelta64(1, "D"))
     record = Record(stamps=days, values=np.full(days.size, 2.0), unit="mm/day", source="test")
@@ -76,7 +71,7 @@ def test_the_loaded_rain_and_runoff_reach_the_lake(scratch: Path):
         "runoff": Loaded("runoff", records=(record,)),
     }
     step = dataclasses.replace(step, loaded=loaded)
-    model = model_of(config, call, site, grid, name, options, step)
+    model = model_of(project, call, site, grid, step)
     np.testing.assert_allclose(model.lakes[0].forcings["rainfall"], RAIN, rtol=1e-12)
     land = (
         BASIN - geometry(grid).areas[cell]

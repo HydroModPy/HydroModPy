@@ -229,7 +229,7 @@ def _family_attrs(names: tuple[str, ...], long_name: str) -> dict[str, object]:
 
 
 def face_family_rows(grid: Grid):
-    """Table `mesh_face_families` (without `sim_id`): one row per row of the face table,
+    """Table `mesh_face_families`: one row per row of the face table,
     with its edge id and its zones as names."""
     import pandas as pd
 
@@ -259,7 +259,7 @@ def face_family_rows(grid: Grid):
 
 
 def cell_family_rows(grid: Grid):
-    """Table `mesh_cell_families` (without `sim_id`): one row per cell of every chain,
+    """Table `mesh_cell_families`: one row per cell of every chain,
     `position` counting from upstream, `offset_m` NaN where the chain gives none."""
     import pandas as pd
 

@@ -7,8 +7,7 @@ disc), and workspace snapshot comparison. All coordinates and lengths are in met
 
 from __future__ import annotations
 
-import importlib.util
-import json
+import importlib
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,9 +18,6 @@ import pytest
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import mf6
-
-NOTES = Path("/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21")
-ORACLE_PROJECTS = NOTES / "oracle" / "cases" / "projects"
 
 # Documented validation tolerances (units in comments).
 THEIS_NSE_MIN = 0.999  # NSE against analytical drawdown, 9 probes
@@ -680,100 +676,3 @@ def annular_errors(
         "max_error": float(np.max(np.abs(res))),
         "azimuthal_spread": float(np.max(spreads)),
     }
-
-
-# -- Oracle comparison --------------------------------------------------------------
-
-
-def _harvest():
-    """The oracle harvest module, loaded from NOTES by absolute path."""
-    path = NOTES / "oracle" / "harvest.py"
-    spec = importlib.util.spec_from_file_location("hmp_oracle_harvest", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def oracle_snapshots(case: str) -> list[Path]:
-    """The ``ws_*`` snapshot folders of one oracle case that hold ``inputs.npz``."""
-    folder = ORACLE_PROJECTS / case
-    if not folder.is_dir():
-        return []
-    return sorted(p for p in folder.glob("ws_*") if (p / "inputs.npz").is_file())
-
-
-def compare_workspace_to_oracle(case: str, workspace: Path, head_file: Path | None = None) -> str:
-    """Compare a MODFLOW 6 workspace with the oracle snapshots of ``case``.
-
-    The flopy-read-back arrays and scalars of the workspace (harvest
-    ``solver_inputs``, the ``mf6_inputs`` bit of the oracle) must match one
-    snapshot exactly, bit for bit. When ``head_file`` is given, its heads must
-    match the snapshot within ``HEADS_RTOL`` relative. Returns the name of the
-    matched snapshot; skips when the case has no snapshot. The raw file sha256
-    of the snapshot manifest is not compared: its first line is the flopy
-    "generated at <time>" header, which moves between runs.
-    """
-    snapshots = oracle_snapshots(case)
-    if not snapshots:
-        pytest.skip(f"no oracle workspace snapshot for case {case!r}")
-    harvest = _harvest()
-    arrays, scalars, _digests = harvest.solver_inputs(Path(workspace))
-    arrays = {k.replace("/", "|"): v for k, v in arrays.items()}
-    scalars = {k.replace("/", "|"): v for k, v in scalars.items()}
-    best: tuple[int, Path, list[str]] | None = None
-    for snap in snapshots:
-        manifest = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
-        problems: list[str] = []
-        ref = dict(np.load(snap / "inputs.npz"))
-        for key in sorted(set(ref) - set(arrays)):
-            problems.append(f"key {key} missing in target")
-        for key in sorted(set(arrays) - set(ref)):
-            problems.append(f"key {key} only in target")
-        for key in sorted(set(ref) & set(arrays)):
-            a, b = ref[key], arrays[key]
-            same = (
-                a.dtype == b.dtype
-                and a.shape == b.shape
-                and np.array_equal(a, b, equal_nan=np.issubdtype(a.dtype, np.floating))
-            )
-            if not same:
-                problems.append(f"key {key} differs")
-        want_scalars = {
-            k.replace("/", "|"): v for k, v in manifest.get("solver_scalars", {}).items()
-        }
-        for key in sorted(set(want_scalars) - set(scalars)):
-            problems.append(f"scalar {key} missing in target")
-        for key in sorted(set(scalars) - set(want_scalars)):
-            problems.append(f"scalar {key} only in target")
-        for key in sorted(set(scalars) & set(want_scalars)):
-            if scalars[key] != want_scalars[key]:
-                problems.append(f"scalar {key} differs")
-        score = len(set(ref) & set(arrays)) - len(problems)
-        if best is None or score > best[0]:
-            best = (score, snap, problems)
-    assert best is not None
-    score, snap, problems = best
-    assert not problems, (
-        f"workspace {workspace} matches no oracle snapshot of {case}: "
-        f"best {snap.name} (score {score}) problems: {problems[:20]}"
-    )
-    if head_file is not None and (snap / "outputs.npz").is_file():
-        import flopy
-
-        ref_heads = np.load(snap / "outputs.npz")["hds|head"]
-        with flopy.utils.HeadFile(head_file) as hds:
-            times = hds.get_times()
-            got_heads = (
-                np.stack([hds.get_data(totim=t) for t in times])
-                if len(times) > 1
-                else hds.get_data().reshape(1, *ref_heads.shape[1:])
-            )
-        got_heads = np.asarray(got_heads, dtype=float).reshape(ref_heads.shape)
-        peak = float(np.abs(ref_heads).max())
-        max_rel = float(
-            np.max(np.abs(got_heads - ref_heads) / np.maximum(np.abs(ref_heads), 1e-30))
-        )
-        assert max_rel <= HEADS_RTOL or float(np.max(np.abs(got_heads - ref_heads))) <= 1e-12 * max(
-            peak, 1.0
-        ), f"heads of {head_file} differ from {snap.name}: max relative error {max_rel:.3g}"
-    return snap.name

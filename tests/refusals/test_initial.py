@@ -13,10 +13,8 @@ from hydromodpy.model.initial import (
     HeadRule,
     InitialOptions,
     PriorState,
-    RestartOptions,
     SpinupOptions,
     cycles_settled,
-    initial_of,
     restart_heads,
     start_heads,
     steady_forcing,
@@ -43,36 +41,17 @@ def _timeless_model() -> Model:
 
 
 OPTIONS = [
-    pytest.param(lambda: InitialOptions(kind="custom"), id="custom_without_value"),
-    pytest.param(lambda: InitialOptions(kind="top_offset"), id="top_offset_without_value"),
-    pytest.param(lambda: InitialOptions(kind="top", value=1.0), id="top_with_value"),
-    pytest.param(lambda: InitialOptions(kind="bottom", value="1 m"), id="bottom_with_value"),
-    pytest.param(lambda: InitialOptions(kind="steady_state", value="1 m"), id="steady_with_value"),
-    pytest.param(lambda: InitialOptions(kind="spinup_cyclic", value=1.0), id="cyclic_with_value"),
-    pytest.param(lambda: InitialOptions(kind="top", rate=1e-8), id="top_with_rate"),
-    pytest.param(
-        lambda: InitialOptions(kind="spinup_cyclic", source="recharge"), id="cyclic_with_source"
-    ),
-    pytest.param(
-        lambda: InitialOptions(kind="steady_state", source="prescribed"), id="prescribed_no_rate"
-    ),
-    pytest.param(
-        lambda: InitialOptions(kind="steady_state", source="recharge", rate=1e-8),
-        id="rate_without_prescribed",
-    ),
-    pytest.param(
-        lambda: InitialOptions(
-            kind="steady_state",
-            source="prescribed",
-            rate="500 mm/yr",
-            recharge_statistic="time_mean",
-        ),
-        id="statistic_with_prescribed",
-    ),
-    pytest.param(lambda: InitialOptions(kind="spinup_cyclic", max_cycles=0), id="zero_cycles"),
-    pytest.param(lambda: InitialOptions(kind="spinup_cyclic", tol_head=0.0), id="zero_tol_head"),
-    pytest.param(lambda: RestartOptions(), id="restart_empty_fields"),
-    pytest.param(lambda: RestartOptions.model_validate(""), id="restart_empty_string"),
+    pytest.param(lambda: InitialOptions(at="top", head=1.0), id="top_with_value"),
+    pytest.param(lambda: InitialOptions(at="bottom", head="1 m"), id="bottom_with_value"),
+    pytest.param(lambda: InitialOptions(steady={}, head="1 m"), id="steady_with_value"),
+    pytest.param(lambda: InitialOptions(cycles={}, head=1.0), id="cyclic_with_value"),
+    pytest.param(lambda: InitialOptions(at="top", rate=1e-8), id="top_with_rate"),
+    pytest.param(lambda: InitialOptions(cycles={"max": 0}), id="zero_cycles"),
+    pytest.param(lambda: InitialOptions(cycles={"tol_head": 0.0}), id="zero_tol_head"),
+    pytest.param(lambda: InitialOptions(), id="no_start"),
+    pytest.param(lambda: InitialOptions(run=""), id="restart_empty_string"),
+    pytest.param(lambda: InitialOptions(run="r", steady={}), id="restart_with_steady_start"),
+    pytest.param(lambda: InitialOptions(run="r", cycles={}), id="restart_with_cyclic_start"),
     pytest.param(lambda: SpinupOptions(tol_stage=0.0), id="spinup_zero_tol_stage"),
 ]
 
@@ -119,30 +98,6 @@ DIRECT = [
         ValueError,
         None,
         id="surface_broadcast_error",
-    ),
-    pytest.param(
-        lambda: initial_of({"a": InitialOptions(), "b": InitialOptions(kind="bottom")}),
-        ConfigError,
-        "E101",
-        id="multiple_ic_entries",
-    ),
-    pytest.param(
-        lambda: initial_of(
-            {"h": InitialOptions(kind="steady_state")},
-            PriorState(np.zeros((1, 3)), {}, "store.zarr"),
-        ),
-        ConfigError,
-        "E101",
-        id="restart_with_steady_start",
-    ),
-    pytest.param(
-        lambda: initial_of(
-            {"h": InitialOptions(kind="spinup_cyclic")},
-            PriorState(np.zeros((1, 3)), {}, "store.zarr"),
-        ),
-        ConfigError,
-        "E101",
-        id="restart_with_cyclic_start",
     ),
     pytest.param(
         lambda: steady_forcing(_timeless_model()),

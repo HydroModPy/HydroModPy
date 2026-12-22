@@ -26,8 +26,8 @@ from hydromodpy.solvers import check, nwt, solve
 from hydromodpy.time import TimeAxis
 
 SUPPORTED_TRAITS = (
-    "west_side east_side north_side south_side ocean drainage sink_fill "
-    "drain_band_depth_m drain_bed_thickness_m drain_conductance_floor_m2_s "
+    "west east north south ocean drain skip_depressions "
+    "drain_band_depth drain_bed_thickness drain_floor "
     "head_rule steady_start recharge wells etp properties layers".split()
 )
 
@@ -94,8 +94,8 @@ def small_model(**kwargs) -> Model:
     return Model(**base)
 
 
-def options(name: str = "build_test") -> nwt.Options:
-    return nwt.Options(name=name)
+def options() -> nwt.Options:
+    return nwt.Options()
 
 
 def side_west(head, static: bool = False) -> FixedHead:
@@ -182,7 +182,7 @@ def test_a_build_writes_wel_evt_chd_and_rch_and_flopy_reads_them_back(scratch):
     west = side_west(np.array([[9.0, 9.0, 9.0], [8.0, 8.0, 8.0]]))  # changes: CHD, not ibound -1
     model = small_model(wells=(well,), evaporation=evaporation, boundaries=(west,))
     sim = nwt.build(model, options(), Call.local(scratch))
-    assert sim.native["sim_name"] == "build_test"
+    assert sim.native["sim_name"] == "model"
     nwt.write(sim)
     mf = read_back(sim)
     wel = mf.wel.stress_period_data.data
@@ -289,11 +289,9 @@ def drain_of(conductance, periods=None, elevation: float = 9.5) -> Drain:
     )
 
 
-def written_drn_rows(
-    model: Model, name: str, scratch
-) -> dict[tuple[int, int, int], tuple[float, float]]:
+def written_drn_rows(model: Model, scratch) -> dict[tuple[int, int, int], tuple[float, float]]:
     """The DRN rows of the written files: {(kper, row, col): (elevation, conductance)}."""
-    sim = nwt.build(model, options(name), Call.local(scratch))
+    sim = nwt.build(model, options(), Call.local(scratch))
     nwt.write(sim)
     data = read_back(sim).drn.stress_period_data.data
     return {
@@ -351,15 +349,15 @@ def assert_rows(actual, expected) -> None:
 )
 def test_the_drn_rows_are_the_ones_the_model_holds(drain, expected, scratch):
     model = small_model(boundaries=(drain,))
-    assert_rows(written_drn_rows(model, "drn", scratch), expected)
+    assert_rows(written_drn_rows(model, scratch), expected)
 
 
 def test_tripling_one_drain_cell_changes_that_cell_only(scratch):
     drain = drain_of(np.full(9, 1e-3))
     model = small_model(boundaries=(drain,))
-    before = written_drn_rows(model, "before", scratch)
+    before = written_drn_rows(model, scratch)
     tripled = dataclasses.replace(drain, conductance=np.where(np.arange(9) == 4, 3e-3, 1e-3))
-    after = written_drn_rows(dataclasses.replace(model, boundaries=(tripled,)), "after", scratch)
+    after = written_drn_rows(dataclasses.replace(model, boundaries=(tripled,)), scratch)
     assert after.keys() == before.keys()
     changed = {
         cell[1:]

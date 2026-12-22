@@ -6,7 +6,7 @@
 from . import (
     barriers,
     boundaries,
-    column,
+    data_reads,
     estimates,
     initial,
     lakes,
@@ -17,9 +17,9 @@ from . import (
     streams,
     wells,
 )
-from .boundaries import DrainRule
-from .column import COLUMNS, Column, DomainOptions
-from .model import FlowOptions, Model, build, changed
+from .column import COLUMNS, Column
+from .model import Model, build, changed
+from .options import ModelOptions
 
 BOUNDARIES = boundaries.BOUNDARIES
 INITIALS = initial.INITIALS
@@ -37,14 +37,13 @@ TRAITS = (
     | layers.TRAITS
 )
 RULES = (
-    streams.RULES
-    | column.RULES
-    | layers.RULES
-    | initial.RULES
+    boundaries.RULES
+    | streams.RULES
     | soil.RULES
     | recharge.RULES
     | properties.RULES
     | wells.RULES
+    | data_reads.RULES
 )
 
 __all__ = [
@@ -55,10 +54,8 @@ __all__ = [
     "RULES",
     "TRAITS",
     "Column",
-    "DomainOptions",
-    "DrainRule",
-    "FlowOptions",
     "Model",
+    "ModelOptions",
     "build",
     "changed",
 ]

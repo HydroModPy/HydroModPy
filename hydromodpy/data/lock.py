@@ -16,13 +16,12 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from hydromodpy.call import Call
+from hydromodpy.call import LOCKFILE_NAME, Call
 from hydromodpy.errors import DataError, StoreError
 from hydromodpy.io import atomic_write_text, sha256_file
 
-LOCKFILE_NAME = "hydromodpy.lock"
 LOCKFILE_SCHEMA = "hydromodpy.lock.v2"
-REMEDY = "Write it again with `hmp data lock`."
+REMEDY = "Write it again with `hmp lock`."
 USER_FILE_SOURCE = "file"
 """The `source` of a file the user declared, read where it lies."""
 UNDETERMINED_LICENSE = "LicenseRef-undetermined"
@@ -209,16 +208,58 @@ def cache_inputs(data_root: Path | None) -> list[LockedInput]:
     ]
 
 
+def data_user_files(
+    data: Any, project_root: Path, data_root: Path | None = None
+) -> list[LockedInput]:
+    """Every existing user file declared in a loaded `[data]` section, pinned relative to `project_root`."""
+    from .source import INPUT_PATHS, input_path
+
+    root = Path(project_root).resolve()
+    call = Call.local(root, data_root=data_root or root)
+    found: list[LockedInput] = []
+    seen: set[tuple[str, Path]] = set()
+
+    def add(variable: str, raw: Path | str | None) -> None:
+        if raw is None:
+            return
+        resolved = input_path(raw, variable, call).resolve()
+        targets = (
+            [p for p in sorted(resolved.iterdir()) if p.is_file() and not p.name.endswith(".json")]
+            if resolved.is_dir()
+            else ([resolved] if resolved.is_file() else [])
+        )
+        for path in targets:
+            key = (variable, path)
+            if key not in seen:
+                seen.add(key)
+                found.append(user_file_input(path, variable=variable, project_root=root))
+
+    for variable in data.declared_kinds():
+        section = getattr(data, variable)
+        add(variable, getattr(section, "mask", None))
+        for entry in getattr(section, "sources", ()):
+            for field in INPUT_PATHS:
+                add(variable, getattr(entry, field, None))
+    for entry in getattr(data, "maps", {}).values():
+        add("maps", getattr(entry, "path", None))
+    return found
+
+
 def lock_project(
     dest: Path | str,
     data_root: Path | None,
     *,
+    data: Any = None,
     user_files: Sequence[LockedInput] = (),
     schema_sha256: str | None = None,
     project_root: Path | str | None = None,
     now: datetime | None = None,
 ) -> Path:
-    """Write `hydromodpy.lock` at `dest` from the sidecars under `data_root` and `user_files`."""
+    """Write `hydromodpy.lock` at `dest` from the sidecars under `data_root` and user files.
+
+    Pass `data=project.data` (with `project_root=project.root`) to pin every file declared
+    in a loaded project alongside the data cache.
+    """
     import tomlkit
 
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
@@ -236,8 +277,10 @@ def lock_project(
     header.add("generated_at", stamp)
     doc.add("hydromodpy", header)
     records = tomlkit.aot()
+    anchor = Path(project_root) if project_root is not None else Path(dest).parent
+    declared = data_user_files(data, anchor, data_root) if data is not None else []
     items = sorted(
-        [*cache_inputs(data_root), *user_files],
+        [*cache_inputs(data_root), *declared, *user_files],
         key=lambda i: (i.variable, i.source, i.station_id or "", i.path),
     )
     for item in items:

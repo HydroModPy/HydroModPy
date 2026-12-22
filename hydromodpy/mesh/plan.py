@@ -61,8 +61,6 @@ def plan(options: MeshOptions, inputs: MeshInputs, *, outlet=None) -> MeshPlan:
     import shapely
 
     check(options)
-    if options.lake_refinement is not None and not options.lake_refinement.enabled:
-        options = options.model_copy(update={"lake_refinement": None})
     working = prepare_inputs(inputs)
     pixel = pixel_size(inputs.grid)
     tol = CLEANUP_PIXEL_SHARE * pixel
@@ -125,7 +123,7 @@ def _lumped_catchment(options: MeshOptions, inputs: MeshInputs):
         raise MeshError(
             f"mesh.engine = {options.engine!r} meshes the catchment as one cell, and the run "
             "has no delineated catchment polygon (watershed.shp): delineate the catchment "
-            "from its outlet under [geographic], or use a synthetic support",
+            "from its outlet in [site], or use a synthetic site",
             code="E303",
         )
     return inputs.catchment
@@ -208,7 +206,7 @@ def _sizing(options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float) -
 
 
 def check(options: MeshOptions) -> None:
-    """Refuse a table, a size or a key that the chosen engine never reads."""
+    """Refuse a key, a size or a table that the chosen engine never reads."""
     engine = options.engine
     if 0.0 < options.gap_cells < 1.0:
         raise ConfigError(
@@ -216,95 +214,65 @@ def check(options: MeshOptions) -> None:
             "give 1 or more, or 0 for no gap term",
             code="E101",
         )
-    if options.regular is not None and engine != "regular":
+    written = options.model_fields_set
+    if "shape" in written and engine != "regular":
         raise ConfigError(
-            f'[mesh.regular] is read only by engine = "regular", not {engine!r}: drop it',
+            f'mesh.shape is read only by engine = "regular", not {engine!r}: drop it',
             code="E101",
         )
-    if options.regular is not None and options.cell_size is not None:
+    if "shape" in written and options.cell_size is not None:
         raise ConfigError(
-            "[mesh.regular] and mesh.cell_size both size the regular grid: keep one",
+            "mesh.shape and mesh.cell_size both size the regular grid: keep one",
             code="E101",
         )
-    if options.triangle is not None and engine not in ("triangle", "voronoi"):
+    if "path" in written and engine not in ("triangle", "voronoi"):
         raise ConfigError(
-            f"[mesh.triangle] is read by the triangle and voronoi engines, not {engine!r}: drop it",
+            f"mesh.path is read by the triangle and voronoi engines, not {engine!r}: drop it",
             code="E101",
         )
-    if options.voronoi is not None and engine != "voronoi":
+    if "algorithm" in written and engine != "triangle":
         raise ConfigError(
-            f'[mesh.voronoi] is read only by engine = "voronoi", not {engine!r}: drop it',
+            f'mesh.algorithm is read only by engine = "triangle", not {engine!r}: drop it',
+            code="E101",
+        )
+    voronoi_keys = [key for key in ("seeds", "lloyd_tolerance") if key in written]
+    if voronoi_keys and engine != "voronoi":
+        raise ConfigError(
+            f'mesh.{voronoi_keys[0]} is read only by engine = "voronoi", not {engine!r}: drop it',
             code="E101",
         )
     _check_voronoi_seeds(options)
-    for zone in options.refinement_zone:
-        _check_zone(zone)
-    if options.lake_refinement is not None:
-        _check_lake_refinement(options.lake_refinement)
+    if options.lakes is not None:
+        _check_lakes(options.lakes)
     if (
-        options.river_cell_size is not None
+        options.rivers is not None
+        and options.rivers.cell_size is not None
         and options.cell_size is not None
-        and options.river_cell_size > options.cell_size
+        and options.rivers.cell_size > options.cell_size
     ):
         raise ConfigError(
-            f"mesh.river_cell_size ({options.river_cell_size} m) is coarser than "
+            f"mesh.rivers.cell_size ({options.rivers.cell_size} m) is coarser than "
             f"mesh.cell_size ({options.cell_size} m): the rivers would mesh coarser than the domain",
             code="E101",
         )
 
 
-def _check_zone(zone) -> None:
-    head = "[[mesh.refinement_zone]]"
-    if zone.buffer is not None and zone.buffer < zone.cell_size:
+def _check_lakes(lakes) -> None:
+    if lakes.interior_size is not None and lakes.interior_size < lakes.cell_size:
         raise ConfigError(
-            f"{head} buffer is thinner than one cell and slips between the size nodes: "
-            "give buffer >= cell_size",
-            code="E101",
-        )
-    if (zone.path is None) == (zone.where is None):
-        raise ConfigError(f"{head} takes path or where, exactly one", code="E101")
-    if zone.path is not None:
-        if zone.below is not None or zone.above is not None or zone.run is not None:
-            raise ConfigError(
-                f"{head} path reads a vector layer: drop below, above and run", code="E101"
-            )
-        return
-    if (zone.below is None) == (zone.above is None):
-        raise ConfigError(
-            f"{head} where = {zone.where!r} takes one threshold: below or above", code="E101"
-        )
-    if zone.where == "height_above_stream":
-        if zone.above is not None:
-            raise ConfigError(
-                f"{head} where = 'height_above_stream' refines low ground: give below (m), not above",
-                code="E101",
-            )
-        if zone.run is not None:
-            raise ConfigError(
-                f"{head} where = 'height_above_stream' reads no run: drop run", code="E101"
-            )
-    elif zone.run is None:
-        raise ConfigError(
-            f"{head} where = {zone.where!r} reads an earlier run: name it with run", code="E101"
-        )
-
-
-def _check_lake_refinement(lake) -> None:
-    if lake.interior_size is not None and lake.interior_size < lake.cell_size:
-        raise ConfigError(
-            "lake_refinement.interior_size is finer than the shore cells: give interior_size "
+            "mesh.lakes.interior_size is finer than the shore cells: give interior_size "
             ">= cell_size, or lower cell_size",
             code="E101",
         )
-    if lake.shoreline_band is not None and lake.shoreline_band < lake.cell_size:
+    if lakes.shoreline_band is not None and lakes.shoreline_band < lakes.cell_size:
         raise ConfigError(
-            "lake_refinement.shoreline_band is thinner than one cell and slips between the size "
+            "mesh.lakes.shoreline_band is thinner than one cell and slips between the size "
             "nodes: give shoreline_band >= cell_size",
             code="E101",
         )
-    if lake.hfb_buffer is not None and lake.hfb_buffer < lake.dam_cell_size:
+    if lakes.hfb_buffer is not None and lakes.hfb_buffer < lakes.dam_cell_size:
         raise ConfigError(
-            "lake_refinement.hfb_buffer is thinner than one dam cell and slips between the size "
+            "mesh.lakes.hfb_buffer is thinner than one dam cell and slips between the size "
             "nodes: give hfb_buffer >= dam_cell_size",
             code="E101",
         )
@@ -313,22 +281,23 @@ def _check_lake_refinement(lake) -> None:
 def _check_voronoi_seeds(options: MeshOptions) -> None:
     if options.engine != "voronoi":
         return
-    path = options.triangle.path if options.triangle is not None else None
-    voronoi = options.voronoi
-    seeds = voronoi.seeds if voronoi is not None else None
-    if seeds == "triangulation" and path is None:
+    written = options.model_fields_set
+    if options.seeds == "triangulation" and options.path is None:
         raise ConfigError(
-            '[mesh.voronoi] seeds = "triangulation" takes the generators from [mesh.triangle] path: give a path',
+            '[mesh] seeds = "triangulation" takes the generators from mesh.path: give a path',
             code="E101",
         )
-    if voronoi is not None and (seeds == "triangulation" or (seeds is None and path is not None)):
-        if voronoi.lloyd_tolerance != type(voronoi).model_fields["lloyd_tolerance"].get_default():
-            raise ConfigError(
-                "[mesh.voronoi] lloyd_tolerance relaxes generators read from a file: drop it",
-                code="E101",
-            )
-    if seeds == "generated" and path is not None:
+    if options.path is not None and options.seeds == "generated":
         raise ConfigError(
-            '[mesh.voronoi] seeds = "generated" contradicts [mesh.triangle] path: drop one',
+            '[mesh] seeds = "generated" contradicts mesh.path: drop one',
+            code="E101",
+        )
+    if (
+        options.path is not None
+        and options.seeds in (None, "triangulation")
+        and "lloyd_tolerance" in written
+    ):
+        raise ConfigError(
+            "mesh.lloyd_tolerance relaxes generators read from mesh.path: drop it",
             code="E101",
         )

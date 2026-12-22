@@ -10,25 +10,22 @@ from __future__ import annotations
 from typing import Annotated, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
+from hydromodpy.options import Options
 
 from .climate import ClimateSeries, Section
 from .source import Loaded, Record, Request, source
 
 
-class SyntheticSource(BaseModel):
+class SyntheticSource(Options):
     """`source = "synthetic"`: values in mm/day, one for all samples or one per sample."""
-
-    model_config = ConfigDict(extra="forbid")
 
     source: Literal["synthetic"]
     values: list[float] = Field(description="Recharge values, mm/day. One, or one per sample.")
-    start_date: str | None = Field(None, description="First stamp of an undated run, ISO date.")
     freq: str | None = Field(None, description="Pandas step of the samples. Unset: D.")
-    periods: int | None = Field(None, gt=0, description="Samples of an undated run.")
     amplitude: float | None = Field(None, description="Amplitude of the sine term, mm/day.")
     period_days: int | None = Field(None, gt=0, description="Period of the sine term, days.")
     offset: float | None = Field(None, description="Added to the sine term, mm/day.")
@@ -50,8 +47,23 @@ class SyntheticSource(BaseModel):
 RechargeSeries = Annotated[ClimateSeries | SyntheticSource, Field(discriminator="source")]
 
 
+class ScenarioOptions(Options):
+    """[data.recharge.scenario] mean-year scenario with an optional block of dry years."""
+
+    dry_years: list[int] = Field(default_factory=list, description="Reference dry years.")
+    repeat: int = Field(0, ge=0, le=50, description="Consecutive dry years to insert.")
+    start: int | None = Field(None, description="First calendar year of the dry block.")
+
+    @model_validator(mode="after")
+    def _together(self) -> ScenarioOptions:
+        has_dry = bool(self.dry_years)
+        if has_dry != (self.repeat > 0) or has_dry != (self.start is not None):
+            raise ValueError("dry_years, repeat and start must be set together or all omitted.")
+        return self
+
+
 class RechargeData(Section):
-    """[data.recharge] sources, or a formula (a steady recharge from the yearly weather)."""
+    """[data.recharge] sources or a weather formula, with optional factor and scenario."""
 
     variable: ClassVar[str] = "recharge"
     sources: list[RechargeSeries] = Field(default_factory=list)  # type: ignore[assignment]
@@ -61,12 +73,20 @@ class RechargeData(Section):
     station: str | None = Field(
         None, description="Chronicle this section reads in a station source. Unset: [site] gauge."
     )
+    factor: float = Field(1.0, gt=0.0, description="Multiplier on the loaded recharge, -.")
+    scenario: ScenarioOptions | None = Field(
+        None, description="Replace the loaded recharge by its mean year and optional dry years."
+    )
 
     @model_validator(mode="after")
     def _sources_xor_formula(self) -> RechargeData:
         if self.sources and self.formula is not None:
             raise ValueError(
                 "[data.recharge] loads its recharge from sources or computes it with a formula: write [[data.recharge.sources]], or formula = 'turc', one of the two"
+            )
+        if self.formula is not None and self.scenario is not None:
+            raise ValueError(
+                "[data.recharge] formula yields one steady rate and conflicts with [data.recharge.scenario]; remove one"
             )
         return self
 
@@ -108,12 +128,7 @@ def synthetic(spec: SyntheticSource, request: Request, call: Call) -> Loaded:
     """The generated series, in mm/day."""
     values = [float(v) for v in spec.values]
     freq = spec.freq or "D"
-    if request.start is not None:
-        index = _stamps(freq, start=request.start, end=request.end)
-    else:
-        index = _stamps(
-            freq, start=spec.start_date or "2000-01-01", periods=spec.periods or len(values)
-        )
+    index = _stamps(freq, start=request.start, end=request.end)
     if len(values) == 1:
         series = np.full(len(index), values[0])
     elif len(values) == len(index):

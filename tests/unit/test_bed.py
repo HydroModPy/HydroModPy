@@ -23,7 +23,7 @@ from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.bed import (
     WINDOW_MARGIN_M,
     Barrier,
-    BedRegularization,
+    Bed,
     ConfluenceBlock,
     PooledBlock,
     barriers_of,
@@ -381,7 +381,7 @@ def _fit(top, channel, d8, transform, *, min_slope=MIN_SLOPE, barriers=(), lakes
     pointer = Raster(d8.astype("int16"), dem.transform, "EPSG:2154", -32768)
     barriers = [Barrier(*row) for row in barriers]
     fitted, report = regularize_bed(
-        dem, pointer, channel, BedRegularization(min_slope=min_slope), barriers, lakes, gap
+        dem, pointer, channel, Bed(min_slope=min_slope), barriers, lakes, gap
     )
     return fitted.values, report
 

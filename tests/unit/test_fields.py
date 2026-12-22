@@ -1,19 +1,19 @@
-"""FIELDS: every row has a known shape, the budget terms carry the sign rule, CF attributes."""
+"""FIELDS: every row has a known shape and reduction, budget terms carry sign_convention, CF/UGRID attrs."""
 
 from __future__ import annotations
 
 import pytest
 
 from hydromodpy.fields import (
+    AQUIFER_SUBSET_TERMS,
     DIMENSIONS,
     FIELDS,
-    NOT_AQUIFER_TERMS,
     SERIES,
-    budget_field,
     cf_attributes,
+    solute_slug,
 )
 
-BUDGET = sorted(n for n, f in FIELDS.items() if f.path.startswith("budget/"))
+BUDGET = sorted(n for n in FIELDS if n.startswith("budget_"))
 
 
 @pytest.mark.parametrize("name", sorted(FIELDS))
@@ -21,12 +21,7 @@ def test_each_row_is_complete(name):
     f = FIELDS[name]
     assert f.shape in DIMENSIONS
     assert f.units != "" and f.long_name and f.quantity and f.label
-    assert f.path and not f.path.startswith("/")
-
-
-def test_paths_are_unique():
-    paths = [f.path for f in FIELDS.values()]
-    assert len(paths) == len(set(paths))
+    assert f.reduction in ("sum", "mean", "none")
 
 
 def test_a_series_does_not_reuse_a_field_name():
@@ -35,87 +30,77 @@ def test_a_series_does_not_reuse_a_field_name():
 
 def test_the_budget_terms_are_the_registered_ones():
     assert set(BUDGET) == {
-        "recharge",
-        "drain",
-        "drain_to_mover",
-        "storage",
-        "storage_ss",
-        "storage_sy",
-        "evapotranspiration",
-        "general_head",
-        "lake_to_mover",
-        "stream_to_mover",
-        "mover",
-        "river",
-        "well",
-        "stream",
-        "lake",
-        "constant_head",
-        "constant_head_stream",
-        "surface_excess",
+        "budget_recharge",
+        "budget_drain",
+        "budget_drain_to_mover",
+        "budget_storage",
+        "budget_storage_elastic",
+        "budget_storage_yield",
+        "budget_evapotranspiration",
+        "budget_general_head",
+        "budget_river",
+        "budget_well",
+        "budget_stream",
+        "budget_lake",
+        "budget_constant_head",
+        "budget_surface_excess",
     }
+
+
+def test_non_summed_terms_do_not_start_with_budget():
+    for name in AQUIFER_SUBSET_TERMS | {"transfer_mover", "transfer_stream", "transfer_lake"}:
+        assert name in FIELDS
+        assert not name.startswith("budget_")
 
 
 @pytest.mark.parametrize("name", BUDGET)
 def test_a_budget_term_is_a_time_varying_flow_in_m3_s(name):
     f = FIELDS[name]
-    assert f.path == f"budget/{name}"
     assert f.units == "m3 s-1"
-    # surface_excess is summed over the layers by the solver, so it has no layer axis.
-    assert f.shape == ("time_face" if name == "surface_excess" else "time_layer_face")
+    assert f.reduction == "sum"
+    assert f.shape == ("time_face" if name == "budget_surface_excess" else "time_layer_face")
 
 
 @pytest.mark.parametrize("name", BUDGET)
-def test_a_budget_term_carries_the_sign_rule_unless_it_is_between_packages(name):
-    attrs = cf_attributes(name)
-    if name in NOT_AQUIFER_TERMS:
-        assert "sign_convention" not in attrs
-    else:
-        rule = attrs["sign_convention"]
-        assert "positive" in rule and "enters" in rule and "negative" in rule and "leaves" in rule
+def test_a_budget_term_carries_the_sign_rule(name):
+    rule = cf_attributes(name)["sign_convention"]
+    assert "positive" in rule and "enters" in rule and "negative" in rule and "leaves" in rule
 
 
-def test_only_budget_fields_carry_a_sign_convention():
+def test_only_aquifer_budget_and_subset_fields_carry_a_sign_convention():
     carrying = {n for n in FIELDS if "sign_convention" in cf_attributes(n)}
-    assert carrying == set(BUDGET) - NOT_AQUIFER_TERMS
+    assert carrying == set(BUDGET) | AQUIFER_SUBSET_TERMS
 
 
-def test_not_aquifer_terms_are_budget_terms():
-    assert NOT_AQUIFER_TERMS <= set(BUDGET)
-
-
-@pytest.mark.parametrize("term", BUDGET)
-def test_budget_field_returns_the_term(term):
-    assert budget_field(term) == term
-
-
-@pytest.mark.parametrize("term", ["head", "nope", "outflow_drain"])
-def test_budget_field_refuses_what_is_not_a_budget_term(term):
-    with pytest.raises(KeyError):
-        budget_field(term)
-
-
-# Hand rows of the CF attributes of three fields.
 def test_cf_attributes_of_head():
     attrs = cf_attributes("head")
     assert attrs["units"] == "m"
-    assert attrs["coordinates"] == "time layer face"
-    assert attrs["mesh"] == "mesh/topology"
+    assert "coordinates" not in attrs
+    assert "valid_min" not in attrs
+    assert attrs["mesh"] == "mesh"
     assert attrs["location"] == "face"
     assert attrs["cell_methods"] == "time: point area: mean"
+    assert attrs["cell_measures"] == "area: cell_area"
     assert attrs["grid_mapping"] == "crs"
     assert attrs["csdms_standard_name"] == "subsurface_water__hydraulic_head"
     assert "sign_convention" not in attrs
 
 
-def test_cf_attributes_of_concentration_hold_its_bounds():
-    attrs = cf_attributes("concentration")
-    assert attrs["valid_min"] == 0.0
-    assert "valid_max" not in attrs
+def test_cf_attributes_have_no_booleans_or_valid_min():
+    for name in FIELDS:
+        attrs = cf_attributes(name)
+        assert "coordinates" not in attrs
+        assert "valid_min" not in attrs
+        assert not any(isinstance(v, bool) for v in attrs.values())
 
 
 def test_cf_attributes_of_a_connection_field_have_no_mesh_location():
-    attrs = cf_attributes("face_flow")
-    assert attrs["coordinates"] == "time connection"
+    attrs = cf_attributes("connection_flow")
     assert attrs["cell_methods"] == "time: mean"
-    assert "location" not in attrs and "mesh" not in attrs
+    assert "location" not in attrs and "mesh" not in attrs and "grid_mapping" not in attrs
+
+
+def test_solute_slug_normalizes_names():
+    assert solute_slug("NO3") == "no3"
+    assert solute_slug("Cl-") == "cl"
+    assert solute_slug("nitrate_1") == "nitrate_1"

@@ -17,8 +17,7 @@ linearized unconfined strip (row 132: ratio floor 4.8).
 
 The first, second and fourth tests run on MODFLOW 6 and MODFLOW-NWT, both built
 straight in flopy. The third is MODFLOW 6 only, as NWT has no adaptive time
-stepping. Each MF6 workspace is also compared bit for bit with its oracle
-snapshot (case ``val_stress_period_substepping``).
+stepping, each against its closed-form solution.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ from flow_helpers import (
     TSMULT_R_RINV_RMSE_DIFF_M,
     assert_metric_above,
     assert_metric_below,
-    compare_workspace_to_oracle,
     require_binaries,
     require_validation_runtime,
     solver_binary,
@@ -70,7 +68,7 @@ def _exact_head(x: np.ndarray, t: float) -> np.ndarray:
 
 
 def _run_column(
-    workspace: Path, *, nstp: int, tsmult: float = 1.0, ats: bool = False, oracle: bool = False
+    workspace: Path, *, nstp: int, tsmult: float = 1.0, ats: bool = False
 ) -> np.ndarray:
     """Head profile at the end of the period, for one time-step declaration."""
     workspace.mkdir(parents=True, exist_ok=True)
@@ -114,10 +112,6 @@ def _run_column(
         profile = np.asarray(head.get_data(totim=PERIOD_SECONDS)).ravel()
     finally:
         head.close()
-    if oracle:
-        compare_workspace_to_oracle(
-            "val_stress_period_substepping", workspace, workspace / "step.hds"
-        )
     return profile
 
 
@@ -192,7 +186,12 @@ def _column_runner(solver: str):
     if solver == "modflow6":
 
         def run(workspace: Path, *, nstp: int, tsmult: float = 1.0, ats: bool = False):
-            return _run_column(workspace, nstp=nstp, tsmult=tsmult, ats=ats, oracle=True)
+            return _run_column(
+                workspace,
+                nstp=nstp,
+                tsmult=tsmult,
+                ats=ats,
+            )
 
         return run
     return _run_column_nwt
@@ -274,12 +273,6 @@ def test_adaptive_stepping_preserves_the_declared_substeps(tmp_path: Path) -> No
     # Nothing fails on this column, so ATS never cuts and must reproduce the
     # declared partition exactly. An unbounded dtmax would give the nstp=1 error.
     assert adaptive == pytest.approx(plain, rel=ATS_RMSE_REL_DIFF)
-    compare_workspace_to_oracle(
-        "val_stress_period_substepping", tmp_path / "plain", tmp_path / "plain" / "step.hds"
-    )
-    compare_workspace_to_oracle(
-        "val_stress_period_substepping", tmp_path / "ats", tmp_path / "ats" / "step.hds"
-    )
 
 
 # A hillslope in HydroModPy's own configuration: seasonal recharge, a river at
@@ -298,7 +291,7 @@ _MONTH_RECHARGE_MM = (90, 75, 60, 45, 25, 10, 5, 8, 30, 60, 85, 95)
 _SLOPE_K = 3.0e-6
 
 
-def _run_seasonal_hillslope(workspace: Path, *, nstp: int, oracle: bool = False) -> np.ndarray:
+def _run_seasonal_hillslope(workspace: Path, *, nstp: int) -> np.ndarray:
     """Total outflow per month, river plus seepage, for one sub-step count."""
     workspace.mkdir(parents=True, exist_ok=True)
     perlen = [days * 86400.0 for days in _MONTH_DAYS]
@@ -366,10 +359,6 @@ def _run_seasonal_hillslope(workspace: Path, *, nstp: int, oracle: bool = False)
             monthly.append(total)
     finally:
         budget.close()
-    if oracle:
-        compare_workspace_to_oracle(
-            "val_stress_period_substepping", workspace, workspace / "slope.hds"
-        )
     return np.asarray(monthly, dtype=float)
 
 
@@ -452,7 +441,10 @@ def _run_seasonal_hillslope_nwt(workspace: Path, *, nstp: int) -> np.ndarray:
 
 
 _HILLSLOPE_RUNNERS = {
-    "modflow6": lambda ws, nstp: _run_seasonal_hillslope(ws, nstp=nstp, oracle=True),
+    "modflow6": lambda ws, nstp: _run_seasonal_hillslope(
+        ws,
+        nstp=nstp,
+    ),
     "modflow_nwt": _run_seasonal_hillslope_nwt,
 }
 

@@ -1,4 +1,4 @@
-"""Refusals of [flow.sinks_sources.lakes.<id>], one input per row.
+"""Refusals of [model.lakes.<name>], one input per row.
 
 Section rows raise pydantic ValidationError at load time; build rows raise ConfigError
 E101 (or SolverError E405) when the Model is built.
@@ -7,6 +7,7 @@ E101 (or SolverError E405) when the Model is built.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,9 +20,11 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.lake_bed import carve_lake_bed, reconcile_bed_to_abacus, regrade_column_to_bed
 from hydromodpy.model.lake_cells import apply_lake_mask, lake_cells_of_lakes
 from hydromodpy.model.lakes import LakeOptions
+from hydromodpy.model.streams import refuse_unknown_lake_names
+from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.terrain.dem import Raster
 
-BASE = {"enabled": True, "bedleak": 1e-6, "initial_stage": 10.0}
+BASE = {"bed_leakance": 1e-6, "initial_stage": 10.0}
 
 
 def quads(nrow=3, ncol=3, dx=10.0, dy=10.0) -> Grid:
@@ -52,196 +55,64 @@ def column_of(grid: Grid, idomain=None) -> Column:
     )
 
 
+def _weir(**kw) -> dict:
+    return {"type": "weir", "crest": 12.0, "width": 2.0, **kw}
+
+
+def _wall(**kw) -> dict:
+    return {"line": [[0.0, 0.0], [1.0, 1.0]], "depth": 2.0, "leakance": 1e-12, **kw}
+
+
+MANNING = {"type": "manning", "invert": 12.0, "width": 2.0, "manning": 0.03, "slope": 0.001}
+
 # (section body, message fragment) -- refused at load time by pydantic.
 SECTION_ROWS = [
     ({**BASE, "unknown_key": 1}, "Extra inputs are not permitted"),
-    ({"enabled": True, "initial_stage": 10.0}, "bedleak"),
-    ({**BASE, "bedleak": -1e-6}, "bedleak"),
-    ({**BASE, "bedleak_unit": "m"}, "not inverse_time"),
+    ({**BASE, "enabled": True}, "Extra inputs are not permitted"),
+    ({"initial_stage": 10.0}, "bed_leakance"),
+    ({**BASE, "bed_leakance": -1e-6}, "bed_leakance"),
+    ({**BASE, "bed_leakance": "1 m"}, "not inverse_time"),
     ({**BASE, "initial_stage": "high"}, "not a number with an optional unit"),
     ({**BASE, "occupied_layers": 0}, "occupied_layers"),
+    ({**BASE, "bed": False}, "valid dictionary"),
     (
-        {**BASE, "outlets": [{"kind": "SPECIFIED", "lakeout": 0}]},
-        "requires either rate or forcing",
-    ),
-    (
-        {
-            **BASE,
-            "outlets": [
-                {"kind": "SPECIFIED", "rate": 1.0, "forcing": {"kind": "constant", "value": 1.0}}
-            ],
-        },
-        "mutually exclusive",
-    ),
-    (
-        {**BASE, "outlets": [{"kind": "WEIR", "invert": 12.0, "lakeout": 0}]},
-        "outlet WEIR takes exactly",
-    ),
-    (
-        {
-            **BASE,
-            "outlets": [
-                {"kind": "MANNING", "invert": 12.0, "width": 2.0, "rough": 0.03, "lakeout": 0}
-            ],
-        },
-        "outlet MANNING takes exactly",
-    ),
-    (
-        {
-            **BASE,
-            "outlets": [
-                {
-                    "kind": "WEIR",
-                    "invert": 12.0,
-                    "width": 2.0,
-                    "lakeout": 1,
-                    "mover": {"lake": 2},
-                }
-            ],
-        },
-        "sets both lakeout and mover",
-    ),
-    (
-        {
-            **BASE,
-            "outlets": [
-                {"kind": "WEIR", "invert": 12.0, "width": 2.0, "mover": {"lake": 1, "reach": 2}}
-            ],
-        },
-        "needs exactly one of lake, reach",
-    ),
-    (
-        {
-            **BASE,
-            "outlets": [
-                {"kind": "WEIR", "invert": 12.0, "width": 2.0, "mover": {"lake": 1, "value": 2.0}}
-            ],
-        },
-        "must be in [0, 1] for a FACTOR",
-    ),
-    (
-        {**BASE, "bed_reconstruction": {"enabled": True, "exposed_band_runoff": True}},
+        {**BASE, "bed": {"exposed_band_runoff": True}},
         "exposed_band_runoff requires dynamic_area",
     ),
+    ({**BASE, "outlets": _weir()}, "valid list"),
+    ({**BASE, "outlets": [{"crest": 12.0, "width": 2.0}]}, "discriminator 'type'"),
+    ({**BASE, "outlets": [{"type": "weir", "crest": 12.0}]}, "width"),
+    ({**BASE, "outlets": [_weir(slope=0.01)]}, "Extra inputs are not permitted"),
+    ({**BASE, "outlets": [{**MANNING, "slope": None}]}, "slope"),
+    ({**BASE, "outlets": [{"type": "specified"}]}, "rate"),
+    ({**BASE, "outlets": [{"type": "specified", "rate": "1 m"}]}, "not discharge"),
+    ({**BASE, "outlets": [_weir(to="b", mover={"lake": "c"})]}, "to and mover say the same"),
+    ({**BASE, "outlets": [_weir(mover={})]}, "give lake, reach or downstream_reach"),
+    ({**BASE, "outlets": [_weir(mover={"lake": "b", "reach": 2})]}, "lake and reach say"),
     (
-        {**BASE, "rainfall": {"kind": "constant", "value": -1.0}},
-        "Lake rainfall = -1 is negative",
+        {**BASE, "outlets": [_weir(mover={"lake": "b", "discharge_at": [1.0, 2.0]})]},
+        "discharge_at goes with downstream_reach",
     ),
+    ({**BASE, "outlets": [_weir(mover={"lake": "b", "value": 2.0})]}, "share in [0, 1]"),
     (
-        {
-            **BASE,
-            "withdrawal": {
-                "kind": "seasonal",
-                "by_month": {m: (-2.0 if m == 2 else 1.0) for m in range(1, 13)},
-            },
-        },
-        "Lake withdrawal = -2 is negative",
+        {**BASE, "outlets": [_weir(mover={"lake": "b", "rule": "upto", "value": -1.0})]},
+        "0 or more",
     ),
+    ({**BASE, "rainfall": 1.0}, "write the unit of the numbers"),
+    ({**BASE, "rainfall": "-1 mm/day"}, "values must be >= 0"),
+    ({**BASE, "rainfall": {"value": 1.0, "unit": "m3/s"}}, "not velocity"),
+    ({**BASE, "withdrawal": {"by_month": [1.0, -2.0] + [1.0] * 10}}, "values must be >= 0"),
+    ({**BASE, "cutoff_wall": _wall(line=[[0.0, 0.0]])}, "at least two [x, y] points"),
+    ({**BASE, "cutoff_wall": _wall(line=None)}, "give line (a file or points) or auto = true"),
+    ({**BASE, "cutoff_wall": _wall(auto=True)}, "line and auto say the same thing"),
+    ({**BASE, "cutoff_wall": _wall(base=1.0)}, "depth and base say the same thing"),
+    ({**BASE, "cutoff_wall": _wall(K=1e-12)}, "leakance and K say the same thing"),
     (
-        {**BASE, "rainfall": {"kind": "constant", "value": 1.0, "units": "m3/s"}},
-        "a discharge unit, not velocity",
+        {**BASE, "cutoff_wall": _wall(leakance=None, K=1e-12)},
+        "give leakance, or both K and thickness",
     ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0]],
-                "depths": [2.0],
-                "hydchr": 1e-12,
-            },
-        },
-        "line needs at least two vertices",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [2.0],
-                "base_elevation": 1.0,
-                "hydchr": 1e-12,
-            },
-        },
-        "needs exactly one vertical extent",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "line_path": "wall.csv",
-                "depths": [2.0],
-                "hydchr": 1e-12,
-            },
-        },
-        "needs exactly one geometry source",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "auto": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [2.0],
-                "hydchr": 1e-12,
-            },
-        },
-        "auto derives the trace",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [2.0],
-                "hydchr": 1e-12,
-                "k": 1e-12,
-            },
-        },
-        "resistance is over-specified",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [2.0],
-                "k": 1e-12,
-            },
-        },
-        "needs a resistance source",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [-2.0],
-                "hydchr": 1e-12,
-            },
-        },
-        "depths must be positive",
-    ),
-    (
-        {
-            **BASE,
-            "cutoff_wall": {
-                "enabled": True,
-                "line": [[0.0, 0.0], [1.0, 1.0]],
-                "depths": [2.0],
-                "hydchr": 1e-12,
-                "hydchr_unit": "m/s",
-            },
-        },
-        "not inverse_time",
-    ),
+    ({**BASE, "cutoff_wall": _wall(depth=-2.0)}, "write it positive"),
+    ({**BASE, "cutoff_wall": _wall(leakance="1 m/s")}, "not inverse_time"),
 ]
 
 
@@ -317,7 +188,7 @@ def _raster() -> Raster:
 
 
 def _carve_options(**extra) -> LakeOptions:
-    return LakeOptions.model_validate({**BASE, "bed_reconstruction": {"enabled": True, **extra}})
+    return LakeOptions.model_validate({**BASE, "bed": extra or True})
 
 
 def test_a_carve_without_bathymetry_is_refused():
@@ -373,3 +244,35 @@ def test_an_abacus_that_does_not_rise_is_refused():
             abacus_sarea=[10.0, 20.0],
         )
     assert caught.value.code == "E101"
+
+
+# (outlets of lake "a", outflow_to_lake of network "n", message fragment)
+NAME_ROWS = [
+    ([_weir(to="c")], None, "outlets[0].to = 'c' names no lake (known: a, b)"),
+    ([_weir(mover={"lake": "c"})], None, "outlets[0].mover.lake = 'c' names no lake"),
+    ([_weir(), _weir(to="a")], None, "outlets[1].to = 'a' sends the lake into itself"),
+    ([], "c", "model.streams.n.outflow_to_lake = 'c' names no lake (known: a, b)"),
+]
+
+
+@pytest.mark.parametrize(("outlets", "fed", "fragment"), NAME_ROWS)
+def test_a_lake_name_that_does_not_exist_is_refused(outlets, fed, fragment):
+    model = SimpleNamespace(
+        lakes={
+            "a": LakeOptions.model_validate({**BASE, "outlets": outlets}),
+            "b": LakeOptions.model_validate(BASE),
+        },
+        streams={"n": ReachNetworkOptions(outflow_to_lake=fed)},
+    )
+    assert fragment in refuse_unknown_lake_names(model)
+
+
+def test_known_lake_names_pass():
+    model = SimpleNamespace(
+        lakes={
+            "a": LakeOptions.model_validate({**BASE, "outlets": [_weir(to="b")]}),
+            "b": LakeOptions.model_validate(BASE),
+        },
+        streams={"n": ReachNetworkOptions(outflow_to_lake="a")},
+    )
+    assert refuse_unknown_lake_names(model) is None

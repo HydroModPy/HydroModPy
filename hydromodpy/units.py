@@ -55,8 +55,8 @@ def to_si(
     A bare number (``unit`` None or empty) is already SI. A ``kind`` makes the call refuse
     a unit that measures something else, and the error lists the units that kind accepts.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"a boolean {value!r} is not a quantity")
+    if isinstance(value, bool | list | dict):
+        raise ValueError(f"{value!r} is not a quantity, write one number or one text with its unit")
     known = {k for k, _ in UNITS.values()}
     if kind is not None and kind not in known:
         raise ValueError(f"unknown kind {kind!r}; the kinds are: {', '.join(sorted(known))}")
@@ -97,6 +97,21 @@ def as_length(value: float | str) -> float:
 
 Length = Annotated[float, BeforeValidator(as_length)]
 """A length field of an options class: a number in metres or a text with its unit."""
+
+
+def as_rate(value: float | str) -> float:
+    """A rate of water per area in m/s from a text such as "0.8 mm/day". A bare number is refused.
+
+    Nobody thinks of rain or recharge in m/s, so a bare 0.8 is always meant in another unit.
+    """
+    number, unit = parse(value) if isinstance(value, str) else (value, "")
+    if number != 0 and not unit:
+        raise ValueError(f'write the unit, for example "{value} mm/day"')
+    return read_si(value, "velocity")
+
+
+Rate = Annotated[float, BeforeValidator(as_rate)]
+"""A rain, recharge or evaporation field of an options class: a text with its unit, or 0."""
 
 
 def as_days(value: float | str) -> float:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -9,30 +11,22 @@ from pydantic import ValidationError
 from hydromodpy.errors import ConfigError, MeshError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import Column
+from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.profile import VerticalProfile
 from hydromodpy.model.properties import (
     RULES,
-    ParamOptions,
-    check_params,
-    k33_of,
+    PropertyOptions,
+    PropertyValue,
     map_properties,
     require_positive_storage,
     si_value,
 )
 from hydromodpy.model.raster import raster_cells
-from hydromodpy.model.supports import BandsOptions, RingsOptions, build_support, zone_fractions
+from hydromodpy.model.supports import ZoneOptions, build_support, zone_fractions
 from hydromodpy.terrain.dem import Raster
 
 X0, Y0 = 351_234.5, 6_789_012.25
 BOUNDS = (X0, Y0, X0 + 20.0, Y0 + 20.0)
-
-
-def _param(field: dict) -> ParamOptions:
-    return ParamOptions.model_validate({"field": field})
-
-
-def _k_param(**field) -> ParamOptions:
-    return ParamOptions.model_validate({"field": {"id": "K", "kind": "homogeneous", **field}})
 
 
 def _grid_with_zone(zone: int) -> Grid:
@@ -73,92 +67,56 @@ def _column(nlay: int, n: int) -> Column:
 
 
 OPTIONS = [
-    pytest.param(lambda: _param({"kind": "homogeneous"}), id="homogeneous_without_value"),
-    pytest.param(lambda: _param({"kind": "heterogeneous"}), id="heterogeneous_without_values"),
+    pytest.param(lambda: PropertyValue(), id="homogeneous_without_value"),
+    pytest.param(lambda: PropertyValue(zones="s"), id="heterogeneous_without_values"),
+    pytest.param(lambda: PropertyValue(values={"a": 1e-5}), id="heterogeneous_no_support"),
+    pytest.param(lambda: PropertyValue(zones="s", values={}), id="empty_values"),
     pytest.param(
-        lambda: _param({"kind": "heterogeneous", "values_source": "csv"}), id="csv_no_file"
+        lambda: PropertyValue(zones="s", values={"catchment": 1e-5}), id="reserved_catchment_zone"
     ),
+    pytest.param(lambda: PropertyOptions(K=1e-5, K33=1e-6), id="retired_id"),
+    pytest.param(lambda: PropertyOptions(K=1e-5, Kz=1e-6), id="never_read_id"),
+    pytest.param(lambda: PropertyOptions(K=1e-5, Kv=1e-6, K_over_Kv=2.0), id="kv_and_vka"),
+    pytest.param(lambda: PropertyOptions(K=1e-5, K_over_Kv=0.0), id="vka_zero"),
     pytest.param(
-        lambda: _param({"kind": "heterogeneous", "values": {"a": 1e-5}}),
-        id="heterogeneous_no_support",
+        lambda: PropertyOptions(K=1e-5, angle1={"value": 30.0, "profile": 10.0}),
+        id="angle_with_depth_profile",
     ),
+    pytest.param(lambda: VerticalProfile(), id="exponential_no_depth"),
+    pytest.param(lambda: VerticalProfile(depth=-1.0), id="negative_char_depth"),
+    pytest.param(lambda: VerticalProfile(depth=10.0, min_factor=2.0), id="min_factor_gt_1"),
+    pytest.param(lambda: VerticalProfile(depth=10.0, ground_low=1.0), id="graded_incomplete"),
     pytest.param(
-        lambda: _param({"kind": "heterogeneous", "values": {}, "field_spatial_id": "s"}),
-        id="empty_values",
-    ),
-    pytest.param(
-        lambda: _param(
-            {"kind": "heterogeneous", "values": {"catchment": 1e-5}, "field_spatial_id": "s"}
+        lambda: VerticalProfile(
+            depths=[0.0], factors=[1.0], depth_high=50.0, ground_low=1.0, ground_high=2.0
         ),
-        id="reserved_catchment_zone",
-    ),
-    pytest.param(lambda: VerticalProfile(kind="exponential"), id="exponential_no_depth"),
-    pytest.param(
-        lambda: VerticalProfile(kind="exponential", characteristic_depth=-1.0),
-        id="negative_char_depth",
-    ),
-    pytest.param(
-        lambda: VerticalProfile(kind="exponential", characteristic_depth=10.0, min_factor=2.0),
-        id="min_factor_gt_1",
-    ),
-    pytest.param(
-        lambda: VerticalProfile(kind="exponential", characteristic_depth=10.0, ground_low=1.0),
-        id="graded_incomplete",
-    ),
-    pytest.param(
-        lambda: VerticalProfile(kind="tabulated", depths=[0.0], factors=[1.0], ground_low=1.0),
         id="graded_on_tabulated",
     ),
     pytest.param(
-        lambda: VerticalProfile(
-            kind="exponential",
-            characteristic_depth=10.0,
-            characteristic_depth_high=50.0,
-            ground_low=200.0,
-            ground_high=100.0,
-        ),
+        lambda: VerticalProfile(depth=10.0, depth_high=50.0, ground_low=200.0, ground_high=100.0),
         id="ground_high_below_low",
     ),
+    pytest.param(lambda: VerticalProfile(factors=[1.0]), id="tabulated_no_depths"),
     pytest.param(
-        lambda: VerticalProfile(kind="tabulated", factors=[1.0]), id="tabulated_no_depths"
-    ),
-    pytest.param(
-        lambda: VerticalProfile(kind="tabulated", depths=[0.0, 0.0], factors=[1.0, 1.0]),
+        lambda: VerticalProfile(depths=[0.0, 0.0], factors=[1.0, 1.0]),
         id="tabulated_non_increasing",
     ),
     pytest.param(
-        lambda: VerticalProfile(kind="tabulated", depths=[1.0], factors=[1.0]),
-        id="tabulated_nonzero_first_depth",
+        lambda: VerticalProfile(depths=[1.0], factors=[1.0]), id="tabulated_nonzero_first_depth"
     ),
     pytest.param(
-        lambda: VerticalProfile(kind="tabulated", depths=[0.0], factors=[0.5]),
-        id="tabulated_nonunit_first_factor",
+        lambda: VerticalProfile(depths=[0.0], factors=[0.5]), id="tabulated_nonunit_first_factor"
     ),
     pytest.param(
-        lambda: BandsOptions(kind="generated_bands", breaks=[0.5, 0.2], labels=["a", "b", "c"]),
-        id="breaks_unordered",
+        lambda: ZoneOptions(x=["50 %", "20 %"], names=["a", "b", "c"]), id="breaks_unordered"
     ),
     pytest.param(
-        lambda: BandsOptions(kind="generated_bands", breaks=[0.5, 0.5], labels=["a", "b", "c"]),
-        id="breaks_duplicated",
+        lambda: ZoneOptions(x=["50 %", "50 %"], names=["a", "b", "c"]), id="breaks_duplicated"
     ),
+    pytest.param(lambda: ZoneOptions(x=["50 %"], names=["a"]), id="labels_wrong_length"),
+    pytest.param(lambda: ZoneOptions(x=["150 %"], names=["a", "b"]), id="relative_break_oob"),
     pytest.param(
-        lambda: BandsOptions(kind="generated_bands", breaks=[0.5], labels=["a"]),
-        id="labels_wrong_length",
-    ),
-    pytest.param(
-        lambda: BandsOptions(kind="generated_bands", breaks=[1.5], labels=["a", "b"]),
-        id="relative_break_oob",
-    ),
-    pytest.param(
-        lambda: BandsOptions(
-            kind="generated_bands", coordinate_mode="absolute", breaks=[-5.0], labels=["a", "b"]
-        ),
-        id="absolute_break_negative",
-    ),
-    pytest.param(
-        lambda: RingsOptions(kind="generated_rings", radii=[0.5, 0.2], labels=["a", "b", "c"]),
-        id="radii_unordered",
+        lambda: ZoneOptions(radii=["50 %", "20 %"], names=["a", "b", "c"]), id="radii_unordered"
     ),
 ]
 
@@ -169,96 +127,29 @@ def test_options_refusal(build):
         build()
 
 
+def _support(names=("west", "east"), **cuts):
+    return build_support("s", ZoneOptions(names=list(names), **cuts), BOUNDS)
+
+
 DIRECT = [
     pytest.param(lambda: si_value("K", 1e3, "m/s"), ValueError, None, id="k_above_bounds"),
     pytest.param(lambda: si_value("Sy", 2.0, ""), ValueError, None, id="sy_above_one"),
     pytest.param(lambda: si_value("angle2", 100.0, ""), ValueError, None, id="angle2_oob"),
     pytest.param(lambda: si_value("Ss", 1e-5, "m/s"), ValueError, None, id="ss_wrong_unit"),
-    pytest.param(lambda: check_params(["K", "K"], {}), ValueError, None, id="duplicate_param_list"),
+    pytest.param(lambda: _support(x=[-5.0]), ConfigError, "E101", id="absolute_break_negative"),
+    pytest.param(lambda: _support(x=[X0 - 5.0]), ConfigError, "E101", id="breaks_outside_extent"),
     pytest.param(
-        lambda: check_params(["K"], {"K33": _k_param(value=1e-6), "K": _k_param(value=1e-5)}),
-        ValueError,
-        None,
-        id="retired_id",
-    ),
-    pytest.param(
-        lambda: check_params(["K"], {"Kz": _k_param(value=1e-6), "K": _k_param(value=1e-5)}),
-        ValueError,
-        None,
-        id="never_read_id",
-    ),
-    pytest.param(
-        lambda: check_params(["K", "Sy"], {"K": _k_param(value=1e-5)}),
-        ValueError,
-        None,
-        id="param_list_missing_payload",
-    ),
-    pytest.param(
-        lambda: check_params(["K"], {"K": _k_param(value=1e-5), "Sy": _k_param(value=0.1)}),
-        ValueError,
-        None,
-        id="payload_missing_from_list",
-    ),
-    pytest.param(
-        lambda: check_params(
-            ["K"], {"K": _param({"id": "Kv", "kind": "homogeneous", "value": 1e-5})}
-        ),
-        ValueError,
-        None,
-        id="field_id_mismatch",
-    ),
-    pytest.param(
-        lambda: build_support(
-            "s",
-            BandsOptions(
-                kind="generated_bands",
-                coordinate_mode="absolute",
-                breaks=[X0 - 5.0],
-                labels=["a", "b"],
-            ),
-            BOUNDS,
-        ),
-        ConfigError,
-        "E101",
-        id="breaks_outside_extent",
-    ),
-    pytest.param(
-        lambda: build_support(
-            "s",
-            RingsOptions(
-                kind="generated_rings",
-                coordinate_mode="absolute",
-                radii=[30.0],
-                labels=["a", "b"],
-                center_x=X0 + 10.0,
-                center_y=Y0 + 10.0,
-            ),
-            BOUNDS,
-        ),
+        lambda: _support(radii=[30.0], centre=(X0 + 10.0, Y0 + 10.0)),
         ConfigError,
         "E101",
         id="radius_outside_inscribed",
     ),
     pytest.param(
-        lambda: build_support(
-            "s",
-            RingsOptions(
-                kind="generated_rings",
-                coordinate_mode="absolute",
-                radii=[1.0],
-                labels=["a", "b"],
-                center_x=X0 - 5.0,
-            ),
-            BOUNDS,
-        ),
+        lambda: _support(radii=[1.0], centre=(X0 - 5.0, Y0 + 10.0)),
         ConfigError,
         "E101",
         id="center_outside",
     ),
-    pytest.param(
-        lambda: k33_of(np.ones((1, 1)), np.ones((1, 1)), 2.0), ConfigError, "E101", id="kv_and_vka"
-    ),
-    pytest.param(lambda: k33_of(np.ones((1, 1)), None, 0.0), ConfigError, "E101", id="vka_zero"),
     pytest.param(
         lambda: raster_cells(
             _quad_grid(),
@@ -278,16 +169,7 @@ DIRECT = [
     pytest.param(
         lambda: zone_fractions(
             _grid_with_zone(1),
-            build_support(
-                "s",
-                BandsOptions(
-                    kind="generated_bands",
-                    coordinate_mode="absolute",
-                    breaks=[X0 + 12.0],
-                    labels=["west", "east"],
-                ),
-                BOUNDS,
-            ),
+            _support(x=[X0 + 12.0]),
         ),
         MeshError,
         "E302",
@@ -348,7 +230,7 @@ DIRECT = [
             active=np.array([[True]]),
             convertible=np.array([[False]]),
             steady=np.array([False]),
-            params={"Ss": _param({"kind": "homogeneous", "value": -1e-5})},
+            properties={"Ss": PropertyValue(value=-1e-5)},
         ),
         SolverError,
         "E405",
@@ -373,49 +255,28 @@ def test_map_properties_refusals():
         crs="EPSG:2154",
         nodata=-9999.0,
     )
-    params_map = {"K": _param({"kind": "raster", "map": "m"})}
+    properties = {"K": PropertyValue(map="m")}
     with pytest.raises(SolverError) as exc:
-        map_properties(params_map, ["K"], _quad_grid(), _column(1, 4), maps={"m": raster})
+        map_properties(properties, _quad_grid(), _column(1, 4), maps={"m": raster})
     assert exc.value.code == "E405"
 
     # Missing raster map -> ConfigError E101.
     with pytest.raises(ConfigError) as exc:
-        map_properties(params_map, ["K"], _quad_grid(), _column(1, 4), maps={})
+        map_properties(properties, _quad_grid(), _column(1, 4), maps={})
     assert exc.value.code == "E101"
 
     # Missing zone key -> ConfigError E101.
-    bands = BandsOptions(
-        kind="generated_bands",
-        coordinate_mode="absolute",
-        breaks=[X0 + 12.0],
-        labels=["west", "east"],
-    )
-    supports = {"k_bands": build_support("k_bands", bands, BOUNDS)}
-    params_z = {
-        "K": _param(
-            {"kind": "heterogeneous", "values": {"west": 1e-5}, "field_spatial_id": "k_bands"}
-        )
-    }
+    supports = {"s": _support(x=[X0 + 12.0])}
+    zonal = {"K": PropertyValue(zones="s", values={"west": 1e-5})}
     with pytest.raises(ConfigError) as exc:
-        map_properties(params_z, ["K"], _quad_grid(), _column(1, 4), supports=supports)
+        map_properties(zonal, _quad_grid(), _column(1, 4), supports=supports)
     assert exc.value.code == "E101"
 
 
 def test_cross_section_rules():
-    flow = type("Flow", (), {})()
-    flow.param = {
-        "angle1": ParamOptions.model_validate(
-            {
-                "field": {"kind": "homogeneous", "value": 30.0},
-                "field_vertical_profile": {"kind": "exponential", "characteristic_depth": 10.0},
-            }
-        )
-    }
-    assert RULES["refuse_an_angle_with_a_depth_profile"][1](flow) is not None
-
-    flow.param = {"K": _param({"kind": "raster", "map": "m"})}
-    data = type("Data", (), {"property_map": None})()
-    assert RULES["refuse_property_maps_that_do_not_match"][1](flow, data) is not None
+    model = ModelOptions(K={"map": "m"})
+    data = SimpleNamespace(maps={})
+    assert RULES["refuse_a_map_the_data_do_not_hold"][1](model, data) is not None
 
 
 def test_require_positive_storage_laws():
@@ -424,7 +285,7 @@ def test_require_positive_storage_laws():
     convertible = np.array([[True, False]])
     sy, ss = np.array([[0.1, 0.2]]), np.array([[0.0, 1e-5]])
     require_positive_storage(
-        sy, ss, active=active, convertible=convertible, steady=np.array([False]), params={}
+        sy, ss, active=active, convertible=convertible, steady=np.array([False]), properties={}
     )
     # Every period steady: nothing is checked, even Sy = 0.
     require_positive_storage(

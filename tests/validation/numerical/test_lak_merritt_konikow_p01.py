@@ -32,13 +32,13 @@ from .lak_cases import (
 @pytest.mark.binary
 @pytest.mark.slow
 @pytest.mark.allow_subprocess
-def test_lak_p01_matches_reference_within_tolerances(tmp_path: Path) -> None:
+def test_lak_p01_matches_reference_within_tolerances(scratch: Path) -> None:
     case = MERRITT_P01
     tolerances = MERRITT_TOLERANCES
 
     # The HydroModPy side.
     model = merritt_model(case)
-    sim = solve_case(model, "lakp01hmp", tmp_path / "hmp", **base_runtime())
+    sim = solve_case(model, "lakp01hmp", scratch / "hmp", **base_runtime())
     store = MemoryStore()
     mf6.read(sim, store)
     assert "head" in store.fields
@@ -55,7 +55,7 @@ def test_lak_p01_matches_reference_within_tolerances(tmp_path: Path) -> None:
     assert n_horizontal == int(structural_tol["n_horizontal"])
 
     # The plain flopy reference, feet and days.
-    reference_ws = tmp_path / "reference"
+    reference_ws = scratch / "reference"
     reference_ws.mkdir(parents=True)
     ref_sim, ref_gwf, ref_conn = merritt_reference_simulation(reference_ws, case)
     ref_sim.write_simulation(silent=True)
@@ -71,7 +71,9 @@ def test_lak_p01_matches_reference_within_tolerances(tmp_path: Path) -> None:
 
     # Stage and exchange on a common basis, m and m3/s.
     hmp_stage_m = float(np.ravel(sim.native["gwf"].lak.output.stage().get_data())[-1])
-    hmp_in, hmp_out, hmp_percent = read_lake_budget_csv(sim.folder / "lakp01hmp.lak.budget.csv")
+    hmp_in, hmp_out, hmp_percent = read_lake_budget_csv(
+        sim.folder / f"{sim.native['sim_name']}.lak.budget.csv"
+    )
     reference_stage_m = reference_stage_ft * FEET_TO_M
     final_stage_abs_error_m = abs(hmp_stage_m - reference_stage_m)
     rmse_stage_m = final_stage_abs_error_m

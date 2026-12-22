@@ -3,7 +3,7 @@
 The bathymetry raster is resampled onto the lake cells by zonal mean (pixel centres
 inside the cell polygon), with a bilinear sample at the vertex mean when too few pixels
 qualify, then reconciled to the abacus by area-weighted quantile mapping, so the carved
-bed reproduces the stage-area curve of [data.lakes.lake_abacus]. The carve re-grades
+bed reproduces the stage-area curve of [data] lake_abacus. The carve re-grades
 each lake column around the bed: fixed-area puts the bed at the bottom of the deepest
 occupied layer, marnage keeps the cell active with its top on the bed. The carved bed is
 what the MF6 LAK package reads as `belev` of the VERTICAL connections and the bank band
@@ -439,17 +439,13 @@ def carve_lake_bed(
     bathymetry: Mapping[str, Raster],
     abacus: Mapping[str, Mapping[str, Sequence[float]]],
 ) -> tuple[Column, dict[str, LakeBed]]:
-    """Carve the bed of every lake with `bed_reconstruction`.
+    """Carve the bed of every lake with `bed`.
 
     Returns the new `Column` (top and botm re-graded on the lake cells, idomain
     untouched) and one `LakeBed` per carved lake.
     """
     targets = {
-        lake_id: lakes[lake_id]
-        for lake_id in cells_by_lake
-        if lakes[lake_id].enabled
-        and lakes[lake_id].bed_reconstruction is not None
-        and lakes[lake_id].bed_reconstruction.enabled
+        lake_id: lakes[lake_id] for lake_id in cells_by_lake if lakes[lake_id].bed is not None
     }
     if not targets:
         return column, {}
@@ -460,8 +456,8 @@ def carve_lake_bed(
     nlay = int(botm.shape[0])
     beds: dict[str, LakeBed] = {}
     for lake_id, options in targets.items():
-        where = f"flow.sinks_sources.lakes.{lake_id}"
-        cfg = options.bed_reconstruction
+        where = f"model.lakes.{lake_id}"
+        cfg = options.bed
         reconcile = bool(cfg.reconcile_to_abacus)
         min_thickness = float(cfg.min_thickness)
         min_pixels = int(cfg.min_pixels)
@@ -469,12 +465,12 @@ def carve_lake_bed(
         raster = bathymetry.get(lake_id)
         if raster is None:
             raise ConfigError(
-                f"{where} sets bed_reconstruction but no "
-                "lake_bathymetry raster was loaded; declare [data.lake_bathymetry].",
+                f"{where} sets bed but no lake_bathymetry raster was loaded; "
+                "declare [data] lake_bathymetry.",
                 code="E101",
             )
         cell_ids = [int(c) for c in cells_by_lake[lake_id]]
-        occ = max(1, int(options.occupied_layers or 1))
+        occ = options.occupied_layers
         intersected = area_by_lake.get(lake_id, {})
         area_by_cell = {cid: float(intersected.get(cid, areas[cid])) for cid in cell_ids}
         table = abacus.get(lake_id, {})
@@ -484,9 +480,8 @@ def carve_lake_bed(
         full_pool = float(stage_col[-1]) if stage_col else None
         if reconcile and (stage_col is None or sarea_col is None):
             raise ConfigError(
-                f"{where} bed_reconstruction.reconcile_to_abacus "
-                "is on but no abacus was loaded; declare [data.lake_abacus] or set "
-                "reconcile_to_abacus = false.",
+                f"{where}.bed.reconcile_to_abacus is on but no abacus was loaded; "
+                "declare [data] lake_abacus or set reconcile_to_abacus = false.",
                 code="E101",
             )
         bed_by_cell, diag = reconstruct_lake_bed(
@@ -520,9 +515,8 @@ def carve_lake_bed(
                 kept_below = np.flatnonzero(idomain[1:, cid] != -1)
                 if kept_below.size == 0:
                     raise ConfigError(
-                        f"{where} bed_reconstruction: column {cid} has no active layer under "
-                        "the lake; lower min_thickness or set [domain.layers] pinch_out = "
-                        '"keep_min_thickness".',
+                        f"{where}.bed: column {cid} has no active layer under the lake; "
+                        'lower min_thickness or set [model.layers] pinch_out = "keep_min_thickness".',
                         code="E101",
                     )
                 occ_c = int(np.count_nonzero(botm[:, cid] > bed_by_cell[cid]))

@@ -83,7 +83,7 @@ def test_a_rasterized_network_burns_the_cells_its_lines_cross(line):
     assert set(burned.values[is_burned].tolist()) == {7.0}  # the FID is the burned value
 
 
-def test_a_missing_rasterize_field_burns_the_feature_number(scratch):
+def test_a_missing_burn_column_burns_the_feature_number(scratch):
 
     net = gpd.GeoDataFrame(
         {"name": ["a", "b"]},
@@ -199,7 +199,7 @@ def test_a_network_with_no_reach_at_all_is_refused(scratch):
 
 OPTION_ROWS = [
     {"source": "bdtopage", "page_size": 0},
-    {"source": "euhydro", "euhydro_page_size": 0},
+    {"source": "euhydro", "page_size": 0},
     {"source": "osm", "waterway_types": []},
     {"source": "osm", "waterway_types": [" "]},
     {"source": "file"},

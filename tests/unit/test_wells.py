@@ -7,6 +7,7 @@ series keeps its volume when the per-period rates pass through unchanged.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,106 +18,70 @@ from hypothesis import strategies as st
 from hydromodpy.errors import ConfigError
 from hydromodpy.model.column import Column
 from hydromodpy.model.wells import TRAITS, WellOptions, build_wells, well_cell, well_rates
-from hydromodpy.time import TimeOptions, axis_of
+from hydromodpy.time import axis
 from tests.unit.test_boundaries import column, quads, with_sides
 
 
-def well(**over) -> WellOptions:
-    payload = {
-        "enabled": True,
-        "location": {"kind": "cell", "cell": [0, 0, 1]},
-        "flux": -1.0,
-    }
-    payload.update(over)
-    return WellOptions.model_validate(payload)
+def well(rate=-1.0, **place) -> WellOptions:
+    """A well of row 0, column 1 unless a place is given."""
+    return WellOptions.model_validate({"rate": rate} | (place or {"cell": [0, 1]}))
 
 
 def time_axis(start="2003-01-01", end="2003-03-31", step=30, unit="day") -> object:
-    return axis_of(
-        TimeOptions.model_validate(
-            {
-                "start_datetime": start,
-                "end_datetime": end,
-                "step_value": step,
-                "step_unit": unit,
-            }
-        ),
-        steady=False,
-    )
+    return axis(start, end, step, unit)
 
 
 # -- the location ------------------------------------------------------------------------------------
 
 
-def test_well_cell_from_a_cell_address():
-    layer, cell = well_cell(with_sides(quads()), column(), "W1", well())
-    assert (layer, cell) == (0, 1)  # row 0, column 1 of a 2x3 grid
+@pytest.mark.parametrize(
+    ("place", "layer", "cell"),
+    [
+        pytest.param({"cell": [0, 1], "layer": 0}, 0, 1, id="row 0 column 1 of a 2x3 grid"),
+        pytest.param({"at": [15.0, 25.0]}, 0, 1, id="a point"),
+        pytest.param({"share": [0.5, 0.5]}, 1, 4, id="shares of the box, top layer pass-through"),
+        pytest.param({"at": [5.0, 5.0]}, 0, 3, id="the top active layer when unset"),
+        pytest.param({"at": [5.0, 5.0], "layer": 1}, 1, 3, id="a written layer"),
+    ],
+)
+def test_the_cell_of_a_well(place, layer, cell):
+    assert well_cell(with_sides(quads()), column(), "W1", well(**place)) == (layer, cell)
 
 
-def test_well_cell_from_absolute_xy():
-    options = well(location={"kind": "absolute_xy", "x": 15.0, "y": 25.0})
-    layer, cell = well_cell(with_sides(quads()), column(), "W1", options)
-    assert (layer, cell) == (0, 1)
+@pytest.mark.parametrize(
+    ("place", "word"),
+    [
+        pytest.param({"at": [500.0, 5.0]}, "outside the mesh domain", id="point outside"),
+        pytest.param({"cell": [0, 0], "layer": 5}, "outside 0..1", id="layer outside"),
+        pytest.param({"cell": [1, 1], "layer": 0}, "targets an inactive cell", id="inactive"),
+        pytest.param({"cell": [9, 0]}, "is outside the", id="row outside"),
+    ],
+)
+def test_a_well_with_no_cell_is_refused(place, word):
+    with pytest.raises(ConfigError, match=word):
+        well_cell(with_sides(quads()), column(), "W1", well(**place))
 
 
-def test_well_cell_from_relative_xy_takes_the_box_of_the_vertices():
-    options = well(location={"kind": "relative_xy", "x_rel": 0.5, "y_rel": 0.5})
-    layer, cell = well_cell(with_sides(quads()), column(), "W1", options)
-    assert (layer, cell) == (1, 4)  # the middle cell is pass-through on layer 0
-
-
-def test_well_layer_unset_takes_the_top_active_cell():
-    options = well(location={"kind": "absolute_xy", "layer": None, "x": 5.0, "y": 5.0})
-    layer, cell = well_cell(with_sides(quads()), column(), "W1", options)
-    assert (layer, cell) == (0, 3)  # x=5, y=5 lands in cell 3, active on its top layer
-
-
-def test_well_cell_refusals():
-    grid = with_sides(quads())
-    with pytest.raises(ConfigError, match="outside the mesh domain"):
-        well_cell(
-            grid, column(), "W1", well(location={"kind": "absolute_xy", "x": 500.0, "y": 5.0})
-        )
-    with pytest.raises(ConfigError, match="layer 5 is outside the grid"):
-        well_cell(grid, column(), "W1", well(location={"kind": "cell", "cell": [5, 0, 0]}))
-    with pytest.raises(ConfigError, match="targets an inactive cell"):
-        well_cell(grid, column(), "W1", well(location={"kind": "cell", "cell": [0, 1, 1]}))
-    with pytest.raises(ConfigError, match="row is outside the grid"):
-        well_cell(grid, column(), "W1", well(location={"kind": "cell", "cell": [0, 9, 0]}))
-    from dataclasses import replace
-
-    with pytest.raises(ConfigError, match="needs a regular grid"):
-        well_cell(replace(grid, shape=None), column(), "W1", well())
+def test_a_cell_address_needs_a_regular_mesh():
+    with pytest.raises(ConfigError, match="needs a regular mesh"):
+        well_cell(replace(with_sides(quads()), shape=None), column(), "W1", well())
 
 
 # -- the rates ---------------------------------------------------------------------------------------
 
 
-def test_well_rates_scalar_repeats():
-    got = well_rates("W1", well(flux=-200.0, units="m3/day"), time_axis(), Path("."))
-    assert np.allclose(got, np.full(3, -200.0 / 86400.0))
+def test_one_rate_repeats_and_reads_its_unit():
+    for written in ({"value": -200.0, "unit": "m3/day"}, "-200 m3/day"):
+        got = well_rates("W1", well(written), time_axis(), Path("."))
+        assert np.allclose(got, np.full(3, -200.0 / 86400.0))
 
 
-def test_well_rates_list_rules():
+def test_a_list_gives_one_rate_per_period():
     t = time_axis()
-    assert well_rates("W1", well(flux=[-1.0, -2.0, -3.0]), t, Path(".")).tolist() == [
-        -1.0,
-        -2.0,
-        -3.0,
-    ]
-    assert well_rates("W1", well(flux=[-7.0]), t, Path(".")).tolist() == [-7.0] * 3
-    with pytest.raises(ConfigError, match="flux length"):
-        well_rates("W1", well(flux=[-1.0, -2.0]), t, Path("."))
-    # one period and a list of several fluxes is a length mismatch, not a rate to average
-    one = time_axis(start="2003-01-01", end="2003-01-30", step=30, unit="day")
-    with pytest.raises(ConfigError, match="flux length \\(3\\) must be 1 or match nper \\(1\\)"):
-        well_rates("W1", well(flux=[-1.0, -2.0, -3.0]), one, Path("."))
-
-
-def test_well_rates_forcing():
-    options = well(flux=None, forcing={"kind": "constant", "value": "-1 m3/h"})
-    got = well_rates("W1", options, time_axis(), Path("."))
-    assert np.allclose(got, np.full(3, -1.0 / 3600.0))
+    assert well_rates("W1", well([-1.0, -2.0, -3.0]), t, Path(".")).tolist() == [-1.0, -2.0, -3.0]
+    for rates in ([-7.0], [-1.0, -2.0]):
+        with pytest.raises(ConfigError, match=f"{len(rates)} values for 3 periods"):
+            well_rates("W1", well(rates), t, Path("."))
 
 
 @settings(max_examples=30, deadline=None)
@@ -133,26 +98,22 @@ def test_a_chronicle_finer_than_the_periods_keeps_its_volume(
 ):
     # a daily chronicle resampled onto wider periods keeps the volume of the run,
     # sum(rate * period length), equal to the volume of the chronicle itself
-    from hydromodpy.time import axis, lengths
+    from hydromodpy.time import lengths
 
     folder = tmp_path_factory.mktemp("well_volume")
     dates = np.arange(np.datetime64("2020-01-01"), np.datetime64("2020-01-13"))
     lines = ["date,value"] + [f"{d},{v}" for d, v in zip(dates, daily_rates, strict=True)]
     (folder / "series.csv").write_text("\n".join(lines) + "\n")
     t = axis("2020-01-01", "2020-01-12", step_days, "day")
-    options = well(flux=None, forcing={"kind": "csv", "path_file": "series.csv", "units": "m3/day"})
+    options = well({"path": "series.csv", "unit": "m3/day"})
     rates = well_rates("W1", options, t, folder)
     volume = float(np.sum(rates * lengths(t)))
     assert volume == pytest.approx(float(np.sum(daily_rates)), rel=1e-12, abs=1e-12)
 
 
-def test_build_wells_keeps_the_table_order_and_the_enabled():
+def test_build_wells_keeps_the_table_order():
     grid = with_sides(quads())
-    wells = {
-        "W2": well(location={"kind": "cell", "cell": [0, 0, 2]}, flux=-2.0),
-        "off": well(enabled=False),
-        "W1": well(flux=-1.0),
-    }
+    wells = {"W2": well(-2.0, cell=[0, 2]), "W1": well()}
     out = build_wells(wells, grid, column(), time_axis(), Path("."))
     assert [w.name for w in out] == ["W2", "W1"]
     assert out[0].cell == 2 and out[1].cell == 1
@@ -160,14 +121,7 @@ def test_build_wells_keeps_the_table_order_and_the_enabled():
 
 
 def test_wells_trait():
-    assert TRAITS["wells"][0] == "flow.sinks_sources"
-
-    class SS:
-        wells = {"W1": well()}
-
-    assert TRAITS["wells"][1](SS()) is True
-
-    class Empty:
-        wells = {}
-
-    assert TRAITS["wells"][1](Empty()) is False
+    key, has = TRAITS["wells"]
+    assert key == "model.wells"
+    assert has({"W1": well()}) is True
+    assert has({}) is False

@@ -1,0 +1,233 @@
+"""A project up to its Model: the site, the data, the mesh, the Model, one function per step.
+
+`prepare(project)` plays them all and `prepare(project, until="mesh")` stops after one. Nothing here
+solves nor writes a run. The site and the data come from their caches when nothing moved, so
+preparing twice is cheap, and a script changes the Model before it runs:
+
+    prepared = prepare(load("project.toml"))
+    drier = replace(prepared.model, recharge=0.8 * prepared.model.recharge)
+    run(prepared.project, model=drier)
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+from pydantic import BaseModel
+
+from hydromodpy.call import Call, check_stop
+from hydromodpy.config.schema import ProjectBase
+from hydromodpy.data.source import Loaded
+from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.grid import Grid
+from hydromodpy.model import Model, ModelOptions, build
+from hydromodpy.model.column import modflow_column
+from hydromodpy.model.initial import restart_heads
+from hydromodpy.model.soil import SoilProduct, soil_of
+from hydromodpy.pipeline.data import DataStep, data_of
+from hydromodpy.pipeline.ground import Ground, ground_of
+from hydromodpy.pipeline.mesh import mesh_of, structures_of
+from hydromodpy.pipeline.site import site_of
+from hydromodpy.runs.options import RunOptions
+from hydromodpy.runs.restart import run_named, state_of
+from hydromodpy.solvers import known_solvers, module_of
+from hydromodpy.terrain.dem import Raster, Site, window_of
+from hydromodpy.time import TimeAxis, axis_of
+
+SAME_BOUNDS_M = 1e-9
+"""Two rasters of the same shape and CRS are on one grid when their edges agree within this."""
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A project and what its steps made. A step not played yet leaves None."""
+
+    project: ProjectBase
+    call: Call
+    site: Site
+    step: DataStep | None = None
+    ground: Ground | None = None
+    soil: SoilProduct | None = None
+    grid: Grid | None = None
+    model: Model | None = None
+
+
+def prepare(project: ProjectBase, call: Call | None = None, *, until: str = "model") -> Prepared:
+    """Play the steps of a project up to one of `STEPS`, and give what each one made."""
+    if until not in STEPS:
+        raise UsageError(f"no step {until!r}, the steps are {', '.join(STEPS)}", code="E001")
+    prepared = prepare_inputs(project, call or Call.local(project.root), until)
+    return prepare_model(prepared, until) if until in ("mesh", "model") else prepared
+
+
+def prepare_inputs(project: ProjectBase, call: Call, until: str = "data") -> Prepared:
+    """The steps that read files and sources: the site, then the data."""
+    with call.clock.span("site"):
+        prepared = Prepared(project, call, site_of(project.site, project.data, call))
+    if until == "site":
+        return prepared
+    check_stop(call)
+    with call.clock.span("data"):
+        return dataclasses.replace(prepared, step=data_of(project, prepared.site, call))
+
+
+def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
+    """The steps that compute: the ground, the mesh, then the Model."""
+    project, call, step = prepared.project, prepared.call, prepared.step
+    check_stop(call)
+    with call.clock.span("mesh"):
+        ground = ground_of(project, call, prepared.site, step.loaded)
+        site = ground.site
+        lines = structures_of(project.mesh, project.model, step.loaded, site, Path(call.root))
+        grid = mesh_of(project.mesh, project.site, site, call, lines)
+    prepared = dataclasses.replace(prepared, site=site, ground=ground, grid=grid)
+    if until == "mesh":
+        return prepared
+    check_stop(call)
+    with call.clock.span("model"):
+        options = project.model.soil
+        soil = None
+        if options is not None:
+            soil = soil_of(step.loaded, options, time_of(project.run), site)
+        model = model_of(project, call, model_site_of(site, ground), grid, step)
+        for label, transport, chosen in transports_of(project):
+            if hasattr(transport, "foresee"):
+                transport.foresee(model, chosen, label)
+    return dataclasses.replace(prepared, soil=soil, model=model)
+
+
+# -- the solvers of a project -----------------------------------------------------------------
+
+
+def solver_of(project: ProjectBase) -> tuple[str, BaseModel]:
+    """The name of the flow solver and its options, with what the transports of the run read."""
+    options = project.solver
+    for _, transport, _ in transports_of(project):
+        if hasattr(transport, "flow_options"):
+            options = transport.flow_options(options)
+    return options.name, options
+
+
+def transports_of(project: ProjectBase) -> list[tuple[str, ModuleType, BaseModel]]:
+    """The transports of the run in their order: label, solver module and options."""
+    known = known_solvers("transport")
+    return [(label, known[o.solver], o) for label, o in project.transport.items()]
+
+
+# -- the Model --------------------------------------------------------------------------------
+
+
+def time_of(run_options: RunOptions) -> TimeAxis:
+    """The period axis of the run."""
+    try:
+        return axis_of(run_options)
+    except ValueError as error:
+        raise ConfigError(f"[run] {error}", code="E101") from None
+
+
+def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
+    """The values of `raster` on the DEM grid of `site`, NaN where it has no data.
+
+    A raster already on the DEM grid is used as it is. A finer raster in the same CRS is
+    averaged onto the DEM cells, because each DEM cell covers several source pixels; any
+    other raster is warped bilinearly.
+    """
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject
+
+    values = np.asarray(raster.values, dtype=float)
+    if raster.nodata is not None:
+        values = np.where(values == float(raster.nodata), np.nan, values)
+    nrows, ncols = values.shape
+    a, _, c, _, e, f = raster.transform
+    src_bounds = (float(c), float(f + e * nrows), float(c + a * ncols), float(f))
+    drows, dcols = site.dem.shape
+    dst_bounds = site.bounds  # (xmin, ymin, xmax, ymax)
+    same_crs = str(raster.crs).strip().lower() == str(site.crs).strip().lower()
+    if (
+        (nrows, ncols) == (drows, dcols)
+        and same_crs
+        and all(abs(src_bounds[i] - dst_bounds[i]) <= SAME_BOUNDS_M for i in range(4))
+    ):
+        return values
+    finer = same_crs and (
+        (src_bounds[2] - src_bounds[0]) * (src_bounds[3] - src_bounds[1]) / (nrows * ncols)
+        < (dst_bounds[2] - dst_bounds[0]) * (dst_bounds[3] - dst_bounds[1]) / (drows * dcols)
+    )
+    out = np.full((drows, dcols), np.nan, dtype=float)
+    reproject(
+        source=values,
+        destination=out,
+        src_transform=from_bounds(*src_bounds, ncols, nrows),
+        src_crs=raster.crs,
+        dst_transform=from_bounds(*dst_bounds, dcols, drows),
+        dst_crs=site.crs,
+        src_nodata=np.nan,
+        dst_nodata=np.nan,
+        resampling=Resampling.average if finer else Resampling.bilinear,
+    )
+    return out
+
+
+def surfaces_of(
+    model: ModelOptions, loaded: dict[str, Loaded], site: Site
+) -> dict[str, np.ndarray]:
+    """The maps the column reads (aquifer thickness or bottom, layer bases), on the DEM grid."""
+    names = model.map_names
+    if not names:
+        return {}
+    return {r.name: _on_dem_grid(r, site) for r in loaded["maps"].rasters if r.name in names}
+
+
+def model_site_of(site: Site, ground: Ground) -> Site:
+    """The site the Model reads: on the regularized bed when the bed was fitted, so the
+    model top and the stream bed never rise downstream. The routing, the catchment and
+    the stored rasters keep the notched ground."""
+    if ground.bed is None:
+        return site
+    dem = np.where(np.isfinite(site.dem), window_of(ground.bed, site), np.nan)
+    return dataclasses.replace(site, dem=dem, routed=ground.bed)
+
+
+def model_of(project: ProjectBase, call: Call, site: Site, grid: Grid, step: DataStep) -> Model:
+    """The Model of the run, on the column rule of the solver and the data the run loaded."""
+    options = project.model
+    prior = None
+    if options.initial.run is not None:
+        parent = run_named(options.initial.run, Path(call.root))
+        prior = state_of(parent, list(options.lakes))
+    model = build(
+        options,
+        time_of(project.run),
+        grid,
+        site,
+        module_of(project.solver.name).COLUMN or modflow_column,
+        loaded=step.loaded,
+        surfaces=surfaces_of(options, step.loaded, site),
+        folder=call.root,
+        prior=prior,
+        extent=project.site.extent,
+        coverage_policy=project.run.outside_record,
+    )
+    if prior is not None:
+        # a restart head that does not fit the cells of this run is refused here
+        restart_heads(
+            prior.head,
+            top=np.asarray(model.column.top, dtype=float),
+            shape=np.asarray(model.column.botm).shape,
+        )
+    return model
+
+
+STEPS = {
+    "site": "the terrain, the streams and the catchment",
+    "data": "the records and the maps",
+    "mesh": "the ground and the cells",
+    "model": "what the solver reads",
+}
+"""The steps before the solver in their order, and what each one makes."""

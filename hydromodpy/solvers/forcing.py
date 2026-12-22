@@ -11,7 +11,7 @@ the Model value is written back at each step for everything the function did not
         depth = step.model.ground - step.head[0]
         return {"recharge": np.where(depth < 0.5, 0.0, step.model.recharge[step.period])}
 
-    run_file("project.toml", forcing=recharge_that_stops_at_the_ground)
+    run(load("project.toml"), forcing=recharge_that_stops_at_the_ground)
 
 The function returns a dict or None. The keys are the names below, in SI: `recharge` and
 `evaporation` are rates in m/s, one number or one value per cell (n,), `wells` is a dict of
@@ -192,10 +192,10 @@ def begin(sim: Sim, function, folder: Path) -> Forcing:
             "give a function of one StepStart argument, or None",
             code="E405",
         )
-    if sim.options.runtime.mf6_runner != "api":
+    if sim.options.runner != "api":
         raise SolverError(
-            'mf6_runner = "subprocess" runs the mf6 program, which cannot take a forcing '
-            'during a run; use mf6_runner = "api"',
+            'runner = "subprocess" runs the mf6 program, which cannot take a forcing '
+            'during a run; use runner = "api"',
             code="E407",
         )
     refuse_ts6_lake_forcings(sim)

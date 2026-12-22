@@ -250,7 +250,8 @@ def requested_families(
 
 def river_margin(options: MeshOptions, pixel: float) -> float:
     """How far [m] a river of a generated Voronoi mesh stays off the lake outlines."""
-    return RIVER_MARGIN_SHARE * max(options.river_cell_size or pixel, pixel)
+    size = options.rivers.cell_size if options.rivers is not None else None
+    return RIVER_MARGIN_SHARE * max(size or pixel, pixel)
 
 
 def follows_shores_by_pairs(options: MeshOptions, inputs: MeshInputs) -> bool:

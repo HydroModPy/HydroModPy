@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hydromodpy.budget import outflow_per_cell, percent_error
+from hydromodpy.budget import outflow_per_cell, percent_error, water_table_altitude
 from hydromodpy.errors import SolverError
 from hydromodpy.fields import FIELDS
 from hydromodpy.grid import cell_polygons
@@ -57,8 +57,39 @@ SAME_TIME = 1.0e-9
 """Relative difference under which two end times are the same step."""
 
 FLOW_UNIT = "m3 s-1"
-UNITS = {"stage": "m", "depth": "m", "volume": "m3", "surface_area": "m2"}
+UNITS = {"stage": "m", "reach_depth": "m", "lake_volume": "m3", "lake_area": "m2"}
 """The observed states and their unit. Every other observation is a flow."""
+
+RAW_STATES = frozenset({"stage", "depth", "volume", "surface_area"})
+"""MODFLOW 6 OBS6 quantity tags that are instantaneous states (sampled at interval end)."""
+
+LAK_SERIES_NAMES = {
+    "volume": "lake_volume",
+    "surface_area": "lake_area",
+    "ext_outflow": "external_outflow",
+    "outlet": "outlet_outflow",
+    "to_mvr": "to_mover",
+    "from_mvr": "from_mover",
+}
+SFR_SERIES_NAMES = {
+    "depth": "reach_depth",
+    "downstream_flow": "discharge",
+    "ext_inflow": "external_inflow",
+    "ext_outflow": "external_outflow",
+    "gw_exchange": "aquifer_to_stream",
+    "to_mvr": "to_mover",
+    "from_mvr": "from_mover",
+}
+REACH_COLUMNS = {
+    "cell2d": "face",
+    "rtp": "bed_top",
+    "rbth": "bed_thickness",
+    "rlen": "length",
+    "rwid": "width",
+    "rgrd": "slope",
+    "rhk": "bed_conductivity",
+    "ustrf": "upstream_fraction",
+}
 
 LEAVES_THE_LAKE = {"ext_outflow", "outlet", "to_mvr"}
 LEAVES_THE_REACH = {"downstream_flow", "ext_outflow", "to_mvr", "gw_exchange"}
@@ -133,10 +164,10 @@ def average_periods(
                 duration += step.dt
                 step_ends.append(step.time)
                 flows = step.terms | step.others
-                if "face_flow" in flows:
+                if "connection_flow" in flows:
                     if slots is None:
                         connections, slots = connection_pairs(*grid_connections(grb))
-                    flows["face_flow"] = flows["face_flow"][slots]
+                    flows["connection_flow"] = flows["connection_flow"][slots]
                 for name, flow in flows.items():
                     volume[name] = volume.get(name, 0.0) + step.dt * flow
                 for zone, cells in zones.items():
@@ -166,7 +197,7 @@ def average_periods(
 def _balance_order(row: tuple[str, str]) -> tuple[bool, bool, str]:
     """The domain before the catchment, the storage before the other terms, then by name."""
     zone, term = row
-    return zone != "domain", not term.startswith("storage"), term
+    return zone != "domain", not term.startswith("budget_storage"), term
 
 
 def mean_of(sim: Sim, name: str) -> np.ndarray:
@@ -233,42 +264,55 @@ def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
     if "heads" not in native:
         raise SolverError(f"{native['name']} did not run yet, call run first", code="E406")
     means = native["means"]
-    start = model.time.start.astype("datetime64[s]").astype(np.int64)
+    start = int(model.time.start.astype("datetime64[s]").astype(np.int64))
     ends = start + np.rint(native["times"]).astype(np.int64)
-    store.write_time(ends)
+    starts = np.concatenate([[start], ends[:-1]]) if ends.size else np.zeros(0, dtype=np.int64)
+    bounds = np.column_stack([starts, ends]) if ends.size else np.zeros((0, 2), dtype=np.int64)
+    steady = np.asarray(model.time.steady, dtype=np.int8)[means.kper]
+    store.write_time(ends, bounds, steady, dated=model.time.dated)
 
     if kept("head"):
         store.write_field("head", native["heads"])
+    if kept("water_table_altitude"):
+        wt = water_table_altitude(mask_sentinels(native["heads"]), model.column.botm)
+        store.write_field("water_table_altitude", wt)
+    wrote_connection = False
     for name, shape in means.shapes.items():
         if kept(name):
             flow = mean_of(sim, name)
             block = max(1, BLOCK_BYTES // (8 * int(np.prod(shape)) or 1))
             for first in range(0, flow.shape[0], block):
                 store.write_field(name, flow[first : first + block], start=first)
+            if name == "connection_flow":
+                wrote_connection = True
     stream = _stream_head_cells(model)
-    if stream.size and "constant_head" in means.shapes and kept("constant_head_stream"):
-        into_stream = np.zeros((means.seconds.size, *means.shapes["constant_head"]))
-        into_stream[..., stream] = mean_of(sim, "constant_head")[..., stream]
+    if stream.size and "budget_constant_head" in means.shapes and kept("constant_head_stream"):
+        into_stream = np.zeros((means.seconds.size, *means.shapes["budget_constant_head"]))
+        into_stream[..., stream] = mean_of(sim, "budget_constant_head")[..., stream]
         store.write_field("constant_head_stream", into_stream)
-    if keep is not None and "connection_cells" in keep:
+    if wrote_connection:
         store.write_field("connection_cells", means.connections.astype(np.int32))
     for name, values in _model_fields(sim).items():
         if kept(name):
             store.write_field(name, values)
+    if hasattr(store, "write_budget_policy"):
+        kept_terms = sorted(n for n in means.shapes if kept(n) and n.startswith("budget_"))
+        store.write_budget_policy("all" if keep is None else "subset", kept_terms)
 
     if means.balance:
-        columns = ["timestep", "zone_id", "component", "flux_in", "flux_out"]
+        columns = ["timestep", "zone_id", "term", "flux_in", "flux_out"]
         frame = pd.DataFrame(means.balance, columns=columns)
         store.write_table("budgets", frame.assign(unit=FLOW_UNIT))
     listing = Path(sim.folder) / f"{native['sim_name']}.lst"
     store.write_table("mass_balance", listing_balance(listing, means.step_ends, native["times"]))
-    metrics = _run_metrics(sim, listing)
-    store.write_table(
-        "metrics",
-        pd.DataFrame(list(metrics.items()), columns=["metric", "value"]).assign(
-            station_id=None, variable="runtime"
-        ),
-    )
+    checks = _run_metrics(sim, listing)
+    if checks:
+        store.write_table(
+            "checks",
+            pd.DataFrame(list(checks.items()), columns=["name", "value"]).assign(
+                solver="modflow6", unit="%"
+            ),
+        )
 
     dates = ends.astype("datetime64[s]").astype("datetime64[ms]") if model.time.dated else None
     lakes, reaches = lake_series(sim), reach_series(sim)
@@ -277,21 +321,30 @@ def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
             store.write_table("timeseries", _series_table(series, dates))
     for lake in model.lakes:
         station = f"lake:{lake.id}"
-        store.write_table("budgets", _exchange(station, "lak_gwf", lakes[station, "gwf_exchange"]))
+        store.write_table(
+            "budgets", _exchange(station, "aquifer_to_lake", lakes[station, "aquifer_to_lake"])
+        )
     for river in model.rivers:
-        total = sum(q for (_, variable), q in reaches.items() if variable == "gw_exchange")
+        total = sum(q for (_, variable), q in reaches.items() if variable == "aquifer_to_stream")
         store.write_table(
             "budgets",
-            _exchange(f"sfr:{river.name}", "sfr_gwf", total + np.zeros(means.seconds.size)),
+            _exchange(
+                f"sfr:{river.name}", "aquifer_to_stream", total + np.zeros(means.seconds.size)
+            ),
         )
-        store.write_table("sfr_reaches", _reach_table(sim))
+        store.write_table("stream_reaches", _reach_table(sim))
 
     at = {"at": str(model.time.ends[-1].astype("datetime64[s]")) if model.time.dated else None}
-    store.write_state("head", native["heads"][-1], at)
-    stages = np.array(list(final_lake_stages(sim).values()))
-    store.write_state("lake_stage", stages, at)
-    if stages.size:
-        store.write_state("lake_state_final/stage", stages)
+    store.write_state("head", native["heads"][-1], at, ("layer", "face"))
+    lake_stages = final_lake_stages(sim)
+    if lake_stages:
+        store.write_state("lake", np.array(list(lake_stages), dtype=str), dimension_names=("lake",))
+        store.write_state(
+            "lake_stage",
+            np.array(list(lake_stages.values()), dtype=np.float64),
+            {"units": "m"},
+            ("lake",),
+        )
 
 
 def _stream_head_cells(model: Model) -> np.ndarray:
@@ -315,11 +368,14 @@ def tensor_angles(model: Model) -> dict[str, np.ndarray]:
 def _model_fields(sim: Sim) -> dict[str, np.ndarray]:
     """The mesh and the hydraulic properties the run used, per layer and cell, in SI."""
     model = sim.model
+    top = np.asarray(model.column.top, dtype=np.float64).reshape(-1)
+    botm = np.atleast_2d(np.asarray(model.column.botm, dtype=np.float64))
     fields = {
-        "idomain": np.asarray(model.column.idomain, dtype=np.int8),
-        "layer_thickness": model.column.thickness,
+        "cell_activity": np.asarray(model.column.idomain, dtype=np.int8),
+        "layer_top": np.vstack([top.reshape(1, -1), botm[:-1]]),
+        "layer_bottom": botm,
         "hydraulic_conductivity": model.K,
-        "hydraulic_conductivity_k33": k33_of(model.K, model.K33, sim.options.process_specific.vka),
+        "hydraulic_conductivity_k33": k33_of(model.K, model.K33, model.K_over_Kv),
         "specific_yield": model.Sy,
         "specific_storage": model.Ss,
     }
@@ -348,7 +404,7 @@ def wells_pumped_percent(sim: Sim) -> float | None:
     MODFLOW 6 reduces a pumping rate when the cell gets dry. None without a well.
     """
     wells, means = sim.model.wells, sim.native["means"]
-    if not wells or "well" not in means.shapes:
+    if not wells or "budget_well" not in means.shapes:
         return None
     asked: dict[tuple[int, int], float] = {}
     for well in wells:
@@ -357,7 +413,7 @@ def wells_pumped_percent(sim: Sim) -> float | None:
     total = sum(abs(volume) for volume in asked.values())
     if total == 0.0:
         return None
-    flow = mean_of(sim, "well")
+    flow = mean_of(sim, "budget_well")
     given = sum(abs(float(flow[:, layer, cell] @ means.seconds)) for layer, cell in asked)
     return 100.0 * given / total
 
@@ -472,7 +528,7 @@ def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
     is_state = np.zeros(len(header), dtype=bool)
     column = {name: i for i, name in enumerate(header)}
     for entry in record["entries"]:
-        is_state[column[entry["obsname"].upper()]] = entry["quantity"] in UNITS
+        is_state[column[entry["obsname"].upper()]] = entry["quantity"] in RAW_STATES
     rows = np.where(np.abs(rows) < NO_OBSERVATION, rows, np.where(is_state, np.nan, 0.0))
     at_end, mean = on_saved_times(rows[:, 0], rows, sim.native["times"])
     values = np.where(is_state, at_end, mean)
@@ -482,9 +538,9 @@ def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
 def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
     """The water balance of each lake, (station, variable) -> (T,), station `lake:<id>`.
 
-    `gwf_exchange` is what the aquifer gives to the lake, summed over its connections, and
+    `aquifer_to_lake` is what the aquifer gives to the lake, summed over its connections, and
     `lake_bed_vertical_exchange` the part that crosses the bed. `cutoff_wall_flow` is the flow
-    under or through the wall of the dam, from the lake side outwards, total and per layer.
+    under or through the wall of the dam, from the lake side outwards, total and per 0-based layer.
     """
     record = _record(sim, "lak") or {}
     series: dict[tuple[str, str], np.ndarray] = {}
@@ -495,13 +551,14 @@ def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
     for entry, values in _observed(sim, "lak"):
         station, quantity = f"lake:{entry['lake_id']}", entry["quantity"]
         if quantity == "lak_connection":  # MODFLOW 6 counts it positive into the aquifer
-            add(station, "gwf_exchange", -values)
+            add(station, "aquifer_to_lake", -values)
             if entry["under_dam"]:
                 add(station, "lake_bed_vertical_exchange", -values)
         else:
-            add(station, quantity, -values if quantity in LEAVES_THE_LAKE else values)
-    if record.get("cutoff_walls") and "face_flow" in sim.native["means"].shapes:
-        flow, faces = mean_of(sim, "face_flow"), sim.native["means"].connections
+            name = LAK_SERIES_NAMES.get(quantity, quantity)
+            add(station, name, -values if quantity in LEAVES_THE_LAKE else values)
+    if record.get("cutoff_walls") and "connection_flow" in sim.native["means"].shapes:
+        flow, faces = mean_of(sim, "connection_flow"), sim.native["means"].connections
         nlay, n = sim.model.column.botm.shape
         slot_of = {(int(a), int(b)): slot for slot, (a, b) in enumerate(faces)}
         for lake_id, wall in record["cutoff_walls"].items():
@@ -512,7 +569,7 @@ def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
                     if slot is not None:  # an inactive cell has no face
                         outwards = flow[:, slot] if a < b else -flow[:, slot]
                         add(f"lake:{lake_id}", "cutoff_wall_flow", outwards)
-                        add(f"lake:{lake_id}:layer{layer + 1}", "cutoff_wall_flow", outwards)
+                        add(f"lake:{lake_id}:layer{layer}", "cutoff_wall_flow", outwards)
     return series
 
 
@@ -528,12 +585,13 @@ def final_lake_stages(sim: Sim) -> dict[str, float]:
 def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
     """The observations of each reach, (station, variable) -> (T,), station `<network>:<n>`.
 
-    n counts from 1. `gw_exchange` is positive when the aquifer feeds the reach.
+    n counts from 0. `aquifer_to_stream` is positive when the aquifer feeds the reach.
     """
     return {
-        (f"{entry['network_id']}:{entry['reach'] + 1}", entry["quantity"]): (
-            -values if entry["quantity"] in LEAVES_THE_REACH else values
-        )
+        (
+            f"{entry['network_id']}:{entry['reach']}",
+            SFR_SERIES_NAMES.get(entry["quantity"], entry["quantity"]),
+        ): (-values if entry["quantity"] in LEAVES_THE_REACH else values)
         for entry, values in _observed(sim, "sfr")
     }
 
@@ -566,7 +624,7 @@ def _exchange(zone: str, term: str, flow: np.ndarray):
         {
             "timestep": np.arange(flow.size),
             "zone_id": zone,
-            "component": term,
+            "term": term,
             "unit": FLOW_UNIT,
             "flux_in": np.maximum(flow, 0.0),
             "flux_out": np.maximum(-flow, 0.0),
@@ -575,19 +633,19 @@ def _exchange(zone: str, term: str, flow: np.ndarray):
 
 
 def _reach_table(sim: Sim):
-    """The geometry of each reach as MODFLOW 6 received it; reaches count from 1."""
+    """The geometry of each reach as MODFLOW 6 received it; reaches and layers count from 0."""
     import pandas as pd
 
     record = _record(sim, "sfr")
     network = record["network_id"]
     return pd.DataFrame(
         [
-            {k: v for k, v in reach.items() if k != "ifno"}
+            {REACH_COLUMNS.get(k, k): v for k, v in reach.items() if k != "ifno"}
             | {
-                "reach_id": f"{network}:{reach['ifno'] + 1}",
+                "reach_id": f"{network}:{reach['ifno']}",
                 "network_id": network,
-                "reach": reach["ifno"] + 1,
-                "downstream": [d + 1 for d in reach["downstream"]],
+                "reach": reach["ifno"],
+                "downstream": [int(d) for d in reach["downstream"]],
             }
             for reach in record["reaches"]
         ]
@@ -613,15 +671,15 @@ def _observation(sim: Sim, request: Request) -> np.ndarray:
         layer, cell = request.cell[0], _flat_cell(sim, request.cell)
         return mask_sentinels(sim.native["heads"][at, layer, cell])
     if name == "discharge" and support == "domain":
-        drained = mean_of(sim, "drain")[at]
-        if "drain_to_mover" in sim.native["means"].shapes:
-            drained = drained + mean_of(sim, "drain_to_mover")[at]
+        drained = mean_of(sim, "budget_drain")[at]
+        if "budget_drain_to_mover" in sim.native["means"].shapes:
+            drained = drained + mean_of(sim, "budget_drain_to_mover")[at]
         return outflow_per_cell(drained).sum(axis=-1)
     if support in ("lake", "reach"):
         lake = support == "lake"
         series = lake_series(sim) if lake else reach_series(sim)
         station = f"lake:{request.key}" if lake else _reach_station(sim, str(request.key))
-        variable = "downstream_flow" if name == "discharge" and not lake else name
+        variable = name
         if (station, variable) not in series:
             raise SolverError(
                 f"no {name} for {support} {request.key!r}; "
@@ -629,7 +687,7 @@ def _observation(sim: Sim, request: Request) -> np.ndarray:
                 code="E406",
             )
         return series[station, variable][at]
-    if name in FIELDS and FIELDS[name].path.startswith("budget/"):
+    if name in FIELDS and name.startswith("budget_"):
         flow = mean_of(sim, name)[at]
         if support == "domain":
             return flow.sum(axis=(1, 2))
@@ -655,7 +713,9 @@ def _flat_cell(sim: Sim, cell: tuple[int, int, int]) -> int:
 
 
 def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
-    """The cell (layer, 0, cell) that holds a point, in its top active layer.
+    """The cell (layer, row, col) that holds a point, in its top active layer.
+
+    On a mesh without rows the row is 0 and the column is the cell.
 
     A point outside the mesh takes the nearest cell within one cell width, because a station
     on the edge of the catchment often falls just out. None farther.
@@ -671,7 +731,8 @@ def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
         polygon = cell_polygons(grid.vertices, grid.cells)[cell]
         if shapely.distance(polygon, shapely.points(*point[0])) > np.sqrt(grid.area[cell]):
             return None
-    return max(int(top_active_layers(sim.model.column.idomain)[cell]), 0), 0, cell
+    layer = max(int(top_active_layers(sim.model.column.idomain)[cell]), 0)
+    return (layer, *divmod(cell, grid.shape[1] if grid.shape else grid.n_cells))
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
@@ -683,34 +744,34 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
 
 
 COMPONENTS = {
-    "RCH": "recharge",
-    "RCHA": "recharge",
-    "RECHARGE": "recharge",
-    "DRN": "drain",
-    "DRAIN": "drain",
-    "DRAINS": "drain",
-    "DRAINS (DRT)": "drain",
-    "DRN-TO-MVR": "drain_to_mover",
-    "LAK-TO-MVR": "lake_to_mover",
-    "SFR-TO-MVR": "stream_to_mover",
-    "MVR": "mover",
-    "WEL": "well",
-    "WELLS": "well",
-    "RIV": "river",
-    "RIVER LEAKAGE": "river",
-    "STREAM LEAKAGE": "stream",
-    "SFR": "stream",
-    "LAK": "lake",
-    "LAKE SEEPAGE": "lake",
-    "CHD": "constant_head",
-    "CONSTANT HEAD": "constant_head",
-    "EVT": "evapotranspiration",
-    "EVTA": "evapotranspiration",
-    "ET": "evapotranspiration",
-    "GHB": "general_head",
-    "HEAD DEP BOUNDS": "general_head",
-    "STORAGE": "storage",
-    "STO-SS": "storage_ss",
-    "STO-SY": "storage_sy",
+    "RCH": "budget_recharge",
+    "RCHA": "budget_recharge",
+    "RECHARGE": "budget_recharge",
+    "DRN": "budget_drain",
+    "DRAIN": "budget_drain",
+    "DRAINS": "budget_drain",
+    "DRAINS (DRT)": "budget_drain",
+    "DRN-TO-MVR": "budget_drain_to_mover",
+    "LAK-TO-MVR": "transfer_lake",
+    "SFR-TO-MVR": "transfer_stream",
+    "MVR": "transfer_mover",
+    "WEL": "budget_well",
+    "WELLS": "budget_well",
+    "RIV": "budget_river",
+    "RIVER LEAKAGE": "budget_river",
+    "STREAM LEAKAGE": "budget_stream",
+    "SFR": "budget_stream",
+    "LAK": "budget_lake",
+    "LAKE SEEPAGE": "budget_lake",
+    "CHD": "budget_constant_head",
+    "CONSTANT HEAD": "budget_constant_head",
+    "EVT": "budget_evapotranspiration",
+    "EVTA": "budget_evapotranspiration",
+    "ET": "budget_evapotranspiration",
+    "GHB": "budget_general_head",
+    "HEAD DEP BOUNDS": "budget_general_head",
+    "STORAGE": "budget_storage",
+    "STO-SS": "budget_storage_elastic",
+    "STO-SY": "budget_storage_yield",
 }
 """Budget record of MODFLOW 6 or MODFLOW-NWT -> its name in `FIELDS`."""

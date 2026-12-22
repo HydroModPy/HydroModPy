@@ -267,29 +267,55 @@ def test_lake_table_refusals(abacus, fragment):
 
 
 def _lake_options(**kw) -> LakeOptions:
-    base = {"enabled": True, "bedleak": 1e-6, "initial_stage": "10 m"}
+    base = {"bed_leakance": 1e-6, "initial_stage": "10 m"}
     base.update(kw)
     return LakeOptions.model_validate(base)
 
 
+# (keys of the lake table, what is read from them) -- one row per way of the table.
+WAYS = [
+    ({"bed": True}, lambda o: (o.bed.reconcile_to_abacus, o.bed.dynamic_area), (True, False)),
+    ({"bed": {"dynamic_area": True}}, lambda o: o.bed.dynamic_area, True),
+    (
+        {"cutoff_wall": {"auto": True, "depth": 3, "leakance": 0}},
+        lambda o: o.cutoff_wall.auto,
+        True,
+    ),
+    (
+        {"cutoff_wall": {"line": "dam.gpkg", "base": "2 m", "K": "1 m/day", "thickness": "50 cm"}},
+        lambda o: (o.cutoff_wall.base, o.cutoff_wall.effective_leakance()),
+        (2.0, 1.0 / 86400.0 / 0.5),
+    ),
+    ({"rainfall": {"by_month": [1] * 12, "unit": "mm/day"}}, lambda o: o.rainfall.unit, "mm/day"),
+]
+
+
+@pytest.mark.parametrize(("keys", "read", "expected"), WAYS)
+def test_every_way_of_the_lake_table_is_read(keys, read, expected):
+    assert read(_lake_options(**keys)) == expected
+
+
+def _weir(**kw) -> dict:
+    return {"type": "weir", "crest": "10 m", "width": "2 m", **kw}
+
+
 def test_lake_outlets_rows():
-    # lakeout is 1-based in the TOML and 0-based (or -1 = external) in the record.
+    # `to` names the receiving lake; the record holds its 0-based number, -1 = external.
     lakes = {
-        "a": _lake_options(
-            outlets=[{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 0}]
-        ),
+        "a": _lake_options(outlets=[_weir()]),
         "b": _lake_options(
             outlets=[
                 {
-                    "kind": "MANNING",
+                    "type": "manning",
                     "invert": "5 m",
                     "width": "1 m",
-                    "rough": 0.03,
+                    "manning": 0.03,
                     "slope": 0.001,
-                    "lakeout": 1,
+                    "to": "a",
                 }
             ]
         ),
+        "c": _lake_options(outlets=[{"type": "specified", "rate": -0.1}]),
     }
     outlets = lake_outlets(lakes)
     assert [
@@ -297,51 +323,66 @@ def test_lake_outlets_rows():
     ] == [
         (0, 0, -1, "WEIR", 10.0, 2.0, 0.0, 0.0),
         (1, 1, 0, "MANNING", 5.0, 1.0, 0.03, 0.001),
+        (2, 2, -1, "SPECIFIED", 0.0, 0.0, 0.0, 0.0),
     ]
 
 
-# (outlets of one lake, fragment) -- outlet routing refusals, ConfigError E101.
-OUTLET_REFUSALS = [
-    (
-        [{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 1}],
-        "routes the lake to itself",
-    ),
-    (
-        [{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 5}],
-        "no matching downstream lake",
-    ),
+# (mover table, expected (receiver kind, 0-based id, rule, amount))
+MOVERS = [
+    ({"lake": "b"}, ("lake", 1, "FACTOR", 1.0)),
+    ({"reach": 3, "rule": "upto", "value": "2 m3/s"}, ("reach", 2, "UPTO", 2.0)),
+    ({"downstream_reach": True, "value": 0.25}, ("reach", -1, "FACTOR", 0.25)),
 ]
 
 
-@pytest.mark.parametrize(("outlets", "fragment"), OUTLET_REFUSALS)
-def test_lake_outlet_refusals(outlets, fragment):
-    with pytest.raises(ConfigError) as exc:
-        lake_outlets({"a": _lake_options(outlets=outlets)})
-    assert exc.value.code == "E101"
-    assert fragment in str(exc.value)
+@pytest.mark.parametrize(("mover", "expected"), MOVERS)
+def test_a_mover_names_its_receiver(mover, expected):
+    lakes = {"a": _lake_options(outlets=[_weir(mover=mover)]), "b": _lake_options()}
+    (o,) = lake_outlets(lakes)
+    assert (o.mover_receiver, o.mover_id, o.mover_type, o.mover_value) == expected
 
 
 def test_reciprocal_weir_refusal():
     lakes = {
-        "a": _lake_options(
-            outlets=[{"kind": "WEIR", "invert": "10 m", "width": "2 m", "lakeout": 2}]
-        ),
-        "b": _lake_options(
-            outlets=[{"kind": "WEIR", "invert": "10 m", "width": "3 m", "lakeout": 1}]
-        ),
+        "a": _lake_options(outlets=[_weir(to="b")]),
+        "b": _lake_options(outlets=[_weir(width="3 m", to="a")]),
     }
     with pytest.raises(ConfigError) as exc:
         lake_outlets(lakes)
     assert exc.value.code == "E101"
-    assert "Reciprocal WEIR outlets" in str(exc.value)
+    assert "Reciprocal weir outlets" in str(exc.value)
+
+
+def test_a_release_is_a_series_of_its_lake():
+    lakes = {
+        "r": _lake_options(
+            outlets=[
+                {"type": "specified", "rate": {"values": [-1.0, -2.0, -3.0]}},
+                {"type": "specified", "rate": "-86400 m3/day"},
+            ]
+        )
+    }
+    grid = row_grid()
+    abacus = {"r": {"stage": [8.0, 12.0], "volume": [100.0, 500.0], "sarea": [50.0, 100.0]}}
+    (lake,) = lake_records(
+        lakes,
+        grid,
+        row_column(grid),
+        {"r": [1]},
+        abacus,
+        time=three_period_time(),
+        folder=Path("."),
+    )
+    assert lake.forcings["release.0"].tolist() == [-1.0, -2.0, -3.0]
+    assert lake.forcings["release.1"].tolist() == [-1.0, -1.0, -1.0]
 
 
 def test_lake_forcings_units_and_steady_hold():
     # 2 m3/day = 2/86400 m3/s; 3 mm/day = 3e-3/86400 m/s. The managed inflow is zero on the
     # steady spin-up period, the rainfall is not managed.
     options = _lake_options(
-        inflow={"kind": "constant", "value": 2.0, "units": "m3/day"},
-        rainfall={"kind": "constant", "value": 3.0, "units": "mm/day"},
+        inflow={"value": 2.0, "unit": "m3/day"},
+        rainfall="3 mm/day",
     )
     forcings = lake_forcings(options, "r", three_period_time(), Path("."))
     assert forcings["inflow"].tolist() == [0.0, 2.0 / 86400.0, 2.0 / 86400.0]
@@ -349,8 +390,8 @@ def test_lake_forcings_units_and_steady_hold():
 
 
 def test_lake_forcings_refuse_a_negative_declared_value():
-    with pytest.raises(ValidationError, match="Lake inflow = -2 is negative"):
-        _lake_options(inflow={"kind": "constant", "value": -2.0, "units": "m3/s"})
+    with pytest.raises(ValidationError, match="must be >= 0"):
+        _lake_options(inflow=-2.0)
 
 
 def test_lake_forcings_refuse_a_negative_series_value():
@@ -364,7 +405,20 @@ def test_lake_forcings_refuse_a_negative_series_value():
             series_values={"inflow": [-2.0, -2.0, -2.0]},
         )
     assert exc.value.code == "E405"
-    assert "Lake inflow = -2" in str(exc.value) and "period 1" in str(exc.value)
+    assert "model.lakes.r.inflow is -2 in period 1" in str(exc.value)
+
+
+def test_a_forcing_both_declared_and_loaded_is_refused():
+    options = _lake_options(withdrawal=1.0)
+    with pytest.raises(ConfigError, match="say the same thing") as exc:
+        lake_forcings(
+            options,
+            "r",
+            three_period_time(),
+            Path("."),
+            series_values={"withdrawal": [1.0, 1.0, 1.0]},
+        )
+    assert exc.value.code == "E101"
 
 
 def test_spillway_seed():
@@ -400,7 +454,7 @@ def test_spillway_seed():
     )
     lakes = {
         "r": _lake_options(
-            outlets=[{"kind": "SPECIFIED", "rate": 0.1, "mover": {"to_downstream_reach": True}}]
+            outlets=[{"type": "specified", "rate": 0.1, "mover": {"downstream_reach": True}}]
         )
     }
     seeds = spillway_seeds(grid, column, {"r": [12]}, lakes, None, (25.0, 25.0))
@@ -412,7 +466,7 @@ def test_lake_records_end_to_end():
     # abacus table and the resolved forcings.
     grid = row_grid()
     column = row_column(grid)
-    lakes = {"r": _lake_options(inflow={"kind": "constant", "value": 1.0, "units": "m3/s"})}
+    lakes = {"r": _lake_options(inflow=1.0)}
     abacus = {"r": {"stage": [8.0, 12.0], "volume": [100.0, 500.0], "sarea": [50.0, 100.0]}}
     records = lake_records(
         lakes,
@@ -448,10 +502,10 @@ def test_exposed_band_runoff_reaches_the_record_or_is_refused():
         sim_sarea=None,
         diagnostics={},
     )
-    carve = {"enabled": True, "dynamic_area": True, "exposed_band_runoff": True}
+    carve = {"dynamic_area": True, "exposed_band_runoff": True}
     build = partial(
         lake_records,
-        {"r": _lake_options(bed_reconstruction=carve)},
+        {"r": _lake_options(bed=carve)},
         grid,
         row_column(grid),
         {"r": [1]},
@@ -477,6 +531,6 @@ def test_the_catchment_rate_is_the_period_mean_in_m_s():
     pixels = np.repeat(mm_day[:, None, None], 2, axis=2)
     soil = Gridded(days, np.array([0.0, 1.0]), np.array([0.0]), pixels, CRS)
     for source in (Loaded("runoff", records=(record,)), soil):
-        rate = catchment_rate(time, source, "runoff", "error")
+        rate = catchment_rate(time, source, "runoff", "refuse")
         np.testing.assert_allclose(rate, want, rtol=1e-12)
-    assert catchment_rate(time, None, "runoff", "error") is None
+    assert catchment_rate(time, None, "runoff", "refuse") is None

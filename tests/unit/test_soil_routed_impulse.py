@@ -45,7 +45,9 @@ def test_a_routed_impulse_matches_the_exponential_reservoir(transit_time_days: f
     precipitation = np.zeros((n_days, 1, 1))
     precipitation[0, 0, 0] = PULSE_MM
     etp = np.zeros((n_days, 1, 1))
-    options = SoilOptions(ru=120.0, transit_time=transit_time_days, spinup="none")
+    options = SoilOptions(
+        capacity="120 mm", transit_time=f"{transit_time_days} days", spinup="none"
+    )
 
     product = compute_soil(
         precipitation,

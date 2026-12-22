@@ -47,8 +47,8 @@ def test_a_mask_without_a_crs_is_refused(scratch):
 def test_every_source_that_declares_a_mask_is_asked_over_it(scratch):
     class Spec(BaseModel):
         source: str = "toy"
-        mask_path: str | None = None
-        station_ids: list[str] | None = None
+        mask: str | None = None
+        stations: list[str] | None = None
 
     seen = []
 
@@ -61,7 +61,7 @@ def test_every_source_that_declares_a_mask_is_asked_over_it(scratch):
         "geology", scratch, bbox=(0.0, 0.0, 9.0, 9.0), crs="EPSG:2154", mask=box(0, 0, 9, 9)
     )
     section = SimpleNamespace(
-        sources=[Spec(), Spec(mask_path=str(mask_file(scratch))), Spec(station_ids=["S1"])]
+        sources=[Spec(), Spec(mask=str(mask_file(scratch))), Spec(stations=["S1"])]
     )
     _load_variable("geology", section, site, Call.local(scratch), {"geology_toy": toy})
     watershed, masked, named = seen
@@ -73,7 +73,7 @@ def test_every_source_that_declares_a_mask_is_asked_over_it(scratch):
 
 def test_the_mask_of_a_section_serves_all_its_sources(scratch):
     section = HydrographyData(
-        sources=[{"source": "file", "path": "network.gpkg"}], mask_path=mask_file(scratch)
+        sources=[{"source": "file", "path": "network.gpkg"}], mask=mask_file(scratch)
     )
     site = SimpleNamespace(
         bounds=(0.0, 0.0, 9.0, 9.0), crs="EPSG:2154", polygons={"watershed": box(0, 0, 9, 9)}
@@ -85,17 +85,17 @@ def test_the_mask_of_a_section_serves_all_its_sources(scratch):
 def test_a_service_asked_for_named_stations_takes_no_box_from_the_mask(scratch):
     class Spec(BaseModel):
         source: str = "toy"
-        mask_path: str | None = None
-        station_ids: list[str] | None = None
+        mask: str | None = None
+        stations: list[str] | None = None
 
     seen = []
 
-    @source("hydrometry", "toy", selectors=("extent", "station_ids"))
+    @source("discharge", "toy", selectors=("extent", "stations"))
     def toy(spec, request, call):
         seen.append(request)
-        return Loaded("hydrometry")
+        return Loaded("discharge")
 
-    request = Request("hydrometry", scratch / "h", crs="EPSG:2154")
-    spec = Spec(mask_path=str(mask_file(scratch)), station_ids=["J0"])
+    request = Request("discharge", scratch / "h", crs="EPSG:2154")
+    spec = Spec(mask=str(mask_file(scratch)), stations=["J0"])
     toy(spec, request, Call.local(scratch))
     assert seen[0].bbox is None

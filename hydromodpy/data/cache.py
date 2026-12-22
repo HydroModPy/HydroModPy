@@ -17,10 +17,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from hydromodpy.errors import DataError
 from hydromodpy.io import atomic_write_text, sha256_file
+from hydromodpy.options import Options
 
 from .lock import (
     UNDETERMINED_LICENSE,
@@ -101,10 +102,10 @@ def data_path_for_sidecar(path: Path) -> Path | None:
     return data if data.suffix.lower() in SIDECAR_DATA_SUFFIXES else None
 
 
-class Sidecar(BaseModel):
+class Sidecar(Options):
     """Provenance of one fetched file, stored next to it as `<file>.json`."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(frozen=True)
 
     source: str
     fetched_at: datetime | None = None
@@ -370,21 +371,21 @@ def _check_pinned(locked: LockedInputs | None, index: Index, row: Row) -> None:
                 f"found {'an empty answer' if row.empty else 'a file'} for {key}, and "
                 "hydromodpy.lock pins "
                 f"{'the file ' + item.path if row.empty else 'an empty answer'} for it. "
-                "Write the lockfile again with `hmp data lock`",
+                "Write the lockfile again with `hmp lock`",
             )
     if row.empty:
         if not pinned:
             reject_frozen(
                 locked,
                 f"forbids data cache rows absent from hydromodpy.lock: {key} (an empty answer). "
-                "Pin it with `hmp data lock`",
+                "Pin it with `hmp lock`",
             )
         return
     match = locked.row(row.variable, row.source, row.station_id, relative(index, row.path))
     if match is None:
         reject_frozen(
             locked,
-            f"forbids data cache rows absent from hydromodpy.lock: {key}. Pin it with `hmp data lock`",
+            f"forbids data cache rows absent from hydromodpy.lock: {key}. Pin it with `hmp lock`",
         )
     if row.sha256 != match.sha256:
         reject_frozen(
@@ -409,14 +410,14 @@ def _check_record(
         reject_frozen(
             locked,
             f"found a file for {key}, and hydromodpy.lock pins an empty answer for it. "
-            "Write the lockfile again with `hmp data lock`",
+            "Write the lockfile again with `hmp lock`",
         )
     pinned = locked.row(variable, source, station_id, path)
     if pinned is None:
         reject_frozen(
             locked,
             "forbids registering a downloaded artefact absent from hydromodpy.lock: "
-            f"{key}. Run once without --frozen, then pin it with `hmp data lock`",
+            f"{key}. Run once without --frozen, then pin it with `hmp lock`",
         )
     if sha256 != pinned.sha256:
         reject_frozen(

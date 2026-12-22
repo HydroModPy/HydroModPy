@@ -114,7 +114,7 @@ def apply_mask(
         return kept, [], []
     if not kept and refuse_empty:
         raise DataError(
-            f"{variable}: every station of source '{name}' lies outside the mask {mask}: {out}. Name stations inside the mask or change mask_path",
+            f"{variable}: every station of source '{name}' lies outside the mask {mask}: {out}. Name stations inside the mask or change mask",
             code="E204",
         )
     message = f"{variable}: {len(out)} station(s) of source '{name}' outside the mask {mask} dropped: {out}."
@@ -146,17 +146,41 @@ def _prefixes(variable: str) -> list[str]:
 
 
 def _location_file(folder: Path, variable: str) -> Path:
-    """`<variable>_file_LOC.*`, or `_custom_` as the bundled example folders spell it."""
+    """The location file of a folder of chronicles.
+
+    `<variable>_file_LOC.*` or `<variable>_custom_LOC.*`, else the only `*_file_LOC.*` or
+    `*_custom_LOC.*` of the folder, else its only `*_LOC.*`. The chronicles then start as
+    the location file does, so a folder keeps the prefix its author gave it.
+    """
+    extensions = ("csv", "shp", "gpkg", "geojson")
     for prefix in _prefixes(variable):
         for kind in ("file", "custom"):
-            for ext in ("csv", "shp", "gpkg", "geojson"):
+            for ext in extensions:
                 candidate = folder / f"{prefix}_{kind}_LOC.{ext}"
                 if candidate.exists():
                     return candidate
+    for pattern in ("*_file_LOC", "*_custom_LOC", "*_LOC"):
+        found = [
+            p
+            for ext in extensions
+            for p in sorted(folder.glob(f"{pattern}.{ext}"))
+            if "EXAMPLE" not in p.stem.upper()
+        ]
+        if len(found) == 1:
+            return found[0]
     raise NotFoundError(
-        f"no {variable}_file_LOC.* (or {variable}_custom_LOC.*) in {folder}. Add the location file of the stations",
+        f"no {variable}_file_LOC.* (or *_LOC.*) in {folder}. Add the location file of the stations",
         code="E211",
     )
+
+
+def _loc_prefix(loc_file: Path) -> str | None:
+    """The prefix before `_file_LOC` or `_custom_LOC` in a location file name, or None."""
+    stem = loc_file.stem
+    for tail in ("_file_LOC", "_custom_LOC"):
+        if stem.endswith(tail):
+            return stem[: -len(tail)]
+    return None
 
 
 def _location_parts(loc_file: Path) -> tuple[Path, ...]:
@@ -177,36 +201,42 @@ def read_places(loc_file: Path, spec: FileOptions) -> list[Place]:
         crs = f"EPSG:{table.crs.to_epsg()}" if table.crs else WGS84
     else:
         table = pd.read_csv(loc_file)
-    wanted = [spec.col_id] if vector else [spec.col_id, spec.col_x, spec.col_y]
+    wanted = [spec.id_column] if vector else [spec.id_column, spec.x_column, spec.y_column]
     if any(col not in table.columns for col in wanted):
         raise DataError(
-            f"location file {loc_file.name} misses one of the columns {wanted}, its columns are {list(table.columns)}. Set col_id, col_x and col_y",
+            f"location file {loc_file.name} misses one of the columns {wanted}, its columns are {list(table.columns)}. Set id_column, x_column and y_column",
             code="E201",
         )
     skip = (
-        {spec.col_id, "geometry"} if vector else {spec.col_id, spec.col_x, spec.col_y, spec.col_crs}
+        {spec.id_column, "geometry"}
+        if vector
+        else {spec.id_column, spec.x_column, spec.y_column, spec.crs_column}
     )
+    fallback_crs = spec.crs or WGS84
     places = []
     for _, row in table.iterrows():
         if vector:
             x, y = float(row.geometry.x), float(row.geometry.y)
         else:
-            x, y = float(row[spec.col_x]), float(row[spec.col_y])
+            x, y = float(row[spec.x_column]), float(row[spec.y_column])
             crs = (
-                str(row.get(spec.col_crs, spec.default_crs))
-                if spec.col_crs in table
-                else spec.default_crs
+                str(row.get(spec.crs_column, fallback_crs))
+                if spec.crs_column in table
+                else fallback_crs
             )
         meta = {k: v for k, v in row.items() if k not in skip and pd.notna(v)}
-        places.append(Place(str(row[spec.col_id]), x, y, crs, meta))
+        places.append(Place(str(row[spec.id_column]), x, y, crs, meta))
     return places
 
 
-def _chronicle_heads(variable: str, station_id: str) -> list[str]:
+def _chronicle_heads(variable: str, station_id: str, extra_prefix: str | None = None) -> list[str]:
     tokens = dict.fromkeys((cache.file_token(station_id), station_id))
+    prefixes = list(
+        dict.fromkeys((*_prefixes(variable), *([extra_prefix] if extra_prefix else ())))
+    )
     return [
         f"{prefix}_{kind}_{token}"
-        for prefix in _prefixes(variable)
+        for prefix in prefixes
         for kind in ("file", "custom")
         for token in tokens
     ]
@@ -258,7 +288,8 @@ def find_chronicle(
     station_id: str,
     known_ids: list[str] = (),
     period: tuple[datetime, datetime] | None = None,
-    col_datetime: str = "datetime",
+    date_column: str = "datetime",
+    extra_prefix: str | None = None,
 ) -> Path | None:
     """The one chronicle of a station in a folder, None when it has none.
 
@@ -268,10 +299,10 @@ def find_chronicle(
     of the period, then the finest step among the same dates. Any other tie is refused
     rather than picked by name order.
     """
-    heads = _chronicle_heads(variable, station_id)
+    heads = _chronicle_heads(variable, station_id, extra_prefix)
     token = cache.file_token(station_id)
     longer = [
-        _chronicle_heads(variable, other)
+        _chronicle_heads(variable, other, extra_prefix)
         for other in known_ids
         if other != station_id and cache.file_token(other).startswith(f"{token}_")
     ]
@@ -287,7 +318,7 @@ def find_chronicle(
     if len(covering) > 1 and len(exact) == 1:
         covering = exact
     if len(covering) > 1:
-        covering = _finest(covering, col_datetime)
+        covering = _finest(covering, date_column)
     if len(covering) == 1:
         return covering[0]
     if period is None:
@@ -309,14 +340,17 @@ def _read_chronicle_csv(path: Path, spec: FileOptions):
     df = pd.read_csv(path)
     rename = {
         col: name
-        for col, name in ((spec.col_datetime, "datetime"), (spec.col_value, "value"))
+        for col, name in ((spec.date_column, "datetime"), (spec.value_column, "value"))
         if col != name and col in df.columns
     }
     df = df.rename(columns=rename)
-    for name, col in (("datetime", spec.col_datetime), ("value", spec.col_value)):
+    for name, key, col in (
+        ("datetime", "date_column", spec.date_column),
+        ("value", "value_column", spec.value_column),
+    ):
         if name not in df.columns:
             raise DataError(
-                f"chronicle {path.name} has no {name} column '{col}', its columns are {list(df.columns)}. Set col_{name}",
+                f"chronicle {path.name} has no {name} column '{col}', its columns are {list(df.columns)}. Set {key}",
                 code="E201",
             )
     df["datetime"] = parse_datetime_column(df["datetime"])
@@ -335,7 +369,7 @@ def _station_unit(place: Place, fallback: str | None, notes: list[str]) -> str:
         )
         return fallback
     raise DataError(
-        f"station {place.id!r} has no unit. Add a 'unit' column to the location file, or set source_unit",
+        f"station {place.id!r} has no unit. Add a 'unit' column to the location file, or set unit",
         code="E201",
     )
 
@@ -355,18 +389,18 @@ def read_chronicles(
 ) -> Loaded:
     """Read the chronicles of a folder, or one chronicle, with their location file.
 
-    The stations are the ones of the location file, narrowed to `spec.station_ids`; a
+    The stations are the ones of the location file, narrowed to `spec.stations`; a
     named station the file does not hold is refused. Each value is converted from the
     unit of its station to `unit`. `clamp` bounds a flow code to integers. A one-row
     chronicle is a constant, expanded to a daily series over the run when
     `expand_constants` and the request has a period. The station mask and
     `refuse_empty` follow `apply_mask`. The climate files pass `default_unit`: a station with no unit
-    is read in it as is, `source_unit` of the entry is left to the grids.
+    is read in it as is, `unit` of the entry is left to the grids.
     """
     import pandas as pd
 
     path = Path(spec.path)
-    path = path if path.is_absolute() else call.data_root / path
+    path = path if path.is_absolute() else call.root / path
     named_file = path.is_file()
     if named_file and path.suffix.lower() != ".csv":
         raise DataError(
@@ -377,17 +411,18 @@ def read_chronicles(
         raise NotFoundError(f"{variable}: data path not found: {path}. Fix path", code="E211")
     folder = path.parent if named_file else path
     loc_file = _location_file(folder, variable)
+    extra_prefix = _loc_prefix(loc_file)
     places = read_places(loc_file, spec)
     known_ids = [p.id for p in places]
-    if spec.station_ids:
-        absent = sorted(set(spec.station_ids) - set(known_ids))
+    if spec.stations:
+        absent = sorted(set(spec.stations) - set(known_ids))
         if absent:
             shown = ", ".join(sorted(known_ids)[:10]) + (", ..." if len(known_ids) > 10 else "")
             raise DataError(
-                f"{variable}: station_ids declares {absent}, absent from {loc_file.name}. Known ids: {shown or '(none)'}. Fix station_ids or the location file",
+                f"{variable}: stations declares {absent}, absent from {loc_file.name}. Known ids: {shown or '(none)'}. Fix stations or the location file",
                 code="E204",
             )
-        places = [p for p in places if p.id in set(spec.station_ids)]
+        places = [p for p in places if p.id in set(spec.stations)]
     if named_file:
         places = [_station_of_file(path, places, variable)]
     period = (request.start, request.end) if request.start and request.end else None
@@ -397,7 +432,9 @@ def read_chronicles(
         chronicle = (
             path
             if named_file
-            else find_chronicle(folder, variable, place.id, known_ids, period, spec.col_datetime)
+            else find_chronicle(
+                folder, variable, place.id, known_ids, period, spec.date_column, extra_prefix
+            )
         )
         if chronicle is None:
             notes.append(f"{variable}: no chronicle for station {place.id}, it is left out")
@@ -406,16 +443,11 @@ def read_chronicles(
         if df.empty:
             continue
         if clamp is None:
-            source_unit = _station_unit(place, default_unit or spec.source_unit, notes)
+            source_unit = _station_unit(place, default_unit or spec.unit, notes)
             declared = str(place.meta.get("unit") or "").strip()
-            if (
-                default_unit is None
-                and spec.source_unit
-                and declared
-                and declared != spec.source_unit
-            ):
+            if default_unit is None and spec.unit and declared and declared != spec.unit:
                 raise DataError(
-                    f"station {place.id!r} has unit {declared!r} in its location file and source_unit = {spec.source_unit!r} in the config. Make them agree",
+                    f"station {place.id!r} has unit {declared!r} in its location file and unit = {spec.unit!r} in the config. Make them agree",
                     code="E201",
                 )
             df["value"] = convert(df["value"], source_unit, unit)
@@ -442,11 +474,11 @@ def read_chronicles(
     kept, dropped, mask_notes = apply_mask(
         records,
         mask_wgs84(request),
-        keep_all=bool(spec.station_ids),
+        keep_all=bool(spec.stations),
         refuse_empty=refuse_empty,
         variable=variable,
         name="file",
-        mask=Path(spec.mask_path).name if spec.mask_path else "the watershed",
+        mask=Path(spec.mask).name if spec.mask else "the watershed",
     )
     notes.extend(mask_notes)
     return Loaded(
@@ -463,14 +495,14 @@ def _station_of_file(chronicle: Path, places: list[Place], variable: str) -> Pla
     if len(places) != 1:
         ids = ", ".join(p.id for p in places[:10]) or "none"
         raise DataError(
-            f"{variable}: {chronicle.name} is the chronicle of one station, and the source reads {len(places)} ({ids}). Name its station in station_ids",
+            f"{variable}: {chronicle.name} is the chronicle of one station, and the source reads {len(places)} ({ids}). Name its station in stations",
             code="E204",
         )
     (place,) = places
     parsed = parse_chronicle_name(chronicle.name)
     if parsed is not None and parsed["id"] not in {place.id, cache.file_token(place.id)}:
         raise DataError(
-            f"{variable}: {chronicle.name} is named for station {parsed['id']}, and the source reads station {place.id}. Point the path at the chronicle of {place.id}, or set station_ids to {parsed['id']}",
+            f"{variable}: {chronicle.name} is named for station {parsed['id']}, and the source reads station {place.id}. Point the path at the chronicle of {place.id}, or set stations to {parsed['id']}",
             code="E204",
         )
     return place

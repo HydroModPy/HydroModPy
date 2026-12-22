@@ -1,0 +1,21 @@
+# A project to start from. `hmp run project.toml` plays it: a synthetic catchment,
+# one steady period then a year of monthly recharge, solved offline in a few seconds.
+# Every key below is its shortest form; `hmp explain model.K` tells the other ones.
+
+[run]
+name = "demo"
+start = 2001-01-01
+end = 2001-12-31
+step = "1 month"
+first_period = "steady"
+
+[site]
+crs = "EPSG:2154"
+synthetic = { size = [1000, 1000], cells = [10, 10], shape = "linear", base_elevation = 20, right_to_left_amplitude = 5 }
+
+[model]
+thickness = "30 m"
+K = "1e-4 m/s"
+Sy = 0.05
+drain = true
+recharge = { values = [1.0, 0.4, 0.9, 1.6, 0.2, 0.0, 0.1, 0.0, 0.5, 1.2, 1.4, 0.7], unit = "mm/day" }

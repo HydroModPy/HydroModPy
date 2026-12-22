@@ -1,7 +1,7 @@
 """Spatial supports: domain zone partitions and area fractions per mesh cell.
 
-A support divides the model extent into named zones via axis bands, concentric rings,
-catchment zones, or raster/polygon geology maps. `zone_fractions` computes the share of each
+A support divides the model extent into named zones: bands, concentric rings, or the classes
+of a raster or polygon geology map. `zone_fractions` computes the share of each
 zone inside every cell of a grid:
 - meshes conforming to zone boundaries (`exact_faces`) assign each cell whole to its engine
   zone once majority agreement reaches `CELL_ZONE_AGREEMENT`;
@@ -15,12 +15,13 @@ floating-point precision in projected CRS. Lengths are in metres.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cache
-from typing import Annotated, Literal
+from itertools import pairwise
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from hydromodpy.data.geology import classes_of
 from hydromodpy.data.source import Loaded
@@ -29,7 +30,8 @@ from hydromodpy.grid import Grid, cell_polygons, cell_type, geometry
 from hydromodpy.mesh.inputs import MAP_GRID_M, GeologyLines
 from hydromodpy.mesh.linework import band_zones, contact_lines, ring_zones
 from hydromodpy.mesh.quality import DECLARATIONS
-from hydromodpy.units import as_length
+from hydromodpy.options import Options
+from hydromodpy.units import as_length, kind_of, parse, read_si
 
 CELL_ZONE_AGREEMENT = 0.99  # min cell share where engine zone must match majority support zone
 ORIGIN_STEP_M = 1000.0  # km-rounded origin shift for numerically stable polygon overlays
@@ -161,7 +163,10 @@ def geology_zones(geology: Loaded | None) -> RasterZones | VectorZones | None:
         return vector_zones("geology", geology.features.geometry, labels, keys)
     if geology.rasters:
         raster = geology.rasters[0]
-        return raster_zones("geology", raster.values, classes_of(raster), raster.transform)
+        return raster_zones(
+            "geology", raster.values, classes_of(raster), raster.transform,
+            samples=getattr(geology, "samples", 8),
+        )  # fmt: skip
     return None
 
 
@@ -358,179 +363,94 @@ def zone_fractions(grid: Grid, support: Support) -> ZoneFractions:
 # -- options, builders and contacts ------------------------------------------------------
 
 
-def _cuts(values: list, mode: str, key: str, kind: str) -> list[float]:
-    out = []
-    for index, raw in enumerate(values):
-        if mode == "relative":
-            cut = float(raw)
-            if not 0.0 < cut < 1.0:
-                raise ValueError(f"Relative {kind} {key} must lie in (0, 1).")
-        else:
-            try:
-                cut = as_length(raw)
-            except ValueError as error:
-                raise ValueError(f"domain.supports.{key}[{index}]: {error}") from error
-            if not cut > 0.0:
-                raise ValueError(f"Absolute {kind} {key} must be > 0.")
-        out.append(cut)
-    return out
+class ZoneOptions(Options):
+    """[model.zones.<name>] zones cut by lines or by circles, and the name of each zone.
 
+    `x` and `y` cut bands across the domain and `radii` cuts rings around `centre`. A cut is a
+    coordinate or a radius in m, or a share of the extent of the domain as a text ("30 %"); the
+    share of a radius is of the largest circle inside the domain.
+    """
 
-def _check_cuts(cuts: list[float], labels: list[str], key: str) -> None:
-    if cuts != sorted(cuts) or len(set(cuts)) != len(cuts):
-        raise ValueError(
-            f"domain.supports.<id>.{key} must be strictly increasing without duplicates."
-        )
-    if any(not label.strip() for label in labels):
-        raise ValueError("domain.supports.<id>.labels cannot contain empty values.")
-    if len(labels) != len(cuts) + 1:
-        raise ValueError(f"domain.supports.<id>.labels must have length len({key}) + 1.")
-    if len({label.strip() for label in labels}) != len(labels):
-        raise ValueError("domain.supports.<id>.labels cannot contain duplicates.")
+    choices = ({"x": (), "y": (), "radii": ("centre",)},)
 
-
-class BandsOptions(BaseModel):
-    """[domain.supports.<id>] axis-aligned zone bands."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["generated_bands"]
-    axis: Literal["x", "y"] = "x"
-    coordinate_mode: Literal["relative", "absolute"] = "relative"
-    breaks: list[float | str] = Field(default_factory=list)
-    labels: list[str] = Field(default_factory=list)
-    default_cell_samples_per_axis: int = Field(8, ge=2)
+    x: list[float | str] | None = Field(None, min_length=1, description="Eastings of the cuts.")
+    y: list[float | str] | None = Field(None, min_length=1, description="Northings of the cuts.")
+    radii: list[float | str] | None = Field(None, min_length=1, description="Radii of the cuts.")
+    centre: tuple[float, float] | None = Field(
+        None, description="Centre, the one of the domain when unset, m."
+    )
+    names: list[str] = Field(
+        description="Name of each zone, in the order of the cuts, one more than them."
+    )
+    samples: int = Field(8, ge=2, description="Points per side of a cell that measure the zones.")
 
     @model_validator(mode="after")
-    def _coherent(self) -> BandsOptions:
-        _check_cuts(
-            _cuts(self.breaks, self.coordinate_mode, "breaks", "generated_bands"),
-            self.labels,
-            "breaks",
-        )
+    def _one_name_per_zone(self) -> ZoneOptions:
+        cuts = self.cuts
+        if not cuts:
+            raise ValueError("write the cuts of the zones, in x, y or radii")
+        _within((0.0, 1.0), cuts, "the domain")
+        if len(self.names) != len(cuts) + 1 or len(set(self.names)) != len(self.names):
+            raise ValueError(f"{len(cuts)} cuts make {len(cuts) + 1} zones, give each its own name")
         return self
 
-
-class RingsOptions(BaseModel):
-    """[domain.supports.<id>] concentric zone rings around a centre."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["generated_rings"]
-    coordinate_mode: Literal["relative", "absolute"] = "relative"
-    radii: list[float | str] = Field(default_factory=list)
-    labels: list[str] = Field(default_factory=list)
-    center_x: float | None = Field(None, description="Centre easting, m.")
-    center_y: float | None = Field(None, description="Centre northing, m.")
-    default_cell_samples_per_axis: int = Field(8, ge=2)
-
-    @model_validator(mode="after")
-    def _coherent(self) -> RingsOptions:
-        _check_cuts(
-            _cuts(self.radii, self.coordinate_mode, "radii", "generated_rings"),
-            self.labels,
-            "radii",
-        )
-        return self
+    @property
+    def cuts(self) -> list[float | str]:
+        """The cuts as written."""
+        return self.x or self.y or self.radii or []
 
 
-class CatchmentZonesOptions(BaseModel):
-    """[domain.supports.<id>] zones from the geographic catchment step."""
+def _within(span: tuple[float, float], cuts: list[float | str], what: str) -> list[float]:
+    """The cuts in m, a share (`"30 %"`) read along `span`. They increase, strictly inside it.
 
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["catchment_zones"]
-    source_zone_id: str = Field("catchment", min_length=1)
-    default_cell_samples_per_axis: int = Field(8, ge=2)
-
-
-class GeologyOptions(BaseModel):
-    """[domain.supports.<id>] classes of `[data.geology]`."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["geology"]
-
-
-SupportOptions = Annotated[
-    BandsOptions | RingsOptions | CatchmentZonesOptions | GeologyOptions,
-    Field(discriminator="kind"),
-]
+    A length is checked against the span only when the span is the one of the domain.
+    """
+    low, high = span
+    found, known = [], span != (0.0, 1.0)
+    for cut in cuts:
+        share = isinstance(cut, str) and kind_of(parse(cut)[1]) == "fraction"
+        value = low + read_si(cut, "fraction") * (high - low) if share else as_length(cut)
+        if (share or known) and not low < value < high:
+            raise ValueError(f"the cut {cut!r} is outside {what}, from {low:g} to {high:g}")
+        found.append((value, share))
+    for one, two in pairwise(found):
+        if one[1] == two[1] and one[0] >= two[0]:
+            raise ValueError(f"the cuts {cuts} must increase")
+    return [value for value, _ in found]
 
 
 def build_support(
-    sid: str,
-    options: BandsOptions | RingsOptions | CatchmentZonesOptions | GeologyOptions,
-    bounds: tuple[float, float, float, float],
-    zones: Mapping[str, RasterZones | VectorZones] | None = None,
-) -> Support:
-    """Resolve one `[domain.supports.<id>]` entry on DEM `bounds = (xmin, ymin, xmax, ymax)`."""
+    name: str, options: ZoneOptions, bounds: tuple[float, float, float, float]
+) -> Bands | Rings:
+    """The bands or the rings of one [model.zones] entry on the domain `(xmin, ymin, xmax, ymax)`."""
     xmin, ymin, xmax, ymax = bounds
-    if isinstance(options, BandsOptions):
-        low, high = (xmin, xmax) if options.axis == "x" else (ymin, ymax)
-        cuts = _cuts(options.breaks, options.coordinate_mode, "breaks", "generated_bands")
-        if options.coordinate_mode == "relative":
-            cuts = [low + c * (high - low) for c in cuts]
-        if any(c <= low or c >= high for c in cuts):
-            raise ConfigError(
-                f"Band breaks must lie strictly inside {options.axis} extent ({low}, {high}).",
-                code="E101",
-            )
-        labels = tuple(label.strip() for label in options.labels)
-        return Bands(sid, options.axis, tuple(cuts), labels, options.default_cell_samples_per_axis)
-    if isinstance(options, RingsOptions):
-        cx = 0.5 * (xmin + xmax) if options.center_x is None else float(options.center_x)
-        cy = 0.5 * (ymin + ymax) if options.center_y is None else float(options.center_y)
+    try:
+        if options.radii is None:
+            axis = "x" if options.x is not None else "y"
+            span = (xmin, xmax) if axis == "x" else (ymin, ymax)
+            cuts = _within(span, options.cuts, "the domain")
+            return Bands(name, axis, tuple(cuts), tuple(options.names), options.samples)
+        cx, cy = options.centre or (0.5 * (xmin + xmax), 0.5 * (ymin + ymax))
         largest = min(cx - xmin, xmax - cx, cy - ymin, ymax - cy)
         if largest <= 0.0:
-            raise ConfigError(
-                "Ring centre must lie strictly inside the domain extent.", code="E101"
-            )
-        radii = _cuts(options.radii, options.coordinate_mode, "radii", "generated_rings")
-        if options.coordinate_mode == "relative":
-            radii = [r * largest for r in radii]
-        if any(r >= largest for r in radii):
-            raise ConfigError(
-                "Ring radii must lie strictly inside the largest inscribed circle.", code="E101"
-            )
-        labels = tuple(label.strip() for label in options.labels)
-        return Rings(sid, (cx, cy), tuple(radii), labels, options.default_cell_samples_per_axis)
-    name = options.source_zone_id if isinstance(options, CatchmentZonesOptions) else "geology"
-    found = (zones or {}).get(name)
-    if found is None:
-        if name == "geology":
-            raise ConfigError(
-                f"[domain.supports.{sid}] requires [data.geology] listed in data.types.",
-                code="E102",
-            )
-        raise ConfigError(f"Catchment support {sid!r} requires domain zone {name!r}.", code="E102")
-    if isinstance(options, CatchmentZonesOptions):
-        found = replace(found, samples=options.default_cell_samples_per_axis)
-    return replace(found, id=sid)
+            raise ValueError(f"the centre ({cx:g}, {cy:g}) is outside the domain")
+        radii = _within((0.0, largest), options.cuts, "the largest circle of the domain")
+    except ValueError as error:
+        raise ConfigError(f"[model.zones.{name}] {error}, change it", code="E101") from None
+    return Rings(name, (cx, cy), tuple(radii), tuple(options.names), options.samples)
 
 
 def support_contacts(
-    options: BandsOptions | RingsOptions | CatchmentZonesOptions | GeologyOptions,
-    bounds: tuple[float, float, float, float],
-) -> GeologyLines | None:
-    """Zone contact lines for bands or rings on `bounds`, or None for external supports."""
-    if isinstance(options, BandsOptions):
-        breaks = _cuts(options.breaks, options.coordinate_mode, "breaks", "generated_bands")
-        zones = band_zones(
-            options.axis,
-            breaks,
-            [label.strip() for label in options.labels],
-            bounds,
-            relative=options.coordinate_mode == "relative",
+    support: Bands | Rings, bounds: tuple[float, float, float, float]
+) -> GeologyLines:
+    """The lines between the bands or the rings of a support, on `bounds`."""
+    if isinstance(support, Bands):
+        return contact_lines(
+            band_zones(support.axis, support.cuts, support.keys, bounds, relative=False)
         )
-    elif isinstance(options, RingsOptions):
-        radii = _cuts(options.radii, options.coordinate_mode, "radii", "generated_rings")
-        zones = ring_zones(
-            radii,
-            [label.strip() for label in options.labels],
-            bounds,
-            centre=(options.center_x, options.center_y),
-            relative=options.coordinate_mode == "relative",
-        )
-    else:
-        return None
-    return contact_lines(zones)
+    return contact_lines(
+        ring_zones(support.cuts, support.keys, bounds, centre=support.centre, relative=False)
+    )
 
 
 def vector_contacts(zones: VectorZones) -> GeologyLines:

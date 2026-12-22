@@ -1,4 +1,4 @@
-"""The river reaches of [flow.sinks_sources.sfr.<id>]: the resolved network the SFR package reads.
+"""The river reaches of [model.streams.<id>]: the resolved network the SFR package reads.
 
 A network is traced on the river network of the site (the reaches of `terrain/reaches`,
 split here onto the cells of the mesh) or declared explicitly through `reaches`. On a mesh
@@ -24,18 +24,12 @@ from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid, cell_polygons
 from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.column import Column, top_active_layer
-from hydromodpy.model.dated import ConstantForcing, period_values
+from hydromodpy.model.dated import period_values
 from hydromodpy.model.descent import Descent
-from hydromodpy.model.streams_options import (
-    ReachNetworkOptions,
-    ReachWidth,
-    ReachWidthByOrder,
-    ReachWidthConstant,
-)
+from hydromodpy.model.streams_options import ReachNetworkOptions, ReachWidth
 from hydromodpy.model.streams_rectify import rectify_reaches
-from hydromodpy.terrain.site import missing_threshold_refusal
+from hydromodpy.terrain.site import missing_streams_refusal
 from hydromodpy.time import TimeAxis
-from hydromodpy.units import to_si
 
 MIN_PIECE_LENGTH_M = 1.0e-6
 """A share shorter than this [m] is a corner graze, not a reach."""
@@ -111,10 +105,10 @@ class LinePiece:
 
 def reach_width(width: ReachWidth, *, strahler: int, area_km2: float) -> float:
     """One reach width [m] from the law, clamped to the declared orders."""
-    if isinstance(width, ReachWidthConstant):
+    if width.value is not None:
         return float(width.value)
-    if isinstance(width, ReachWidthByOrder):
-        by_order = {int(order): float(w) for order, w in width.widths.items()}
+    if width.by_order is not None:
+        by_order = {int(order): float(w) for order, w in width.by_order.items()}
         if strahler in by_order:
             return by_order[strahler]
         below = [order for order in by_order if order < strahler]
@@ -451,9 +445,9 @@ def resolve_trace_network(
     return freeze_network(
         name,
         records,
-        rbth=options.streambed_thickness,
-        rhk=to_si(options.streambed_k, options.streambed_k_unit, "velocity"),
-        man=options.manning,
+        rbth=float(options.bed_thickness),
+        rhk=float(options.bed_K),
+        man=float(options.manning),
     )
 
 
@@ -494,19 +488,13 @@ def resolve_explicit_network(
             )
         cellid: tuple[int, int] | None = None
         if row.cell is not None and connected:
-            if row.cell.kind != "cell":
-                raise ConfigError(
-                    f"{row_location}.cell supports the cell-based location ([lay, row, col]) "
-                    "for explicit reaches; coordinate locations are reserved for the "
-                    "delineated path.",
-                    code="E101",
-                )
-            lay, row_i, col = row.cell.cell
             if grid.shape is None:
                 raise ConfigError(
-                    f"{row_location}.cell [lay, row, col] addressing needs a structured grid.",
+                    f"{row_location}.cell [row, col] addressing needs a regular grid.",
                     code="E101",
                 )
+            row_i, col = row.cell
+            lay = row.layer
             nrow, ncol = grid.shape
             nlay = int(idomain.shape[0])
             # a column past the last wraps into the next row, a layer past the last reads out
@@ -517,7 +505,7 @@ def resolve_explicit_network(
                 raise ConfigError(f"{row_location}.cell col is outside the grid.", code="E101")
             if not 0 <= lay < nlay:
                 raise ConfigError(
-                    f"{row_location}.cell layer {lay} is outside the grid: valid layers are "
+                    f"{row_location}.layer {lay} is outside the grid: valid layers are "
                     f"0..{nlay - 1} (0-based).",
                     code="E101",
                 )
@@ -539,7 +527,7 @@ def resolve_explicit_network(
                 "rtp": float(row.top),
                 "upstream": upstream,
                 "downstream": downstream,
-                "ustrf": float(row.ustrf),
+                "ustrf": float(row.upstream_fraction),
                 "is_headwater": not upstream,
                 "is_terminal_to_lake": False,
                 "terminal_lake": None,
@@ -549,9 +537,9 @@ def resolve_explicit_network(
     return freeze_network(
         name,
         records,
-        rbth=options.streambed_thickness,
-        rhk=to_si(options.streambed_k, options.streambed_k_unit, "velocity"),
-        man=options.manning,
+        rbth=float(options.bed_thickness),
+        rhk=float(options.bed_K),
+        man=float(options.manning),
     )
 
 
@@ -652,8 +640,8 @@ def bed_profile(
         if low > high:
             raise SolverError(
                 f"{location} reach {i} has no room for a streambed in its cell: the aquifer is "
-                f"thinner there than bed_incision + streambed_thickness; lower bed_incision, "
-                f"thin streambed_thickness, or deepen the layer.",
+                f"thinner there than bed_incision + bed_thickness; lower bed_incision, "
+                f"thin bed_thickness, or deepen the layer.",
                 code="E405",
             )
         lo[i], hi[i] = low, high
@@ -732,7 +720,7 @@ def reach_forcings(
     folder: Path,
     *,
     location: str,
-    coverage_policy: str = "error",
+    coverage_policy: str = "refuse",
 ) -> dict[str, np.ndarray]:
     """The per-period forcings, one (nper, n) SI array per declared forcing.
 
@@ -785,7 +773,7 @@ def diversion_records(
     folder: Path,
     *,
     location: str,
-    coverage_policy: str = "error",
+    coverage_policy: str = "refuse",
 ) -> dict[str, np.ndarray]:
     """The diversion arrays of `ReachNetwork` from `diversions`, empty without any.
 
@@ -808,33 +796,26 @@ def diversion_records(
                 "in the downstream of that reach.",
                 code="E101",
             )
-        forcing = diversion.divflow
+        forcing = diversion.value
         if forcing is None:
             continue
-        share = diversion.cprior == "FRACTION"
-        if share and (
-            forcing.units is not None
-            or (isinstance(forcing, ConstantForcing) and isinstance(forcing.value, str))
-        ):
-            raise ConfigError(
-                f"{here}.divflow is a share for FRACTION; write it without unit.", code="E101"
-            )
+        share = diversion.rule == "fraction"
         flows[:, index] = period_values(
             forcing,
             time,
-            "discharge",
+            "fraction" if share else "discharge",
             folder,
             coverage_policy=coverage_policy,
-            label=f"{here}.divflow",
+            label=f"{here}.value",
         )
         upper = 1.0 if share else np.inf
         if not np.all((flows[:, index] >= 0.0) & (flows[:, index] <= upper)):
             bounds = "a share in [0, 1]" if share else "0 or more [m3/s]"
-            raise ConfigError(f"{here}.divflow must be {bounds}.", code="E101")
+            raise ConfigError(f"{here}.value must be {bounds}.", code="E101")
     return {
         "diversion_source": np.array([d.reach - 1 for d in options.diversions], dtype=np.int64),
         "diversion_target": np.array([d.to_reach - 1 for d in options.diversions], dtype=np.int64),
-        "diversion_rule": np.array([d.cprior for d in options.diversions]),
+        "diversion_rule": np.array([d.rule.upper() for d in options.diversions]),
         "diversion_flow": flows,
     }
 
@@ -874,16 +855,11 @@ def terminal_reaches(network: ReachNetwork, *, location: str) -> np.ndarray:
 
 
 def check_network_options(options: ReachNetworkOptions, *, location: str) -> None:
-    """Refuse a non-positive bed and the options that need another way to build the network."""
+    """Refuse the options that need another way to build the network."""
     if options.rectify_on_mesh and (options.reaches or not options.connected_to_aquifer):
         raise ConfigError(
             f"{location}.rectify_on_mesh re-draws a traced network on aquifer cells; remove "
             "the reaches table and keep connected_to_aquifer = true, or set it to false.",
-            code="E101",
-        )
-    if options.streambed_thickness <= 0.0:
-        raise ConfigError(
-            f"{location}.streambed_thickness must be > 0, got {options.streambed_thickness}.",
             code="E101",
         )
     if options.diversions and not options.reaches:
@@ -929,51 +905,67 @@ def resolve_network(
         )
     else:
         raise ConfigError(
-            f"{location} has neither an explicit reaches table nor a bound reach_trace; run "
-            "the river-network delineation step before the model build "
-            "(geographic.river_network.enabled = true).",
+            f"{location} has neither an explicit reaches table nor a bound reach_trace; "
+            "write [site] streams to delineate the river network.",
             code="E101",
         )
     assert_reciprocal(network, location=location)
     return apply_bed_profile(network, column, options, location=location)
 
 
-def refuse_a_river_mesh_without_a_threshold(geographic, mesh, flow) -> str | None:
+def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | None:
     """A mesh that follows the rivers, with no threshold to draw them.
 
     A triangulation read from a file needs the rivers only for an active stream boundary.
     """
-    if geographic.source_mode == "synthetic" or geographic.river_network.enabled:
+    if geographic.synthetic is not None or geographic.streams is not None:
         return None
     if mesh.engine == "regular":
         return None
-    if mesh.triangle is not None and mesh.triangle.path is not None:
-        stream = flow.bc.get("stream")
-        if stream is None or not stream.enabled:
+    if mesh.path is not None:
+        if "stream" not in model.boundaries:
             return None
-        needed_by = "The 'stream' boundary on a [mesh.triangle] path mesh"
+        needed_by = "The 'stream' boundary on a mesh read from [mesh] path"
     elif mesh.engine in LUMPED:
         return None
     elif mesh.families.rivers == "cell":
         needed_by = f"[mesh] engine = {mesh.engine!r} with families.rivers = 'cell'"
-    elif any(zone.where == "height_above_stream" for zone in mesh.refinement_zone):
-        needed_by = "[[mesh.refinement_zone]] where = 'height_above_stream'"
+    elif any(zone.above_stream is not None for zone in mesh.zones):
+        needed_by = "[[mesh.zones]] above_stream"
     else:
         return None
-    return missing_threshold_refusal(geographic.river_network, needed_by)
+    return missing_streams_refusal(geographic.streams, needed_by)
 
 
-TRAITS = {
-    "sfr": (
-        "flow.sinks_sources.sfr",
-        lambda sfr: any(options.enabled for options in sfr.values()),
-    ),
-}
-"""The `sfr` trait: on when one [flow.sinks_sources.sfr.<id>] table is enabled."""
+def refuse_unknown_lake_names(model) -> str | None:
+    """A lake named by an outlet, a mover or a network is one of [model.lakes], and another one."""
+    named = []
+    for lake_id, lake in model.lakes.items():
+        for i, outlet in enumerate(lake.outlets):
+            where = f"model.lakes.{lake_id}.outlets[{i}]"
+            mover_lake = None if outlet.mover is None else outlet.mover.lake
+            for key, name in ((f"{where}.to", outlet.to), (f"{where}.mover.lake", mover_lake)):
+                if name == lake_id:
+                    return f"{key} = {name!r} sends the lake into itself"
+                named.append((key, name))
+    named += [
+        (f"model.streams.{net_id}.outflow_to_lake", net.outflow_to_lake)
+        for net_id, net in model.streams.items()
+    ]
+    for key, name in named:
+        if name is not None and name not in model.lakes:
+            known = ", ".join(sorted(model.lakes)) or "none"
+            return f"{key} = {name!r} names no lake (known: {known})"
+    return None
+
+
+TRAITS = {"sfr": ("model.streams", bool)}
+"""The `sfr` trait: on when `[model.streams]` declares at least one network."""
 
 RULES = {
     "refuse_a_river_mesh_without_a_threshold": (
-        ("geographic", "mesh", "flow"),
+        ("site", "mesh", "model"),
         refuse_a_river_mesh_without_a_threshold,
     ),
+    "refuse_unknown_lake_names": (("model",), refuse_unknown_lake_names),
 }

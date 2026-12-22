@@ -1,27 +1,25 @@
 """Depth profile of a field parameter: a factor of the depth under the ground, exp(-z / zc) or tabulated.
 
-`[flow.param.<id>.field_vertical_profile]` multiplies the value of a property by a factor
-`f(depth)`. Depth is 0 at the ground and positive downward. A layer reads the factor at one
+`profile` of a property multiplies its value by a factor `f(depth)`. Depth is 0 at the ground and positive downward. A layer reads the factor at one
 depth of its own, which `layer_depths` gives from the interfaces of the column.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
-from hydromodpy.units import as_length
+from hydromodpy.options import Options
+from hydromodpy.units import Length
 
 
 def vertical_factor(profile: VerticalProfile, depth: np.ndarray) -> np.ndarray:
     """The factor of `profile` at `depth`, an array of depths in m, 0 or more."""
     depth = np.asarray(depth, dtype=float)
-    if profile.kind == "none":
-        return np.ones_like(depth)
-    if profile.kind == "exponential":
-        out = np.exp(-depth / float(profile.characteristic_depth))
+    if profile.depth is not None:
+        out = np.exp(-depth / float(profile.depth))
         return out if profile.min_factor is None else np.maximum(out, float(profile.min_factor))
     nodes = np.asarray(profile.depths, dtype=float)
     factors = np.asarray(profile.factors, dtype=float)
@@ -47,100 +45,64 @@ def layer_depths(profile: VerticalProfile, interfaces: np.ndarray) -> np.ndarray
         "base": bases,
         "surface_then_base": np.vstack([ground[None, :], bases[1:]]),
     }
-    depth = np.maximum(0.0, ground - point[profile.depth_at])
-    if profile.characteristic_depth_high is None:
+    depth = np.maximum(0.0, ground - point[profile.read_at])
+    if profile.depth_high is None:
         return depth
-    low, high = float(profile.characteristic_depth), float(profile.characteristic_depth_high)
+    low, high = float(profile.depth), float(profile.depth_high)
     length = np.interp(ground, [float(profile.ground_low), float(profile.ground_high)], [low, high])
     return depth * low / length
 
 
-GRADED = ("characteristic_depth_high", "ground_low", "ground_high")
-"""The keys that grade the decay length of an exponential profile with the ground elevation."""
+class VerticalProfile(Options):
+    """`profile` of a property: an exponential decay of length `depth`, or a table of factors.
 
+    With `depth_high`, the decay length grows with the altitude of the ground, from `depth` at
+    `ground_low` to `depth_high` at `ground_high`.
+    """
 
-def _length_or_none(value):
-    return None if value is None else as_length(value)
-
-
-OptionalLength = Annotated[float | None, BeforeValidator(_length_or_none)]
-
-
-class VerticalProfile(BaseModel):
-    """[flow.param.<id>.field_vertical_profile] a factor of the depth, set on one property."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["none", "exponential", "tabulated"] = "none"
-    characteristic_depth: OptionalLength = Field(
-        None, description="Decay length of an exponential profile, in m."
+    shorthand = "depth"
+    choices = (
+        {
+            "depth": ("min_factor", "depth_high", "ground_low", "ground_high"),
+            "depths": ("factors", "interpolation"),
+        },
     )
-    min_factor: float | None = Field(
-        None, description="Floor of an exponential factor, from 0 to 1."
-    )
-    characteristic_depth_high: OptionalLength = Field(
-        None, description="Decay length at or above ground_high, in m."
-    )
-    ground_low: OptionalLength = Field(
-        None, description="Ground elevation of the short decay length, in m."
-    )
-    ground_high: OptionalLength = Field(
-        None, description="Ground elevation of the long decay length, in m."
-    )
-    depth_at: Literal["middle", "top", "base", "surface_then_base"] = Field(
-        "middle",
-        description="Where a layer reads the profile: middle, top, base, or ground then base.",
-    )
-    depths: list[float] | None = Field(
-        None, min_length=1, description="Depth nodes of a tabulated profile, in m, the first is 0."
+
+    depth: Length | None = Field(None, gt=0, description="Decay length, m.")
+    min_factor: float | None = Field(None, ge=0, le=1, description="Least factor at depth.")
+    depth_high: Length | None = Field(None, gt=0, description="Decay length on high ground, m.")
+    ground_low: Length | None = Field(None, description="Ground altitude where depth holds, m.")
+    ground_high: Length | None = Field(None, description="Ground altitude of depth_high, m.")
+    depths: list[Length] | None = Field(
+        None, min_length=1, description="Depths of a table, m, from 0."
     )
     factors: list[float] | None = Field(
-        None, min_length=1, description="Factors at the depths, the first is 1."
+        None, min_length=1, description="Factors at the depths, from 1."
     )
     interpolation: Literal["linear", "step"] = Field(
-        "linear", description="Interpolation of a tabulated profile."
+        "linear", description="Between two depths of a table."
+    )
+    read_at: Literal["middle", "top", "base", "surface_then_base"] = Field(
+        "middle",
+        description="Depth a layer reads: its middle, top or base, or the ground for the first layer and the base for the others.",
     )
 
     @model_validator(mode="after")
     def _coherent(self) -> VerticalProfile:
-        if self.kind == "none":
-            return self
-        graded = [getattr(self, key) for key in GRADED]
+        graded = (self.depth_high, self.ground_low, self.ground_high)
         if any(v is not None for v in graded):
-            if self.kind != "exponential":
-                raise ValueError(f"{', '.join(GRADED)} grade an exponential profile only")
             if any(v is None for v in graded):
-                raise ValueError(f"vertical_profile needs {', '.join(GRADED)} together")
+                raise ValueError("write depth_high, ground_low and ground_high together")
             if self.ground_high <= self.ground_low:
-                raise ValueError("vertical_profile.ground_high must be above ground_low")
-        if self.kind == "exponential":
-            if self.characteristic_depth is None:
-                raise ValueError("kind='exponential' requires 'characteristic_depth'")
-            if not np.isfinite(self.characteristic_depth) or self.characteristic_depth <= 0.0:
-                raise ValueError("vertical_profile.characteristic_depth must be > 0")
-            if self.min_factor is not None and not 0.0 <= self.min_factor <= 1.0:
-                raise ValueError("vertical_profile.min_factor must be in [0, 1]")
-            if self.characteristic_depth_high is not None and (
-                not np.isfinite(self.characteristic_depth_high)
-                or self.characteristic_depth_high <= 0.0
-            ):
-                raise ValueError("vertical_profile.characteristic_depth_high must be > 0")
+                raise ValueError("ground_high must be above ground_low")
+        if self.depth is not None:
             return self
-        if self.depths is None:
-            raise ValueError("kind='tabulated' requires 'depths'")
-        if self.factors is None:
-            raise ValueError("kind='tabulated' requires 'factors'")
-        depths = np.asarray(self.depths, dtype=float)
-        factors = np.asarray(self.factors, dtype=float)
-        if depths.size != factors.size:
-            raise ValueError("tabulated depths/factors must have the same length")
-        if not (np.all(np.isfinite(depths)) and np.all(np.isfinite(factors))):
-            raise ValueError("tabulated depths/factors must be finite")
-        if np.any(depths < 0.0):
-            raise ValueError("vertical_profile depths must be >= 0")
-        if np.any(np.diff(depths) <= 0.0):
-            raise ValueError("vertical_profile depths must be strictly increasing")
-        if not np.isclose(float(depths[0]), 0.0):
-            raise ValueError("vertical_profile tabulated first depth must be 0.0")
-        if not np.isclose(float(factors[0]), 1.0):
-            raise ValueError("vertical_profile tabulated factor at depth 0.0 must be 1.0")
+        if self.depths is None or self.factors is None:
+            raise ValueError("write the decay length depth, or a table with depths and factors")
+        if len(self.depths) != len(self.factors):
+            raise ValueError("depths and factors must have the same length")
+        if self.depths[0] != 0.0 or np.any(np.diff(self.depths) <= 0.0):
+            raise ValueError("depths must start at 0 and increase")
+        if not np.isclose(self.factors[0], 1.0):
+            raise ValueError("the factor at the ground must be 1, the value of the property itself")
         return self

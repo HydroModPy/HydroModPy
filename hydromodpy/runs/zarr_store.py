@@ -1,28 +1,32 @@
-"""The store of a run folder: fields in `fields.zarr`, the final state, the Parquet tables.
+"""The store of a run folder: flat `fields.zarr`, `final_state.zarr`, and `tables/*.parquet`.
 
-It meets the `Store` port of `store.py`. `fields.zarr` follows CF-1.11 and UGRID-1.0:
-the `face` and `layer` axes are written once at the root, every field of `FIELDS` at its
-registered path, and the mesh, terrain and model add their arrays beside them through
-`write_array`. Time-varying float fields are float32 in the compact precision, rounded to
-16 kept mantissa bits. The relative rounding error is at most 2**-17 (7.6e-6), so a head
-of 100 m is held within 1 mm. They are chunked by about 1 MiB and compressed by Blosc zstd
-with bit shuffle. `final_state/` holds the last head as float64, so a restart reads it
-exactly. A table merges its new rows over the rows on disk, last one wins on the key.
+It meets the `Store` port of `store.py`. `fields.zarr` is one flat Zarr 3 root group
+following CF-1.11, ACDD-1.3, and UGRID-1.0 so xugrid and QGIS read it directly without
+HydroModPy. Terrain rasters sit under `terrain/<name>/` with their own `x`, `y`, and `crs`.
+Time-varying float fields are float32 in compact precision, rounded to 16 kept mantissa
+bits (relative rounding error at most 2**-17, about 1 mm on a 100 m head), chunked by
+about 1 MiB and compressed with Blosc zstd bitshuffle. `final_state.zarr` holds the last
+head, lake stages with their ids, and solute concentrations in float64 for exact restart.
+Each Parquet table lives in `tables/<name>.parquet` with per-column units in Arrow field
+metadata and `FORMAT = 1` in its footer.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+from pydantic import Field as OptionField
 
 from hydromodpy.errors import ResultsError
-from hydromodpy.fields import DIMENSIONS, FIELDS, cf_attributes
+from hydromodpy.fields import DIMENSIONS, FIELDS, cf_attributes, solute_slug
 from hydromodpy.io import write_parquet
+from hydromodpy.options import Options
 from hydromodpy.store import (
+    FORMAT,
     KEPT_MANTISSA_BITS,
-    SCHEMA_VERSION,
     TABLES,
     Precision,
     arrow_schema,
@@ -39,29 +43,96 @@ TIME_ATTRS = {
     "units": "seconds since 1970-01-01T00:00:00Z",
     "calendar": "proleptic_gregorian",
     "standard_name": "time",
-    "long_name": "Simulation time",
+    "long_name": "Time at the end of each saved interval",
     "axis": "T",
 }
-FACE_ATTRS = {
-    "long_name": "Index of a cell along the face axis of the fields",
+TIME_BOUNDS_ATTRS = {
+    "units": "seconds since 1970-01-01T00:00:00Z",
+    "calendar": "proleptic_gregorian",
+    "long_name": "Start and end of each saved time interval",
+}
+PERIOD_STEADY_ATTRS = {
+    "long_name": "Steady-state flag for each saved instant (0 transient, 1 steady)",
     "units": "1",
-    "comment": "Position along the face axis of every field array, and row of mesh/face_node_connectivity.",
+    "flag_values": [0, 1],
+    "flag_meanings": "transient steady",
+}
+FACE_ATTRS = {
+    "long_name": "Zero-based index of a mesh cell along the face axis",
+    "units": "1",
 }
 LAYER_ATTRS = {
-    "long_name": "Model layer index, 0 at the top of the aquifer",
+    "long_name": "Zero-based model layer index, 0 at the top of the aquifer",
     "units": "1",
     "positive": "down",
 }
 QUANTIZATION_ATTRS = {
     "algorithm": "bitround",
-    "implementation": "hydromodpy.store.round_mantissa: round to nearest, ties to even, from float64, then an exact cast to float32",
+    "implementation": (
+        "hydromodpy.store.round_mantissa: round to nearest, ties to even, from float64, "
+        "then exact cast to float32"
+    ),
 }
-FINAL_STATE_SCHEMA = "hydromodpy.final_state.v1"
+
+
+class Study(Options):
+    """[study] ACDD-1.3 discovery metadata attached to the run store."""
+
+    title: str | None = OptionField(None, description="Short title of the modelling study.")
+    objective: str | None = OptionField(None, description="Scientific summary of the study.")
+    site: str | None = OptionField(None, description="Name of the place, as people write it.")
+    reference: str | None = OptionField(None, description="Page or paper that describes the site.")
+    keywords: list[str] = OptionField(default_factory=list, description="Words to find it by.")
+    creators: list[str] = OptionField(default_factory=list, description="Authors of the study.")
+    contact: str | None = OptionField(None, description="Contact email or address.")
+    license: str | None = OptionField(None, description="License identifier or URL.")
+    doi: str | None = OptionField(None, description="Digital Object Identifier of the study.")
+    attribution: str | None = OptionField(None, description="Funding or data acknowledgement.")
+
+
+def acdd_attributes(study: Study | None, run_id: str) -> dict[str, object]:
+    """ACDD-1.3 global attributes built from `[study]` and the run identifier."""
+    attrs: dict[str, object] = {
+        "id": run_id,
+        "date_created": datetime.now(UTC).replace(microsecond=0).isoformat(),
+        "history": "Created by HydroModPy",
+    }
+    if study is None:
+        return attrs
+    mapping = {
+        "title": study.title,
+        "summary": study.objective,
+        "site_name": study.site,
+        "references": study.reference,
+        "keywords": ", ".join(study.keywords) or None,
+        "creator_name": ", ".join(study.creators) or None,
+        "creator_email": study.contact,
+        "license": study.license,
+        "doi": study.doi,
+        "acknowledgement": study.attribution,
+    }
+    for key, value in mapping.items():
+        if value:
+            attrs[key] = value
+    return attrs
+
+
+def _clean_attrs(attrs: dict[str, object]) -> dict[str, object]:
+    """Strip None values and convert booleans to integers so NetCDF4 export never fails."""
+    out: dict[str, object] = {}
+    for key, value in attrs.items():
+        if value is None or key == "_FillValue":
+            continue
+        if isinstance(value, bool):
+            out[key] = int(value)
+        else:
+            out[key] = value
+    return out
 
 
 def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
     """Chunks of about 1 MiB: whole time steps when one fits, else a slice of cells."""
-    n_t, rest = shape[0], tuple(max(1, size) for size in shape[1:])  # no face in a mesh of one cell
+    n_t, rest = shape[0], tuple(max(1, size) for size in shape[1:])
     per_step = int(np.prod(rest)) * itemsize
     if per_step <= CHUNK_BYTES:
         return (max(1, min(n_t, CHUNK_BYTES // max(per_step, 1))), *rest)
@@ -81,17 +152,17 @@ class FolderStore:
     """The store of one run folder."""
 
     folder: Path
-    sim_id: str
+    run_id: str
     n_cells: int
     n_layers: int
     precision: Precision = "compact"
     footer: dict[str, str] = field(default_factory=dict)
     defaults: dict[str, dict[str, object]] = field(default_factory=dict)
+    study: Study | None = None
     n_time: int | None = None
 
     def root(self):
-        """The root group of fields.zarr, created with its CF conventions and its `face`
-        and `layer` axes when the file does not exist yet."""
+        """The flat root group of `fields.zarr`, created with CF/ACDD/UGRID metadata and axes."""
         import zarr
 
         path = self.folder / "fields.zarr"
@@ -99,11 +170,15 @@ class FolderStore:
             return zarr.open_group(str(path), mode="r+")
         group = zarr.open_group(str(path), mode="w", zarr_format=3)
         group.attrs.update(
-            {
-                "Conventions": "CF-1.11, ACDD-1.3, UGRID-1.0",
-                "n_cells": self.n_cells,
-                "n_layers": self.n_layers,
-            }
+            _clean_attrs(
+                {
+                    "Conventions": "CF-1.11, ACDD-1.3, UGRID-1.0",
+                    "format": FORMAT,
+                    "n_cells": int(self.n_cells),
+                    "n_layers": int(self.n_layers),
+                    **acdd_attributes(self.study, self.run_id),
+                }
+            )
         )
         face = group.create_array(
             "face", shape=(self.n_cells,), dtype="int32", dimension_names=["face"]
@@ -117,39 +192,93 @@ class FolderStore:
         layer.attrs.update(LAYER_ATTRS)
         return group
 
-    def write_time(self, ends_epoch_s: np.ndarray) -> None:
-        """Write the `time` axis: the end of each period, in seconds since the epoch."""
+    def write_time(
+        self,
+        ends_epoch_s: np.ndarray,
+        bounds_epoch_s: np.ndarray | None = None,
+        steady: np.ndarray | None = None,
+        dated: bool = True,
+    ) -> None:
+        """Write `time` (end of each saved interval), optional `time_bounds` and `period_steady`."""
         values = np.asarray(ends_epoch_s, dtype=np.int64)
         group = self.root()
-        if "time" in group:
-            del group["time"]
+        for existing in ("time", "time_bounds", "period_steady"):
+            if existing in group:
+                del group[existing]
         time = group.create_array(
             "time", shape=values.shape, dtype="int64", dimension_names=["time"]
         )
-        time[:] = values
-        time.attrs.update(TIME_ATTRS)
+        if values.size:
+            time[:] = values
+        attrs = dict(TIME_ATTRS)
+        if bounds_epoch_s is not None:
+            bounds = np.asarray(bounds_epoch_s, dtype=np.int64)
+            if bounds.shape != (values.size, 2):
+                raise ValueError(
+                    f"time_bounds has shape {bounds.shape}, expected ({values.size}, 2)"
+                )
+            arr = group.create_array(
+                "time_bounds",
+                shape=bounds.shape,
+                dtype="int64",
+                dimension_names=["time", "two"],
+            )
+            if bounds.size:
+                arr[:] = bounds
+            arr.attrs.update(TIME_BOUNDS_ATTRS)
+            attrs["bounds"] = "time_bounds"
+        time.attrs.update(attrs)
+        if steady is not None:
+            flags = np.asarray(steady, dtype=np.int8)
+            if flags.shape != values.shape:
+                raise ValueError(f"period_steady has shape {flags.shape}, expected {values.shape}")
+            arr = group.create_array(
+                "period_steady", shape=flags.shape, dtype="int8", dimension_names=["time"]
+            )
+            if flags.size:
+                arr[:] = flags
+            arr.attrs.update(PERIOD_STEADY_ATTRS)
         group.attrs["time_epoch"] = "1970-01-01T00:00:00Z"
+        group.attrs["dated"] = int(bool(dated))
+        if dated and values.size:
+            t_start = int(bounds_epoch_s[0, 0]) if bounds_epoch_s is not None else int(values[0])
+            group.attrs["time_coverage_start"] = datetime.fromtimestamp(t_start, UTC).isoformat()
+            group.attrs["time_coverage_end"] = datetime.fromtimestamp(
+                int(values[-1]), UTC
+            ).isoformat()
         self.n_time = int(values.size)
 
-    def write_field(
-        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+    def write_budget_policy(
+        self, policy: str, kept_terms: tuple[str, ...] | list[str] | None = None
     ) -> None:
-        """Write a field of `FIELDS` at its registered path.
+        """Record at the root of `fields.zarr` which budget terms were kept."""
+        group = self.root()
+        group.attrs["budget_policy"] = str(policy)
+        if kept_terms is not None:
+            group.attrs["kept_terms"] = list(kept_terms)
 
-        A time-varying field is rounded to the store precision and written from the
-        `start` period on; a static field is written whole, with its sentinels masked.
-        The time axis is written first. `species` names the solute of a concentration, stored
-        under `concentration/<species>`.
+    def write_field(
+        self,
+        name: str,
+        values: np.ndarray,
+        start: int = 0,
+        species: str | None = None,
+        transport: str | None = None,
+    ) -> None:
+        """Write a field of `FIELDS` at its flat root name (`concentration_<slug>` with species).
+
+        Time-varying fields are rounded to the store precision and written from time index
+        `start`; static fields are written whole with sentinels masked.
         """
         check_field(name)
         f = FIELDS[name]
-        path = f.path if species is None else f"{f.path}/{species}"
+        key = name if species is None else f"{name}_{solute_slug(species)}"
         group = self.root()
         timed = f.shape.startswith("time")
         data = stored(values, self.precision) if timed else mask_sentinels(values)
         if timed and self.n_time is None:
             raise ValueError(f"write_time before the time-varying field {name}")
-        if path not in group:
+        if key not in group:
             shape = (self.n_time, *data.shape[1:]) if timed else data.shape
             rounded = timed and data.dtype == np.float32 and self.precision == "compact"
             kw = (
@@ -157,15 +286,22 @@ class FolderStore:
                 if timed
                 else {}
             )
+            fill = -128 if name == "cell_activity" else (np.nan if data.dtype.kind == "f" else 0)
             array = group.create_array(
-                path,
+                key,
                 shape=shape,
                 dtype=data.dtype,
-                fill_value=np.nan if data.dtype.kind == "f" else 0,
+                fill_value=fill,
                 dimension_names=list(DIMENSIONS[f.shape]),
                 **kw,
             )
             attrs = cf_attributes(name)
+            if "crs" not in group:
+                attrs.pop("grid_mapping", None)
+            if species is not None:
+                attrs["solute"] = str(species)
+            if transport is not None:
+                attrs["transport"] = str(transport)
             if rounded:
                 attrs |= {
                     "quantization": "quantization_info",
@@ -174,8 +310,8 @@ class FolderStore:
                 if "quantization_info" not in group:
                     info = group.create_array("quantization_info", shape=(), dtype="int32")
                     info.attrs.update(QUANTIZATION_ATTRS)
-            array.attrs.update(attrs)
-        array = group[path]
+            array.attrs.update(_clean_attrs(attrs))
+        array = group[key]
         if timed:
             array[start : start + data.shape[0]] = data
         else:
@@ -190,13 +326,7 @@ class FolderStore:
         fill_value: object = None,
         compressors=None,
     ) -> None:
-        """Write one static array at `path` of fields.zarr, creating its parent groups.
-
-        For the arrays the mesh, the terrain and the model add beside the fields of
-        `FIELDS` (UGRID topology, a raster on its own x/y grid, the descent masks):
-        `path` is the Zarr path, `dimension_names` its CF axes, `attrs` its attributes.
-        A float array fills with 0.0 unless `fill_value` says otherwise.
-        """
+        """Write one static array at `path` of `fields.zarr`, creating parent groups if needed."""
         group = self.root()
         *parents, name = path.split("/")
         for part in parents:
@@ -204,6 +334,9 @@ class FolderStore:
         data = np.asarray(values)
         if name in group:
             del group[name]
+        raw_attrs = dict(attrs or {})
+        if fill_value is None and "_FillValue" in raw_attrs:
+            fill_value = raw_attrs["_FillValue"]
         if fill_value is None:
             fill_value = 0.0 if data.dtype.kind == "f" else (False if data.dtype.kind == "b" else 0)
         array = group.create_array(
@@ -216,29 +349,57 @@ class FolderStore:
         )
         if data.size:
             array[...] = data
-        array.attrs.update(attrs or {})
+        array.attrs.update(_clean_attrs(raw_attrs))
 
-    def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
-        """Write one array of `final_state/` as float64, so a restart reads it exactly."""
+    def write_state(
+        self,
+        name: str,
+        values: np.ndarray,
+        attrs: dict[str, object] | None = None,
+        dimension_names: tuple[str, ...] = (),
+    ) -> None:
+        """Write one array of `final_state.zarr` in float64 (or string ids) for exact restart."""
         import zarr
 
-        path = self.folder / "final_state"
+        path = self.folder / "final_state.zarr"
         group = zarr.open_group(str(path), mode="a", zarr_format=3)
-        group.attrs.update({"schema": FINAL_STATE_SCHEMA, **(attrs or {})})
-        data = mask_sentinels(np.asarray(values, dtype=np.float64))
+        raw_attrs = dict(attrs or {})
+        root_attrs: dict[str, object] = {"format": FORMAT}
+        if "at" in raw_attrs:
+            at_val = raw_attrs.pop("at")
+            if at_val is not None:
+                root_attrs["at"] = str(at_val)
+        group.attrs.update(_clean_attrs(root_attrs))
+        arr = np.asarray(values)
         if name in group:
             del group[name]
-        array = group.create_array(name, shape=data.shape, dtype="float64", compressors=[blosc()])
+        if arr.dtype.kind in "UST":
+            data = arr.astype(str)
+            array = group.create_array(
+                name,
+                shape=data.shape,
+                dtype=str,
+                dimension_names=list(dimension_names),
+            )
+        else:
+            data = mask_sentinels(np.asarray(arr, dtype=np.float64))
+            array = group.create_array(
+                name,
+                shape=data.shape,
+                dtype="float64",
+                fill_value=np.nan,
+                dimension_names=list(dimension_names),
+                compressors=[blosc()],
+            )
         if data.size:
             array[...] = data
+        if raw_attrs:
+            array.attrs.update(_clean_attrs(raw_attrs))
 
     def write_table(self, name: str, frame) -> None:
-        """Write one table of `TABLES` as `tables.parquet/<name>.parquet`.
-
-        The declared defaults fill the empty cells of the frame, the new rows merge over
-        the rows on disk and the last one wins on the primary key.
-        """
+        """Write one table of `TABLES` as `tables/<name>.parquet` with units and format footer."""
         import pandas as pd
+        import pyarrow as pa
 
         frame = frame.copy()
         for column, value in self.defaults.get(name, {}).items():
@@ -246,22 +407,20 @@ class FolderStore:
                 frame[column] = frame[column].where(frame[column].notna(), value)
             else:
                 frame[column] = value
-        frame = conform(name, frame, self.sim_id)
-        path = self.folder / "tables.parquet" / f"{name}.parquet"
+        frame = conform(name, frame, self.run_id)
+        path = self.folder / "tables" / f"{name}.parquet"
         pk = list(TABLES[name].pk)
         if path.exists():
             frame = pd.concat([pd.read_parquet(path), frame], ignore_index=True)
         frame = frame.drop_duplicates(pk, keep="last")
         meta = {
             "hmp.schema": name,
-            "hmp.schema_version": SCHEMA_VERSION,
+            "hmp.format": str(FORMAT),
             "hmp.pk": ",".join(pk),
             "Conventions": "CF-1.11",
-            "sim_id": self.sim_id,
+            "run_id": self.run_id,
             **self.footer,
         }
-        import pyarrow as pa
-
         try:
             write_parquet(path, frame.reset_index(drop=True), meta, schema=arrow_schema(name))
         except (pa.ArrowInvalid, pa.ArrowTypeError) as error:
@@ -269,3 +428,15 @@ class FolderStore:
                 f"table {name} does not fit its columns in TABLES ({error}), fix the frame",
                 code="E901",
             ) from None
+
+
+def write_layer(folder: Path, name: str, frame) -> None:
+    """tables/<name>.parquet: a GeoDataFrame as GeoParquet, with the box of each row and `FORMAT`."""
+    import pyarrow.parquet as pq
+
+    target = folder / "tables" / f"{name}.parquet"
+    target.parent.mkdir(exist_ok=True)
+    frame.to_parquet(target, write_covering_bbox=True)
+    table = pq.read_table(target)
+    footer = {**(table.schema.metadata or {}), b"hmp.format": str(FORMAT).encode()}
+    pq.write_table(table.replace_schema_metadata(footer), target)

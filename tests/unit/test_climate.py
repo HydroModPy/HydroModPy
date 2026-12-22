@@ -43,7 +43,7 @@ def folder_of(scratch: Path, variable: str, ids, files: dict[str, str], unit="mm
     [
         ("radiation", "atmospheric", "MJ/m2/d"),
         ("precipitation", "liquid", "mm/day"),
-        ("etp", "", "mm/day"),
+        ("pet", "", "mm/day"),
     ],
 )
 def test_the_sim2_products_name_their_parts(variable, key, unit):
@@ -61,7 +61,7 @@ def test_the_source_table_holds_every_pair_of_the_nine_variables():
     for variable in climate.VARIABLES:
         for source in ("file", "url", "sim2"):
             assert f"{variable}_{source}" in pairs
-    for variable in ("precipitation", "etp", "recharge", "runoff"):
+    for variable in ("precipitation", "pet", "recharge", "runoff"):
         assert f"{variable}_explore2" in pairs
 
 
@@ -78,7 +78,7 @@ def test_a_chronicle_in_a_source_unit_is_converted_to_mm_day(scratch):
         unit="m/s",
     )
     loaded = climate.SOURCES["runoff_file"](
-        climate.FileSeries(source="file", path=folder, station_ids=["A"]),
+        climate.FileSeries(source="file", path=folder, stations=["A"]),
         request(scratch, "runoff"),
         Call.local(scratch),
     )
@@ -405,19 +405,20 @@ def test_an_end_anchored_alias_is_stamped_at_its_period_start():
 def test_the_options_read_a_toml_table():
     data = climate.PrecipitationData.model_validate(
         {
-            "date_start": "2015-01-01",
-            "date_end": "2020-12-31",
+            "start": "2015-01-01",
+            "end": "2020-12-31",
             "sources": [
-                {"source": "sim2", "extent": "watershed", "components": ["liquid", "solid"]},
+                {"source": "sim2", "components": ["liquid", "solid"]},
                 {"source": "explore2", "path": "p.nc"},
             ],
         }
     )
     assert data.sources[0].components == ["liquid", "solid"]
-    closure = climate.VolumeClosureOptions.model_validate(
-        {"factor": "gauge", "window": {"start": "2010-01-01", "end": "2011-01-01"}}
+    closure = climate.ClosureOptions.model_validate(
+        {"station": "J001", "start": "2010-01-01", "end": "2011-01-01"}
     )
-    assert closure.window.end.year == 2011
+    assert closure.end.year == 2011 and closure.factor is None
+    assert climate.ClosureOptions.model_validate("gauge").station == "gauge"
 
 
 # -- model/climate.py: records on periods and cells (aRch) ---------------------------------
@@ -474,7 +475,7 @@ def test_on_periods_and_spatial_mean():
     values = np.array([1.0, 3.0, 8.0])
     assert mclimate.on_periods(t, stamps, values, "ignore").tolist() == [2.0, 8.0, 8.0]
     with pytest.raises(_DataError) as caught:
-        mclimate.on_periods(t, stamps, values, "fail")
+        mclimate.on_periods(t, stamps, values, "refuse")
     assert caught.value.code == "E206"
 
     g = mclimate.Gridded(
@@ -692,7 +693,7 @@ def test_the_rain_of_a_sim2_answer_is_the_whole_rain(scratch, monkeypatch, compo
         end=datetime(2003, 1, 2),
     )
     data = climate.PrecipitationData.model_validate(
-        {"sources": [{"source": "sim2", "extent": "watershed", "components": components}]}
+        {"sources": [{"source": "sim2", "components": components}]}
     )
     call = Call.local(scratch, data_root=scratch)
     loaded = climate.SOURCES["precipitation_sim2"](data.sources[0], asked, call)

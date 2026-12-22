@@ -9,13 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from hydromodpy.call import Call
 from hydromodpy.config.load import load
 from hydromodpy.model.boundaries import Drain, FixedHead
-from hydromodpy.pipeline.data import data_of
-from hydromodpy.pipeline.mesh import mesh_of
-from hydromodpy.pipeline.run import model_of, run_file, solver_of
-from hydromodpy.pipeline.site import site_of
+from hydromodpy.pipeline.prepare import prepare, solver_of
+from hydromodpy.pipeline.run import run
 from hydromodpy.solvers import _mf6_read, solve
 
 PROJECTS = Path(__file__).parent / "projects"
@@ -23,13 +20,9 @@ PROJECTS = Path(__file__).parent / "projects"
 
 def built(scratch: Path, project: str):
     shutil.copy(PROJECTS / project, scratch / "project.toml")
-    config = load(scratch / "project.toml")
-    call = Call.local(scratch)
-    site = site_of(config.geographic, config.data, call)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    name, options = solver_of(config)
-    model = model_of(config, call, site, grid, name, options, data_of(config, site, call))
-    return model, name, options, call
+    prepared = prepare(load(scratch / "project.toml"))
+    name, options = solver_of(prepared.project)
+    return prepared.model, name, options, prepared.call
 
 
 def periods(path: Path) -> dict[int, list[list[float]]]:
@@ -77,18 +70,6 @@ def test_a_head_and_a_conductance_that_change_get_their_own_period(scratch):
     assert [row[-1] for row in drn[3]] == [3e-3, 3e-3]
 
 
-def test_a_disabled_barrier_is_never_read(scratch):
-    shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
-    sets = (
-        "flow.sinks_sources.flow_barriers.b1.enabled=false",
-        'flow.sinks_sources.flow_barriers.b1.line_path="no_such_file.csv"',
-        "flow.sinks_sources.flow_barriers.b1.base_elevation=0.0",
-        "flow.sinks_sources.flow_barriers.b1.hydchr=1e-9",
-    )
-    result = run_file(scratch / "project.toml", sets=sets)
-    assert result.model.barriers == ()
-
-
 def test_on_step_goes_through_solve(scratch):
     model, name, options, call = built(scratch, "island_transient.toml")
     views = []
@@ -101,18 +82,16 @@ def test_on_step_goes_through_solve(scratch):
 def test_the_run_folder_is_the_same_when_the_flows_are_written_period_by_period(
     scratch, monkeypatch
 ):
-    import zarr
-
     def fields(tag: str):
         (scratch / tag).mkdir()
         shutil.copy(PROJECTS / "island_transient.toml", scratch / tag / "project.toml")
-        folder = run_file(scratch / tag / "project.toml").folder
-        return zarr.open_group(str(folder / "fields.zarr"), mode="r")["budget"]
+        data = run(load(scratch / tag / "project.toml")).dataset()
+        return {name: data[name].values for name in data if name.startswith("budget_")}
 
     whole = fields("whole")
     monkeypatch.setattr(_mf6_read, "BLOCK_BYTES", 1)
     by_period = fields("by_period")
-    assert set(whole.array_keys()) == set(by_period.array_keys()) >= {"recharge", "drain"}
-    for name, array in whole.arrays():
+    assert set(whole) == set(by_period) >= {"budget_recharge", "budget_drain"}
+    for name, array in whole.items():
         assert array.shape[0] == 3
-        np.testing.assert_array_equal(by_period[name][:], array[:], err_msg=name)
+        np.testing.assert_array_equal(by_period[name], array, err_msg=name)

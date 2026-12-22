@@ -1,4 +1,4 @@
-"""Station series: [data.hydrometry], [data.piezometry], [data.intermittency], [data.water_quality].
+"""Station series: [data.discharge], [data.groundwater_level], [data.flow_state], [data.water_quality].
 
 Each variable has a `hubeau` source (the Hub'Eau web service) and a `file` source (a
 folder of chronicles, read by `chronicles.read_chronicles`). The four Hub'Eau chains
@@ -17,10 +17,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError
@@ -35,7 +35,16 @@ from .chronicles import (
     read_chronicles,
 )
 from .lock import key_of, locked_of, reject_frozen
-from .source import INTERNAL_UNIT, FileOptions, Loaded, Record, Request, StationName, Window, source
+from .source import (
+    INTERNAL_UNIT,
+    FileOptions,
+    Loaded,
+    Record,
+    Request,
+    StationSearch,
+    Window,
+    source,
+)
 
 HUBEAU = "https://hubeau.eaufrance.fr/api"
 TIMEOUT_S = 60.0
@@ -70,27 +79,7 @@ FLOW_CODES: dict[str, int] = {
 }  # ONDE code_ecoulement to flow state 1..5
 
 
-class HubeauOptions(BaseModel):
-    """What the four Hub'Eau entries share: which stations, and where to look for them."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    station_ids: list[StationName] | None = Field(
-        None, description="Stations to read. Unset: those inside the extent."
-    )
-    extent: Literal["watershed", "study_area"] | None = Field(
-        None, description="Search the project extent."
-    )
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
-    mask_path: Path | None = Field(
-        None, description="Mask of the search and of the stations kept. Default: watershed."
-    )
-    fallback_search_radius_km: float | None = Field(
-        None, gt=0.0, description="Radius (km) the box grows by when empty."
-    )
-
-
-class HydrometryHubeau(HubeauOptions):
+class DischargeHubeau(StationSearch):
     """Hub'Eau hydrometry: discharge and stage of the gauging stations."""
 
     source: Literal["hubeau"]
@@ -98,9 +87,7 @@ class HydrometryHubeau(HubeauOptions):
     require_observations: bool = Field(
         True, description="Drop the stations whose service dates miss the window."
     )
-    max_stations: int | None = Field(
-        None, gt=0, description="Stations to keep. Caps station_ids too."
-    )
+    max_stations: int | None = Field(None, gt=0, description="Stations to keep. Caps stations too.")
 
     @field_validator("product")
     @classmethod
@@ -113,13 +100,13 @@ class HydrometryHubeau(HubeauOptions):
         return product
 
     @model_validator(mode="after")
-    def _cap_named(self) -> HydrometryHubeau:
-        if self.station_ids and self.max_stations is not None:
-            self.station_ids = self.station_ids[: self.max_stations]
+    def _cap_named(self) -> DischargeHubeau:
+        if self.stations and self.max_stations is not None:
+            self.stations = self.stations[: self.max_stations]
         return self
 
 
-class PiezometryHubeau(HubeauOptions):
+class GroundwaterLevelHubeau(StationSearch):
     """Hub'Eau groundwater levels of the BSS piezometers."""
 
     source: Literal["hubeau"]
@@ -132,17 +119,17 @@ class PiezometryHubeau(HubeauOptions):
     )
 
 
-class IntermittencyHubeau(HubeauOptions):
+class FlowStateHubeau(StationSearch):
     """Hub'Eau ONDE flow-state campaigns."""
 
     source: Literal["hubeau"]
-    code_departement: list[str] | None = Field(
+    departments: list[str] | None = Field(
         None, description="INSEE department codes that narrow the search."
     )
     require_observations: bool = Field(True, description="Drop the stations marked frozen.")
 
 
-class WaterQualityHubeau(HubeauOptions):
+class WaterQualityHubeau(StationSearch):
     """Hub'Eau water quality analyses, one record per station and parameter."""
 
     source: Literal["hubeau"]
@@ -162,38 +149,48 @@ class StationFile(FileOptions):
     path: Path = Field(description="Folder of chronicles and its location file, or one .csv.")
 
 
-HydrometrySource = Annotated[HydrometryHubeau | StationFile, Field(discriminator="source")]
-PiezometrySource = Annotated[PiezometryHubeau | StationFile, Field(discriminator="source")]
-IntermittencySource = Annotated[IntermittencyHubeau | StationFile, Field(discriminator="source")]
+DischargeSource = Annotated[DischargeHubeau | StationFile, Field(discriminator="source")]
+GroundwaterLevelSource = Annotated[
+    GroundwaterLevelHubeau | StationFile, Field(discriminator="source")
+]
+FlowStateSource = Annotated[FlowStateHubeau | StationFile, Field(discriminator="source")]
 WaterQualitySource = Annotated[WaterQualityHubeau | StationFile, Field(discriminator="source")]
 
 
-class HydrometryData(Window):
-    """[data.hydrometry]"""
+class DischargeData(Window):
+    """[data.discharge]"""
 
-    sources: list[HydrometrySource] = Field(min_length=1, description="At least one source.")
+    variable: ClassVar[str] = "discharge"
 
-
-class PiezometryData(Window):
-    """[data.piezometry]"""
-
-    sources: list[PiezometrySource] = Field(min_length=1, description="At least one source.")
+    sources: list[DischargeSource] = Field(min_length=1, description="At least one source.")
 
 
-class IntermittencyData(Window):
-    """[data.intermittency]"""
+class GroundwaterLevelData(Window):
+    """[data.groundwater_level]"""
 
-    sources: list[IntermittencySource] = Field(min_length=1, description="At least one source.")
+    variable: ClassVar[str] = "groundwater_level"
+
+    sources: list[GroundwaterLevelSource] = Field(min_length=1, description="At least one source.")
+
+
+class FlowStateData(Window):
+    """[data.flow_state]"""
+
+    variable: ClassVar[str] = "flow_state"
+
+    sources: list[FlowStateSource] = Field(min_length=1, description="At least one source.")
 
 
 class WaterQualityData(Window):
     """[data.water_quality]"""
 
+    variable: ClassVar[str] = "water_quality"
+
     sources: list[WaterQualitySource] = Field(min_length=1, description="At least one source.")
 
 
 def _search_box(
-    spec: HubeauOptions, request: Request, call: Call
+    spec: StationSearch, request: Request, call: Call
 ) -> tuple[float, float, float, float] | None:
     """The WGS84 box the stations are searched in: the mask first, then the request box."""
     mask = mask_wgs84(request)
@@ -382,9 +379,9 @@ def _keep_nearest(ids: list[str], target: tuple[float, float], locate) -> list[s
     return [] if best is None else [best]
 
 
-def _stations(spec: HubeauOptions, request: Request, call: Call, chain: _Chain) -> Loaded:
+def _stations(spec: StationSearch, request: Request, call: Call, chain: _Chain) -> Loaded:
     """Find the stations, read each one, report the empty ones, filter by the mask."""
-    named = [chain.normalize(s) for s in spec.station_ids or []]
+    named = [chain.normalize(s) for s in spec.stations or []]
     box = _search_box(spec, request, call)
 
     def discover(search_box):
@@ -410,12 +407,12 @@ def _stations(spec: HubeauOptions, request: Request, call: Call, chain: _Chain) 
     else:
         if box is None:
             raise DataError(
-                f"{chain.variable}: a Hub'Eau search needs an extent or station_ids. Give one of them",
+                f"{chain.variable}: a Hub'Eau search needs a mask or stations. Give one of them",
                 code="E207",
             )
         ids = discover(box)
-        if not ids and spec.fallback_search_radius_km:
-            ids = discover(expand_box(box, spec.fallback_search_radius_km))
+        if not ids and spec.search_radius:
+            ids = discover(expand_box(box, float(spec.search_radius) / 1000.0))
     if chain.nearest and ids and box is not None:
         ids = _keep_nearest(ids, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), locate)
     records: list[Record] = []
@@ -438,7 +435,7 @@ def _stations(spec: HubeauOptions, request: Request, call: Call, chain: _Chain) 
         refuse_empty=False,
         variable=chain.variable,
         name="hubeau",
-        mask=Path(spec.mask_path).name if spec.mask_path else "the watershed",
+        mask=Path(spec.mask).name if spec.mask else "the watershed",
     )
     return Loaded(
         chain.variable,
@@ -459,7 +456,7 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
             license="etalab-2.0",
             period="required",
             kind=kind,
-            selectors=("extent", "station_ids"),
+            selectors=("extent", "stations"),
         )(fn)
         if variable_of is None:
             return wrapped
@@ -533,8 +530,8 @@ def _hydro_series(
     return pd.concat(chunks, ignore_index=True) if chunks else _empty_frame()
 
 
-@_hubeau("hydrometry", lambda spec: PRODUCTS[spec.product].variable)
-def hydrometry_hubeau(spec: HydrometryHubeau, request: Request, call: Call) -> Loaded:
+@_hubeau("discharge", lambda spec: PRODUCTS[spec.product].variable)
+def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loaded:
     """Hub'Eau hydrometry: the observations of each station, in the SI unit of the product."""
     product = PRODUCTS[spec.product]
 
@@ -547,7 +544,7 @@ def hydrometry_hubeau(spec: HydrometryHubeau, request: Request, call: Call) -> L
         request,
         call,
         _Chain(
-            "hydrometry",
+            "discharge",
             f"{HYDRO_API}/referentiel/stations",
             "code_station",
             series,
@@ -605,8 +602,8 @@ def _piezo_series(call: Call, bss: str, product: str, start: datetime, end: date
     return out.sort_values("datetime").reset_index(drop=True)
 
 
-@_hubeau("piezometry", lambda spec: PIEZO_VARIABLE[spec.product])
-def piezometry_hubeau(spec: PiezometryHubeau, request: Request, call: Call) -> Loaded:
+@_hubeau("groundwater_level", lambda spec: PIEZO_VARIABLE[spec.product])
+def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, call: Call) -> Loaded:
     """Hub'Eau piezometry: the chronicle of each piezometer in metres."""
 
     def series(bss, place):
@@ -620,7 +617,7 @@ def piezometry_hubeau(spec: PiezometryHubeau, request: Request, call: Call) -> L
         request,
         call,
         _Chain(
-            "piezometry",
+            "groundwater_level",
             f"{PIEZO_API}/stations",
             "code_bss",
             series,
@@ -663,12 +660,10 @@ def _onde_series(call: Call, sid: str, start: datetime, end: datetime):
     return df.dropna(subset=["datetime", "value"]).sort_values("datetime").reset_index(drop=True)
 
 
-@_hubeau("intermittency", lambda spec: "flow_state")
-def intermittency_hubeau(spec: IntermittencyHubeau, request: Request, call: Call) -> Loaded:
+@_hubeau("flow_state", lambda spec: "flow_state")
+def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Loaded:
     """Hub'Eau ONDE campaigns: the flow state of each station as a code."""
-    params = (
-        {"code_departement": ",".join(spec.code_departement)} if spec.code_departement else None
-    )
+    params = {"code_departement": ",".join(spec.departments)} if spec.departments else None
 
     def series(sid, place):
         frame = _onde_series(call, sid, request.start, request.end)
@@ -679,7 +674,7 @@ def intermittency_hubeau(spec: IntermittencyHubeau, request: Request, call: Call
         request,
         call,
         _Chain(
-            "intermittency",
+            "flow_state",
             f"{ONDE_API}/stations",
             "code_station",
             series,
@@ -851,7 +846,7 @@ def check_gauge_area(
     gap = (float(delineated_km2) - published) / published
     if abs(gap) > warn_relative_gap:
         warnings.warn(
-            f"catchment area disagrees with the gauge: site {site_of_station(station)} has {delineated_km2:.2f} km2 delineated against {published:.2f} km2 published, {gap:+.1%}. Check the outlet coordinates and snap_dist",
+            f"catchment area disagrees with the gauge: site {site_of_station(station)} has {delineated_km2:.2f} km2 delineated against {published:.2f} km2 published, {gap:+.1%}. Check site.outlet and site.snap_window",
             UserWarning,
             stacklevel=2,
         )
@@ -878,19 +873,19 @@ def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True
 
 
 SOURCES = {
-    "hydrometry_hubeau": hydrometry_hubeau,
-    "hydrometry_file": _file_source("hydrometry", "discharge"),
-    "piezometry_hubeau": piezometry_hubeau,
-    "piezometry_file": _file_source("piezometry", "groundwater_level"),
-    "intermittency_hubeau": intermittency_hubeau,
-    "intermittency_file": _file_source("intermittency", "flow_state", clamp=(1, 5), expand=False),
+    "discharge_hubeau": discharge_hubeau,
+    "discharge_file": _file_source("discharge", "discharge"),
+    "groundwater_level_hubeau": groundwater_level_hubeau,
+    "groundwater_level_file": _file_source("groundwater_level", "groundwater_level"),
+    "flow_state_hubeau": flow_state_hubeau,
+    "flow_state_file": _file_source("flow_state", "flow_state", clamp=(1, 5), expand=False),
     "water_quality_hubeau": water_quality_hubeau,
     "water_quality_file": _file_source("water_quality", "water_quality"),
 }
 
 SECTIONS = {
-    "hydrometry": HydrometryData,
-    "piezometry": PiezometryData,
-    "intermittency": IntermittencyData,
+    "discharge": DischargeData,
+    "groundwater_level": GroundwaterLevelData,
+    "flow_state": FlowStateData,
     "water_quality": WaterQualityData,
 }

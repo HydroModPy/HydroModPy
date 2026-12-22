@@ -22,7 +22,7 @@ from dataclasses import replace
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import Sim, execute, forcing, work_folder
+from hydromodpy.solvers import Sim, execute, forcing, time_limit, work_folder
 from hydromodpy.solvers import mf6 as flow_solver
 
 
@@ -38,7 +38,7 @@ def followed(flow: Sim, call: Call, tag: str) -> Iterator[tuple[object, dict]]:
     if flow.folder is None or not (flow.folder / "mfsim.nam").is_file():
         raise SolverError(
             f"the transport {tag} reads the MODFLOW 6 files of its flow, which are gone; "
-            "set [simulation.results] keep_solver_files = true",
+            "set [run] keep_solver_files = true",
             code="E406",
         )
     with work_folder(call, f"{flow.native['name']}_{tag}") as folder:
@@ -66,10 +66,10 @@ def play_both(sim: Sim) -> None:
     stop flag are the ones of the call of the transport.
     """
     flow, folder = replace(sim.native["flow"], call=sim.call), sim.folder
-    runtime = flow.options.runtime
-    if runtime.mf6_runner == "subprocess":
-        exe = bin_dir() / binary_name(runtime.mf6_executable_name)
-        execute([exe], folder, flow.call, flow_solver.time_limit(flow), "MODFLOW 6")
+    options = flow.options
+    if options.runner == "subprocess":
+        exe = bin_dir() / binary_name("mf6")
+        execute([exe], folder, flow.call, time_limit(options, flow.call), "MODFLOW 6")
         return
     session = None
     if flow.applied_forcing is not None:

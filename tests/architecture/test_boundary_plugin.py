@@ -36,15 +36,15 @@ def test_a_boundary_added_to_the_dict_runs_and_follows_its_law(scratch, monkeypa
     model = small_model(
         time=time_axis(steady=True), recharge=0.0, boundaries=(fixed_head([0], [9.0]), far)
     )
-    sim = solve(model, "modflow6", mf6.Options(name="ghb"), Call.local(scratch))
+    sim = solve(model, "modflow6", mf6.Options(), Call.local(scratch))
     head = sim.native["heads"][-1, 0]
-    flow = mean_of(sim, "general_head")[-1, 0]
+    flow = mean_of(sim, "budget_general_head")[-1, 0]
     assert 6.0 < head[4] < 9.0
     np.testing.assert_allclose(flow[4], 2e-4 * (6.0 - head[4]), rtol=1e-6)
     assert not flow[:4].any()
     # what leaves by the new boundary came in by the fixed head
-    np.testing.assert_allclose(-flow[4], mean_of(sim, "constant_head")[-1].sum(), rtol=1e-4)
+    np.testing.assert_allclose(-flow[4], mean_of(sim, "budget_constant_head")[-1].sum(), rtol=1e-4)
     store = MemoryStore()
     mf6.read(sim, store)
-    assert "general_head" in store.fields
-    assert "general_head" in set(store.tables["budgets"]["component"])
+    assert "budget_general_head" in store.fields
+    assert "budget_general_head" in set(store.tables["budgets"]["term"])

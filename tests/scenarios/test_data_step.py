@@ -1,141 +1,95 @@
-"""The data step of a run loads its planned variables, offline, and stamps what it loaded.
+"""The data step of a run loads every kind [data] writes, offline, and stamps what it loaded.
 
-Each case is built with the shared `site_grid` helper over a scratch project, and its raw
-data folder is linked beside it with `symlinks=True`: the DEM cache of the raw folder is
-reached through absolute symlinks, so a run writes only its own new files, under 100 MB.
-The project file is read through the options classes, and `data_of` then runs with a Call
-that allows no host, so any source that would touch the network is refused before it runs.
+The demo square with a dated window, a discharge chronicle read from CSV files, a synthetic
+recharge and a lake abacus read from a CSV. `data_of` runs with a Call that allows no host,
+so any source that would touch the network is refused before it runs.
 
-The laws checked per case: the planned variables load in order, every answer carries a
-provenance whose digest is the checksum of the bytes read, the units are the internal SI
-ones, a dated series covers the run window, a chronicle read from a file has as many
-samples as its file has data rows, the stations that load lie in the watershed, and a
-lake abacus is monotone.
+The laws checked per kind: the written kinds load, every answer carries a provenance whose
+digest is the checksum of the bytes read, the units are the internal SI ones, a dated
+series covers the run window, a chronicle read from a file has as many samples as its file
+has data rows, the stations that load lie in the watershed, and a lake abacus is monotone.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import shutil
-import sys
 import warnings
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from hydromodpy.call import Bounds, Call
-from hydromodpy.config.schema import project_class
-from hydromodpy.data.source import INTERNAL_UNIT
+from hydromodpy.config.load import load
+from hydromodpy.data.source import INTERNAL_UNIT, input_path
 from hydromodpy.io import sha256_file
 from hydromodpy.pipeline.data import data_of
+from hydromodpy.pipeline.prepare import prepare
 
-SNAPSHOTS = Path(
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/oracle/cases/projects"
+PROJECT = Path(__file__).parent / "projects" / "demo_mf6.toml"
+DAYS = pd.date_range("2000-01-01", "2000-12-31", freq="D")
+
+CHRONICLE = (
+    '[[data.discharge.sources]]\nsource = "file"\npath = "inputs/discharge"\nstations = ["A"]\n'
 )
-HELPERS = (
-    "/home/bb/Documents/HydroModPy-hors-depot/notes/reecriture-cible-2026-12-21/work/L03/shared"
-)
-RAW = Path("/home/bb/.cache/hmp-cible-oracle/runs/projects")
-
-# Keys the project schema does not model yet, removed before validation.
-UNMODELLED = (
-    ("metrics",),
-    ("site", "label"),
-    ("site", "gauge"),
-    ("site", "uri"),
-    ("calibration",),
-    ("workspace",),
-)
-
-pytestmark = pytest.mark.skipif(
-    not (SNAPSHOTS / "lake_island").is_dir() or not Path(HELPERS).is_dir(),
-    reason="the reference snapshots or the shared helpers are missing",
-)
-
-# The variables the step loads, in order. `dated` are the ones with a time axis that must
-# cover the run window, `chronicles` the ones read from one CSV whose data rows must equal
-# the sample count, `stations` the one whose loaded stations must lie in the watershed.
-CASES = {
-    ("lake_island", "a6_lake_and_wall"): dict(
-        data=RAW / "lake_island/data",
-        variables=["oceanic", "lake_geometry", "lake_abacus", "lake_bathymetry"],
-        dated=["oceanic"],
-        chronicles=[],
-        stations=[],
-        abacus=["lake_abacus"],
-    ),
-    ("cheze_valley", "cheze_valley"): dict(
-        data=RAW / "cheze_valley/data",
-        variables=["lake_geometry", "lake_abacus"],
-        dated=[],
-        chronicles=[],
-        stations=[],
-        abacus=["lake_abacus"],
-    ),
-    ("soil_e2e", "soil_replay"): dict(
-        data=RAW / "soil_e2e/basetemp/test_a_soil_run_replays_from_i0/ws/data",
-        variables=["precipitation", "etp"],
-        dated=["precipitation", "etp"],
-        chronicles=[],
-        stations=[],
-        abacus=[],
-    ),
-    ("example_04", "nancon_intermittence_mf6"): dict(
-        data=RAW / "example_04/data",
-        variables=["dem", "hydrography", "hydrometry", "recharge", "runoff"],
-        dated=["hydrometry", "recharge", "runoff"],
-        chronicles=["hydrometry", "recharge", "runoff"],
-        stations=["hydrometry"],
-        abacus=[],
-    ),
-}
+SYNTHETIC = '[[data.recharge.sources]]\nsource = "synthetic"\nvalues = [1.5]\n'
+ABACUS = '[[data.lake_abacus.sources]]\nsource = "file"\npath = "abacus.csv"\n'
 
 
-def config_of(doc):
-    """The ProjectConfig of the case: the shared helper gives it validated when the file
-    has no unmodelled key, else the raw TOML dict, stripped of those keys and validated."""
-    if not isinstance(doc, dict):
-        return doc
-    for path in UNMODELLED:
-        node = doc
-        for key in path[:-1]:
-            node = node.get(key, {}) if isinstance(node, dict) else {}
-        if isinstance(node, dict) and path[-1] in node:
-            del node[path[-1]]
-    return project_class().model_validate(doc)
-
-
-def build(case: str, run: str, scratch: Path):
-    """The site of the case, its config and an offline call over a linked copy of its data."""
-    sys.path.insert(0, HELPERS)
-    from site_grid import site_and_grid
-
-    project = scratch / "project"
-    site, _grid, config, _folder = site_and_grid(f"projects/{case}", run, project)
-    # symlinks=True keeps the DEM cache where it lies: the run copies only the small files
-    shutil.copytree(CASES[(case, run)]["data"], scratch / "data", symlinks=True)
-    call = dataclasses.replace(
-        Call.local(project, data_root=scratch), bounds=Bounds(hosts=frozenset())
+def write_inputs(root: Path) -> None:
+    """The chronicle files and the abacus of one project folder."""
+    folder = root / "inputs" / "discharge"
+    folder.mkdir(parents=True)
+    sawtooth = 0.008 + 0.02 * np.exp(-(np.arange(DAYS.size) % 20) / 5.0)
+    (folder / "discharge_file_LOC.csv").write_text("id,x,y,unit,crs\nA,500,500,m3/s,EPSG:2154\n")
+    pd.DataFrame({"datetime": DAYS.strftime("%Y-%m-%d"), "value": sawtooth}).to_csv(
+        folder / "discharge_file_A.csv", index=False
     )
-    return site, config_of(config), call
+    pd.DataFrame(
+        {
+            "lake_id": ["l0"] * 4,
+            "stage": [7.0, 8.0, 9.0, 10.0],
+            "volume": [0.0, 100.0, 300.0, 600.0],
+            "sarea": [100.0, 100.0, 200.0, 300.0],
+        }
+    ).to_csv(root / "abacus.csv", index=False)
+
+
+def project(root: Path, data: str, gauge: str = "") -> object:
+    text = PROJECT.read_text()
+    # the rate of [model] goes when [data.recharge] loads one
+    text = text.replace('recharge = { value = 0.8, unit = "mm/day" }', "recharge = {}")
+    text = text + "\n[data]\n" + data
+    if gauge:
+        text = text.replace("[site.synthetic]", f'[site]\ngauge = "{gauge}"\n\n[site.synthetic]')
+    path = root / "project.toml"
+    path.write_text(text)
+    return load(path)
+
+
+def offline_call(root: Path) -> Call:
+    return dataclasses.replace(Call.local(root), bounds=Bounds(hosts=frozenset()))
+
+
+def build(root: Path, data: str, gauge: str = ""):
+    """The site, the config and an offline call of one project folder."""
+    write_inputs(root)
+    config = project(root, data, gauge)
+    call = offline_call(root)
+    return prepare(config, call, until="site").site, config, call
 
 
 def window_of(config) -> tuple[datetime, datetime]:
-    """The run window of the case, from its [simulation.time] section."""
-    time = config.simulation.time
-    return time.start_datetime, time.end_datetime
+    """The run window of the project, from [run]."""
+    return config.run.start, config.run.end
 
 
-def source_path(config, variable: str, scratch: Path) -> Path:
+def source_path(config, variable: str, call: Call) -> Path:
     """The file the first source of a variable reads, resolved as the data step resolves it."""
     entry = getattr(config.data, variable).sources[0]
-    given = str(entry.path)
-    if given.startswith("workspace:"):
-        return scratch / "data" / variable / given[len("workspace:") :]
-    path = Path(given)
-    return path if path.is_absolute() else scratch / "project" / path
+    return input_path(entry.path, variable, call)
 
 
 def data_rows(path: Path) -> int:
@@ -144,32 +98,26 @@ def data_rows(path: Path) -> int:
         return sum(1 for _ in stream) - 1
 
 
-def carries_data(loaded) -> bool:
-    return bool(
-        loaded.records
-        or loaded.rasters
-        or loaded.fields
-        or loaded.files
-        or loaded.features is not None
-    )
-
-
-@pytest.mark.parametrize(("case", "run"), sorted(CASES))
-def test_the_data_step_loads_the_planned_variables(case, run, scratch):
-    site, config, call = build(case, run, scratch)
+@pytest.mark.parametrize(
+    ("data", "variables"),
+    [
+        (CHRONICLE + SYNTHETIC + ABACUS, ["discharge", "recharge", "lake_abacus"]),
+        (CHRONICLE, ["discharge"]),
+    ],
+    ids=["chronicle_synthetic_abacus", "chronicle_alone"],
+)
+def test_the_data_step_loads_the_written_kinds(scratch, data, variables):
+    site, config, call = build(scratch, data)
     step = data_of(config, site, call)
-    spec = CASES[(case, run)]
-    assert list(step.loaded) == spec["variables"]
-    assert step.plan.types[: len(spec["variables"])] == tuple(spec["variables"])
+    assert sorted(step.loaded) == sorted(variables)
+    assert set(variables) <= set(step.kinds)
 
     start, end = window_of(config)
     for variable, loaded in step.loaded.items():
-        if variable == "dem" or not carries_data(loaded):
-            continue
         # provenance: one entry per file, hashed as the bytes are read
         assert loaded.provenance, variable
         for one in loaded.provenance:
-            assert one.source == f"{variable}_" or one.source.startswith(f"{variable}_")
+            assert one.source.startswith(variable)
             if one.path is not None:
                 assert one.path.is_file() and one.sha256 == sha256_file(one.path)
         # the units are the internal SI ones
@@ -179,21 +127,21 @@ def test_the_data_step_loads_the_planned_variables(case, run, scratch):
             for name in ds.data_vars:
                 assert ds[name].attrs["units"] == INTERNAL_UNIT[variable], variable
         # a dated series covers the run window, one sampling step before its first stamp
-        if variable in spec["dated"]:
-            spans = [np.asarray(rec.stamps) for rec in loaded.records]
-            spans += [np.asarray(ds["time"].values) for ds in loaded.fields if "time" in ds.coords]
+        spans = [np.asarray(rec.stamps) for rec in loaded.records]
+        spans += [np.asarray(ds["time"].values) for ds in loaded.fields if "time" in ds.coords]
+        if variable in ("discharge", "recharge"):
             assert spans, variable
             for stamps in spans:
-                step = np.diff(stamps).max() if stamps.size > 1 else np.timedelta64(0, "s")
-                assert stamps.min() - step <= np.datetime64(start), variable
+                step_days = np.diff(stamps).max() if stamps.size > 1 else np.timedelta64(0, "s")
+                assert stamps.min() - step_days <= np.datetime64(start), variable
                 assert stamps.max() >= np.datetime64(end), variable
         # a chronicle read from a file has as many samples as its file has rows
-        if variable in spec["chronicles"]:
-            rows = data_rows(source_path(config, variable, scratch))
+        if variable == "discharge":
+            rows = data_rows(source_path(config, variable, call) / f"{variable}_file_A.csv")
             for rec in loaded.records:
                 assert rec.stamps.size == rows, variable
         # the stations that load lie in the watershed
-        if variable in spec["stations"]:
+        if variable == "discharge":
             from pyproj import Transformer
             from shapely.geometry import Point
 
@@ -205,33 +153,28 @@ def test_the_data_step_loads_the_planned_variables(case, run, scratch):
                     x, y = Transformer.from_crs(rec.crs, site.crs, always_xy=True).transform(x, y)
                 assert watershed.intersects(Point(x, y)), (variable, rec.station_id)
         # a lake abacus is monotone: the stage rises, the volume and area never fall
-        if variable in spec["abacus"]:
+        if variable == "lake_abacus":
             frame = loaded.features
             stage = frame["stage"].to_numpy(dtype=float)
             assert np.all(np.diff(stage) > 0), variable
             for column in ("volume", "sarea"):
                 values = frame[column].to_numpy(dtype=float)
                 assert np.all(np.diff(values) >= 0), (variable, column)
-            assert len(frame) == data_rows(source_path(config, variable, scratch))
+            assert len(frame) == data_rows(source_path(config, variable, call))
 
 
-def test_an_inferred_variable_without_its_section_is_dropped_with_a_warning(scratch):
-    """lake_island infers lake_inflow and lake_withdrawal from its lake, and writes no
-    section for them: the run goes on without them, with a warning that names them."""
-    site, config, call = build("lake_island", "a6_lake_and_wall", scratch)
-    with pytest.warns(UserWarning) as caught:
+def test_an_optional_kind_nobody_wrote_is_absent_without_a_warning(scratch):
+    """No lake series is written: the run goes on, and says nothing."""
+    site, config, call = build(scratch, SYNTHETIC)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         step = data_of(config, site, call)
-    notes = [str(w.message) for w in caught]
-    assert "lake_inflow" in step.plan.inferred and "lake_withdrawal" in step.plan.inferred
-    assert "lake_inflow" not in step.loaded and "lake_withdrawal" not in step.loaded
-    assert any("lake_inflow" in note for note in notes)
-    assert any("lake_withdrawal" in note for note in notes)
+    assert not {"lake_inflow", "lake_withdrawal"} & (set(step.kinds) | set(step.loaded))
 
 
 def test_an_offline_call_never_asks_the_gauge_area(scratch):
-    """example_04 names a gauge, but the call allows no host: check_gauge_area is
-    skipped and returns no warning."""
-    site, config, call = build("example_04", "nancon_intermittence_mf6", scratch)
+    """site.gauge names a station, but the call allows no host: the area check is skipped."""
+    site, config, call = build(scratch, CHRONICLE, gauge="A")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         data_of(config, site, call)

@@ -12,15 +12,24 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
 
 from .hydrography import LAMBERT93, answer, wfs_pages
-from .source import Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    CrsOptions,
+    DataSection,
+    Loaded,
+    Request,
+    UrlOptions,
+    WfsPaging,
+    source,
+    url_source,
+)
 
 VARIABLE: Final = "crossings"
 KINDS: Final = ("road", "railway", "bridge", "weir", "dam", "other")
@@ -53,42 +62,26 @@ _SA: Final = "{http://xml.sandre.eaufrance.fr/}"
 _GML: Final = "{http://www.opengis.net/gml/3.2}"
 
 
-class CrossingsFile(BaseModel):
+class CrossingsFile(CrsOptions):
     """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
 
-    model_config = ConfigDict(extra="forbid")
-
     source: Literal["file"] = "file"
-    path: Path = Field(
-        description="File or folder. Relative: project folder, workspace:<name> reads "
-        "data/crossings/<name>."
-    )
-    default_crs: str = Field("EPSG:2154", description="CRS of a file that declares none.")
+    path: Path = Field(description="File or folder. Relative to the project file, or data:<path>.")
 
 
-class CrossingsUrl(UrlOptions):
+class CrossingsUrl(UrlOptions, CrsOptions):
     """A crossings file at a URL, downloaded once into the data cache."""
 
     source: Literal["url"] = "url"
-    default_crs: str = Field("EPSG:2154", description="CRS of a file that declares none.")
 
 
-class _Online(BaseModel):
-    """What every online crossings source reads: the paging and the cache refresh."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    page_size: int = Field(1000, ge=1, description="Features of one WFS page.")
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
-
-
-class CrossingsBdtopo(_Online):
+class CrossingsBdtopo(WfsPaging):
     """Roads and railways of the IGN BD TOPO, from the Geoplateforme WFS."""
 
     source: Literal["bdtopo"] = "bdtopo"
 
 
-class CrossingsRoe(_Online):
+class CrossingsRoe(WfsPaging):
     """Obstacles to flow of the Sandre ROE (dams, weirs, bridge sills). Existing ones only."""
 
     source: Literal["roe"] = "roe"
@@ -99,13 +92,12 @@ CrossingsSource = Annotated[
 ]
 
 
-class CrossingsData(BaseModel):
+class CrossingsData(DataSection):
     """[data.crossings]: the sources of the structures laid across the channels."""
 
-    model_config = ConfigDict(extra="forbid")
-
+    variable: ClassVar[str] = "crossings"
     sources: list[CrossingsSource] = Field(min_length=1, description="At least one source.")
-    mask_path: Path | None = Field(None, description="Mask whose box the services are asked over.")
+    mask: Path | None = Field(None, description="Mask whose box the services are asked over.")
 
 
 def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs: str):
@@ -169,7 +161,7 @@ def _read(spec: Any, request: Request, call: Call) -> Loaded:
     """The records of a file. The url source reads the cached file through this function."""
     import geopandas as gpd
 
-    path = _vector_file(call.data_root / spec.path)
+    path = _vector_file(spec.path if spec.path.is_absolute() else call.root / spec.path)
     frame = gpd.read_file(path)
     if "kind" not in frame.columns:
         raise DataError(
@@ -179,7 +171,7 @@ def _read(spec: Any, request: Request, call: Call) -> Loaded:
         )
     kind = frame["kind"].astype(str).str.strip().str.lower().tolist()
     if frame.crs is None:
-        frame = frame.set_crs(str(spec.default_crs))
+        frame = frame.set_crs(str(spec.crs or LAMBERT93))
     keep = ~(frame.geometry.isna() | frame.geometry.is_empty)
     frame = frame[keep.to_numpy()]
     kind = [k for k, kept in zip(kind, keep.to_numpy(), strict=True) if kept]

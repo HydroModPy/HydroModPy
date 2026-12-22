@@ -96,16 +96,16 @@ def _prt_case(kind: str, scratch: Path):
     folder = scratch / f"prt_{kind}"
     folder.mkdir(parents=True, exist_ok=True)
     call = Call.local(folder)
-    flow = run_flow(model, call, name="strip")
+    flow = run_flow(model, call)
     sim = solve(
         model,
         "modflow6_prt",
         mf6_prt.Options(
-            release_zone="custom",
-            particle_cell_ids=[_release_cell(grid)],
+            release="custom",
+            cells=[_release_cell(grid)],
             porosity=POROSITY,
-            track_times=list(TRACK_TIMES_D),
-            stop_time=STRIP_DAYS,
+            track_times=[f"{t} days" for t in TRACK_TIMES_D],
+            stop_time=f"{STRIP_DAYS} days",
         ),
         call,
         upstream=(flow,),
@@ -123,15 +123,17 @@ def _prt_case(kind: str, scratch: Path):
 def test_prt_uniform_velocity_streamline(kind: str, scratch: Path):
     """One particle tracked by PRT against x0 + v t, on quads, jittered triangles and Voronoi."""
     store, grid = _prt_case(kind, scratch)
-    x = store.fields["particle_x"]
-    y = store.fields["particle_y"]
-    t = store.fields["particle_time"]
-    status = store.fields["particle_status"]
+    tracks = store.tables["particle_tracks"]
+    p0 = tracks[tracks["particle"] == tracks["particle"].iloc[0]].sort_values("step")
+    x = p0["x"].to_numpy(dtype=float)
+    y = p0["y"].to_numpy(dtype=float)
+    t = p0["time"].to_numpy(dtype=float)
+    status = p0["status"].to_numpy(dtype=float)
     v = pore_velocity()
-    moving = np.isfinite(t[0]) & (t[0] > 0.0) & (status[0] == 1.0)
-    travelled = v * t[0, moving] * SECONDS_PER_DAY  # m
-    x_error = np.abs(x[0, moving] - (x[0, 0] + travelled)) / travelled
-    y_drift = np.abs(y[0, moving] - y[0, 0]) / travelled
+    moving = np.isfinite(t) & (t > 0.0) & (status == 1.0)
+    travelled = v * t[moving]  # m (track times are in s)
+    x_error = np.abs(x[moving] - (x[0] + travelled)) / travelled
+    y_drift = np.abs(y[moving] - y[0]) / travelled
     assert_metric_below(
         f"Largest relative position error along the PRT track on {kind}",
         float(x_error.max()),
@@ -170,38 +172,37 @@ def test_modpath_uniform_velocity_streamline_on_quads(scratch: Path):
     flow = solve(
         model,
         "modflow_nwt",
-        nwt.Options(
-            name="strip",
-            runtime=nwt.Runtime(nwt=nwt.NwtOptions(headtol=1e-7, fluxtol=1e-9)),
-        ),
+        nwt.Options(headtol=1e-7, fluxtol=1e-9),
         call,
     )
     sim = solve(
         model,
         "modpath",
-        modpath.Options(zone_partic="domain", track_dir="forward", porosity=POROSITY),
+        modpath.Options(release="domain", direction="forward", porosity=POROSITY),
         call,
         upstream=(flow,),
     )
     store = MemoryStore(precision="exact")
     read(sim, store)
-    x = store.fields["particle_x"]
-    y = store.fields["particle_y"]
-    t = store.fields["particle_time"]
+    tracks = store.tables["particle_tracks"]
     v = pore_velocity()
     centres = np.asarray(grid.centres)
     held = set(np.asarray(west).tolist()) | set(np.asarray(east).tolist())
     x_errors, y_drifts = [], []
-    for p in range(x.shape[0]):
-        release = int(np.argmin(np.hypot(centres[:, 0] - x[p, 0], centres[:, 1] - y[p, 0])))
+    for _, grp in tracks.groupby("particle", sort=True):
+        grp = grp.sort_values("step")
+        px = grp["x"].to_numpy(dtype=float)
+        py = grp["y"].to_numpy(dtype=float)
+        pt = grp["time"].to_numpy(dtype=float)
+        release = int(np.argmin(np.hypot(centres[:, 0] - px[0], centres[:, 1] - py[0])))
         if release in held:
             continue  # released in a fixed-head cell: the stop zone owns it
-        moving = np.isfinite(t[p]) & (t[p] > 0.0)
+        moving = np.isfinite(pt) & (pt > 0.0)
         if not moving.any():
             continue
-        travelled = v * t[p, moving] * SECONDS_PER_DAY
-        x_errors.append(float(np.max(np.abs(x[p, moving] - (x[p, 0] + travelled)) / travelled)))
-        y_drifts.append(float(np.max(np.abs(y[p, moving] - y[p, 0]) / travelled)))
+        travelled = v * pt[moving]
+        x_errors.append(float(np.max(np.abs(px[moving] - (px[0] + travelled)) / travelled)))
+        y_drifts.append(float(np.max(np.abs(py[moving] - py[0]) / travelled)))
     assert x_errors, "no interior particle was tracked"
     assert_metric_below(
         "Largest relative position error along the MODPATH tracks", max(x_errors), MAX_REL_ERROR

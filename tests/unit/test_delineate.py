@@ -28,13 +28,12 @@ from hydromodpy.terrain.delineate import (
     outline_of,
     raw_buffer_distance,
     stream_threshold_cells,
-    sub_basins,
     synthetic_domain,
     undrained_cells,
     valid_cells,
 )
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.terrain.site import GeographicOptions, normalize_buff_area
+from hydromodpy.terrain.site import SiteOptions, as_buffer
 
 TRANSFORM = (75.0, 0.0, 1000.0, 0.0, -75.0, 2000.0)
 CRS = "EPSG:2154"
@@ -66,28 +65,25 @@ def dem_7x9() -> Raster:
 
 
 @pytest.mark.parametrize(
-    ("side", "buff_area", "resolution", "expected"),
+    ("side", "buffer", "resolution", "expected"),
     [
-        (
-            1000.0,
-            "10% of sqrt(area)",
-            75.0,
-            75.0,
-        ),  # sqrt(1 km2) = 1 km, 10 % = 100 m, snapped to 75
-        (1000.0, "10% of sqrt(area)", 10.0, 100.0),
-        (1000.0, "100.0 m", 75.0, 75.0),
-        (1000.0, "200.0 m", 75.0, 225.0),  # 225 is closer to 200 than 150
-        (1000.0, "0.5 m", 75.0, 75.0),  # never below one cell
-        (1548.0, 10, 75.0, 150.0),  # a bare number is a share of sqrt(area) in km, in m
+        (1000.0, "10 %", 75.0, 75.0),  # sqrt(1 km2) = 1 km, 10 % = 100 m, snapped to 75
+        (1000.0, "10 %", 10.0, 100.0),
+        (1000.0, 100.0, 75.0, 75.0),
+        (1000.0, 200.0, 75.0, 225.0),  # 225 is closer to 200 than 150
+        (1000.0, 0.5, 75.0, 75.0),  # never below one cell
+        (1548.0, "10 %", 75.0, 150.0),  # sqrt(2.3963 km2) = 1.548 km, 10 % = 155 m, snapped to 150
     ],
 )
-def test_buffer_distance_snaps_the_rule_to_the_grid(side, buff_area, resolution, expected):
-    assert buffer_distance(box(0, 0, side, side), buff_area, resolution) == expected
+def test_buffer_distance_snaps_the_share_of_sqrt_area_to_the_grid(
+    side, buffer, resolution, expected
+):
+    assert buffer_distance(box(0, 0, side, side), buffer, resolution) == expected
 
 
 def test_an_area_increase_gives_the_share_of_area():
     square = box(0, 0, 1000.0, 1000.0)
-    distance = buffer_distance(square, "10%", 1.0)
+    distance = buffer_distance(square, "10 % of area", 1.0)
     grown = square.buffer(distance, quad_segs=16).area
     assert grown / square.area == pytest.approx(1.10, abs=2e-3)
 
@@ -95,26 +91,22 @@ def test_an_area_increase_gives_the_share_of_area():
 @pytest.mark.parametrize(
     ("written", "normalized"),
     [
-        ("10 %", "10%"),
-        ("10.5%", "10.5%"),
-        (" 10% OF sqrt( area ) ", "10% of sqrt(area)"),
-        ("150", "150.0 m"),
-        ("0.15 km", "150.0 m"),
+        ("10 %", "10 %"),
+        ("10.5%", "10.5 %"),
+        (" 10 % of area ", "10 % of area"),
+        ("10% OF AREA", "10 % of area"),
+        ("150", 150.0),
+        ("0.15 km", 150.0),
         (7, 7.0),
     ],
 )
-def test_buff_area_is_normalized_once(written, normalized):
-    assert normalize_buff_area(written) == normalized
-    assert normalize_buff_area(normalized) == normalized
+def test_buffer_is_normalized_once(written, normalized):
+    assert as_buffer(written) == normalized
+    assert as_buffer(normalized) == normalized
 
 
 def test_the_stream_threshold_in_cells_is_the_area_over_the_cell():
-    options = GeographicOptions.model_validate(
-        {
-            "catchment": {"kind": "dem"},
-            "river_network": {"enabled": True, "threshold_area_km2": 0.1},
-        }
-    )
+    options = SiteOptions.model_validate({"streams": {"threshold": "0.1 km2"}})
     assert stream_threshold_cells(options, 25.0) == pytest.approx(0.1 * 1e6 / 625.0)
 
 
@@ -357,7 +349,7 @@ def drains_to(mask: np.ndarray, pointer, xy: tuple[float, float]) -> bool:
 
 
 def test_the_site_of_a_dem_extent_holds_the_dem_and_its_polygons(scratch):
-    options = GeographicOptions(catchment={"kind": "dem"}, terrain_engine="numpy_d8")
+    options = SiteOptions(terrain_engine="numpy_d8")
     site = build_site(options, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch)
     assert site.dem.dtype == np.float64
     assert site.shape == (24, 20)
@@ -369,15 +361,11 @@ def test_the_site_of_a_dem_extent_holds_the_dem_and_its_polygons(scratch):
 
 
 def test_the_site_of_an_outlet_contains_the_outlet(scratch):
-    options = GeographicOptions.model_validate(
+    options = SiteOptions.model_validate(
         {
-            "catchment": {
-                "kind": "from_outlet_coord",
-                "x_outlet": 300000.0 + 10.5 * 25.0,
-                "y_outlet": 6800600.0 - 23.5 * 25.0,
-                "snap_dist": 50.0,
-                "buff_area": "10%",
-            },
+            "outlet": [300000.0 + 10.5 * 25.0, 6800600.0 - 23.5 * 25.0],
+            "snap_window": 50.0,
+            "buffer": "10 % of area",
             "terrain_engine": "numpy_d8",
         }
     )
@@ -399,28 +387,8 @@ def test_the_site_of_an_outlet_contains_the_outlet(scratch):
     assert drains_to(mask, site.pointer, site.outlet)
 
 
-def test_sub_basins_nest_downstream_and_match_the_accumulation(scratch):
-    from rasterio.transform import Affine, rowcol
-
-    options = GeographicOptions(catchment={"kind": "dem"}, terrain_engine="numpy_d8")
-    engine = TERRAIN_ENGINES["numpy_d8"]
-    site = build_site(options, valley_dem(), engine, scratch)
-    upstream = (300000.0 + 10.5 * 25.0, 6800600.0 - 10.5 * 25.0)
-    downstream = (300000.0 + 10.5 * 25.0, 6800600.0 - 23.5 * 25.0)
-    up, down = sub_basins(site, {"up": upstream, "down": downstream}, 50.0, engine, scratch)
-    # the basin of an upstream outlet lies inside the basin of a downstream one
-    assert down.polygon.contains(up.polygon)
-    # the area of a basin is the accumulation at its snapped outlet
-    counts = engine.accumulation(site.pointer, scratch, log=False).values
-    for basin in (up, down):
-        row, col = rowcol(Affine(*site.pointer.transform), *basin.outlet)
-        assert basin.polygon.area == pytest.approx(counts[row, col] * 25.0**2, rel=1e-6)
-        assert basin.dem.shape == site.rasters["watershed_buff_dem"].shape
-        assert basin.contour.equals(basin.polygon.boundary)
-
-
 def test_the_stored_fields_and_tables_of_the_geographic_step(scratch):
-    options = GeographicOptions(catchment={"kind": "dem"}, terrain_engine="numpy_d8")
+    options = SiteOptions(terrain_engine="numpy_d8")
     site = build_site(options, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch)
     fields = geographic_fields(site)
     assert set(fields) == {
@@ -436,16 +404,16 @@ def test_the_stored_fields_and_tables_of_the_geographic_step(scratch):
     assert fields["geographic/watershed_dem"].shape == site.shape
     tables = geographic_tables(site, "numpy_d8")
     assert set(tables) == {
-        "geographic_watershed",
-        "geographic_watershed_box_buff",
-        "geographic_watershed_contour",
+        "catchment",
+        "catchment_box",
+        "catchment_outline",
     }
-    assert list(tables["geographic_watershed"].columns) == ["id", "geometry"]
-    assert list(tables["geographic_watershed_box_buff"].columns) == ["id", "geometry"]
+    assert list(tables["catchment"].columns) == ["id", "geometry"]
+    assert list(tables["catchment_box"].columns) == ["id", "geometry"]
 
 
 def test_the_synthetic_domain_is_the_grid_rectangle():
-    options = GeographicOptions(source_mode="synthetic")
+    options = SiteOptions.model_validate({"synthetic": {"size": [100.0, 1.0], "cells": [100, 1]}})
     site = synthetic_domain(options)
     assert site.synthetic
     assert site.shape == (1, 100)

@@ -1,103 +1,29 @@
-export = []
+[run]
+name = "dupuit_seepage_limit_1d_modflow6"
+keep_solver_files = true
+precision = "exact"
 
-[workflow]
-mode = "simulation"
+[study]
+title = "Synthetic steady hillslope draining at the surface, closed on both sides."
 
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "validation_dupuit_seepage_limit"
-
-[geographic.synthetic.grid]
-length_x = 400.0
-length_y = 25.0
-nx = 80
-ny = 5
-
-[geographic.synthetic.topography]
-kind = "linear"
+[site.synthetic]
+size = [400.0, 25.0]
+cells = [80, 5]
+shape = "linear"
 base_elevation = 0.05
 right_to_left_amplitude = 7.9
 
-[domain.depth_model]
-kind = "flat_substratum"
-substratum_elevation = 0.0
-
-[domain.layers]
-nlay = 1
-
 [data]
-types = [
-    "recharge",
-]
-inference_mode = "warn"
+recharge = { sources = [{ source = "synthetic", values = [8.64] }] }
 
-[[data.recharge.sources]]
-source = "synthetic"
-values = [
-    8.64,
-]
+[model]
+bottom = 0.0
+K = 0.00025
+drain = {}
+recharge = {}
 
-[flow]
-flow_regime = "steady"
-param_list = [
-    "K",
-]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 0.00025
-
-[flow.bc.drainage]
-enabled = true
-id = "drainage"
-value = 0.0
-description = "Drain boundary condition on top"
-units = "m2/s"
-kind = "drain"
-data_value = false
-application_domain = "top"
-
-[flow.ic.h]
-description = "Initial condition 'h'"
-kind = "top"
-
-[flow.sinks_sources.recharge]
-enabled = true
-first_clim = "mean"
-
-[transport]
-
-[simulation]
-name = "dupuit_seepage_limit_1d_modflow6"
-description = "Synthetic steady hillslope draining at the surface, closed on both sides."
-
-[[simulation.process]]
-id = "flow_validation"
-kind = "flow"
-solvers = [
-    "modflow6",
-]
-
-[simulation.results]
-keep_solver_files = true
-
-[simulation.results.persistence]
-field_precision = "exact"
-
-[solver.modflow6.runtime]
-mf6_ims_complexity = "COMPLEX"
-mf_verbose = false
-mf6_outer_dvclose = 1e-08
-mf6_inner_dvclose = 1e-09
-mf6_outer_maximum = 1500
-mf6_inner_maximum = 500
-mf6_inner_rclose = 1e-11
-
-[display]
-enabled = false
-
-[observation]
+[solver]
+outer_dvclose = 1e-08
+inner_dvclose = 1e-09
+outer_maximum = 1500
+inner_rclose = 1e-11

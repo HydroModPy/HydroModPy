@@ -98,11 +98,11 @@ def run_transport(scratch, model, **options):
     flow = solve(
         model,
         "modflow_nwt",
-        mt3dms.flow_options(nwt.Options(name="law")),
+        mt3dms.flow_options(nwt.Options()),
         Call.local(scratch / "flow"),
     )
     opts = mt3dms.Options(porosity=POROSITY, **options)
-    sim = solve(model, "mt3dms", opts, Call.local(scratch / "mt"), upstream=(flow,))
+    sim = solve(model, "mt3dms", opts, Call.local(scratch / "mt"), upstream=(flow,), label="NO3")
     store = MemoryStore(precision="exact")
     read(flow, store)  # the flow writes the time axis
     read(sim, store)
@@ -118,7 +118,7 @@ def east_drain():
 
 def concentration(store: MemoryStore) -> np.ndarray:
     """The stored concentration (time, nlay, n) of the solute."""
-    return np.asarray(store.fields[f"concentration/{mt3dms.Options().spc_name}"], dtype=float)
+    return np.asarray(store.fields["concentration_no3"], dtype=float)
 
 
 @pytest.mark.parametrize(
@@ -148,10 +148,10 @@ def test_the_calendar_of_a_run_is_kept_whatever_its_digits(scratch, days):
     time = time_axis(days)
     rate = 1.0e-8  # m/s
     model = strip_model(recharge=np.full((len(days), 60), rate), time=time, boundaries=east_drain())
-    _, _, store = run_transport(scratch, model, sconc_input=0.05)
+    _, _, store = run_transport(scratch, model, recharge_concentration=0.05)
     assert concentration(store).shape[0] == len(days)
     table = store.tables["mass_balance"]
-    solute = table[table["quantity"] == "solute"]
+    solute = table[table["quantity"] == "NO3"]
     seconds = lengths(time)
     entered = 0.05 * rate * 60 * CELL_M**2 * seconds
     np.testing.assert_allclose(
@@ -162,18 +162,17 @@ def test_the_calendar_of_a_run_is_kept_whatever_its_digits(scratch, days):
 @needs_binaries
 def test_a_box_that_exchanges_nothing_has_no_percent_error(scratch):
     model = strip_model(time=time_axis((10.0,), nstp=4), recharge=np.zeros((1, 60)))
-    _, _, store = run_transport(scratch, model, sconc_init=1.0)
+    _, _, store = run_transport(scratch, model, initial_concentration=1.0)
     table = store.tables["mass_balance"]
-    assert (table.loc[table["quantity"] == "solute", "percent_error"] == 0.0).all()
+    assert (table.loc[table["quantity"] == "NO3", "percent_error"] == 0.0).all()
 
 
 def test_flow_options_turns_the_link_file_on_and_nothing_else():
     base = nwt.Options()
     changed = mt3dms.flow_options(base)
-    assert changed.runtime.lmt.write is True
-    assert changed.model_dump(exclude={"runtime"}) == base.model_dump(exclude={"runtime"})
-    assert changed.runtime.model_dump(exclude={"lmt"}) == base.runtime.model_dump(exclude={"lmt"})
-    assert base.runtime.lmt.write is False  # the flow options given are not mutated
+    assert changed.link == "mt3d_link.ftl"
+    assert changed.model_dump(exclude={"link"}) == base.model_dump(exclude={"link"})
+    assert base.link is None  # the flow options given are not mutated
 
 
 @needs_binaries
@@ -193,7 +192,9 @@ def test_a_uniform_concentration_equal_to_the_recharge_stays_uniform(scratch):
             ),
         ),
     )
-    flow, sim, store = run_transport(scratch, model, sconc_init=c_s, sconc_input=c_s)
+    flow, sim, store = run_transport(
+        scratch, model, initial_concentration=c_s, recharge_concentration=c_s
+    )
     conc = concentration(store)
     assert conc.shape == (1, 1, grid_n)
     active = np.asarray(model.column.idomain) > 0
@@ -217,9 +218,11 @@ def test_the_solute_mass_balance_holds_the_mass_of_the_aquifer(scratch):
         boundaries=(west,),
         sy=POROSITY,  # the water the table frees is then all the water of the pores
     )
-    _, _, store = run_transport(scratch, model, sconc_init=0.02, sconc_input=[0.05, 0.1])
+    _, _, store = run_transport(
+        scratch, model, initial_concentration=0.02, recharge_concentration=[0.05, 0.1]
+    )
     rows = store.tables["mass_balance"]
-    rows = rows[rows["quantity"] == "solute"]
+    rows = rows[rows["quantity"] == "NO3"]
     assert list(rows["timestep"]) == [0, 1]
     assert (rows["percent_error"].abs() <= 1.0e-3).all()
     head = np.asarray(store.fields["head"])[:, 0]
@@ -246,8 +249,9 @@ def test_decay_alone_follows_the_closed_form(scratch, order, rate, expected):
     """
     c0, days = 1.0, 10.0
     model = strip_model(time=stepped_time(days * 86400.0, 1, nstp=10))  # no recharge, no boundary
+    unit = "kg/m3/s" if order == 0 else "1/s"
     flow, sim, store = run_transport(
-        scratch, model, sconc_init=c0, react_order=order, rate_decay=rate
+        scratch, model, initial_concentration=c0, react_order=order, decay_rate=f"{rate} {unit}"
     )
     conc = concentration(store)
     want = expected(c0, days * 86400.0, rate)
@@ -272,7 +276,7 @@ def test_a_front_in_a_1d_column_moves_at_q_over_n(scratch):
             fixed_head_bc("east", "east", np.array([39]), he),
         ),
     )
-    flow, sim, store = run_transport(scratch, model, sconc_init=1.0)
+    flow, sim, store = run_transport(scratch, model, initial_concentration=1.0)
     profile = concentration(store)[-1][0]  # one row, 40 cells
     # Dupuit: q = K (hw^2 - he^2) / (2 L) is the constant specific discharge, L between
     # the two held cell centres
@@ -304,7 +308,7 @@ def test_every_scheme_runs(scratch, scheme):
             fixed_head_bc("east", "east", np.array([39]), 5.0),
         ),
     )
-    flow, sim, store = run_transport(scratch, model, sconc_init=1.0, scheme=scheme)
+    flow, sim, store = run_transport(scratch, model, initial_concentration=1.0, scheme=scheme)
     conc = concentration(store)
     assert conc.shape == (1, 1, 40)
     # central differencing oscillates a little around the front, so allow a small overshoot
@@ -326,7 +330,9 @@ def test_tvd_is_sharper_than_upstream(scratch):
                 fixed_head_bc("east", "east", np.array([39]), 5.0),
             ),
         )
-        flow, sim, store = run_transport(scratch / scheme, model, sconc_init=1.0, scheme=scheme)
+        flow, sim, store = run_transport(
+            scratch / scheme, model, initial_concentration=1.0, scheme=scheme
+        )
         profile = concentration(store)[-1][0][1:]  # the forced inlet cell is left out
         widths[scheme] = int(np.sum((profile > 0.05) & (profile < 0.95)))
     assert widths["TVD"] < widths["upstream"], f"front widths {widths}"
@@ -348,7 +354,7 @@ def test_a_cell_dried_by_nwt_is_nan_and_keeps_its_mass(scratch):
         ),
         wells=(Well("pump", 0, well_cell, np.array([-0.05, -0.05])),),
     )
-    flow, sim, store = run_transport(scratch, model, sconc_init=1.0)
+    flow, sim, store = run_transport(scratch, model, initial_concentration=1.0)
     conc = concentration(store)
     assert np.isnan(conc[:, 0, well_cell]).all()  # the dried cell is NaN in the store
     assert np.isfinite(conc[:, 0, 0]).all()  # the rest of the domain is solved
@@ -361,7 +367,7 @@ def test_a_cell_dried_by_nwt_is_nan_and_keeps_its_mass(scratch):
     finally:
         ucn.close()
     rows = store.tables["mass_balance"]
-    rows = rows[rows["quantity"] == "solute"]
+    rows = rows[rows["quantity"] == "NO3"]
     assert (rows["percent_error"].abs() <= 1.0e-3).all()  # the mass balance still closes
 
 
@@ -380,7 +386,7 @@ def test_a_run_that_stops_at_mxstrn_is_refused(scratch, monkeypatch):
     flow = solve(
         model,
         "modflow_nwt",
-        mt3dms.flow_options(nwt.Options(name="law")),
+        mt3dms.flow_options(nwt.Options()),
         Call.local(scratch / "flow"),
     )
     sim = solve(
@@ -390,6 +396,7 @@ def test_a_run_that_stops_at_mxstrn_is_refused(scratch, monkeypatch):
         Call.local(scratch / "mt"),
         upstream=(flow,),
         build_only=True,
+        label="NO3",
     )
     with pytest.raises(SolverError, match="MXSTRN"):
         mt3dms.run(sim)
@@ -407,7 +414,7 @@ def test_read_refuses_a_transport_that_did_not_run(scratch):
     flow = solve(
         model,
         "modflow_nwt",
-        mt3dms.flow_options(nwt.Options(name="law")),
+        mt3dms.flow_options(nwt.Options()),
         Call.local(scratch / "flow"),
     )
     sim = solve(
@@ -417,6 +424,7 @@ def test_read_refuses_a_transport_that_did_not_run(scratch):
         Call.local(scratch / "mt"),
         upstream=(flow,),
         build_only=True,
+        label="NO3",
     )
     with pytest.raises(SolverError, match="did not run"):
         read(sim, MemoryStore())

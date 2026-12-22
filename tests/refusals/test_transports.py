@@ -1,9 +1,9 @@
 """Refusals of the transports, one input per row: the error class and its code.
 
-The configuration rows are refused by `load` alone, before any solver runs: a project that
-asks for a transport its flow cannot feed is refused offline. The build rows solve (or
-build) one small flow first, then refuse what `solve` refuses when it plays the transport
-behind it.
+The configuration rows are refused by `load` alone, before any solver runs: a [solver] or a
+[transport.<label>] that names no solver, or a key the options class does not have. The build
+rows solve (or build) one small flow first, then refuse what `solve` refuses when it plays
+the transport behind it.
 """
 
 from __future__ import annotations
@@ -19,131 +19,24 @@ from pydantic import BaseModel, ConfigDict
 from hydromodpy.call import Call
 from hydromodpy.config.load import load
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.pipeline.run import run_file
+from hydromodpy.grid import Grid
+from hydromodpy.mesh.regular import quad_grid
+from hydromodpy.model import Model
+from hydromodpy.model.boundaries import FixedHead
+from hydromodpy.model.column import Column
+from hydromodpy.model.initial import HeadRule
 from hydromodpy.solvers import SOLVERS, TRANSPORTS, mf6, mf6_gwt, nwt, solve
-from tests.unit.test_mf6_build import fixed_head, small_model
+from hydromodpy.time import TimeAxis
 
-ISLAND = """export = []
+START = np.datetime64("2003-01-01T00:00:00", "s")
 
-[workflow]
-mode = "simulation"
-
-[site]
-name = "island"
-
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "island"
-
-[geographic.synthetic.grid]
-length_x = 610.0
-length_y = 610.0
-nx = 31
-ny = 31
-
-[geographic.synthetic.topography]
-kind = "radial_island"
-base_elevation = -1.0
-island_radius = 200.0
-crest_elevation = 12.0
-
-[domain.depth_model]
-kind = "flat_substratum"
-substratum_elevation = -5.0
-
-[domain.layers]
-nlay = 1
-
-[data]
-types = ["oceanic"]
-
-[data.oceanic]
-sources = [{ source = "constant", value = 0.0 }]
-
-[flow]
-flow_regime = "transient"
-first_period_steady = false
-param_list = ["K", "Sy", "Ss"]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 5e-06
-
-[flow.param.Sy.field]
-id = "Sy"
-kind = "homogeneous"
-unit = "-"
-value = 0.1
-
-[flow.param.Ss.field]
-id = "Ss"
-kind = "homogeneous"
-unit = "m-1"
-value = 1e-05
-
-[flow.bc.ocean]
-enabled = true
-id = "ocean"
-value = 0.0
-description = "ocean"
-units = "m"
-kind = "dirichlet"
-data_value = false
-application_domain = "top"
-
-[flow.ic]
-
-[flow.sinks_sources.recharge]
-enabled = true
-values = [1.0, 4.0, 2.0]
-
-[transport]
-{transport_section}
-
-[simulation]
-name = "{name}"
-
-[simulation.time]
-start_datetime = 2003-01-01 00:00:00
-end_datetime = 2003-03-31 00:00:00
-step_value = 1
-step_unit = "month"
-coverage_policy = "ignore"
-
-{processes}
-[simulation.results]
-keep_solver_files = true
-
-[solver]
-
-[display]
-enabled = false
-
-[observation]
-"""
-
-FLOW_PROCESS = '[[simulation.process]]\nid = "flow_main"\nkind = "flow"\nsolvers = ["modflow6"]\n\n'
-TRANSPORT_PROCESS = (
-    '[[simulation.process]]\nid = "tr"\nkind = "transport"\nsolvers = ["{name}"]\n\n'
-)
-SOLUTE_SECTION = "[transport.modflow6]\nsconc_input = 0.05\nporosity = 0.2\n"
+SITE = "[site]\nsynthetic = { size = [100.0, 100.0], cells = [5, 5] }\n\n"
 
 
-def write_project(scratch: Path, name: str, processes: str, transport_section: str) -> Path:
-    """Write one small island project with the given processes and [transport] section."""
-    text = ISLAND
-    for key, value in (
-        ("transport_section", transport_section),
-        ("name", name),
-        ("processes", processes),
-    ):
-        text = text.replace("{" + key + "}", value)
-    project = scratch / f"{name}.toml"
-    project.write_text(text, encoding="utf-8")
+def write_project(scratch: Path, extra: str) -> Path:
+    """A minimal project: a synthetic site plus the given sections."""
+    project = scratch / "project.toml"
+    project.write_text(SITE + extra, encoding="utf-8")
     return project
 
 
@@ -151,76 +44,55 @@ def write_project(scratch: Path, name: str, processes: str, transport_section: s
 
 
 @pytest.mark.parametrize(
-    ("processes", "transport_section", "words"),
+    ("extra", "words"),
     [
+        ('[solver]\nname = "nope"\n', "'nope'"),
         (
-            TRANSPORT_PROCESS.format(name="modflow6") + FLOW_PROCESS,
-            SOLUTE_SECTION,
-            "transport, flow",
+            '[transport.NO3]\nsolver = "modflow6"\n',
+            "'modflow6'",
         ),
         (
-            FLOW_PROCESS + FLOW_PROCESS.replace('"flow_main"', '"flow_2"'),
-            SOLUTE_SECTION,
-            "flow, flow",
+            '[transport.NO3]\nsolver = "nope"\n',
+            "'nope'",
         ),
         (
-            FLOW_PROCESS + TRANSPORT_PROCESS.format(name="nope"),
-            SOLUTE_SECTION,
-            "no transport named 'nope'",
-        ),
-        (
-            FLOW_PROCESS + TRANSPORT_PROCESS.format(name="modflow6"),
-            SOLUTE_SECTION + "no_such_key_xyz = 1\n",
+            '[transport.NO3]\nsolver = "mt3dms"\nno_such_key_xyz = 1\n',
             "no_such_key_xyz",
         ),
-        (FLOW_PROCESS, SOLUTE_SECTION, "[transport.modflow6] is written and no process plays it"),
         (
-            FLOW_PROCESS + TRANSPORT_PROCESS.format(name="modflow6"),
-            SOLUTE_SECTION + "[transport.modflow6_prt]\nporosity = 0.2\n",
-            "[transport.modflow6_prt] is written and no process plays it",
+            '[transport.NO3]\nsolver = "modflow6_gwt"\ndecay_rate = 0.5\n',
+            "write the unit",
         ),
         (
-            FLOW_PROCESS + TRANSPORT_PROCESS.format(name="modflow6"),
-            SOLUTE_SECTION + 'spc_name = ".."\n',
-            "spc_name",
+            '[transport.particles]\nsolver = "modflow6_prt"\nrelease_times = [10.0]\n',
+            "write the unit",
         ),
     ],
 )
-def test_a_broken_transport_setup_is_refused_at_load(processes, transport_section, words, scratch):
-    project = write_project(scratch, "refused", processes, transport_section)
+def test_a_broken_transport_setup_is_refused_at_load(extra, words, scratch):
+    project = write_project(scratch, extra)
     with pytest.raises(ConfigError) as caught:
         load(project)
     assert caught.value.code == "E101"
     assert words in str(caught.value)
 
 
-@pytest.mark.parametrize(
-    ("transport", "section", "words"),
-    [
-        ("modflow6", "sconc_input = [0.05, 0.05]", "sconc_input has 2 values for 3 periods"),
-        ("modflow6_prt", "release_times = [1000.0]", "release before the end"),
-        ("modflow6_prt", 'release_zone = "custom"\nparticle_cell_ids = [99999]', "99999"),
-    ],
-)
-def test_a_transport_no_flow_can_save_is_refused_before_the_run(transport, section, words, scratch):
-    """The model and the options say it all, so no flow is solved and no run folder is made."""
+def test_a_transport_section_loads_with_its_label(scratch):
     project = write_project(
         scratch,
-        "early",
-        FLOW_PROCESS + TRANSPORT_PROCESS.format(name=transport),
-        f"[transport.{transport}]\nporosity = 0.2\n{section}\n",
+        '[solver]\nname = "modflow6"\n\n[transport.NO3]\nsolver = "modflow6_gwt"\n'
+        "porosity = 0.2\nrecharge_concentration = 0.05\n",
     )
-    with pytest.raises(SolverError) as caught:
-        run_file(project)
-    assert caught.value.code == "E405"
-    assert words in str(caught.value)
-    assert not (scratch / "runs").exists() or not any((scratch / "runs").iterdir())
+    config = load(project)
+    assert config.solver.name == "modflow6"
+    assert config.transport["NO3"].solver == "modflow6_gwt"
+    assert config.transport["NO3"].porosity == 0.2
 
 
 @pytest.mark.parametrize("name", sorted(set(TRANSPORTS) - set(SOLVERS)))
 def test_a_transport_named_without_its_flow_says_what_is_missing(name, scratch):
-    model = small_model(nrow=1, ncol=5, boundaries=(fixed_head([0], 9.0),))
-    with pytest.raises(SolverError, match="upstream=\\(sim,\\)") as caught:
+    model = small_model()
+    with pytest.raises(SolverError, match=r"upstream=\(sim,\)") as caught:
         solve(model, name, TRANSPORTS[name].Options(), Call.local(scratch))
     assert caught.value.code == "E407"
 
@@ -228,14 +100,53 @@ def test_a_transport_named_without_its_flow_says_what_is_missing(name, scratch):
 # --- the transport behind its flow, refused by `solve` --------------------------------------
 
 
+def small_model(**changes) -> Model:
+    """A flat five-cell strip of 5 m, K = 1e-4 m/s, held at 9 m on its west cell."""
+    vertices, cells = quad_grid(1, 5, 10.0, 10.0, 0.0, 0.0)
+    grid = Grid(
+        vertices=vertices,
+        cells=cells,
+        centres=vertices[cells].mean(axis=1),
+        engine="regular",
+        shape=(1, 5),
+        crs="EPSG:2154",
+    )
+    n = 5
+    model = Model(
+        grid=grid,
+        column=Column(
+            ground=np.full(n, 10.0),
+            top=np.full(n, 10.0),
+            botm=np.full((1, n), 5.0),
+            idomain=np.ones((1, n), dtype=np.int32),
+        ),
+        ground=np.full(n, 10.0),
+        K=np.full((1, n), 1e-4),
+        K33=None,
+        Sy=np.full((1, n), 0.1),
+        Ss=np.full((1, n), 1e-5),
+        time=TimeAxis(
+            start=START,
+            ends=np.array([START + np.timedelta64(1, "D")], dtype="datetime64[s]"),
+            steady=np.array([False]),
+            nstp=np.ones(1, dtype=np.int64),
+            tsmult=np.ones(1),
+        ),
+        recharge=np.full((1, n), 1e-8),
+        initial=HeadRule("top"),
+        boundaries=(
+            FixedHead(
+                "west", "west", np.zeros(1, dtype=np.int64), np.array([0]), np.array([[9.0]])
+            ),
+        ),
+    )
+    return dataclasses.replace(model, **changes) if changes else model
+
+
 def built_flow(scratch: Path, name: str = "modflow6"):
     """A small strip and its built (not run) flow, the one a transport follows."""
-    model = small_model(nrow=1, ncol=5, boundaries=(fixed_head([0], 9.0),))
-    options = (
-        mf6.Options(name="m", runtime={"mf6_outer_dvclose": 1e-9, "mf6_inner_dvclose": 1e-10})
-        if name == "modflow6"
-        else nwt.Options(name="f")
-    )
+    model = small_model()
+    options = mf6.Options() if name == "modflow6" else nwt.Options()
     flow = solve(model, name, options, Call.local(scratch / f"flow_{name}"), build_only=True)
     return model, flow, Call.local(scratch)
 
@@ -268,7 +179,11 @@ def plugin_transport(requires) -> types.ModuleType:
         ("wrong_flow", "E407", "not of modflow_nwt"),
         ("lacks_face_flow", "E407", "face_flow"),
         ("two_flows", "E407", "got 2"),
-        ("sconc_input_length", "E405", "sconc_input has 3 values for 1 periods"),
+        (
+            "recharge_concentration_length",
+            "E405",
+            "recharge_concentration has 3 values for 1 periods",
+        ),
         ("no_porosity_sy_zero", "E405", "needs the porosity"),
         ("flow_files_gone", "E406", "which are gone"),
     ],
@@ -276,7 +191,7 @@ def plugin_transport(requires) -> types.ModuleType:
 def test_a_transport_behind_a_flow_it_cannot_read_is_refused(row, code, words, scratch):
     model, flow, call = built_flow(scratch, "modflow6")
     nwt_model, nwt_flow, nwt_call = built_flow(scratch / "nwt", "modflow_nwt")
-    options = mf6_gwt.Options(porosity=0.2, sconc_input=0.05)
+    options = mf6_gwt.Options(porosity=0.2, recharge_concentration=0.05)
     if row == "no_flow":
         with pytest.raises(SolverError) as caught:
             solve(model, mf6_gwt, options, call)
@@ -290,12 +205,12 @@ def test_a_transport_behind_a_flow_it_cannot_read_is_refused(row, code, words, s
     elif row == "two_flows":
         with pytest.raises(SolverError) as caught:
             solve(model, mf6_gwt, options, call, upstream=(flow, flow), build_only=True)
-    elif row == "sconc_input_length":
+    elif row == "recharge_concentration_length":
         with pytest.raises(SolverError) as caught:
             solve(
                 model,
                 mf6_gwt,
-                mf6_gwt.Options(porosity=0.2, sconc_input=[0.1, 0.2, 0.3]),
+                mf6_gwt.Options(porosity=0.2, recharge_concentration=[0.1, 0.2, 0.3]),
                 call,
                 upstream=(flow,),
                 build_only=True,

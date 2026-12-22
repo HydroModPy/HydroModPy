@@ -2,17 +2,16 @@
 
 Each scenario is a small valley DEM on disk, delineated by the numpy D8 engine: a road
 embankment across the channel, a pit on the channel bed, a lake polygon. With
-`[geographic.crossings]` on, the notch lowers the embankment and the site is delineated
-again on the notched ground; with `[geographic.bed_regularization]` on, the bed fitted on
-the channel tree never rises downstream. With every switch off, nothing changes: same
-arrays, no report. The ETP of a `[data.etp] formula` is computed from the loaded
+`[site.crossings]` on, the notch lowers the embankment and the site is delineated
+again on the notched ground; with `[site.bed]` on, the bed fitted on
+the channel tree never rises downstream. With neither table, nothing changes: same
+arrays, no report. The PET of a `[data.pet] formula` is computed from the loaded
 temperature after the data step.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import json
 from pathlib import Path
 
 import numpy as np
@@ -24,68 +23,31 @@ CHANNEL_COL = 15
 DAM_ROW = 20
 PIT_ROW = 24
 
-PROJECT = """
-export = []
-[workflow]
-mode = "simulation"
+PROJECT = """\
+[run]
+name = "g"
+keep_solver_files = true
+
 [site]
 name = "g"
-[geographic]
-source_mode = "standard"
-crs_project = "EPSG:2154"
+crs = "EPSG:2154"
 terrain_engine = "numpy_d8"
-[geographic.catchment]
-kind = "from_outlet_coord"
-x_outlet = {outlet_x}
-y_outlet = {outlet_y}
-snap_dist = 60.0
-buff_area = "10%"
-[geographic.river_network]
-enabled = true
-threshold_mode = "cells"
-threshold_cells = 25.0
-[geographic.crossings]
-enabled = {crossings}
-path = "{folder}/crossings.gpkg"
-[geographic.enforce_lakes]
-enabled = {lakes}
-lake_geometry_path = "{folder}/lakes.gpkg"
-[geographic.bed_regularization]
-enabled = {bed}
-[domain]
-[domain.layers]
-nlay = 1
-[domain.depth_model]
-kind = "flat_substratum"
-substratum_elevation = 0.0
-[data]
-types = []
-[[data.dem.sources]]
-source = "file"
-path = "{folder}/dem.tif"
-[flow]
-flow_regime = "steady"
-param_list = []
-[flow.param]
-[flow.bc]
-[flow.ic]
-[flow.sinks_sources.recharge]
-enabled = true
-values = 1.0
-units = "mm/day"
-[transport]
-[simulation]
-name = "g"
-[[simulation.process]]
-id = "p"
-kind = "flow"
-solvers = ["modflow6"]
-[simulation.results]
-keep_solver_files = true
-[solver]
-[display]
-enabled = false
-[observation]
+outlet = [{outlet_x}, {outlet_y}]
+snap_window = 60.0
+buffer = "10 % of area"
+streams = { threshold = "25.0 cells" }
+{crossings}
+{lakes}
+{bed}
+
+[data.dem]
+sources = [{ source = "file", path = "{folder}/dem.tif" }]
+
+[model]
+bottom = 0.0
+recharge = { value = 1.0, unit = "mm/day" }
+drain = true
+
 [mesh]
 engine = "regular"
 cell_size = 100.0
@@ -174,27 +136,29 @@ def run_ground(
     """One scenario: the project written and loaded, the site built, the ground step run."""
     from hydromodpy.call import Call
     from hydromodpy.config.load import load
-    from hydromodpy.pipeline.ground import ground_of, write_reports
+    from hydromodpy.pipeline.ground import ground_of, ground_reports
     from hydromodpy.pipeline.site import site_of
 
     folder = scratch / name
     folder.mkdir(parents=True, exist_ok=True)
     write_inputs(folder, dam=dam, pit=pit, valleys=valleys)
-    text = project.format(
-        folder=folder,
-        outlet_x=XMIN + (CHANNEL_COL + 0.5) * DX,
-        outlet_y=YMAX - (ROWS - 0.5) * DX,
-        crossings=str(crossings).lower(),
-        bed=str(bed).lower(),
-        lakes=str(lakes).lower(),
+    text = (
+        project.replace("{folder}", str(folder))
+        .replace("{outlet_x}", str(XMIN + (CHANNEL_COL + 0.5) * DX))
+        .replace("{outlet_y}", str(YMAX - (ROWS - 0.5) * DX))
+        .replace(
+            "{crossings}",
+            f'crossings = {{ path = "{folder}/crossings.gpkg" }}' if crossings else "",
+        )
+        .replace("{bed}", "bed = {}" if bed else "")
+        .replace("{lakes}", f'lakes = {{ path = "{folder}/lakes.gpkg" }}' if lakes else "")
     )
     (folder / "project.toml").write_text(text + extra, encoding="utf-8")
     config = load(folder / "project.toml")
     call = Call.local(folder)
-    site = site_of(config.geographic, config.data, call)
+    site = site_of(config.site, config.data, call)
     ground = ground_of(config, call, site, {})
-    write_reports(call.root, ground)
-    return config, call, site, ground
+    return config, call, site, ground, ground_reports(ground)
 
 
 def receivers(site) -> np.ndarray:
@@ -221,13 +185,13 @@ def channel_of(site) -> np.ndarray:
 
 
 def test_a_road_dam_is_notched_and_the_channel_drains_to_the_outlet(scratch):
-    _config, _call, site, ground = run_ground(scratch, "notch", crossings=True, bed=False)
+    _config, _call, site, ground, reports = run_ground(scratch, "notch", crossings=True, bed=False)
     report = ground.notch_report
     assert report is not None
     # the embankment is lowered, capped by max_depth, and the report names the crossing
     assert report.pixels_lowered > 0
     assert report.notched == {"road": 1}
-    assert report.max_lowering_m == pytest.approx(3.0)  # max_depth of [geographic.crossings]
+    assert report.max_lowering_m == pytest.approx(3.0)  # max_depth of [site.crossings]
     skipped = {skip.name: skip for skip in report.skipped_detail}
     assert "FAR_AWAY" in skipped and skipped["FAR_AWAY"].reason == "off_channel"
     # the site was delineated again on the notched ground: exactly the lowered pixels moved
@@ -253,8 +217,8 @@ def test_a_road_dam_is_notched_and_the_channel_drains_to_the_outlet(scratch):
             at = int(rec[at])
             steps += 1
         assert at == outlet
-    # the report is written, closed with the area after
-    document = json.loads((scratch / "notch" / "dem_ground_crossings.json").read_text())
+    # the report is closed with the area of the second delineation
+    document = reports["crossings"]
     assert document["notched"] == {"road": 1}
     assert document["catchment_area_km2_after"] == pytest.approx(
         float(ground.site.metadata["catch_area"])
@@ -262,15 +226,17 @@ def test_a_road_dam_is_notched_and_the_channel_drains_to_the_outlet(scratch):
 
 
 def test_with_the_switch_off_the_ground_is_the_raw_one(scratch):
-    _config, _call, site, ground = run_ground(scratch, "off", crossings=False, bed=False)
+    _config, _call, site, ground, reports = run_ground(scratch, "off", crossings=False, bed=False)
     assert ground.notch_report is None and ground.bed is None
     assert ground.site is site
     assert np.array_equal(ground.site.dem, site.dem)
-    assert not list((scratch / "off").glob("dem_ground*"))
+    assert reports == {}
 
 
 def test_the_regularized_bed_never_rises_downstream(scratch):
-    _config, _call, site, ground = run_ground(scratch, "bed", crossings=False, bed=True, pit=True)
+    _config, _call, site, ground, reports = run_ground(
+        scratch, "bed", crossings=False, bed=True, pit=True
+    )
     assert ground.bed is not None and ground.bed_report is not None
     rec = receivers(ground.site)
     up = channel_of(ground.site) & (rec >= 0)
@@ -281,19 +247,17 @@ def test_the_regularized_bed_never_rises_downstream(scratch):
     assert np.count_nonzero(raw[rec[up]] > raw[flat[up]] + 1e-6) >= 1
     assert np.count_nonzero(bed[rec[up]] > bed[flat[up]] + 1e-6) == 0
     assert ground.bed_report.rises_after_fit == 0
-    assert (scratch / "bed" / "dem_ground_bed.json").exists()
+    assert "bed" in reports
 
 
 def test_the_corrections_reach_a_catchment_smaller_than_its_dem(scratch):
     """The DEM holds six other valleys, 4.5 km of them: the notch and the bed are those of the
     valley alone, and the model builds with its traced streams."""
-    from hydromodpy.pipeline.data import data_of
-    from hydromodpy.pipeline.mesh import mesh_of
-    from hydromodpy.pipeline.run import model_of, model_site_of, solver_of
+    from hydromodpy.pipeline.prepare import model_site_of, prepare
 
-    sfr = "\n[flow.sinks_sources.sfr.main]\nenabled = true\nwidth = { kind = 'constant', value = 1.0 }\n"
+    sfr = '\n[model.streams.main]\nwidth = "1 m"\n'
     alone = run_ground(scratch, "alone", crossings=True, bed=True, pit=True)[3]
-    config, call, _site, ground = run_ground(
+    config, call, _site, ground, _reports = run_ground(
         scratch, "beside", crossings=True, bed=True, pit=True, valleys=6, extra=sfr
     )
     assert ground.site.dem.shape[1] < 2 * COLS
@@ -304,9 +268,7 @@ def test_the_corrections_reach_a_catchment_smaller_than_its_dem(scratch):
     site = model_site_of(ground.site, ground)
     assert site.dem.shape == ground.site.dem.shape
     assert not np.array_equal(site.dem, ground.site.dem, equal_nan=True)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    name, options = solver_of(config)
-    model = model_of(config, call, site, grid, name, options, data_of(config, site, call))
+    model = prepare(config, call).model
     assert model.rivers[0].n > 0 and model.descent.channel.any()
 
 
@@ -318,8 +280,8 @@ def test_a_relative_polygon_is_read_again_by_the_second_delineation(scratch):
     folder.mkdir()
     square = box(XMIN + 5 * DX, YMAX - 38 * DX, XMIN + 25 * DX, YMAX - 2 * DX)
     gpd.GeoDataFrame(geometry=[square], crs="EPSG:2154").to_file(folder / "shed.gpkg")
-    outlet = PROJECT[PROJECT.index('kind = "from_outlet_coord"') : PROJECT.index("buff_area")]
-    polygon = 'kind = "from_polyg_shp"\npolyg_shp_path = "shed.gpkg"\n'
+    outlet = PROJECT[PROJECT.index("outlet = ") : PROJECT.index("streams = ")]
+    polygon = 'polygon = "shed.gpkg"\nbuffer = "10 % of area"\n'
     ground = run_ground(
         scratch, "polygon", crossings=True, bed=False, project=PROJECT.replace(outlet, polygon)
     )[3]
@@ -332,14 +294,14 @@ def test_a_loaded_layer_without_a_crossing_notches_nothing(scratch):
     from hydromodpy.data.source import Loaded
     from hydromodpy.pipeline.ground import ground_of
 
-    config, call, site, _ground = run_ground(scratch, "none", crossings=True, bed=False)
+    config, call, site, _ground, _reports = run_ground(scratch, "none", crossings=True, bed=False)
     empty = gpd.GeoDataFrame({"kind": []}, geometry=[], crs="EPSG:2154")
     ground = ground_of(config, call, site, {"crossings": Loaded("crossings", features=empty)})
     assert ground.site is site and ground.notch_report is None
 
 
 def test_an_enforced_lake_keeps_its_ground(scratch):
-    _config, _call, site, ground = run_ground(
+    _config, _call, site, ground, _reports = run_ground(
         scratch, "lake", crossings=False, bed=True, lakes=True, pit=True
     )
     assert ground.bed is not None
@@ -352,20 +314,20 @@ def test_an_enforced_lake_keeps_its_ground(scratch):
     assert ground.bed_report.lake_pixels > 0
 
 
-def test_an_etp_formula_gives_a_positive_summer_etp(scratch):
-    """`[data.etp] formula` is computed from the loaded temperature after the data step."""
+def test_a_pet_formula_gives_a_positive_summer_pet(scratch):
+    """`[data.pet] formula` is computed from the loaded temperature after the data step."""
     from types import SimpleNamespace
 
     import xarray as xr
 
     from hydromodpy.call import Bounds, Call
     from hydromodpy.config.schema import data_class
-    from hydromodpy.model.column import DomainOptions
-    from hydromodpy.model.flow import FlowOptions
+    from hydromodpy.model import ModelOptions
     from hydromodpy.pipeline.data import data_of
+    from hydromodpy.runs.options import RunOptions
     from hydromodpy.terrain import TERRAIN_ENGINES
     from hydromodpy.terrain.delineate import build_site
-    from hydromodpy.terrain.site import GeographicOptions
+    from hydromodpy.terrain.site import SiteOptions
 
     folder = scratch / "etp"
     folder.mkdir(parents=True, exist_ok=True)
@@ -384,41 +346,29 @@ def test_an_etp_formula_gives_a_positive_summer_etp(scratch):
     dataset.to_netcdf(folder / "t.nc")
     data = data_class().model_validate(
         {
-            "types": ["temperature"],
             "temperature": {"sources": [{"source": "file", "path": "t.nc"}]},
-            "etp": {"formula": "oudin"},
+            "pet": {"formula": "oudin"},
         }
     )
-    options = GeographicOptions.model_validate(
+    options = SiteOptions.model_validate(
         {
-            "source_mode": "synthetic",
             "synthetic": {
-                "grid": {
-                    "length_x": 1000.0,
-                    "length_y": 1000.0,
-                    "nx": 4,
-                    "ny": 4,
-                    "xmin": XMIN,
-                    "ymin": YMAX - 1000.0,
-                },
-                "topography": {"kind": "flat", "base_elevation": 10.0},
+                "size": [1000.0, 1000.0],
+                "cells": [4, 4],
+                "corner": [XMIN, YMAX - 1000.0],
+                "shape": "flat",
+                "base_elevation": 10.0,
             },
         }
     )
     site = build_site(options, None, TERRAIN_ENGINES["numpy_d8"], folder / "work")
     call = Call.local(folder)
     call = dataclasses.replace(call, bounds=Bounds(hosts=frozenset()))
-    config = SimpleNamespace(
-        data=data,
-        domain=DomainOptions(),
-        flow=FlowOptions(),
-        simulation=None,
-        recharge_estimates=None,
-    )
+    config = SimpleNamespace(data=data, site=options, run=RunOptions(), model=ModelOptions())
     step = data_of(config, site, call)
-    etp = step.loaded["etp"].fields[0]["etp"]
-    assert etp.dims == ("time", "y", "x")
-    july = etp.sel(time=slice("2000-07-01", "2000-07-31"))
-    assert float(july.min()) > 0.0  # July in Brittany: the Oudin ETP is positive
-    assert float(july.max()) < 10.0  # mm/day, a plausible summer ETP
-    assert "formula" in step.loaded["etp"].fields[0].attrs["source"]
+    pet = step.loaded["pet"].fields[0]["pet"]
+    assert pet.dims == ("time", "y", "x")
+    july = pet.sel(time=slice("2000-07-01", "2000-07-31"))
+    assert float(july.min()) > 0.0  # July in Brittany: the Oudin PET is positive
+    assert float(july.max()) < 10.0  # mm/day, a plausible summer PET
+    assert "formula" in step.loaded["pet"].fields[0].attrs["source"]

@@ -354,7 +354,7 @@ def test_ratio_of_reads_no_key_as_none():
 REFUSALS = [
     (lc.CurveNumberData, {"source": "ocsge", "year": 2023}, "needs a soil group"),
     (lc.CurveNumberData, {"source": "worldcover", "hsg": "C", "hsg_path": "s.tif"},
-     "needs a soil group"),
+     "say the same thing"),
     (lc.CurveNumberData, {"source": "worldcover", "hsg": "C", "classes": {"30": 999}},
      "to no ESA CCI class"),
     (lc.CurveNumberData, {"source": "land_cover", "path": "lc.tif", "nomenclature": "osm",

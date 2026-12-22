@@ -204,7 +204,7 @@ def test_steady_1d_dupuit_matches_closed_form_and_engines_agree(engine: str) -> 
     k_val, r_val, h0 = 1.0e-4, 2.0e-8, 5.0
     model, east_cells = dupuit_strip_model(k_val=k_val, recharge=r_val, east_head=h0)
     call = Call.local(Path(__file__).parent)
-    opts = bq.Options(backend=engine, tol_residual_inf=1.0e-12)
+    opts = bq.Options(engine=engine, tolerance_flux=1.0e-12)
     sim = solve(model, "boussinesq", opts, call)
     head = sim.native["heads"][0]
 
@@ -219,9 +219,7 @@ def test_steady_1d_dupuit_matches_closed_form_and_engines_agree(engine: str) -> 
     assert rmse <= DUPUIT_BAR_RMSE_M
     assert float(err.max()) <= DUPUIT_BAR_MAX_M
 
-    ref_sim = solve(
-        model, "boussinesq", bq.Options(backend="local", tol_residual_inf=1.0e-12), call
-    )
+    ref_sim = solve(model, "boussinesq", bq.Options(engine="local", tolerance_flux=1.0e-12), call)
     assert float(np.abs(head - ref_sim.native["heads"][0]).max()) <= ENGINE_PARITY_M
 
 
@@ -423,13 +421,10 @@ def _well_series_of_two_periods() -> Model:
     [
         pytest.param(lambda: small_model(nlay=2), bq.Options(), "E407", id="layered"),
         pytest.param(lambda: small_model(well_layer=1), bq.Options(), "E407", id="well_layer_1"),
-        pytest.param(_large_model, bq.Options(backend="local"), "E407", id="dense_over_limit"),
-        pytest.param(
-            small_model, bq.Options(exchange_mesh=Path("mesh.npz")), "E407", id="exchange_mesh"
-        ),
+        pytest.param(_large_model, bq.Options(engine="local"), "E407", id="dense_over_limit"),
         pytest.param(
             small_model,
-            bq.Options(surface_interaction_model="vi_obstacle"),
+            bq.Options(surface="vi_obstacle"),
             "E407",
             id="petsc_surface_on_local",
         ),
@@ -454,7 +449,7 @@ def test_petsc_backend_is_refused_without_petsc4py() -> None:
         solve(
             small_model(),
             "boussinesq",
-            bq.Options(backend="petsc"),
+            bq.Options(engine="petsc"),
             Call.local(Path(__file__).parent),
             build_only=True,
         )

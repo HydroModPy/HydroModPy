@@ -291,21 +291,21 @@ def delineate(
             )
         if snapped.num_records == 0:
             raise TerrainError(
-                f"snapping the outlet gave no point within {distance} m. Move the outlet or raise snap_dist",
+                f"snapping the outlet gave no point within {distance} m. Move the outlet or raise site.snap_window",
                 code="E1002",
             )
         xy = (float(snapped.records[0].points[0].x), float(snapped.records[0].points[0].y))
         if streams is not None and not _on_stream(streams, *xy):
             raise TerrainError(
                 f"no stream cell lies in a snap window of {distance} m around {outlet}. "
-                "Raise snap_dist or lower the stream threshold",
+                "Raise site.snap_window or lower the threshold of site.streams",
                 code="E1002",
             )
         shed = env.watershed(_load(env, pointer, folder, "pointer"), snapped, esri_pntr=False)
         mask = _unload(env, shed, folder, pointer).values == MASK_INSIDE
     if not mask.any():
         raise TerrainError(
-            f"the outlet at {outlet} delineated an empty catchment. Move the outlet or raise snap_dist",
+            f"the outlet at {outlet} delineated an empty catchment. Move the outlet or raise site.snap_window",
             code="E1004",
         )
     return xy, mask

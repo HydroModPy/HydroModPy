@@ -7,7 +7,7 @@ GWT solves, on the mesh of the flow and at every time step of the flow,
 with C the concentration (kg/m3), n the effective porosity (-), sat the saturated fraction
 of the cell, D the dispersion tensor (m2/s, mechanical and molecular), q the specific
 discharge of the flow (m/s), q_s the recharge (m/s) at the concentration C_s, and the decay
-`rate_decay * n sat C` at first order or `rate_decay * n sat` at zero order (`rate_decay` in
+`decay_rate * n sat C` at first order or `decay_rate * n sat` at zero order (`decay_rate` in
 kg/m3/s there). The pore velocity is v = q / n, so the porosity sets how fast the solute
 moves, not the water. When the water table moves, the flow adds `Sy dh` of water and the
 transport counts `n dh` of pore volume, so a large gap between Sy and n dilutes the solute
@@ -25,8 +25,9 @@ one day gives 4.3e-3 m. A cell that dries holds no water: no flow crosses it and
 concentration is NaN, as the head of the flow is. Water that leaves by a drain leaves at the
 concentration of its cell.
 
-Only the recharge brings the solute: its concentration is `sconc_input`, one value per
-stress period, written in an SPCA file that the SSM package reads. Every other inflow (a
+Only the recharge brings the solute: its concentration is `recharge_concentration`, one value
+per stress period, written in an SPCA file that the SSM package reads. The solute is named by
+the label of its [transport.<label>] table. Every other inflow (a
 constant head, a well, a lake, a reach) enters at zero concentration, which is the default of
 the SSM package. The water that evaporates leaves its solute in the cell, as MT3DMS does: SSM
 takes the lower of zero and the cell concentration for EVT (its MIXED option), so the solute
@@ -57,6 +58,7 @@ from __future__ import annotations
 import re
 import warnings
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -65,18 +67,19 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.solvers import Sim, _mf6_follow, mf6, transport
 from hydromodpy.solvers import _mf6_read as out
-from hydromodpy.solvers.transport import SoluteOptions
+from hydromodpy.solvers.transport import SoluteOptions, decay_per_s
 from hydromodpy.store import mask_sentinels
 
 KIND = "transport"
-REQUIRES = (("flow", "modflow6"), ("field", "face_flow"))
+REQUIRES = (("flow", "modflow6"), ("field", "connection_flow"))
 SUPPORTS = frozenset()
 MESHES = frozenset({"regular", "triangle", "voronoi"})
 COLUMN = None
 MUTABLE = frozenset()
 WRITES = ("concentration", "mass_balance")
+BINARIES = ("mf6", "libmf6")
 
-TRANSPORT = "modflow6"
+TRANSPORT = "modflow6_gwt"
 """The name of this transport in the [transport] section and in the messages."""
 
 SUFFIX = "_mt_s1"
@@ -111,12 +114,15 @@ _FLOAT = re.compile(r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?")
 
 
 class Options(SoluteOptions):
-    """[transport.modflow6] the solute options of the GWT model.
+    """[transport.<label>] with solver = "modflow6_gwt": one solute of the GWT model.
 
-    Only the recharge brings the solute: `sconc_input` is its concentration, one value or one
-    per stress period, applied in every period. Every other inflow (constant head, well,
-    lake, reach) enters at zero concentration.
+    Only the recharge brings the solute: `recharge_concentration` is its concentration, one
+    value or one per stress period, applied in every period. Every other inflow (constant
+    head, well, lake, reach) enters at zero concentration. The label of the table names the
+    solute in the store.
     """
+
+    solver: Literal["modflow6_gwt"] = "modflow6_gwt"
 
 
 # --- the numbers the packages take ------------------------------------------------------------
@@ -130,7 +136,7 @@ def concentration_closure(options: SoluteOptions, recharge_sconc: np.ndarray) ->
     concentrations. With no solute at all the residual is zero, so the constant itself
     closes the solve at once.
     """
-    scale = max(float(options.sconc_init), float(np.max(recharge_sconc, initial=0.0)))
+    scale = max(float(options.initial_concentration), float(np.max(recharge_sconc, initial=0.0)))
     return CONCENTRATION_CLOSURE * scale if scale > 0.0 else CONCENTRATION_CLOSURE
 
 
@@ -142,13 +148,13 @@ def dispersivities(options: SoluteOptions) -> dict | None:
     disp_transv. Without dispersion or diffusion no DSP package is written, so MODFLOW 6
     does not assemble an all-zero dispersion tensor.
     """
-    if options.disp_long <= 0.0 and options.diffu_coeff <= 0.0:
+    if options.disp_long <= 0.0 and options.diffusion <= 0.0:
         return None
     return {
         "alh": options.disp_long,
         "ath1": options.disp_long * options.disp_transh,
         "atv": options.disp_long * options.disp_transv,
-        "diffc": options.diffu_coeff,
+        "diffc": options.diffusion,
     }
 
 
@@ -166,25 +172,27 @@ def warn_of_clean_lakes(model: Model) -> None:
 # --- the solver contract ----------------------------------------------------------------------
 
 
-def foresee(model: Model, options: Options) -> None:
+def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a porosity or a concentration GWT cannot take."""
-    transport.require_porosity(options.porosity, model, TRANSPORT)
+    transport.require_porosity(options.porosity, model, label)
     transport.recharge_concentration(options, model)
 
 
-def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
+def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
     """Add the GWT model beside the flow and write the whole simulation in a copy of its folder.
 
     The flow is solved again with the transport when the Sim runs, so the transport sees
     every step of the flow. The concentration of the recharge of each period goes in an SPCA
-    file that the SSM package reads, and a second one says that the vapour is clean.
+    file that the SSM package reads, and a second one says that the vapour is clean. `label`
+    names the solute of the [transport.<label>] table in the store.
     """
     (flow,) = upstream
+    solute = label or "solute"
     warn_of_clean_lakes(model)
     transport.warn_if_all_decays(options, model)
-    porosity = transport.porosity_of(options.porosity, model, TRANSPORT)
+    porosity = transport.porosity_of(options.porosity, model, solute)
     recharge_sconc = transport.recharge_concentration(options, model)
-    runtime = flow.options.runtime
+    flow_options = flow.options
     with _mf6_follow.followed(flow, call, "gwt") as (simulation, disv):
         import flopy
 
@@ -195,17 +203,17 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         mt_name = mf6.safe_name(files)
         gwt = flopy.mf6.ModflowGwt(simulation, modelname=mt_name, save_flows=True)
         dvclose = concentration_closure(options, recharge_sconc)
-        solve = {**mf6.ims_options(runtime), "outer_maximum": runtime.mf6_outer_maximum}
+        solve = {**mf6.ims_options(flow_options), "outer_maximum": flow_options.outer_maximum}
         solve["linear_acceleration"] = "BICGSTAB"  # CG diverges on the matrix of the advection
         if options.react_order == 0:
             solve |= ZERO_ORDER_DAMPING
         ims = flopy.mf6.ModflowIms(
             simulation,
-            print_option=runtime.ims_print_option,
-            complexity=runtime.mf6_ims_complexity,
+            print_option="NONE",
+            complexity=flow_options.complexity.upper(),
             outer_dvclose=dvclose,
             inner_dvclose=dvclose,
-            inner_maximum=runtime.mf6_inner_maximum,
+            inner_maximum=flow_options.inner_maximum,
             filename=f"{mt_name}.ims",
             pname="IMS_GWT",
             csv_outer_output_filerecord=[f"{mt_name}.ims.outer.csv"],
@@ -213,15 +221,15 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         )
         simulation.register_ims_package(ims, [gwt.name])
         flopy.mf6.ModflowGwtdisv(gwt, **disv)
-        flopy.mf6.ModflowGwtic(gwt, strt=options.sconc_init)
+        flopy.mf6.ModflowGwtic(gwt, strt=options.initial_concentration)
         flopy.mf6.ModflowGwtadv(gwt, scheme=options.scheme)
         if (dsp := dispersivities(options)) is not None:
             flopy.mf6.ModflowGwtdsp(gwt, **dsp)
         mst = {"porosity": porosity}
         if options.react_order == 0:
-            mst |= {"zero_order_decay": True, "decay": options.rate_decay}
+            mst |= {"zero_order_decay": True, "decay": decay_per_s(options)}
         elif options.react_order == 1:
-            mst |= {"first_order_decay": True, "decay": options.rate_decay}
+            mst |= {"first_order_decay": True, "decay": decay_per_s(options)}
         flopy.mf6.ModflowGwtmst(gwt, **mst)
         sources = [("RCHA", f"{files}.spca")]
         if model.evaporation is not None:
@@ -242,7 +250,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         if model.transfers:
             # MODFLOW 6 refuses a transport beside a mover that has no transport of its own
             flopy.mf6.ModflowGwtmvt(gwt)
-        every_step = runtime.output_level == "step"
+        every_step = flow_options.every_step
         flopy.mf6.ModflowGwtoc(
             gwt,
             concentration_filerecord=f"{files}.ucn",
@@ -264,6 +272,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             "sim_name": mt_name,
             "files": files,
             "flow": flow,
+            "label": solute,
             "flopy": simulation,
             "gwt": gwt,
         }
@@ -331,7 +340,9 @@ def _write_concentration(sim: Sim, store, flow: Sim) -> None:
                 "run the simulation again",
                 code="E406",
             )
-        transport.write_concentration(store, sim.options, times.size, at)
+        transport.write_concentration(
+            store, sim.native["label"], times.size, at, transport_name=TRANSPORT
+        )
     finally:
         file.close()
 
@@ -357,7 +368,7 @@ def _write_mass_balance(sim: Sim, store, flow: Sim) -> None:
         pd.DataFrame(
             {
                 "timestep": np.arange(means.shape[0]),
-                "quantity": "solute",
+                "quantity": str(sim.native["label"]),
                 "total_in": means[:, 0],
                 "total_out": means[:, 1],
                 "storage_in": means[:, 3],
@@ -382,7 +393,7 @@ def mass_budget_rows(listing: Path) -> np.ndarray:
     """
     if not listing.is_file():
         raise SolverError(
-            f"the GWT listing {listing} is gone, set [simulation.results] keep_solver_files = true",
+            f"the GWT listing {listing} is gone, set [run] keep_solver_files = true",
             code="E406",
         )
     text = listing.read_text(encoding="utf-8", errors="replace")

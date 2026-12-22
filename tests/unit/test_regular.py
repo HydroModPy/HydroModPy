@@ -52,7 +52,7 @@ FAMILIES = {
 
 def build(shape=None, names=(), **plan_args):
     lines = tuple(sorted((FAMILIES[n] for n in names), key=lambda f: f.name))
-    options = MeshOptions(**({"regular": {"shape": shape}} if shape else {}))
+    options = MeshOptions(**({"shape": shape} if shape else {}))
     mesh_plan = MeshPlan(domain=DOMAIN, grid=GRID, nominal_size=25.0, lines=lines, **plan_args)
     return regular(options, mesh_plan)
 

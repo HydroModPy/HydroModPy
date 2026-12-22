@@ -45,19 +45,19 @@ class GridRun:
     max_budget_percent: float
 
 
-def _run_leg(tmp_path: Path, name: str, grid=None, lake_cells=None) -> GridRun:
+def _run_leg(scratch: Path, name: str, grid=None, lake_cells=None) -> GridRun:
     case = PLEASANT
     model = pleasant_model(case, grid=grid, name=name, lake_cells=lake_cells)
     runtime = base_runtime()
     if grid is not None and grid.shape is None and grid.engine == "triangle":
         # The tolerances of the triangle leg are set for plain NPF.
-        runtime["mf6_enable_xt3d"] = False
-    sim = solve_case(model, name, tmp_path / name, **runtime)
+        runtime["xt3d"] = False
+    sim = solve_case(model, name, scratch / name, **runtime)
     store = MemoryStore()
     mf6.read(sim, store)
     assert "head" in store.fields
     stages = stage_per_period(sim, case.n_periods)
-    budget_csv = sim.folder / f"{name}.lak.budget.csv"
+    budget_csv = sim.folder / f"{sim.native['sim_name']}.lak.budget.csv"
     exchange = exchange_flux_per_period(budget_csv, case.n_periods)
     cells = lake_cells if lake_cells is not None else case.lake_cells
     return GridRun(
@@ -76,9 +76,9 @@ def _run_leg(tmp_path: Path, name: str, grid=None, lake_cells=None) -> GridRun:
 @pytest.mark.binary
 @pytest.mark.fast
 @pytest.mark.allow_subprocess
-def test_lak_regular_grid_closes_its_budget(tmp_path: Path) -> None:
+def test_lak_regular_grid_closes_its_budget(scratch: Path) -> None:
     case = PLEASANT
-    regular = _run_leg(tmp_path, "lakplsnt")
+    regular = _run_leg(scratch, "lakplsnt")
     budget_tol = GRID_EQUIVALENCE_TOLERANCES["triangle"]["budget"]
 
     assert regular.is_structured
@@ -101,13 +101,13 @@ def test_lak_regular_grid_closes_its_budget(tmp_path: Path) -> None:
 @pytest.mark.fast
 @pytest.mark.allow_subprocess
 @pytest.mark.parametrize("kind", ["triangle", "voronoi"])
-def test_lak_regular_and_irregular_grids_agree(kind: str, tmp_path: Path) -> None:
+def test_lak_regular_and_irregular_grids_agree(kind: str, scratch: Path) -> None:
     case = PLEASANT
     tolerances = GRID_EQUIVALENCE_TOLERANCES[kind]
     grid = _KIND_GRID[kind](case)
     lake_cells = irregular_lake_cells(grid, case)
-    regular = _run_leg(tmp_path / "regular", "lakplsnt")
-    irregular = _run_leg(tmp_path / "irregular", "lakplsnt_tri", grid=grid, lake_cells=lake_cells)
+    regular = _run_leg(scratch / "regular", "lakplsnt")
+    irregular = _run_leg(scratch / "irregular", "lakplsnt_tri", grid=grid, lake_cells=lake_cells)
     assert not irregular.is_structured
     assert regular.is_structured
     assert irregular.n_cells > regular.n_cells, (

@@ -32,9 +32,7 @@ from hydromodpy.model.streams import (
 )
 from hydromodpy.model.streams_options import (
     ReachNetworkOptions,
-    ReachWidthByOrder,
-    ReachWidthConstant,
-    ReachWidthPowerLaw,
+    ReachWidth,
 )
 from hydromodpy.time import TimeOptions, axis_of
 
@@ -155,17 +153,32 @@ def test_the_pieces_of_a_line_sum_to_its_length_inside_the_domain(x0, y0, dx, dy
 
 
 WIDTH_CASES = [
-    pytest.param(ReachWidthConstant(value=2.0), 1, 1.0, 2.0, id="constant"),
-    pytest.param(ReachWidthByOrder(widths={1: 2.0, 3: 6.0}), 5, 1.0, 6.0, id="above the widest"),
-    pytest.param(ReachWidthByOrder(widths={1: 2.0, 3: 6.0}), 2, 1.0, 2.0, id="between two orders"),
-    pytest.param(ReachWidthByOrder(widths={2: 4.0, 3: 6.0}), 1, 1.0, 4.0, id="below the narrowest"),
-    pytest.param(ReachWidthPowerLaw(coef=2.0, exp=0.5), 1, 4.0, 4.0, id="power law"),
+    pytest.param(ReachWidth(value=2.0), 1, 1.0, 2.0, id="constant"),
+    pytest.param(ReachWidth(by_order={1: 2.0, 3: 6.0}), 5, 1.0, 6.0, id="above the widest"),
+    pytest.param(ReachWidth(by_order={1: 2.0, 3: 6.0}), 2, 1.0, 2.0, id="between two orders"),
+    pytest.param(ReachWidth(by_order={2: 4.0, 3: 6.0}), 1, 1.0, 4.0, id="below the narrowest"),
+    pytest.param(ReachWidth(coef=2.0, exp=0.5), 1, 4.0, 4.0, id="power law"),
 ]
 
 
 @pytest.mark.parametrize(("width", "strahler", "area_km2", "expected"), WIDTH_CASES)
 def test_reach_width_laws(width, strahler, area_km2, expected):
     assert reach_width(width, strahler=strahler, area_km2=area_km2) == expected
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("200 cm", 2.0),
+        (3, 3.0),
+        ({"by_order": {"1": "2 m"}}, 2.0),
+        ({"coef": 2.0}, 4.0),
+    ],
+    ids=["text", "number", "by_order with toml keys", "power law with its exponent"],
+)
+def test_every_way_of_the_width_is_read(written, expected):
+    width = ReachNetworkOptions.model_validate({"width": written}).width
+    assert reach_width(width, strahler=1, area_km2=4.0) == expected
 
 
 # -- the numbering ------------------------------------------------------------------------------------
@@ -292,28 +305,14 @@ def test_forcing_targets_share_the_runoff_by_length_and_the_inflow_by_area():
 
 
 def _axis() -> object:
-    return axis_of(
-        TimeOptions.model_validate(
-            {
-                "start_datetime": "2003-01-01",
-                "end_datetime": "2003-03-31",
-                "step_value": 30,
-                "step_unit": "day",
-            }
-        ),
-        steady=False,
-    )
+    return axis_of(TimeOptions(start="2003-01-01", end="2003-03-31", step="30 days"))
 
 
 @given(rate=st.floats(min_value=0.0, max_value=1e-2))
 def test_the_runoff_is_shared_by_length_and_keeps_its_total(rate):
-    options = ReachNetworkOptions.model_validate(
-        {"enabled": True, "runoff": {"kind": "constant", "value": rate}}
-    )
+    options = ReachNetworkOptions(runoff=rate)
     net = _network_3()
-    forcings = reach_forcings(
-        options, net, _axis(), Path("."), location="flow.sinks_sources.sfr.net0"
-    )
+    forcings = reach_forcings(options, net, _axis(), Path("."), location="model.streams.net0")
     runoff = forcings["runoff"]
     assert runoff.shape == (3, 3)  # (nper, n)
     for kper in range(3):
@@ -328,7 +327,6 @@ def test_the_runoff_is_shared_by_length_and_keeps_its_total(rate):
 def test_an_explicit_network_is_numbered_as_declared():
     options = ReachNetworkOptions.model_validate(
         {
-            "enabled": True,
             "reaches": [
                 {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 99.0, "downstream": [2]},
                 {"length": 20.0, "width": 2.0, "slope": 0.01, "top": 98.0, "upstream": [1]},
@@ -352,6 +350,5 @@ def test_an_explicit_network_is_numbered_as_declared():
 
 def test_the_sfr_trait():
     fn = TRAITS["sfr"][1]
-    assert fn({"a": ReachNetworkOptions(enabled=True)}) is True
-    assert fn({"a": ReachNetworkOptions(enabled=False)}) is False
+    assert fn({"a": ReachNetworkOptions()}) is True
     assert fn({}) is False

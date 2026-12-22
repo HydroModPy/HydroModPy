@@ -52,20 +52,36 @@ def uniform_strip(ncol=40, days=40.0, **changes) -> object:
     return model
 
 
+def _track_arrays(store: MemoryStore) -> dict[str, np.ndarray]:
+    """Pivot `particle_tracks` into `(n_particles, max_steps)` arrays (times in days)."""
+    df = store.tables["particle_tracks"]
+    pids = sorted(df["particle"].unique())
+    n_p = len(pids)
+    max_s = int(df["step"].max()) + 1 if len(df) else 0
+    pid_to_i = {p: i for i, p in enumerate(pids)}
+    out = {k: np.full((n_p, max_s), np.nan, dtype=float) for k in ("x", "y", "z", "time", "status")}
+    rows_i = df["particle"].map(pid_to_i).to_numpy(dtype=int)
+    cols_i = df["step"].to_numpy(dtype=int)
+    for col in ("x", "y", "z", "status"):
+        out[col][rows_i, cols_i] = df[col].to_numpy(dtype=float)
+    out["time"][rows_i, cols_i] = df["time"].to_numpy(dtype=float) / 86400.0
+    return out
+
+
 def test_a_particle_moves_at_k_i_over_n_in_a_uniform_flow(scratch):
     ncol = 40
     store, _ = prt_tracks(
         uniform_strip(ncol),
         {
-            "release_zone": "custom",
-            "particle_cell_ids": [10],
+            "release": "custom",
+            "cells": [10],
             "porosity": N,
-            "track_times": [4.0, 8.0, 12.0, 20.0, 30.0],
+            "track_times": ["4 days", "8 days", "12 days", "20 days", "30 days"],
         },
         scratch,
     )
-    x, t = store.fields["particle_x"], store.fields["particle_time"]
-    z = store.fields["particle_z"]
+    arr = _track_arrays(store)
+    x, t, z = arr["x"], arr["time"], arr["z"]
     assert x.shape[0] == 1
     assert t[0, :6].tolist() == [0.0, 4.0, 8.0, 12.0, 20.0, 30.0]  # release then the user times
     i = 1.0 / (10.0 * (ncol - 1))  # the head drop of 1 m over the centres of the end cells
@@ -80,14 +96,15 @@ def test_two_particles_never_cross(scratch):
     store, _ = prt_tracks(
         uniform_strip(),
         {
-            "release_zone": "custom",
-            "particle_cell_ids": [10, 11],
+            "release": "custom",
+            "cells": [10, 11],
             "porosity": N,
-            "track_times": [4.0, 12.0, 30.0],
+            "track_times": ["4 days", "12 days", "30 days"],
         },
         scratch,
     )
-    x, t = store.fields["particle_x"], store.fields["particle_time"]
+    arr = _track_arrays(store)
+    x, t = arr["x"], arr["time"]
     assert x.shape[0] == 2
     # on the way (the user times), the second particle stays one cell ahead of the first
     on_way = np.isin(t[0], [0.0, 4.0, 12.0, 30.0])
@@ -116,14 +133,9 @@ def test_the_residence_time_to_a_drain_follows_the_closed_form(scratch):
         boundaries=(drain([ncol - 1], 10.0, 1.0e-2),),
         initial=HeadRule("custom", 10.5),
     )
-    store, _ = prt_tracks(
-        model, {"release_zone": "custom", "particle_cell_ids": [20], "porosity": N}, scratch
-    )
-    x, t, status = (
-        store.fields["particle_x"],
-        store.fields["particle_time"],
-        store.fields["particle_status"],
-    )
+    store, _ = prt_tracks(model, {"release": "custom", "cells": [20], "porosity": N}, scratch)
+    arr = _track_arrays(store)
+    x, t, status = arr["x"], arr["time"], arr["status"]
     last = int(np.sum(np.isfinite(t[0])) - 1)
     assert status[0, last] == 5.0  # terminated
     assert abs(x[0, last] - 390.0) < 1.0e-6  # the face of the drain cell
@@ -135,10 +147,10 @@ def test_the_residence_time_to_a_drain_follows_the_closed_form(scratch):
 def test_the_default_release_is_once_at_time_zero(scratch):
     store, _ = prt_tracks(
         uniform_strip(),
-        {"release_zone": "custom", "particle_cell_ids": [10], "porosity": N},
+        {"release": "custom", "cells": [10], "porosity": N},
         scratch,
     )
-    t = store.fields["particle_time"]
+    t = _track_arrays(store)["time"]
     assert t.shape[0] == 1  # one release point, one release time
     assert t[0, 0] == 0.0
 
@@ -147,15 +159,16 @@ def test_release_times_release_again_at_each_time(scratch):
     store, _ = prt_tracks(
         uniform_strip(),
         {
-            "release_zone": "custom",
-            "particle_cell_ids": [10],
+            "release": "custom",
+            "cells": [10],
             "porosity": N,
-            "release_times": [0.0, 10.0],
-            "track_times": [10.0, 20.0, 30.0],
+            "release_times": ["0 days", "10 days"],
+            "track_times": ["10 days", "20 days", "30 days"],
         },
         scratch,
     )
-    x, t = store.fields["particle_x"], store.fields["particle_time"]
+    arr = _track_arrays(store)
+    x, t = arr["x"], arr["time"]
     assert x.shape[0] == 2  # the same point released twice
     assert t[1, 0] == pytest.approx(10.0, abs=1.0e-7) and x[1, 0] == 105.0
     assert t[0, 0] == 0.0
@@ -175,9 +188,12 @@ def test_a_release_on_the_start_of_a_step_makes_one_clean_track(releases, nstp, 
     months = (31.0, 28.0, 31.0)
     time = dataclasses.replace(time_axis(months, steady=True), nstp=np.full(3, nstp))
     model = dataclasses.replace(uniform_strip(), time=time, recharge=np.zeros((3, 40)))
-    options = {"release_zone": "custom", "particle_cell_ids": [10], "porosity": N}
-    store, _ = prt_tracks(model, {**options, "release_times": releases}, scratch)
-    x, t = store.fields["particle_x"], store.fields["particle_time"]
+    options = {"release": "custom", "cells": [10], "porosity": N}
+    store, _ = prt_tracks(
+        model, {**options, "release_times": [f"{r} days" for r in releases]}, scratch
+    )
+    arr = _track_arrays(store)
+    x, t = arr["x"], arr["time"]
     np.testing.assert_allclose(t[:, 0], sorted(set(releases)), atol=1.0e-7)
     v = K / (10.0 * 39) / N * 86400.0  # m/d
     for path, times in zip(x, t, strict=True):
@@ -192,13 +208,14 @@ def test_tracks_of_different_lengths_are_padded_with_nan(scratch):
     store, _ = prt_tracks(
         uniform_strip(),
         {
-            "release_zone": "custom",
-            "particle_cell_ids": [10, 11],
+            "release": "custom",
+            "cells": [10, 11],
             "porosity": N,
         },
         scratch,
     )
-    x, t = store.fields["particle_x"], store.fields["particle_time"]
+    arr = _track_arrays(store)
+    x, t = arr["x"], arr["time"]
     counts = np.sum(np.isfinite(t), axis=1)
     assert counts[0] != counts[1]  # one particle reaches the fixed head before the other
     assert np.isnan(x[0, counts[0] :]).all() and np.isnan(x[1, counts[1] :]).all()
@@ -206,11 +223,12 @@ def test_tracks_of_different_lengths_are_padded_with_nan(scratch):
 
 
 def test_the_results_do_not_depend_on_which_track_file_is_written(scratch):
-    options = {"release_zone": "custom", "particle_cell_ids": [10], "porosity": N}
+    options = {"release": "custom", "cells": [10], "porosity": N}
     binary, _ = prt_tracks(uniform_strip(), options | {"write_track_binary": True}, scratch / "bin")
     csv, _ = prt_tracks(uniform_strip(), options | {"write_track_binary": False}, scratch / "csv")
-    for name in ("particle_x", "particle_y", "particle_z", "particle_time"):
-        a, b = binary.fields[name], csv.fields[name]
+    b_arr, c_arr = _track_arrays(binary), _track_arrays(csv)
+    for name in ("x", "y", "z", "time"):
+        a, b = b_arr[name], c_arr[name]
         assert a.shape == b.shape
         assert np.allclose(a, b, rtol=0, atol=1.0e-9, equal_nan=True)
 
@@ -229,8 +247,18 @@ def zoned_model():
 
 
 def cells_of(zone: str, **extra) -> set[int]:
-    options = mf6_prt.Options.model_validate({"release_zone": zone, **extra})
-    return set(_release.release_cells(zoned_model(), options).tolist())
+    options = mf6_prt.Options.model_validate({"release": zone, **extra})
+    return set(
+        _release.release_cells(
+            zoned_model(),
+            options.release,
+            cells=options.cells,
+            upstream_top_quantile=options.upstream_top_quantile,
+            outlet_bottom_quantile=options.outlet_bottom_quantile,
+            every=options.every,
+            max_particles=options.max_particles,
+        ).tolist()
+    )
 
 
 def test_each_release_zone_gives_the_cells_its_name_says():
@@ -242,11 +270,11 @@ def test_each_release_zone_gives_the_cells_its_name_says():
     assert cells_of("upstream", upstream_top_quantile=0.5) == set(range(10, 20))
     assert cells_of("outlet") == {3}  # the lowest decile of the river cells 3 and 8
     assert cells_of("outlet", outlet_bottom_quantile=1.0) == {3, 8}
-    assert cells_of("custom", particle_cell_ids=[7, 5]) == {5, 7}
+    assert cells_of("custom", cells=[7, 5]) == {5, 7}
 
 
 def test_sel_slice_keeps_one_cell_out_of_many_in_cell_order():
-    assert cells_of("domain", sel_slice=2) == set(range(0, 20, 2))
+    assert cells_of("domain", every=2) == set(range(0, 20, 2))
 
 
 def test_max_particles_spreads_over_the_zone_instead_of_taking_the_first_cells():
@@ -264,15 +292,13 @@ def test_the_release_points_sit_at_the_cell_centres_in_the_top_active_layer():
     idomain = np.ones((1, 20), dtype=np.int32)
     idomain[0, 5] = 0  # an inactive column releases nothing
     model = dataclasses.replace(model, column=dataclasses.replace(model.column, idomain=idomain))
-    options = mf6_prt.Options.model_validate(
-        {"release_zone": "custom", "particle_cell_ids": [0, 5, 19]}
-    )
+    options = mf6_prt.Options.model_validate({"release": "custom", "cells": [0, 5, 19]})
     with pytest.raises(SolverError) as caught:
-        _release.release_cells(model, options)  # cell 5 is inactive
+        _release.release_cells(model, options.release, cells=options.cells)  # cell 5 is inactive
     assert caught.value.code == "E405"
     rows = _release.packagedata(
         model,
-        _release.release_cells(model, mf6_prt.Options.model_validate({"release_zone": "domain"})),
+        _release.release_cells(model, "domain"),
         0.5,
     )
     assert len(rows) == 19
@@ -284,12 +310,12 @@ def test_the_release_points_sit_at_the_cell_centres_in_the_top_active_layer():
 
 
 def test_regular_track_times_run_from_zero_to_stop_time():
-    options = mf6_prt.Options.model_validate({"track_time_step": 10.0, "stop_time": 25.0})
-    times = _release.track_times_s(options)
+    times = _release.track_times_s(None, 10.0 * 86400.0, 25.0 * 86400.0)
     assert [round(value / 86400.0, 12) for value in times] == [0.0, 10.0, 20.0, 25.0]
-    options = mf6_prt.Options.model_validate({"track_times": [1.0, 3.0]})
-    assert [value / 86400.0 for value in _release.track_times_s(options)] == [
+    assert [
+        value / 86400.0 for value in _release.track_times_s([86400.0, 3.0 * 86400.0], None, None)
+    ] == [
         1.0,
         3.0,
     ]
-    assert _release.track_times_s(mf6_prt.Options()) is None
+    assert _release.track_times_s(None, None, None) is None

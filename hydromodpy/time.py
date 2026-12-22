@@ -1,7 +1,7 @@
 """The time axis of a run: its stress periods, and the dates read against them.
 
 A stress period is one slice of the simulation, half open, ``[start, end)``, cut from
-``[simulation.time]``; its stamp is its end. A step is the length of one period: a
+``[run]``; its stamp is its end. A step is the length of one period: a
 count of ``step_unit``, one of hour, day, month or year. The axis is the ordered list of
 the periods of the run, each with its steady flag and its solver substeps (``nstp``,
 ``tsmult``).
@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field, model_validator
 
+from hydromodpy.options import Options
 from hydromodpy.units import parse
 
 
@@ -36,7 +38,7 @@ class TimeAxis:
     steady: np.ndarray
     nstp: np.ndarray
     tsmult: np.ndarray
-    dated: bool = True  # False when the TOML names no [simulation.time]: one period of 1 s
+    dated: bool = True  # False when the TOML gives no date: one period of 1 s
 
     def __post_init__(self) -> None:
         n = self.ends.size
@@ -130,7 +132,7 @@ def _step_ends(
 
 def _remainder(unit: str) -> ValueError:
     return ValueError(
-        f"the window is not a whole number of {unit} steps: end_datetime is the last day "
+        f"the window is not a whole number of {unit} steps: end is the last day "
         "included, so the next day must fall on a step edge; change the end or the step"
     )
 
@@ -151,10 +153,10 @@ def axis(
     ``first_period_steady`` makes only period 0 steady. A window that is not a whole
     number of steps raises.
     """
-    t0 = _stamp(start, "start_datetime")
-    t1 = _stamp(end_inclusive, "end_datetime")
+    t0 = _stamp(start, "start")
+    t1 = _stamp(end_inclusive, "end")
     if t1 < t0:
-        raise ValueError("end_datetime must be greater than or equal to start_datetime")
+        raise ValueError("end is before start, exchange them")
     count, unit = parse_step(step_value, step_unit)
     end_exclusive = t1 + np.timedelta64(1, "h" if unit == "hour" else "D")
     if steady:
@@ -173,7 +175,7 @@ def axis(
 
 
 def undated() -> TimeAxis:
-    """The axis of a run with no [simulation.time]: one steady period of 1 s from 1970-01-01."""
+    """The axis of a run without dates: one steady period of 1 s from 1970-01-01."""
     t0 = np.datetime64("1970-01-01T00:00:00", "s")
     return TimeAxis(
         start=t0,
@@ -185,45 +187,50 @@ def undated() -> TimeAxis:
     )
 
 
-class TimeOptions(BaseModel):
-    """[simulation.time] the window of the run and its step."""
+class TimeOptions(Options):
+    """The keys of [run] that cut the time: the window, its step and the regime.
 
-    model_config = ConfigDict(extra="forbid")
-    start_datetime: dt.datetime = Field(description="First instant of the run.")
-    end_datetime: dt.datetime = Field(description="Last day (or hour) included in the run.")
-    step_value: int | str = Field(
-        1, description="Length of a period, a count of step_unit or a text with its unit."
+    A run without `start` is one steady state with no date.
+    """
+
+    start: dt.datetime | None = Field(None, description="First instant of the run.")
+    end: dt.datetime | None = Field(None, description="Last day, or hour, included in the run.")
+    step: str = Field("1 day", description="Length of a period: hours, days, months or years.")
+    regime: Literal["steady", "transient"] | None = Field(
+        None, description="Unset: transient when the run has dates, steady without."
     )
-    step_unit: str | None = Field(None, description="hour, day, month or year.")
-    coverage_policy: str = Field(
-        "fail", description="A forcing that does not cover a period: fail, warn or ignore."
+    first_period: Literal["steady", "transient"] = Field(
+        "steady", description="Regime of the first period of a transient run."
     )
-    substeps_per_period: int = Field(1, gt=0, description="Solver steps in one period.")
+    substeps: int = Field(1, gt=0, description="Solver steps in one period.")
+    outside_record: Literal["refuse", "warn", "ignore"] = Field(
+        "refuse", description="A record that does not cover a period."
+    )
+
+    @model_validator(mode="after")
+    def _the_window(self) -> TimeOptions:
+        if (self.start is None) != (self.end is None):
+            raise ValueError("a run with dates needs both start and end")
+        if self.regime is None:
+            self.__dict__["regime"] = "steady" if self.start is None else "transient"
+        return self
 
 
-def axis_of(
-    options: TimeOptions | None, *, steady: bool, first_period_steady: bool = True
-) -> TimeAxis:
-    """The axis of a [simulation.time] section, or the undated one when the section is absent."""
-    if options is None:
+def axis_of(options: TimeOptions) -> TimeAxis:
+    """The periods of a run, or its single undated one when it has no start."""
+    if options.start is None:
         return undated()
     a = axis(
-        options.start_datetime,
-        options.end_datetime,
-        options.step_value,
-        options.step_unit,
-        steady=steady,
-        first_period_steady=first_period_steady,
+        options.start,
+        options.end,
+        options.step,
+        steady=options.regime == "steady",
+        first_period_steady=options.first_period == "steady",
     )
-    if options.substeps_per_period == 1:
+    if options.substeps == 1:
         return a
-    return TimeAxis(
-        a.start,
-        a.ends,
-        a.steady,
-        np.full(a.ends.size, options.substeps_per_period, dtype=np.int64),
-        a.tsmult,
-    )
+    nstp = np.full(a.ends.size, options.substeps, dtype=np.int64)
+    return TimeAxis(a.start, a.ends, a.steady, nstp, a.tsmult)
 
 
 def select(axis: TimeAxis, when: object) -> int:
@@ -344,7 +351,7 @@ def mean_on_periods(axis: TimeAxis, stamps: object, values: object) -> np.ndarra
     return out
 
 
-# Spellings of a step unit. "m" is a month here, as in the [simulation.time] step.
+# Spellings of a step unit. "m" is a month here, as in the [run] step.
 STEP_UNITS: dict[str, str] = {
     "h": "hour",
     "hr": "hour",

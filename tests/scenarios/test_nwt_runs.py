@@ -19,9 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
 
 from cases.dupuit_fixed_head_1d import CASE, exact  # noqa: E402
 from flow_helpers import solver_binary  # noqa: E402
-from grid import MF6_RUNTIME, NWT_TOLERANCES  # noqa: E402
+from grid import NWT_TOLERANCES  # noqa: E402
 
 from hydromodpy.call import Call  # noqa: E402
+from hydromodpy.config.load import load  # noqa: E402
+from hydromodpy.pipeline.run import run  # noqa: E402
 from hydromodpy.solvers import mf6, nwt, solve  # noqa: E402
 
 H_M = 10.0  # the reference cell size of the case, m
@@ -32,11 +34,18 @@ def dupuit_model():
 
 
 def nwt_options() -> nwt.Options:
-    return nwt.Options(name="law", runtime=nwt.Runtime(nwt=nwt.NwtOptions(**NWT_TOLERANCES)))
+    return nwt.Options(**NWT_TOLERANCES)
 
 
 def mf6_options() -> mf6.Options:
-    return mf6.Options(name="law", runtime=mf6.Runtime(**MF6_RUNTIME))
+    return mf6.Options(
+        complexity="moderate",
+        outer_dvclose=1e-8,
+        inner_dvclose=1e-9,
+        inner_rclose=1e-9,
+        outer_maximum=500,
+        inner_maximum=500,
+    )
 
 
 def final_head(sim) -> np.ndarray:
@@ -173,107 +182,42 @@ def test_the_steady_start_is_forced_by_the_duration_weighted_mean(scratch):
     np.testing.assert_allclose(recharge, np.full((3, 3), 4.0e-8), rtol=1e-6)
 
 
-NWT_PROJECT = """export = []
+NWT_PROJECT = """
+[run]
+name = "dupuit_nwt_law"
+precision = "exact"
 
-[workflow]
-mode = "simulation"
-
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "validation_linear_head"
-
-[geographic.synthetic.grid]
-length_x = 400.0
-length_y = 50.0
-nx = 40
-ny = 5
-
-[geographic.synthetic.topography]
-kind = "flat"
+[site.synthetic]
+size = [400.0, 50.0]
+cells = [40, 5]
+corner = [0.0, 0.0]
+shape = "flat"
 base_elevation = 20.0
 
-[domain.depth_model]
-kind = "constant_thickness"
+[model]
 thickness = 20.0
+K = 0.0001
+initial = { head = "7.5 m" }
 
-[domain.layers]
-nlay = 1
+[model.boundaries]
+west = 10.0
+east = 5.0
 
-[data]
-types = []
-
-[flow]
-flow_regime = "steady"
-param_list = ["K"]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 0.0001
-
-[flow.bc.west_side]
-enabled = true
-id = "west_side"
-value = 10.0
-units = "m"
-kind = "dirichlet"
-application_domain = "west side"
-
-[flow.bc.east_side]
-enabled = true
-id = "east_side"
-value = 5.0
-units = "m"
-kind = "dirichlet"
-application_domain = "east side"
-
-[flow.ic.h]
-value = "7.5 m"
-units = "m"
-kind = "custom"
-
-[flow.sinks_sources]
-
-[transport]
-
-[simulation]
-name = "dupuit_nwt_law"
-
-[[simulation.process]]
-id = "flow_law"
-kind = "flow"
-solvers = ["modflow_nwt"]
-
-[simulation.results]
-keep_solver_files = false
-
-[simulation.results.persistence]
-field_precision = "exact"
-
-[solver.modflow_nwt.runtime.nwt]
+[solver]
+name = "modflow_nwt"
 headtol = 1e-7
 fluxtol = 1e-9
-
-[display]
-enabled = false
-
-[observation]
 """
 
 
 @pytest.mark.skipif(not solver_binary("mfnwt").is_file(), reason="mfnwt binary is missing")
 def test_the_whole_chain_runs_end_to_end_on_an_nwt_project(scratch):
-    from hydromodpy.pipeline.run import run_file
-
     project = scratch / "project.toml"
     project.write_text(NWT_PROJECT)
-    result = run_file(project)
-    heads = np.asarray(result.sim.native["heads"], dtype=float)
+    done = run(load(project))
+    heads = done.field("head").values
     assert heads.shape[0] == 1  # one steady period
     assert np.isfinite(heads).all()
     # the run folder is sealed and holds the head field
-    assert (result.folder / "outcome.json").is_file()
-    assert (result.folder / "fields.zarr").is_dir()
+    assert (done.path / "outcome.json").is_file()
+    assert (done.path / "fields.zarr").is_dir()

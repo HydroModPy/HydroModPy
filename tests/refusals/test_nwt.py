@@ -1,9 +1,8 @@
 """Refusals of the MODFLOW-NWT solver, one input per row: error class and code.
 
-The trait rows play `rules.refuse_the_traits_the_solver_ignores` with sections that ask
-for one trait each. The build rows refuse what the NWT build refuses: a non-regular
-mesh, a missing or NaN K, a pass-through cell, a Kv with a vka ratio, a constant head
-below the bottom of its cell.
+The trait rows play `rules.refuse_the_traits_the_solver_ignores` with a model that asks for
+one trait each. The build rows refuse what the NWT build refuses: a non-regular mesh, a
+missing or NaN K, a pass-through cell, a constant head below the bottom of its cell.
 """
 
 from __future__ import annotations
@@ -14,12 +13,17 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.solvers import Request, mf6, nwt, rules, solver_section
+from hydromodpy.grid import Grid
+from hydromodpy.model import Model
+from hydromodpy.model.boundaries import FixedHead
+from hydromodpy.model.column import Column
+from hydromodpy.model.initial import HeadRule
+from hydromodpy.solvers import Request, nwt, rules
 from hydromodpy.solvers.rules import refuse_the_traits_the_solver_ignores
+from hydromodpy.time import TimeAxis
 
 REFUSED_TRAITS = (
     "cutoff_wall",
@@ -31,70 +35,57 @@ REFUSED_TRAITS = (
     "prior_state",
     "sfr",
     "soil",
-    "stream",
 )
 
 
-def base_flow() -> NS:
-    """A [flow] section that asks for no trait."""
-    return NS(
-        bc={},
-        ic={},
-        restart_from=None,
-        param={},
-        model_fields_set=set(),
-        sinks_sources=NS(
-            lakes={},
-            sfr={},
-            flow_barriers={},
-            wells={},
-            recharge=NS(soil=None, enabled=False, etp=None),
-        ),
+class AnyNS(NS):
+    """A namespace that answers None to every attribute it does not hold."""
+
+    def __getattr__(self, key):
+        return None
+
+
+def model_with(trait: str) -> AnyNS:
+    """A model-shaped object that asks for exactly one trait the NWT ignores."""
+    model = AnyNS(
+        boundaries={},
+        drain=None,
+        lakes={},
+        streams=(),
+        initial=AnyNS(steady=None, cycles=None, run=None),
+        recharge=np.ones(1),
+        wells=(),
+        barriers=(),
+        soil=None,
+        layers=AnyNS(surfaces=None, count=1, pinch_out="keep_min_thickness"),
     )
-
-
-def base_domain() -> NS:
-    return NS(
-        layers=NS(genmtd_lay="flat", pinch_out="keep_min_thickness", layer_count=1),
-        model_fields_set=set(),
-    )
-
-
-def sections_with(trait: str) -> tuple[NS, NS]:
-    """The flow and domain sections that ask for exactly one refused trait."""
-    flow, domain = base_flow(), base_domain()
     if trait == "cutoff_wall":
-        flow.sinks_sources.lakes = {"l1": NS(enabled=True, cutoff_wall=2.0)}
+        model.lakes = {"l1": NS(enabled=True, cutoff_wall=2.0)}
     elif trait == "cyclic_start":
-        flow.ic = {"ic": NS(kind="spinup_cyclic")}
+        model.initial.cycles = NS()
     elif trait == "flow_barriers":
-        flow.sinks_sources.flow_barriers = {"b1": NS(enabled=True)}
+        model.barriers = (NS(),)
     elif trait == "k_tensor":
-        flow.param = {"K22": NS()}
+        model.K22 = 1e-5
     elif trait == "lake":
-        flow.sinks_sources.lakes = {"l1": NS(enabled=True, cutoff_wall=None)}
+        model.lakes = {"l1": NS(enabled=True, cutoff_wall=None)}
     elif trait == "pass_through":
-        domain.layers = NS(genmtd_lay="surfaces", pinch_out="pass_through", layer_count=2)
+        model.layers = NS(surfaces=NS(), count=2, pinch_out="pass_through")
     elif trait == "prior_state":
-        flow.restart_from = NS()
+        model.initial.run = NS()
     elif trait == "sfr":
-        flow.sinks_sources.sfr = {"s1": NS(enabled=True)}
+        model.streams = (NS(),)
     elif trait == "soil":
-        flow.sinks_sources.recharge.soil = NS()
-    elif trait == "stream":
-        flow.bc = {"stream": NS(enabled=True)}
+        model.soil = NS()
     else:
         raise AssertionError(trait)
-    return flow, domain
+    return model
 
 
 @pytest.mark.parametrize("trait", REFUSED_TRAITS)
 def test_a_trait_the_nwt_ignores_is_refused(trait: str):
-    flow, domain = sections_with(trait)
-    simulation = NS(process=[NS(kind="flow", solvers=["modflow_nwt"])])
-    solver = solver_section()()  # backend None, the process names the solver
     with pytest.raises(SolverError) as caught:
-        refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain)
+        refuse_the_traits_the_solver_ignores(nwt.Options(), model_with(trait))
     assert caught.value.code == "E407"
     assert f"({trait})" in str(caught.value)
 
@@ -106,9 +97,7 @@ def test_the_rule_module_is_the_one_the_config_checks():
 # -- the own refusals of the build, one row each -------------------------------------------
 
 
-def grid_3x3():
-    from hydromodpy.grid import Grid
-
+def grid_3x3() -> Grid:
     xs = [0.0, 10.0, 20.0, 30.0]
     ys = [0.0, 10.0, 20.0, 30.0]
     vertices = np.array([(x, y) for y in ys for x in xs], dtype=float)
@@ -130,12 +119,7 @@ def grid_3x3():
     )
 
 
-def small_model(scratch, **kwargs):
-    from hydromodpy.model import Model
-    from hydromodpy.model.column import Column
-    from hydromodpy.model.initial import HeadRule
-    from hydromodpy.time import TimeAxis
-
+def small_model(**kwargs) -> Model:
     grid = grid_3x3()
     n = grid.n_cells
     t0 = np.datetime64("2003-01-01T00:00:00", "s")
@@ -167,20 +151,18 @@ def small_model(scratch, **kwargs):
 
 
 @pytest.mark.parametrize(
-    ("change", "opts", "error", "code"),
+    ("change", "error", "code"),
     [
         (
             lambda m: dataclasses.replace(
                 m, grid=dataclasses.replace(m.grid, engine="voronoi", shape=None)
             ),
-            nwt.Options(name="t"),
             SolverError,
             "E407",
         ),
-        (lambda m: dataclasses.replace(m, K=None), nwt.Options(name="t"), SolverError, "E405"),
+        (lambda m: dataclasses.replace(m, K=None), SolverError, "E405"),
         (
             lambda m: dataclasses.replace(m, K=np.full_like(m.K, np.nan)),
-            nwt.Options(name="t"),
             SolverError,
             "E405",
         ),
@@ -192,28 +174,19 @@ def small_model(scratch, **kwargs):
                     idomain=np.where(np.arange(9) == 4, -1, 1).reshape(1, 9).astype(np.int32),
                 ),
             ),
-            nwt.Options(name="t"),
-            ConfigError,
-            "E101",
-        ),
-        (
-            lambda m: dataclasses.replace(m, K33=np.full((1, 9), 1e-6)),
-            nwt.Options(name="t", process_specific=nwt.ProcessSpecific(vka=2.0)),
             ConfigError,
             "E101",
         ),
     ],
 )
-def test_a_build_input_the_nwt_refuses(change, opts, error, code, scratch):
-    model = change(small_model(scratch))
+def test_a_build_input_the_nwt_refuses(change, error, code, scratch):
+    model = change(small_model())
     with pytest.raises(error) as caught:
-        nwt.build(model, opts, Call.local(scratch))
+        nwt.build(model, nwt.Options(), Call.local(scratch))
     assert caught.value.code == code
 
 
 def test_a_constant_head_below_the_bottom_is_refused(scratch):
-    from hydromodpy.model.boundaries import FixedHead
-
     side = FixedHead(
         name="west",
         where="west",
@@ -221,29 +194,23 @@ def test_a_constant_head_below_the_bottom_is_refused(scratch):
         cells=np.array([0, 3, 6], dtype=np.int64),
         head=np.full((1, 3), 1.0),  # below the 5 m bottom of every cell
     )
-    model = small_model(scratch, boundaries=(side,))
+    model = small_model(boundaries=(side,))
     with pytest.raises(SolverError) as caught:
-        nwt.build(model, nwt.Options(name="t"), Call.local(scratch))
+        nwt.build(model, nwt.Options(), Call.local(scratch))
     assert caught.value.code == "E405"
 
 
-@pytest.mark.parametrize(
-    ("section", "key"),
-    [(nwt.ProcessSpecific, "exdp"), (mf6.ProcessSpecific, "evt_extinction_depth")],
-)
-def test_the_extinction_depth_is_refused_in_a_solver_section(section, key):
-    # a resolved configuration carries the default, so only another value is refused
-    assert getattr(section(**{key: 1.0}), key) == 1.0
-    with pytest.raises(ValidationError, match="flow.sinks_sources.etp. extinction_depth"):
-        section(**{key: 2.0})
+def test_a_time_limit_without_a_unit_is_refused():
+    with pytest.raises(Exception, match="write the unit"):
+        nwt.Options(time_limit=7200.0)
 
 
 # -- the refusals of the run and of observe, one row each -----------------------------------
 
 
-def sim_with_exe(scratch, exe: Path):
+def sim_with_exe(scratch, exe):
     """A built small-model Sim whose binary is `exe`, run without the real mfnwt."""
-    sim = nwt.build(small_model(scratch), nwt.Options(name="t"), Call.local(scratch))
+    sim = nwt.build(small_model(), nwt.Options(), Call.local(scratch))
     sim.native["exe"] = exe
     return sim
 
@@ -264,7 +231,7 @@ def test_an_abnormal_end_is_refused(scratch):
 
 def observed_sim(scratch):
     """A built Sim with the heads and stamps of a finished run, and no budget file."""
-    sim = nwt.build(small_model(scratch), nwt.Options(name="t"), Call.local(scratch))
+    sim = nwt.build(small_model(), nwt.Options(), Call.local(scratch))
     sim.native["heads"] = np.zeros((1, 1, 9))
     sim.native["stamps"] = [(0, 0)]
     return sim
@@ -282,18 +249,3 @@ def test_a_stage_observation_is_refused(scratch):
     with pytest.raises(SolverError) as caught:
         nwt.observe(sim, [Request(id="s", name="stage", support="lake", key="l1")])
     assert caught.value.code == "E407"
-
-
-@pytest.mark.parametrize("solver", [mf6, nwt])
-def test_an_unknown_key_of_top_sampling_is_refused(solver):
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        solver.Options(sgrid={"top_sampling": {"statistic": "min"}})
-
-
-def test_a_zonal_top_with_channels_is_refused_on_nwt_alone():
-    zonal = {"top_sampling": {"mode": "zonal"}}
-    with pytest.raises(ValidationError, match="reads no channel"):
-        nwt.Options(sgrid=zonal)
-    assert mf6.Options(sgrid=zonal).sgrid.top_sampling.channel_source == "streams_raster"
-    zonal["top_sampling"]["channel_source"] = "none"
-    assert nwt.Options(sgrid=zonal).sgrid.top_sampling.mode == "zonal"

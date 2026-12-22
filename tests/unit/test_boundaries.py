@@ -18,24 +18,22 @@ from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Chain, Grid, amend, box_side_of_edges, geometry
 from hydromodpy.mesh.families import stack_faces
 from hydromodpy.model.boundaries import (
-    BOUNDARIES,
     TRAITS,
     BoundaryOptions,
-    Drain,
-    DrainRule,
+    DrainOptions,
     FixedHead,
     active_layer_cells,
     build_boundaries,
     check_heads_above_bottom,
-    conductance_series,
+    drain_conductance,
     drain_rows,
     head_series,
     merge_fixed_heads,
     ocean_mask,
-    period_series,
     support_cells,
 )
-from hydromodpy.model.column import Column, top_active_layer
+from hydromodpy.model.column import Column
+from hydromodpy.time import TimeAxis, axis
 
 CRS = "EPSG:2154"
 
@@ -97,45 +95,28 @@ def k() -> np.ndarray:
 
 
 def bc(**over) -> BoundaryOptions:
-    payload = {"enabled": True, "id": "ocean", "value": 0.0}
-    payload.update(over)
-    return BoundaryOptions.model_validate(payload)
+    return BoundaryOptions.model_validate({"value": 0.0} | over)
 
 
-# -- period_series, the per-period broadcast ------------------------------------------------------
-
-SERIES = [
-    pytest.param(5.0, 3, [5.0, 5.0, 5.0], id="scalar repeats"),
-    pytest.param([7.0], 3, [7.0, 7.0, 7.0], id="one value repeats"),
-    pytest.param([1.0, 2.0, 3.0], 3, [1.0, 2.0, 3.0], id="one per period"),
-]
+def two_periods() -> TimeAxis:
+    return axis("2003-01-01", "2003-03-01", 30, "day")
 
 
-@pytest.mark.parametrize(("value", "nper", "want"), SERIES)
-def test_period_series(value, nper, want):
-    assert np.array_equal(period_series(value, nper, "x"), np.asarray(want))
+# -- the series of a head and of a conductance ------------------------------------------------------
 
 
-def test_period_series_refusals():
-    with pytest.raises(ValueError, match="length \\(2\\) must be 1 or match nper \\(3\\)"):
-        period_series([1.0, 2.0], 3, "x")
-    # one period and a list of several values is a length mismatch, not a head to pick
-    with pytest.raises(ValueError, match="length \\(3\\) must be 1 or match nper \\(1\\)"):
-        period_series([1.0, 2.0, 3.0], 1, "x")
-    with pytest.raises(ValueError, match="cannot be empty"):
-        period_series([], 3, "x")
-    with pytest.raises(ValueError, match="must be numeric or a sequence"):
-        period_series("5 m", 3, "x")
+def test_a_head_is_read_with_its_unit():
+    time = two_periods()
+    assert head_series(bc(value=2.0, unit="cm"), time, Path(".")).tolist() == [0.02, 0.02]
+    assert head_series(bc(value="2 cm"), time, Path(".")).tolist() == [0.02, 0.02]
+    listed = BoundaryOptions.model_validate({"values": [1.0, 2.0]})
+    assert head_series(listed, time, Path(".")).tolist() == [1.0, 2.0]
 
 
-def test_head_series_converts_units():
-    got = head_series(bc(value=2.0, units="cm"), 2, None, Path("."))
-    assert np.array_equal(got, np.array([0.02, 0.02]))
-
-
-def test_conductance_series_defaults_to_m2_per_s():
-    got = conductance_series(BoundaryOptions.model_validate({"enabled": True, "id": "drainage"}), 2)
-    assert np.array_equal(got, np.zeros(2))  # no value lands on 0.0 = derive from K
+def test_a_drain_without_a_conductance_reads_zero_everywhere():
+    assert drain_conductance(DrainOptions(), two_periods(), Path(".")).tolist() == [0.0, 0.0]
+    written = DrainOptions.model_validate("86.4 m2/day")  # 86.4 m2 per 86400 s = 1e-3 m2/s
+    assert drain_conductance(written, two_periods(), Path(".")).tolist() == [1e-3, 1e-3]
 
 
 # -- the support cells, layers, sea mask -----------------------------------------------------------
@@ -143,29 +124,15 @@ def test_conductance_series_defaults_to_m2_per_s():
 
 def test_side_cells_on_any_mesh():
     grid = with_sides(quads())
-    assert support_cells(grid, bc(id="west_side", application_domain="west side")).tolist() == [
-        0,
-        3,
-    ]
-    assert support_cells(grid, bc(id="east_side", application_domain="east side")).tolist() == [
-        2,
-        5,
-    ]
-    assert support_cells(grid, bc(id="south_side", application_domain="south side")).tolist() == [
-        3,
-        4,
-        5,
-    ]
-    assert support_cells(grid, bc(id="north_side", application_domain="north side")).tolist() == [
-        0,
-        1,
-        2,
-    ]
+    assert support_cells(grid, "west", bc()).tolist() == [0, 3]
+    assert support_cells(grid, "east", bc()).tolist() == [2, 5]
+    assert support_cells(grid, "south", bc()).tolist() == [3, 4, 5]
+    assert support_cells(grid, "north", bc()).tolist() == [0, 1, 2]
 
 
-def test_stream_cells_from_the_river_chain():
+def test_named_cells_from_the_river_chain():
     grid = with_sides(quads(), rivers=(1, 4))
-    assert support_cells(grid, bc(id="stream", application_domain="top")).tolist() == [1, 4]
+    assert support_cells(grid, "channel", bc(cells="stream")).tolist() == [1, 4]
 
 
 def test_active_layer_cells_layer_major():
@@ -196,7 +163,7 @@ MERGE = [
     pytest.param(
         (
             _fixed("ocean", "top", [0], [[0.5], [0.6]]),
-            _fixed("west_side", "west", [0], [[8.0], [8.0]]),
+            _fixed("west", "west", [0], [[8.0], [8.0]]),
         ),
         [0],
         [[0.5], [0.6]],
@@ -205,35 +172,38 @@ MERGE = [
     ),
     pytest.param(
         (
-            _fixed("stream", "top", [1], [[9.0], [9.0]]),
-            _fixed("west_side", "west", [1], [[8.0], [8.0]]),
+            _fixed("channel", "top", [1], [[9.0], [9.0]]),
+            _fixed("west", "west", [1], [[8.0], [8.0]]),
         ),
         [1],
         [[9.0], [9.0]],
-        ["stream"],
-        id="stream over a side",
-    ),
-    pytest.param(
-        (_fixed("stream", "top", [2], [[9.0], [9.0]]), _fixed("ocean", "top", [2], [[0.5], [0.5]])),
-        [2],
-        [[0.5], [0.5]],
-        ["ocean"],
-        id="sea over a stream",
+        ["channel"],
+        id="named cells over a side",
     ),
     pytest.param(
         (
-            _fixed("west_side", "west", [0], [[8.0], [8.0]]),
-            _fixed("south_side", "south", [0], [[6.0], [6.0]]),
+            _fixed("channel", "top", [2], [[9.0], [9.0]]),
+            _fixed("ocean", "top", [2], [[0.5], [0.5]]),
+        ),
+        [2],
+        [[0.5], [0.5]],
+        ["ocean"],
+        id="sea over named cells",
+    ),
+    pytest.param(
+        (
+            _fixed("south", "south", [0], [[6.0], [6.0]]),
+            _fixed("west", "west", [0], [[8.0], [8.0]]),
         ),
         [0],
         [[6.0], [6.0]],
-        ["south_side"],
+        ["south"],
         id="a corner goes to the later side of SIDE_ORDER",
     ),
     pytest.param(
         (
             _fixed("ocean", "top", [1, 2], [[5.0, 6.0], [5.0, 6.0]]),
-            _fixed("west_side", "west", [2], [[9.0], [9.0]]),
+            _fixed("west", "west", [2], [[9.0], [9.0]]),
         ),
         [2, 1],  # one row per cell, in the order the claimants are applied
         [[6.0, 5.0], [6.0, 5.0]],
@@ -256,7 +226,7 @@ def test_merge_fixed_heads_of_nothing_is_none():
     assert merge_fixed_heads((), nper=2) is None
 
 
-_RANK = {"west_side": 0, "east_side": 1, "north_side": 2, "south_side": 3, "stream": 4, "ocean": 5}
+_RANK = {"west": 0, "east": 1, "north": 2, "south": 3, "channel": 4, "ocean": 5}
 """The claim order of the merge, restated here as the law the property checks."""
 
 
@@ -267,11 +237,11 @@ _RANK = {"west_side": 0, "east_side": 1, "north_side": 2, "south_side": 3, "stre
     head_of=st.lists(st.floats(min_value=-5.0, max_value=30.0), min_size=4, max_size=4),
 )
 def test_the_merged_head_is_the_most_physical_claimant_whatever_the_order(order, cell_of, head_of):
-    candidates = ("ocean", "stream", "west_side", "south_side")
+    candidates = ("ocean", "channel", "west", "south")
     boundaries = [
         _fixed(
             name,
-            "top" if name in ("ocean", "stream") else "west",
+            "top" if name in ("ocean", "channel") else "west",
             [cell_of[i]],
             [[head_of[i]], [head_of[i] + 1.0]],
         )
@@ -291,17 +261,16 @@ def test_the_merged_head_is_the_most_physical_claimant_whatever_the_order(order,
 # -- the drain rows: C = K A / b ------------------------------------------------------------------
 
 
-def _drain(series, rule=DrainRule(), dem=None, ocean=None, stream=None, drop=None, sink=None):
+def _drain(series, dem=None, ocean=None, drop=None, sink=None, **table):
     z = np.zeros(6, bool)
     return drain_rows(
         with_sides(quads()),
         column(),
         k(),
         np.asarray(series, dtype=float),
-        rule,
+        DrainOptions(**table),
         z if dem is None else dem,
         z if ocean is None else ocean,
-        z if stream is None else stream,
         z if drop is None else drop,
         sink,
     )
@@ -319,7 +288,7 @@ def test_drain_rows_derive_the_conductance_from_k():
 
 
 def test_drain_rows_configured_value_floor_and_band():
-    got = _drain([2.9e-3], rule=DrainRule(band_depth=2.0))
+    got = _drain([2.9e-3], band_depth=2.0)
     # the band sits in the middle of its 2 m depth and its conductance is C * b / band,
     # a set value as well as a derived one: 0.0029 * 1 / 2 here
     assert got.elevation.tolist() == [9.0, 10.0, 11.0, 12.0, 8.0, 14.0]
@@ -331,9 +300,13 @@ def test_drain_rows_drop_mask_and_sink_zero():
     drop[[1, 3]] = True
     sink = np.zeros(6, bool)
     sink[2] = True
-    got = _drain([0.0], rule=DrainRule(sink_fill=True), drop=drop, sink=sink)
+    got = _drain([0.0], skip_depressions=True, drop=drop, sink=sink)
     assert got.cells.tolist() == [0, 2, 4, 5]
     assert got.conductance.tolist() == [0.002, 0.0, 0.004, 0.002]
+
+
+def test_a_drain_on_a_side_keeps_that_side_only():
+    assert _drain([0.0], cells="west").cells.tolist() == [0, 3]
 
 
 def test_drain_rows_emit_a_period_only_when_the_value_changes():
@@ -357,18 +330,8 @@ def test_drain_conductance_is_positive_and_linear_in_k_and_area(k_value, area):
             idomain=np.ones((1, 1), dtype=np.int32),
         )
         z = np.zeros(1, bool)
-        got = drain_rows(
-            grid,
-            col,
-            np.array([k]),
-            np.array([0.0]),
-            DrainRule(bed_thickness=2.0),
-            z,
-            z,
-            z,
-            z,
-            None,
-        )
+        table = DrainOptions(bed_thickness=2.0)
+        got = drain_rows(grid, col, np.array([k]), np.array([0.0]), table, z, z, z, None)
         return float(got.conductance[0])
 
     base = conductance(k_value, area)
@@ -377,10 +340,24 @@ def test_drain_conductance_is_positive_and_linear_in_k_and_area(k_value, area):
     assert conductance(k_value, 2.0 * area) == pytest.approx(2.0 * base, rel=1e-12)
 
 
-def test_drain_sink_fill_without_a_mask_is_refused():
-    with pytest.raises(ConfigError) as raised:
-        _drain([0.0], rule=DrainRule(sink_fill=True))
-    assert raised.value.code == "E101"
+@pytest.mark.parametrize(
+    ("written", "conductance", "band"),
+    [
+        pytest.param({}, None, 0.0, id="true"),
+        pytest.param({"band_depth": "200 cm"}, None, 2.0, id="table"),
+        pytest.param("1e-3", 1e-3, 0.0, id="a conductance"),
+        pytest.param({"values": [1e-3, 2e-3]}, [1e-3, 2e-3], 0.0, id="a series"),
+    ],
+)
+def test_the_ways_of_writing_a_drain(written, conductance, band):
+    drain = DrainOptions.model_validate(True if written == {} else written)
+    assert drain.band_depth == band
+    if conductance is None:
+        assert drain.conductance is None
+    elif isinstance(conductance, list):
+        assert drain.conductance.values == conductance
+    else:
+        assert drain.conductance.value in (conductance, "1e-3")
 
 
 # -- the heads-above-bottom refusal -----------------------------------------------------------------
@@ -388,9 +365,7 @@ def test_drain_sink_fill_without_a_mask_is_refused():
 
 def test_heads_below_the_bottom_are_refused():
     grid = with_sides(quads())
-    heads = (
-        FixedHead("west_side", "west", np.array([0, 1]), np.array([0, 3]), np.array([[1.0, 2.0]])),
-    )
+    heads = (FixedHead("west", "west", np.array([0, 1]), np.array([0, 3]), np.array([[1.0, 2.0]])),)
     with pytest.raises(SolverError) as raised:
         check_heads_above_bottom(grid, column(), heads)
     assert raised.value.code == "E405"
@@ -405,28 +380,22 @@ def test_heads_above_the_bottom_pass():
 # -- build_boundaries on the small grid -------------------------------------------------------------
 
 
-def test_build_boundaries_sides_and_drainage():
+def test_build_boundaries_sides_named_cells_and_drain():
     grid = with_sides(quads(), rivers=(1, 4))
-    bcs = {
-        "west_side": BoundaryOptions.model_validate(
-            {"enabled": True, "id": "west_side", "value": 8.0}
-        ),
-        "stream": BoundaryOptions.model_validate({"enabled": True, "id": "stream", "value": 9.0}),
-        "drainage": BoundaryOptions.model_validate({"enabled": True, "id": "drainage"}),
-    }
-    out = build_boundaries(bcs, grid, TOP, k(), column=column())
+    bcs = {"west": bc(value=8.0), "channel": bc(value=9.0, cells="stream")}
+    out = build_boundaries(bcs, grid, TOP, k(), DrainOptions(), column=column())
     assert [type(b).__name__ for b in out] == ["FixedHead", "FixedHead", "Drain"]
-    stream, west, drain = out
-    assert stream.where == "top"
+    channel, west, drain = out
+    assert channel.where == "top"
     # cell 4 is pass-through on its top layer, so only layer 1 carries it
-    assert stream.layers.tolist() == [0, 1, 1]
-    assert stream.cells.tolist() == [1, 1, 4]
-    assert stream.head.tolist() == [[9.0] * 3]
+    assert channel.layers.tolist() == [0, 1, 1]
+    assert channel.cells.tolist() == [1, 1, 4]
+    assert channel.head.tolist() == [[9.0] * 3]
     assert west.where == "west"
     assert west.layers.tolist() == [0, 0, 1, 1]
     assert west.cells.tolist() == [0, 3, 0, 3]
     assert west.head.tolist() == [[8.0] * 4]
-    assert drain.cells.tolist() == [0, 2, 3, 5]  # the river cells 1 and 4 are not drained
+    assert drain.cells.tolist() == [0, 2, 3, 5]  # the named cells 1 and 4 are not drained
     assert drain.elevation.tolist() == [10.0, 12.0, 13.0, 15.0]
 
 
@@ -441,94 +410,50 @@ def test_build_boundaries_ocean_and_dem_mask():
         botm=np.vstack([ground - 5.0, ground - 10.0]),
         idomain=np.ones((2, 6), dtype=np.int32),
     )
-    bcs = {"ocean": BoundaryOptions.model_validate({"enabled": True, "id": "ocean", "value": 3.0})}
-    out = build_boundaries(bcs, grid, ground, k(), column=col, dem_mask=dem_mask)
+    out = build_boundaries(
+        {"ocean": bc(value=3.0)}, grid, ground, k(), column=col, dem_mask=dem_mask
+    )
     (sea,) = out
     assert sea.where == "top"
     assert sea.cells.tolist() == [1, 2, 1, 2]  # cell 0 is masked, cells 3+ are above the sea level
 
 
-def test_a_disabled_boundary_builds_nothing():
+def test_without_boundaries_nor_drain_nothing_is_built():
+    assert build_boundaries({}, with_sides(quads()), TOP, k(), column=column()) == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "written", "static"),
+    [
+        pytest.param("west", 8.0, True, id="one value holds the side"),
+        pytest.param("west", [8.0], False, id="a list is one value per period"),
+        pytest.param("ocean", 3.0, False, id="only a side is held"),
+    ],
+)
+def test_a_side_written_once_is_held_for_the_whole_run(name, written, static):
     grid = with_sides(quads())
-    bcs = {"ocean": BoundaryOptions.model_validate({"enabled": False, "id": "ocean", "value": 0.0})}
-    assert build_boundaries(bcs, grid, TOP, k(), column=column()) == ()
-
-
-def test_a_scalar_side_value_is_static_a_list_value_is_not():
-    grid = with_sides(quads())
-    scalar = {
-        "west_side": BoundaryOptions.model_validate(
-            {"enabled": True, "id": "west_side", "value": 8.0}
-        )
-    }
-    (west,) = [
-        b
-        for b in build_boundaries(scalar, grid, TOP, k(), column=column())
-        if isinstance(b, FixedHead)
-    ]
-    assert west.static is True  # a scalar value with no forcing
-    listed = {
-        "west_side": BoundaryOptions.model_validate(
-            {"enabled": True, "id": "west_side", "value": [8.0]}
-        )
-    }
-    (west,) = [
-        b
-        for b in build_boundaries(listed, grid, TOP, k(), column=column())
-        if isinstance(b, FixedHead)
-    ]
-    assert west.static is False  # a list, even a constant one, is not a scalar value
-    ocean = {
-        "ocean": BoundaryOptions.model_validate({"enabled": True, "id": "ocean", "value": 3.0})
-    }
-    (sea,) = build_boundaries(ocean, grid, TOP, k(), column=column())
-    assert sea.static is False  # only a side carries the flag
-
-
-# -- the registry: one line per new kind ------------------------------------------------------------
-
-
-def test_a_new_row_of_boundaries_is_accepted(monkeypatch):
-    import hydromodpy.model.boundaries as mod
-
-    monkeypatch.setattr(
-        mod, "BOUNDARIES", {**BOUNDARIES, "ghb_side": ("ghb", "west side", "diffusivity")}
-    )
-    got = BoundaryOptions.model_validate(
-        {
-            "enabled": True,
-            "id": "ghb_side",
-            "kind": "ghb",
-            "value": 1e-3,
-            "application_domain": "west side",
-        }
-    )
-    assert got.kind == "ghb" and got.application_domain == "west side"
-    with pytest.raises(ValueError, match="not interchangeable"):
-        BoundaryOptions.model_validate(
-            {"enabled": True, "id": "ghb_side", "kind": "dirichlet", "value": 1.0}
-        )
+    bcs = {name: BoundaryOptions.model_validate(written)}
+    (head,) = build_boundaries(bcs, grid, TOP, k(), column=column())
+    assert head.static is static
 
 
 # -- the traits --------------------------------------------------------------------------------------
 
 
-def test_boundary_traits_read_the_bc_section():
-    bcs = {"ocean": BoundaryOptions.model_validate({"enabled": True, "id": "ocean", "value": 0.0})}
+def test_boundary_traits_read_the_model_tables():
+    bcs = {"ocean": bc()}
     assert TRAITS["ocean"][1](bcs) is True
-    assert TRAITS["west_side"][1](bcs) is False
-    assert TRAITS["ocean"][0] == "flow.bc"
+    assert TRAITS["west"][1](bcs) is False
+    assert TRAITS["ocean"][0] == "model.boundaries"
+    assert TRAITS["drain"][0] == "model.drain"
 
 
-def test_drain_traits_read_the_solver_section():
-    from hydromodpy.config.schema import solver_section
-
-    def solver(**keys):
-        return solver_section().model_validate(keys)
-
-    assert TRAITS["sink_fill"][1](solver()) is False
-    assert TRAITS["sink_fill"][1](solver(sink_fill=True)) is True
-    assert TRAITS["drain_band_depth_m"][1](solver(drain_band_depth_m=2.0)) is True
-    assert TRAITS["drain_bed_thickness_m"][1](solver(drain_bed_thickness_m=0.5)) is True
-    assert TRAITS["drain_conductance_floor_m2_s"][1](solver(drain_conductance_floor_m2_s=1e-10))
-    assert TRAITS["drain_band_depth_m"][0] == "solver"
+@pytest.mark.parametrize(
+    "key", ["skip_depressions", "band_depth", "bed_thickness", "floor"], ids=str
+)
+def test_a_drain_trait_is_a_key_that_differs_from_its_default(key):
+    name = key if key == "skip_depressions" else f"drain_{key}"
+    values = {"skip_depressions": True, "band_depth": 2.0, "bed_thickness": 0.5, "floor": 1e-10}
+    assert TRAITS[name][1](DrainOptions()) is False
+    assert TRAITS[name][1](DrainOptions(**{key: values[key]})) is True
+    assert TRAITS[name][1](None) is False

@@ -18,7 +18,7 @@ from hydromodpy.grid import Grid
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.column import Column
-from hydromodpy.model.descent import Descent
+from hydromodpy.model.descent import Descent, catchment_cells
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.solvers import modpath
 from hydromodpy.time import TimeAxis
@@ -214,7 +214,7 @@ def test_seepage_cells_are_where_the_water_table_reaches_the_drain_bed(watertabl
 def test_catchment_of_reads_the_basin_of_the_descent(basin, rule, expected):
     g = grid()
     m = model_of(g, descent=None if basin is None else descent_of(basin, rule))
-    got = modpath.catchment_of(m)
+    got = catchment_cells(m.descent)
     if expected is None:
         assert got is None
     else:
@@ -228,7 +228,7 @@ def test_release_mask_domain_is_the_active_cells_of_the_flow(scratch):
     g = grid()
     m = model_of(g)
     call = Call.local(scratch)
-    opts = modpath.Options(zone_partic="domain")
+    opts = modpath.Options(release="domain")
     active = np.array([True, True, False, True, True, True, True, True, True, True, True, False])
     mask = modpath.release_mask(m, opts, call, np.full(12, 5.0), active)
     np.testing.assert_array_equal(mask, active)
@@ -257,7 +257,7 @@ def test_release_mask_raster_marks_the_cells_on_the_solver_grid(scratch):
         crs="EPSG:2154",
     ) as dst:
         dst.write(values, 1)
-    opts = modpath.Options(zone_partic="release.tif")
+    opts = modpath.Options(release="release.tif")
     active = np.ones(12, dtype=bool)
     mask = modpath.release_mask(m, opts, call, np.full(12, 5.0), active)
     assert mask.sum() == 2
@@ -282,7 +282,7 @@ def test_release_mask_refuses_a_raster_off_the_grid(scratch):
         transform=rasterio.Affine(10.0, 0.0, 0.0, 0.0, -10.0, 20.0),
     ) as dst:
         dst.write(np.ones((2, 2), dtype=np.float32), 1)
-    opts = modpath.Options(zone_partic=str(path))
+    opts = modpath.Options(release=str(path))
     with pytest.raises(SolverError, match="E405"):
         modpath.release_mask(m, opts, call, np.full(12, 5.0), np.ones(12, dtype=bool))
 
@@ -291,7 +291,7 @@ def test_release_mask_refuses_a_missing_raster(scratch):
     g = grid()
     m = model_of(g)
     call = Call.local(scratch)
-    opts = modpath.Options(zone_partic="no_such_raster.tif")
+    opts = modpath.Options(release="no_such_raster.tif")
     with pytest.raises(SolverError, match="E405"):
         modpath.release_mask(m, opts, call, np.full(12, 5.0), np.ones(12, dtype=bool))
 
@@ -311,7 +311,7 @@ def test_release_mask_seepage_clip_is_clipped_by_the_catchment(scratch):
         descent=descent_of([True] * 6 + [False] * 6),
     )
     call = Call.local(scratch)
-    opts = modpath.Options(zone_partic="seepage_clip")
+    opts = modpath.Options(release="seepage_clip")
     watertable = np.array([9.0, 8.0, 7.0, 9.0, 8.0, 7.0, 9.0, 9.0, 7.0, 9.0, 8.0, 7.0])
     mask = modpath.release_mask(m, opts, call, watertable, np.ones(12, dtype=bool))
     # seepage where wt >= 8, clipped to the first six cells of the catchment
@@ -325,7 +325,7 @@ def test_release_mask_refuses_an_empty_zone(scratch):
     g = grid()
     m = model_of(g)
     call = Call.local(scratch)
-    opts = modpath.Options(zone_partic="domain")
+    opts = modpath.Options(release="domain")
     with pytest.raises(SolverError, match="E405"):
         modpath.release_mask(m, opts, call, np.full(12, 5.0), np.zeros(12, dtype=bool))
 
@@ -386,37 +386,37 @@ def loc_model(nlay=2):
     [
         # forward: the layer of the water table, at the water table (zloc 1)
         (
-            modpath.Options(track_dir="forward", porosity=0.2),
+            modpath.Options(direction="forward", porosity=0.2),
             np.array([[7.0] * 6, [2.0] * 6]),
             [(0, 1.0)],  # one row per cell, layer 0, zloc 1
         ),
         # backward: the top active layer, mid-height
         (
-            modpath.Options(track_dir="backward", porosity=0.2),
+            modpath.Options(direction="backward", porosity=0.2),
             np.array([[7.0] * 6, [2.0] * 6]),
             [(0, 0.5)],
         ),
         # a dry top layer: the particles start in the wet one below
         (
-            modpath.Options(track_dir="backward", porosity=0.2),
+            modpath.Options(direction="backward", porosity=0.2),
             np.array([[np.nan] * 6, [2.0] * 6]),
             [(1, 0.5)],
         ),
         # a depth above the water table starts at the water table, 1 m under the ground here
         (
-            modpath.Options(track_dir="backward", bore_depth=[1.0, 9.0], porosity=0.2),
+            modpath.Options(direction="backward", bore_depth=[1.0, 9.0], porosity=0.2),
             np.array([[np.nan] * 6, [2.0] * 6]),
             [(1, 1.0), (1, 0.5)],
         ),
         # cell_div 2: four particles per cell, at the quarter positions
         (
-            modpath.Options(track_dir="forward", cell_div=2, porosity=0.2),
+            modpath.Options(direction="forward", cell_div=2, porosity=0.2),
             np.array([[7.0] * 6, [2.0] * 6]),
             [(0, 1.0)] * 4,
         ),
         # zloc_div: the release layer divided vertically as well
         (
-            modpath.Options(track_dir="backward", cell_div=2, zloc_div=True, porosity=0.2),
+            modpath.Options(direction="backward", cell_div=2, zloc_div=True, porosity=0.2),
             np.array([[7.0] * 6, [2.0] * 6]),
             [(0, 0.25)] * 4 + [(0, 0.75)] * 4,
         ),
@@ -440,7 +440,7 @@ def test_starting_locations_cell_div_spreads_over_the_cell():
     m = loc_model(nlay=1)
     mask = np.zeros(m.grid.n_cells, dtype=bool)
     mask[4] = True  # row 1, column 1
-    options = modpath.Options(track_dir="forward", cell_div=2, porosity=0.2)
+    options = modpath.Options(direction="forward", cell_div=2, porosity=0.2)
     rows = modpath.starting_locations(m, options, mask, np.full((1, 6), 7.0))
     assert rows.size == 4
     np.testing.assert_allclose(sorted(rows["xloc"]), [0.25, 0.25, 0.75, 0.75])
@@ -452,7 +452,7 @@ def test_starting_locations_bore_depth_releases_at_each_depth_under_the_ground()
     m = loc_model(nlay=2)  # top 10, interface 5, bottom 0
     mask = np.zeros(m.grid.n_cells, dtype=bool)
     mask[0] = True
-    options = modpath.Options(track_dir="forward", bore_depth=[2.0, 7.0], porosity=0.2)
+    options = modpath.Options(direction="forward", bore_depth=[2.0, 7.0], porosity=0.2)
     # a head above the top: the cell is confined and MODPATH measures zloc over the layer
     rows = modpath.starting_locations(m, options, mask, np.full((2, 6), 12.0))
     assert rows.size == 2
@@ -465,7 +465,7 @@ def test_starting_locations_bore_depth_releases_at_each_depth_under_the_ground()
 def test_starting_locations_refuses_a_depth_below_the_aquifer():
     m = loc_model(nlay=2)
     mask = np.ones(m.grid.n_cells, dtype=bool)
-    options = modpath.Options(track_dir="forward", bore_depth=[30.0], porosity=0.2)
+    options = modpath.Options(direction="forward", bore_depth=[30.0], porosity=0.2)
     with pytest.raises(SolverError, match="E405"):
         modpath.starting_locations(m, options, mask, np.full((2, 6), 9.0))
 
@@ -525,13 +525,13 @@ def test_dis_time_unit_s_reads_the_itmuni(scratch, itmuni, expected):
 
 
 @pytest.mark.parametrize(
-    ("track_dir", "expected"),
+    ("direction", "expected"),
     [
         ("forward", 0.0),
         ("backward", 86400.0 + 3.0 * 86400.0),  # the end of the last period
     ],
 )
-def test_reference_time_s(track_dir, expected):
+def test_reference_time_s(direction, expected):
     g = grid()
     m = model_of(g)
     import dataclasses
@@ -549,4 +549,4 @@ def test_reference_time_s(track_dir, expected):
             tsmult=np.ones(2),
         ),
     )
-    assert modpath.reference_time_s(m, track_dir) == expected
+    assert modpath.reference_time_s(m, direction) == expected

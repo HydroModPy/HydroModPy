@@ -1,0 +1,431 @@
+"""Play one model on many catchments: one process per case, a table of results.
+
+    table = campaign.run(sites, "project.toml", name="k_sy")
+
+A case is a Project, a project file or a function `case(site, call) -> Run | Project | None`.
+Each one is played in its own process (`case.py`) with one thread of linear algebra. The number
+of processes is bounded by the CPUs (`parallel`) and by the memory (`memory_per_case`, else the
+largest peak of the cases that ended). A failure is a row with its error. Ctrl-C stops all the
+cases, and the next call plays the ones that did not end.
+
+A second call plays only what is missing or changed: the record of a case holds the digest of
+what it depends on, so a done case costs milliseconds.
+
+The result table holds the columns of the sites plus `run`, `status`, `label`, `error`,
+`seconds`, the polygon of the catchment and its area, the scores and the parameters of the run.
+It is written in `campaigns/<name>.parquet` and `.gpkg` of the project after each case.
+"""
+
+from __future__ import annotations
+
+import os
+import pickle
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from hydromodpy.call import Call, check_stop
+from hydromodpy.config.load import keys_of, laid_over, project_of
+from hydromodpy.config.load import read as read_project
+from hydromodpy.config.schema import Document, ProjectBase
+from hydromodpy.config.sites import SitesOptions
+from hydromodpy.config.write import tables_of
+from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.platform import group_options, kill_process_tree
+from hydromodpy.runs.folder import sealed
+from hydromodpy.runs.zarr_store import Study
+
+from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of
+from .sites import SITE, points_of, read, table, values_of, write
+
+ONE_THREAD = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+}
+"""The environment of a case: the campaign already uses the CPUs."""
+
+INSIDE = "HMP_CAMPAIGN_CASE"
+"""Set in the environment of a case, so a script that starts a campaign when it is loaded is refused."""
+
+STOP_S = 20.0
+"""How long a stopped case may take to close its run before it is killed."""
+
+
+@dataclass(frozen=True)
+class Campaign:
+    """Every job of a campaign, in the order of the table."""
+
+    name: str
+    root: Path
+    sites: Any  # GeoDataFrame
+    jobs: list[Job]
+    study: Any
+    parallel: int | None = None
+    memory_per_case: float | None = None  # bytes
+
+
+# -- what is played ------------------------------------------------------------------------------
+
+
+def _project_alone(document: Document) -> Document:
+    """The tables a run reads: `[sites]` is the campaign."""
+    values = {key: value for key, value in document.values.items() if key != "sites"}
+    return Document(document.root, values, document.origins)
+
+
+def _document_of(project: ProjectBase) -> Document:
+    return _project_alone(Document(project.root, tables_of(project), {}))
+
+
+def _case_of(case: Any) -> Case:
+    """The `case` argument of `run`."""
+    if isinstance(case, str | Path):
+        return Case(None, project=_project_alone(read_project(Path(case).expanduser())))
+    if isinstance(case, ProjectBase):
+        return Case(None, project=_document_of(case))
+    if callable(case):
+        return Case(None, function=CaseFunction.of(case))
+    raise ConfigError(
+        "a case is a project file, a Project or a function case(site, call), "
+        f"not a {type(case).__name__}",
+        code="E101",
+    )
+
+
+def _cases_of(project: ProjectBase, options: SitesOptions) -> list[Case]:
+    """The cases of `[sites]`: the project, with the files and the values of each case over it."""
+    document = _document_of(project)
+    if options.cases:
+        return [
+            Case(
+                name,
+                project=laid_over(document, tuple(project.root / b for b in case.base), case.set),
+            )
+            for name, case in options.cases.items()
+        ]
+    if options.design is not None:
+        return [
+            Case(f"d{k}", project=laid_over(document, set=point))
+            for k, point in enumerate(points_of(options.design))
+        ]
+    return [Case(None, project=document)]
+
+
+def _chosen(sites, options: SitesOptions):
+    """The rows of the table that `include` and `exclude` keep."""
+    names = sites[SITE].astype(str)
+    unknown = sorted({*options.include, *options.exclude} - set(names))
+    if unknown:
+        raise ConfigError(
+            f"[sites] include or exclude names {', '.join(unknown)}, no such site in "
+            f"{options.table}, check the names",
+            code="E101",
+        )
+    kept = ~names.isin(options.exclude)
+    if options.include:
+        kept &= names.isin(options.include)
+    return sites[kept].reset_index(drop=True)
+
+
+def _jobs_of(sites, cases: list[Case], *, call: Call, name: str, bind) -> list[Job]:
+    """One job per site and case, with the digest of what it depends on."""
+    root = Path(call.root)
+    jobs, refused = [], []
+    for _, row in sites.iterrows():
+        site = str(row[SITE])
+        bound = values_of(row, bind=bind, folder=root / ".hmp" / "sites")
+        for case in cases:
+            run_name = site if case.label is None else f"{site}-{case.label}"
+            values = {**bound, "run.name": run_name, "site.name": site}
+            _refuse_two_values(case, bound)
+            try:
+                files = _files_of(case, row, values)
+            except ConfigError as error:  # one wrong site is a failed case, its record says why
+                files = []
+                refused.append(error)
+            jobs.append(
+                Job(
+                    name=run_name,
+                    label=case.label,
+                    row=row.to_dict(),
+                    values=values,
+                    case=case,
+                    digest=digest_of(case, files, row, values),
+                    record=root / ".hmp" / "campaign" / name / f"{run_name}.json",
+                    root=root,
+                    data_root=Path(call.data_root),
+                    bounds=call.bounds,
+                    lock=call.lock,
+                )
+            )
+    if jobs and len(refused) == len(jobs):
+        raise refused[0]
+    names = [job.name for job in jobs]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise ConfigError(
+            f"two cases are both named {twice[0]}, a site and its case joined by '-': rename one",
+            code="E101",
+        )
+    return jobs
+
+
+def _refuse_two_values(case: Case, bound: dict[str, Any]) -> None:
+    """Refuse a key that both a case, or a point of the design, and a column of the sites write."""
+    if case.label is None:  # the project itself, which the columns are there to change
+        return
+    for key in bound:
+        path = keys_of(key)
+        if any(written[: len(path)] == path for written in case.project.origins):
+            raise ConfigError(
+                f"the case {case.label} and a column of the sites both write {key}, keep one",
+                code="E101",
+            )
+
+
+def _files_of(case: Case, row, values: dict[str, Any]) -> list:
+    """The stamps of the files one job reads: the ones of its project, or of its row."""
+    if case.project is None:
+        paths = [Path(v) for v in row if isinstance(v, str) and Path(v).is_absolute()]
+        return stamps_of(paths, Path("/"))
+    laid = laid_over(case.project, set=values)
+    return stamps_of(project_of(laid), laid.root)
+
+
+def campaign_of(project: ProjectBase, call: Call) -> Campaign:
+    """The campaign a `[sites]` section writes."""
+    options = project.sites
+    if options is None:
+        raise ConfigError(
+            "the project has no [sites], write [sites] table = ... to play many catchments",
+            code="E102",
+        )
+    sites = _chosen(read(project.root / options.table, project_crs=project.site.crs), options)
+    unknown = sorted(set(options.bind) - set(map(str, sites.columns)))
+    if unknown:
+        raise ConfigError(
+            f"[sites.bind] names {', '.join(unknown)}, no such column in {options.table}, it has "
+            f"{', '.join(map(str, sites.columns))}",
+            code="E101",
+        )
+    name = project.run.name
+    return Campaign(
+        name=name,
+        root=Path(call.root),
+        sites=sites,
+        jobs=_jobs_of(sites, _cases_of(project, options), call=call, name=name, bind=options.bind),
+        study=project.study,
+        parallel=options.parallel,
+        memory_per_case=options.memory_per_case,
+    )
+
+
+# -- the processes -------------------------------------------------------------------------------
+
+
+def _available_bytes() -> float:
+    """The memory the machine has free, unbounded when the system does not say."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return float(line.split()[1]) * 2**10
+    except OSError:  # no /proc on macOS and Windows
+        pass
+    return float("inf")
+
+
+def _start(job: Job) -> subprocess.Popen:
+    """Start the process of a job, which leads a group of its own and gets one thread."""
+    folders = [job.case.function.folder] if job.case.function is not None else []
+    path = os.pathsep.join([*folders, *(p or os.getcwd() for p in sys.path)])
+    job.record.unlink(missing_ok=True)
+    process = subprocess.Popen(
+        [sys.executable, "-c", "from hydromodpy.campaign.case import main; main()"],
+        stdin=subprocess.PIPE,
+        env={**os.environ, **ONE_THREAD, INSIDE: job.name, "PYTHONPATH": path},
+        **group_options(),
+    )
+    try:
+        pickle.dump(job, process.stdin)
+        process.stdin.close()
+    except BrokenPipeError:  # it died while starting: its exit code says so
+        pass
+    return process
+
+
+def _stop(processes: list[subprocess.Popen]) -> None:
+    """Ask the cases to close their runs, and kill the ones that do not."""
+    for process in processes:
+        process.terminate()
+    end = time.monotonic() + STOP_S
+    for process in processes:
+        try:
+            process.wait(max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            kill_process_tree(process.pid)
+
+
+def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callable) -> None:
+    """Play the jobs within the CPUs and the memory, `ended(job, record)` after each one."""
+    waiting = list(pending)
+    workers = campaign.parallel or os.cpu_count() or 1
+    room = _available_bytes()
+    size = campaign.memory_per_case or 0.0
+    running: dict[str, tuple[subprocess.Popen, Job]] = {}
+    try:
+        while waiting or running:
+            check_stop(call)
+            while (
+                waiting
+                and len(running) < workers
+                and (not running or (len(running) + 1) * size <= room)
+            ):
+                job = waiting.pop(0)
+                running[job.name] = (_start(job), job)
+            for process, job in list(running.values()):
+                if process.poll() is None:
+                    continue
+                del running[job.name]
+                record = record_of(job) or {
+                    "run": job.name,
+                    "status": "failed",
+                    "error": f"the process of the case died with code {process.returncode}",
+                }
+                if campaign.memory_per_case is None:
+                    size = max(size, (record.get("peak_mb") or 0.0) * 2**20)
+                ended(job, record)
+            time.sleep(0.05)
+    finally:
+        _stop([process for process, _ in running.values()])
+
+
+# -- the result table ----------------------------------------------------------------------------
+
+
+def frame_of(campaign: Campaign, records: dict[str, dict]):
+    """The result table: the columns of the sites, then what each case gave."""
+    import geopandas as gpd
+    from shapely import from_wkb
+
+    found = [{**r.get("scores", {}), **r.get("parameters", {})} for r in map(records.get, records)]
+    measured = list(dict.fromkeys(key for values in found for key in values))
+    several = any(job.label is not None for job in campaign.jobs)
+    # a table without coordinates is a plain DataFrame
+    located = isinstance(campaign.sites, gpd.GeoDataFrame)
+    shape = campaign.sites.geometry.name if located else None
+    rows = []
+    for job in campaign.jobs:
+        record = records.get(job.name, {"run": job.name, "status": "pending"})
+        values = {**record.get("scores", {}), **record.get("parameters", {})}
+        polygon = record.get("catchment")
+        rows.append(
+            {
+                # the run says which value it used, not the text of the sites table
+                **{k: v for k, v in job.row.items() if k not in measured and k != shape},
+                **({"case": job.label} if several else {}),
+                "run": record["run"],
+                **{k: record.get(k) for k in ("status", "label", "error", "seconds")},
+                "catchment_area": record.get("area"),
+                **{key: values.get(key) for key in measured},
+                "geometry": from_wkb(polygon) if polygon else job.row.get(shape),
+            }
+        )
+    crs = campaign.sites.crs if located else None
+    crs = crs or next((r["crs"] for r in records.values() if r.get("crs")), None)
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)
+
+
+def written(campaign: Campaign, records: dict[str, dict]):
+    """The result table, once written in `campaigns/` of the project."""
+    frame = frame_of(campaign, records)
+    for suffix in ("parquet", "gpkg"):
+        path = campaign.root / "campaigns" / f"{campaign.name}.{suffix}"
+        write(frame, path, study=campaign.study)
+    return frame
+
+
+# -- the campaign --------------------------------------------------------------------------------
+
+
+def _is_done(job: Job, record: dict | None) -> bool:
+    return (
+        record is not None
+        and record["status"] in ("completed", "skipped")
+        and record["digest"] == job.digest
+        and (record["status"] == "skipped" or sealed(job.root / "runs" / record["run"]))
+    )
+
+
+def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None = None):
+    """Play the jobs that are not done, and give the result table."""
+    if INSIDE in os.environ:
+        raise UsageError(
+            f"the case {os.environ[INSIDE]} starts a campaign while it loads its script, put the "
+            'call of campaign.run under `if __name__ == "__main__":`',
+            code="E001",
+        )
+    records = {job.name: record_of(job) for job in campaign.jobs}
+    done = {
+        job.name: records[job.name] for job in campaign.jobs if _is_done(job, records[job.name])
+    }
+
+    def ended(job: Job, record: dict) -> None:
+        done[job.name] = record
+        written(campaign, done)
+        if on_case is not None:
+            on_case(record)
+
+    _play_all(campaign, [job for job in campaign.jobs if job.name not in done], call, ended)
+    return written(campaign, done)
+
+
+def run(
+    sites,
+    case,
+    call: Call | None = None,
+    *,
+    parallel: int | None = None,
+    name: str = "campaign",
+    on_case: Callable[[dict], None] | None = None,
+):
+    """Play one case on every site of a table, and give the result table as a GeoDataFrame.
+
+    `sites` is a GeoDataFrame or the path of one. `case` is a Project, a project file, or a
+    function `case(site, call)` that returns a Run, a Project or None. The run of a site is
+    named after it, in `runs/` of the project of the case, or of the current folder for a
+    function. `on_case` sees the record of each case as it ends.
+    """
+    one = _case_of(case)
+    written = one.project.values if one.project is not None else {}
+    crs = written.get("site", {}).get("crs")
+    from_file = isinstance(sites, str | Path)
+    sites = read(sites, project_crs=crs) if from_file else table(sites, project_crs=crs)
+    if call is None:
+        call = Call.local(one.project.root if one.project is not None else Path.cwd())
+    campaign = Campaign(
+        name=name,
+        root=Path(call.root),
+        sites=sites,
+        jobs=_jobs_of(sites, [one], call=call, name=name, bind=None),
+        study=Study.model_validate(written["study"]) if "study" in written else None,
+        parallel=parallel,
+    )
+    return _play(campaign, call, on_case)
+
+
+def run_project(
+    project: ProjectBase, call: Call | None = None, on_case: Callable[[dict], None] | None = None
+):
+    """Play the `[sites]` of a project, and give the result table as a GeoDataFrame.
+
+    The run of a site is named `<site>`, or `<site>-<case>` when the section has cases or a design.
+    """
+    call = call or Call.local(project.root)
+    return _play(campaign_of(project, call), call, on_case)

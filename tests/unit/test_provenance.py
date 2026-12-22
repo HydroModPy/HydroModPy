@@ -77,11 +77,15 @@ def test_the_digest_is_computed_at_read_time_not_from_the_sidecar(scratch):
 
     call = Call.local(scratch, data_root=root)
     (before,) = read(
-        FileOptions(path="workspace:recharge_file_A.csv"), request_of("recharge", scratch), call
+        FileOptions(path="data:data/recharge/recharge_file_A.csv"),
+        request_of("recharge", scratch),
+        call,
     ).provenance
     path.write_text("datetime,value\n2020-01-01,2.0\n")  # same length, other bytes
     (after,) = read(
-        FileOptions(path="workspace:recharge_file_A.csv"), request_of("recharge", scratch), call
+        FileOptions(path="data:data/recharge/recharge_file_A.csv"),
+        request_of("recharge", scratch),
+        call,
     ).provenance
     assert before.sha256 != after.sha256
     assert after.sha256 == sha256_file(path)  # the bytes read now, not the pinned digest
@@ -98,7 +102,7 @@ def test_a_url_source_names_the_url_as_origin_and_the_cache_file_as_path(scratch
     run = url_source(
         "recharge", lambda spec, request, call: Loaded("recharge", files=(Path(spec.path),))
     )
-    url = "https://files.example/r.csv?product=etp&year=2020"
+    url = "https://files.example/r.csv?product=pet&year=2020"
     spec = UrlOptions(url=url, sha256=digest)
     call = Call.bounded(scratch, hosts={"files.example"}, data_root=scratch / "data")
     loaded = run(spec, request_of("recharge", scratch), call)
@@ -111,7 +115,7 @@ def test_a_url_source_names_the_url_as_origin_and_the_cache_file_as_path(scratch
 
 def station_source():
     @source(
-        "hydrometry",
+        "discharge",
         "hubeau",
         kind="points",
         period="required",
@@ -130,7 +134,7 @@ def station_source():
             y=48.0,
             crs="EPSG:4326",
         )
-        return Loaded("hydrometry", records=(rec,))
+        return Loaded("discharge", records=(rec,))
 
     return hubeau
 
@@ -138,15 +142,13 @@ def station_source():
 def test_a_fetched_station_names_the_api_call_and_its_chronicle(scratch):
     root = scratch / "data"
     call = Call.bounded(scratch, hosts=("hubeau.eaufrance.fr",), data_root=root)
-    request = request_of(
-        "hydrometry", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3)
-    )
-    loaded = station_source()(FileOptions(station_ids=["A"]), request, call)
+    request = request_of("discharge", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
+    loaded = station_source()(FileOptions(stations=["A"]), request, call)
     (one,) = loaded.provenance
-    assert one.source == "hydrometry_hubeau"
-    assert "hydrometry_hubeau" in one.origin and "stations=['A']" in one.origin
+    assert one.source == "discharge_hubeau"
+    assert "discharge_hubeau" in one.origin and "stations=['A']" in one.origin
     assert "2020-01-01..2020-01-03" in one.origin  # the API call with its parameters
-    assert one.path == root / "hydrometry" / "hydrometry_hubeau_A_20200101_20200103_D.csv"
+    assert one.path == root / "discharge" / "discharge_hubeau_A_20200101_20200103_D.csv"
     assert one.path.is_file()
     assert one.sha256 == sha256_file(one.path)
 
@@ -156,13 +158,11 @@ def test_a_cached_station_answer_is_hashed_at_read_time(scratch):
     online = Call.bounded(scratch, hosts=("hubeau.eaufrance.fr",), data_root=root)
     offline = Call.bounded(scratch, hosts=(), data_root=root)
     hubeau = station_source()
-    spec = FileOptions(station_ids=["A"])
-    request = request_of(
-        "hydrometry", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3)
-    )
+    spec = FileOptions(stations=["A"])
+    request = request_of("discharge", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
     hubeau(spec, request, online)
     (hit,) = hubeau(spec, request, offline).provenance
-    assert hit.path == root / "hydrometry" / "hydrometry_hubeau_A_20200101_20200103_D.csv"
+    assert hit.path == root / "discharge" / "discharge_hubeau_A_20200101_20200103_D.csv"
     assert hit.origin == str(hit.path)  # a cache hit: the file read is the origin
     assert hit.sha256 == sha256_file(hit.path)
     # same-size edit with an old mtime: the row is not stale, and the digest follows the bytes
@@ -180,19 +180,19 @@ def grid_cache(scratch):
     import xarray as xr
 
     root = scratch / "data"
-    folder = root / "etp"
+    folder = root / "pet"
     folder.mkdir(parents=True)
     time = np.arange("2020-01-01", "2020-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
-    ds = xr.Dataset({"etp": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
-    ds["etp"].attrs["units"] = "mm/day"
+    ds = xr.Dataset({"pet": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
+    ds["pet"].attrs["units"] = "mm/day"
     ds.attrs["crs"] = "EPSG:2154"
     ds.attrs["frequency"] = "D"
-    path = folder / "etp_sim2_box_20200101_20201231.nc"
+    path = folder / "pet_sim2_box_20200101_20201231.nc"
     ds.to_netcdf(path)
     cache.record(
         root,
         path,
-        variable="etp",
+        variable="pet",
         source="sim2",
         bbox=BOX,
         crs="EPSG:2154",
@@ -202,7 +202,7 @@ def grid_cache(scratch):
         unit="mm/day",
     )
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",))
+    @source("pet", "sim2", kind="fields", selectors=("extent",))
     def sim2(spec, request, call):
         raise AssertionError("the cache must answer, the network must not be reached")
 
@@ -213,14 +213,14 @@ def test_a_cached_grid_gives_one_entry_per_file_hashed_at_read_time(scratch):
     root, sim2, path = grid_cache(scratch)
 
     def ask():
-        request = request_of("etp", scratch, bbox=BOX, crs="EPSG:2154", start=START, end=END)
+        request = request_of("pet", scratch, bbox=BOX, crs="EPSG:2154", start=START, end=END)
         return sim2(None, request, Call.bounded(scratch, hosts=(), data_root=root))
 
     first, second = ask(), ask()
-    assert float(first.fields[0]["etp"].sum()) == 40.0 == float(second.fields[0]["etp"].sum())
+    assert float(first.fields[0]["pet"].sum()) == 40.0 == float(second.fields[0]["pet"].sum())
     (one,) = first.provenance
     (two,) = second.provenance
-    assert one.source == "etp_sim2"
+    assert one.source == "pet_sim2"
     assert one.path == path and one.origin == str(path)  # a cache hit reads the file
     assert one.sha256 == two.sha256 == sha256_file(path)
     # same-size edit with an old mtime: not stale, and the digest follows the bytes read
@@ -239,33 +239,33 @@ def test_a_fetched_grid_names_the_request_and_the_written_file(scratch):
     root = scratch / "data"
     call = Call.bounded(scratch, hosts=("api.geosas.fr",), data_root=root)
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
+    @source("pet", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         time = np.arange("2020-01-01", "2020-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
-        ds = xr.Dataset({"etp": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
-        ds["etp"].attrs["units"] = "mm/day"
+        ds = xr.Dataset({"pet": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
+        ds["pet"].attrs["units"] = "mm/day"
         ds.attrs["crs"] = "EPSG:2154"
         ds.attrs["frequency"] = "D"
-        return Loaded("etp", fields=(ds,))
+        return Loaded("pet", fields=(ds,))
 
-    request = request_of("etp", scratch, bbox=BOX, crs="EPSG:2154", start=START, end=END)
+    request = request_of("pet", scratch, bbox=BOX, crs="EPSG:2154", start=START, end=END)
     loaded = sim2(None, request, call)
     (one,) = loaded.provenance
-    assert one.source == "etp_sim2"
+    assert one.source == "pet_sim2"
     assert (
-        "etp_sim2" in one.origin and "box=" in one.origin and "2020-01-01..2020-12-31" in one.origin
+        "pet_sim2" in one.origin and "box=" in one.origin and "2020-01-01..2020-12-31" in one.origin
     )
-    assert one.path == root / "etp" / f"etp_sim2_{cache.bbox_hash(BOX)}_20200101_20201231.nc"
+    assert one.path == root / "pet" / f"pet_sim2_{cache.bbox_hash(BOX)}_20200101_20201231.nc"
     assert one.path.is_file() and one.sha256 == sha256_file(one.path)
 
 
 def test_an_in_memory_answer_gets_a_digest_of_its_arrays(scratch):
     days = np.arange("2020-01-01", "2020-01-04", dtype="datetime64[D]").astype("datetime64[s]")
 
-    @source("oceanic", "constant", kind="files", period="required")
+    @source("sea_level", "constant", kind="files", period="required")
     def constant(spec, request, call):
         return Loaded(
-            "oceanic",
+            "sea_level",
             records=(
                 Record(
                     stamps=days,
@@ -277,10 +277,10 @@ def test_an_in_memory_answer_gets_a_digest_of_its_arrays(scratch):
             ),
         )
 
-    request = request_of("oceanic", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
+    request = request_of("sea_level", scratch, start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
     loaded = constant(None, request, Call.local(scratch, data_root=scratch / "data"))
     (one,) = loaded.provenance
-    assert one.source == "oceanic_constant"
+    assert one.source == "sea_level_constant"
     assert one.path is None  # held in memory, no file
     assert one.sha256 == hashlib.sha256(days.tobytes() + np.zeros(3).tobytes() + b"m").hexdigest()
     assert len(one.sha256) == 64
@@ -306,13 +306,13 @@ def test_a_source_that_returns_data_but_names_no_file_is_refused(scratch):
 def test_the_merge_of_several_sources_keeps_the_provenance_of_each():
     stamp = datetime(2026, 12, 21, 12, 0, 0)
     first = Loaded(
-        "etp", provenance=(Provenance("etp_file", "a.csv", stamp, "aa" * 32, Path("a.csv")),)
+        "pet", provenance=(Provenance("pet_file", "a.csv", stamp, "aa" * 32, Path("a.csv")),)
     )
     second = Loaded(
-        "etp", provenance=(Provenance("etp_sim2", "b.nc", stamp, "bb" * 32, Path("b.nc")),)
+        "pet", provenance=(Provenance("pet_sim2", "b.nc", stamp, "bb" * 32, Path("b.nc")),)
     )
-    merged = _merge("etp", [first, second])
+    merged = _merge("pet", [first, second])
     assert {(p.source, p.origin, p.path) for p in merged.provenance} == {
-        ("etp_file", "a.csv", Path("a.csv")),
-        ("etp_sim2", "b.nc", Path("b.nc")),
+        ("pet_file", "a.csv", Path("a.csv")),
+        ("pet_sim2", "b.nc", Path("b.nc")),
     }

@@ -30,23 +30,23 @@ class Spec(FileOptions):
 
 @pytest.fixture
 def data_root(scratch: Path) -> Path:
-    """A data root holding one cached SIM2 grid, built here: ten days of etp on a 2x2 box."""
+    """A data root holding one cached SIM2 grid, built here: ten days of pet on a 2x2 box."""
     import xarray as xr
 
     root = scratch / "data"
-    folder = root / "etp"
+    folder = root / "pet"
     folder.mkdir(parents=True)
     time = np.arange("2015-01-01", "2015-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
-    ds = xr.Dataset({"etp": (("time", "y", "x"), np.ones((DAYS, 2, 2)))}, coords={"time": time})
-    ds["etp"].attrs["units"] = "mm/day"
+    ds = xr.Dataset({"pet": (("time", "y", "x"), np.ones((DAYS, 2, 2)))}, coords={"time": time})
+    ds["pet"].attrs["units"] = "mm/day"
     ds.attrs["crs"] = "EPSG:2154"
     ds.attrs["frequency"] = "D"
-    path = folder / "etp_sim2_cached.nc"
+    path = folder / "pet_sim2_cached.nc"
     ds.to_netcdf(path)
     cache.record(
         root,
         path,
-        variable="etp",
+        variable="pet",
         source="sim2",
         bbox=BOX,
         crs="EPSG:2154",
@@ -59,8 +59,8 @@ def data_root(scratch: Path) -> Path:
     return root
 
 
-def etp_source(counter: list):
-    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
+def pet_source(counter: list):
+    @source("pet", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         counter.append(request.bbox)
         raise AssertionError("the network must not be reached")
@@ -69,7 +69,7 @@ def etp_source(counter: list):
 
 
 def request_for(root: Path, bbox=BOX, start=START, end=END) -> Request:
-    return Request("etp", root / "etp", bbox=bbox, crs="EPSG:2154", start=start, end=end)
+    return Request("pet", root / "pet", bbox=bbox, crs="EPSG:2154", start=start, end=end)
 
 
 @pytest.mark.parametrize(
@@ -83,17 +83,17 @@ def request_for(root: Path, bbox=BOX, start=START, end=END) -> Request:
 )
 def test_a_covered_request_never_reaches_the_source(data_root, bbox, start, end):
     counter: list = []
-    loaded = etp_source(counter)(
+    loaded = pet_source(counter)(
         None,
         request_for(data_root, bbox, start, end),
         Call.bounded(data_root.parent, hosts=(), data_root=data_root),
     )
     assert counter == []
     assert len(loaded.fields) == 1
-    assert loaded.fields[0]["etp"].shape == (DAYS, 2, 2)  # the shape of the cached file
-    assert float(loaded.fields[0]["etp"].sum()) == float(DAYS * 4)
+    assert loaded.fields[0]["pet"].shape == (DAYS, 2, 2)  # the shape of the cached file
+    assert float(loaded.fields[0]["pet"].sum()) == float(DAYS * 4)
     (one,) = loaded.provenance  # the cache hit is stamped too: one entry, hashed at read time
-    assert one.source == "etp_sim2" and one.path == data_root / "etp" / "etp_sim2_cached.nc"
+    assert one.source == "pet_sim2" and one.path == data_root / "pet" / "pet_sim2_cached.nc"
     assert one.sha256 == sha256_file(one.path)
 
 
@@ -101,10 +101,10 @@ def test_a_box_outside_the_cache_asks_the_source_and_its_host_is_refused(data_ro
     counter: list = []
     outside = (0.0, 0.0, 10.0, 10.0)
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
+    @source("pet", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         counter.append(1)
-        return Loaded("etp")
+        return Loaded("pet")
 
     call = Call.bounded(data_root.parent, hosts=(), data_root=data_root)
     with pytest.raises(ConfigError, match="api.geosas.fr") as raised:
@@ -120,14 +120,14 @@ def test_a_new_grid_is_written_with_its_sidecar_and_answers_the_next_request(scr
     call = Call.bounded(scratch, hosts=("api.geosas.fr",), data_root=root)
     calls: list = []
 
-    @source("etp", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
+    @source("pet", "sim2", kind="fields", selectors=("extent",), hosts=("api.geosas.fr",))
     def sim2(spec, request, call):
         calls.append(request.bbox)
         time = np.arange("2015-01-01", "2015-01-11", dtype="datetime64[D]").astype("datetime64[ns]")
-        data = xr.Dataset({"etp": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
-        data["etp"].attrs["units"] = "mm/day"
+        data = xr.Dataset({"pet": (("time", "y", "x"), np.ones((10, 2, 2)))}, coords={"time": time})
+        data["pet"].attrs["units"] = "mm/day"
         data.attrs["frequency"] = "D"
-        return Loaded("etp", fields=(data,))
+        return Loaded("pet", fields=(data,))
 
     small = request_for(root, (0.0, 0.0, 1.0, 1.0), datetime(2015, 1, 1), datetime(2015, 1, 10))
     sim2(None, small, call)
@@ -135,18 +135,18 @@ def test_a_new_grid_is_written_with_its_sidecar_and_answers_the_next_request(scr
     index = cache.scan(root)
     (row,) = index.rows
     assert (row.variable, row.source, row.crs, row.unit, row.frequency) == (
-        "etp",
+        "pet",
         "sim2",
         "EPSG:2154",
         "mm/day",
         "D",
     )
-    assert row.path.name == f"etp_sim2_{cache.bbox_hash((0.0, 0.0, 1.0, 1.0))}_20150101_20150110.nc"
+    assert row.path.name == f"pet_sim2_{cache.bbox_hash((0.0, 0.0, 1.0, 1.0))}_20150101_20150110.nc"
     assert row.sha256 == cache.read_sidecar(row.path).sha256
 
     again = sim2(None, small, Call.bounded(scratch, hosts=(), data_root=root))
     assert calls == [(0.0, 0.0, 1.0, 1.0)]
-    assert float(again.fields[0]["etp"].sum()) == 40.0
+    assert float(again.fields[0]["pet"].sum()) == 40.0
 
     # a larger grid replaces the smaller one it contains
     big = request_for(root, (0.0, 0.0, 5.0, 5.0), datetime(2015, 1, 1), datetime(2015, 1, 10))
@@ -155,13 +155,11 @@ def test_a_new_grid_is_written_with_its_sidecar_and_answers_the_next_request(scr
 
 
 def station_source(counter: list):
-    @source(
-        "hydrometry", "hubeau", kind="points", period="required", hosts=("hubeau.eaufrance.fr",)
-    )
+    @source("discharge", "hubeau", kind="points", period="required", hosts=("hubeau.eaufrance.fr",))
     def hubeau(spec, request, call):
-        counter.append((tuple(spec.station_ids), request.start, request.end))
+        counter.append((tuple(spec.stations), request.start, request.end))
         records = []
-        for sid in spec.station_ids:
+        for sid in spec.stations:
             if sid == "NODATA":
                 continue
             days = np.arange(
@@ -179,7 +177,7 @@ def station_source(counter: list):
                     crs="EPSG:4326",
                 )
             )
-        return Loaded("hydrometry", records=tuple(records))
+        return Loaded("discharge", records=tuple(records))
 
     return hubeau
 
@@ -190,17 +188,17 @@ def test_a_station_is_cached_completed_for_its_gap_and_marked_empty(scratch):
     offline_call = Call.bounded(scratch, hosts=(), data_root=root)
     calls: list = []
     hubeau = station_source(calls)
-    spec = Spec(station_ids=["J0014010", "NODATA"])
+    spec = Spec(stations=["J0014010", "NODATA"])
     first = Request(
-        "hydrometry", root / "hydrometry", start=datetime(2020, 1, 1), end=datetime(2020, 1, 10)
+        "discharge", root / "discharge", start=datetime(2020, 1, 1), end=datetime(2020, 1, 10)
     )
     got = hubeau(spec, first, online)
     assert [r.station_id for r in got.records] == ["J0014010"]
     assert len(calls) == 1 and calls[0][0] == ("J0014010", "NODATA")
     rows = {r.station_id: r for r in cache.scan(root).rows}
     assert rows["NODATA"].empty and not rows["J0014010"].empty
-    assert rows["J0014010"].path.name == "hydrometry_hubeau_J0014010_20200101_20200110_D.csv"
-    assert (root / "hydrometry" / "hydrometry_hubeau_LOC.csv").is_file()
+    assert rows["J0014010"].path.name == "discharge_hubeau_J0014010_20200101_20200110_D.csv"
+    assert (root / "discharge" / "discharge_hubeau_LOC.csv").is_file()
 
     # the same window, with no host allowed: the file and the empty marker answer
     again = hubeau(spec, first, offline_call)
@@ -210,19 +208,19 @@ def test_a_station_is_cached_completed_for_its_gap_and_marked_empty(scratch):
 
     # a longer window asks only for the two missing parts and merges them
     longer = Request(
-        "hydrometry", root / "hydrometry", start=datetime(2019, 12, 30), end=datetime(2020, 1, 12)
+        "discharge", root / "discharge", start=datetime(2019, 12, 30), end=datetime(2020, 1, 12)
     )
     with pytest.raises(ConfigError, match="hubeau.eaufrance.fr"):
         hubeau(spec, longer, offline_call)
-    grown = hubeau(Spec(station_ids=["J0014010"]), longer, online)
+    grown = hubeau(Spec(stations=["J0014010"]), longer, online)
     assert [(c[1], c[2]) for c in calls[1:]] == [
         (datetime(2019, 12, 30), datetime(2019, 12, 31)),
         (datetime(2020, 1, 11), datetime(2020, 1, 12)),
     ]
     assert grown.records[0].stamps.size == 14
     (row,) = [r for r in cache.scan(root).rows if r.station_id == "J0014010"]
-    assert row.path.name == "hydrometry_hubeau_J0014010_20191230_20200112_D.csv"
-    assert len(list((root / "hydrometry").glob("hydrometry_hubeau_J0014010_*.csv"))) == 1
+    assert row.path.name == "discharge_hubeau_J0014010_20191230_20200112_D.csv"
+    assert len(list((root / "discharge").glob("discharge_hubeau_J0014010_*.csv"))) == 1
 
 
 def test_a_frozen_run_replays_the_cache_and_refuses_the_rest(data_root, scratch):
@@ -235,17 +233,17 @@ def test_a_frozen_run_replays_the_cache_and_refuses_the_rest(data_root, scratch)
 
     counter: list = []
     frozen = Call(**{**Call.bounded(project, hosts=(), data_root=root).__dict__, "lock": pin})
-    got = etp_source(counter)(None, request_for(root), frozen)
+    got = pet_source(counter)(None, request_for(root), frozen)
     assert len(got.fields) == 1 and counter == []
 
     with pytest.raises(DataError, match="forbids cache misses") as raised:
-        etp_source(counter)(None, request_for(root, (0.0, 0.0, 10.0, 10.0)), frozen)
+        pet_source(counter)(None, request_for(root, (0.0, 0.0, 10.0, 10.0)), frozen)
     assert raised.value.code == "E210"
 
-    nc = root / "etp" / "etp_sim2_cached.nc"
+    nc = root / "pet" / "pet_sim2_cached.nc"
     nc.write_bytes(nc.read_bytes() + b"x")
     with pytest.raises(DataError, match="SHA-256 mismatch") as raised:
-        etp_source(counter)(None, request_for(root), frozen)
+        pet_source(counter)(None, request_for(root), frozen)
     assert raised.value.code == "E210"
     assert [m.kind for m in lock.verify(root, pin, strict=True)] == ["sha256"]
 

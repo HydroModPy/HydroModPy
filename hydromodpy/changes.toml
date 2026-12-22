@@ -1,0 +1,20 @@
+# What changed in the format of a run or of a project file, and the defects that moved numbers.
+#
+# A run is read for as long as HydroModPy exists: `runs/changes.py` lays these entries over an older
+# run while it reads it, in memory, format after format. The run itself is never rewritten.
+# An entry goes in the commit of the change it describes.
+#
+# [[conversion]]
+# format = 2                      # the format that brought the change (`FORMAT` in store.py)
+# document = "field"              # field, table, column ("table.column") or key (dotted key of the project file)
+# old = "watertable_elevation"
+# new = "water_table_altitude"    # absent when the name went away
+# factor = 1.0                    # new value = factor * old value, for another unit or another sign
+# function = "name"               # a function of FUNCTIONS in runs/changes.py, when a factor does not say it
+# note = "one sentence"           # for `hmp config upgrade`, when the user has something to decide
+#
+# [[defect]]
+# since = "3.0.0"                 # first and last versions of HydroModPy that write the wrong number
+# until = "3.0.2"
+# variables = ["budget_lake"]     # the fields, series or tables it touches
+# what = "one sentence with the size of the error"

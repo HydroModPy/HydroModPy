@@ -8,141 +8,75 @@ runs on a regular mesh and on a triangle mesh, the two engines PRT reads.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import numpy as np
-import zarr
 
-from hydromodpy.pipeline.run import run_file
+from hydromodpy.config.load import load, read_assignments
+from hydromodpy.pipeline.run import run
+from hydromodpy.runs.run import Run
+from hydromodpy.solvers.transport import SECONDS_PER_DAY, tracks_of
 
 PROJECT = """
-export = []
+[run]
+name = "prt_strip"
+keep_solver_files = true
+precision = "exact"
 
-[workflow]
-mode = "simulation"
-
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "validation_linear_head"
-
-[geographic.synthetic.grid]
-length_x = 400.0
-length_y = 100.0
-nx = 20
-ny = 5
-
-[geographic.synthetic.topography]
-kind = "flat"
+[site.synthetic]
+size = [400.0, 100.0]
+cells = [20, 5]
+corner = [0.0, 0.0]
+shape = "flat"
 base_elevation = 20.0
 
-[domain.depth_model]
-kind = "constant_thickness"
+[model]
 thickness = 20.0
+K = 0.0001
+Sy = 0.12
+initial = { head = "7.5 m" }
 
-[domain.layers]
-nlay = 1
+[model.boundaries]
+west = 10.0
+east = 5.0
 
-[data]
-types = []
+[solver]
+name = "modflow6"
+complexity = "simple"
 
-[flow]
-flow_regime = "steady"
-param_list = ["K", "Sy"]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 0.0001
-
-[flow.param.Sy.field]
-id = "Sy"
-kind = "homogeneous"
-unit = "-"
-value = 0.12
-
-[flow.bc.west_side]
-enabled = true
-id = "west_side"
-value = 10.0
-description = "Dirichlet boundary condition on the west side"
-units = "m"
-kind = "dirichlet"
-data_value = false
-application_domain = "west side"
-
-[flow.bc.east_side]
-enabled = true
-id = "east_side"
-value = 5.0
-description = "Dirichlet boundary condition on the east side"
-units = "m"
-kind = "dirichlet"
-data_value = false
-application_domain = "east side"
-
-[flow.ic.h]
-value = "7.5 m"
-description = "Initial condition"
-units = "m"
-kind = "custom"
-
-[flow.sinks_sources]
-
-[transport.modflow6_prt]
+[transport.particles]
+solver = "modflow6_prt"
 porosity = 0.2
-release_zone = "domain"
+release = "domain"
 max_particles = 20
-stop_time = 30.0
-
-[simulation]
-name = "prt_strip"
-description = "A steady strip with particle tracking."
-
-[[simulation.process]]
-id = "flow_main"
-kind = "flow"
-solvers = ["modflow6"]
-
-[[simulation.process]]
-id = "particles"
-kind = "transport"
-solvers = ["modflow6_prt"]
-
-[simulation.results]
-keep_solver_files = true
-
-[simulation.results.persistence]
-field_precision = "exact"
-
-[solver.modflow6.runtime]
-mf6_ims_complexity = "SIMPLE"
-
-[display]
-enabled = false
-
-[observation]
+stop_time = "30 days"
 """
 
 
-def run_project(scratch: Path, sets: tuple[str, ...] = ()):
+def run_project(scratch: Path, sets: tuple[str, ...] = ()) -> Run:
     project = scratch / "project.toml"
     project.write_text(PROJECT)
-    result = run_file(project, sets=sets)
-    assert (result.folder / "outcome.json").read_text().count('"completed"') == 1
-    return result.folder
+    done = run(load(project, set=read_assignments(sets)))
+    assert done.status == "completed"
+    return done
 
 
-def tracks_of(folder: Path) -> dict[str, np.ndarray]:
-    particles = zarr.open_group(str(folder / "fields.zarr"), mode="r")["particles"]
-    return {name: np.asarray(particles[name], dtype=float) for name in ("x", "y", "z", "time")}
+def tracks_of_run(done: Run) -> dict[str, np.ndarray]:
+    frame = done.table("particle_tracks")
+    tr = tracks_of(
+        frame["particle"].to_numpy(),
+        {
+            "x": frame["x"].to_numpy(),
+            "y": frame["y"].to_numpy(),
+            "z": frame["z"].to_numpy(),
+            "time": frame["time"].to_numpy() / SECONDS_PER_DAY,
+        },
+    )
+    return {"x": tr.x, "y": tr.y, "z": tr.z, "time": tr.time}
 
 
-def check_the_run_tracks_particles(folder: Path) -> None:
-    tracks = tracks_of(folder)
+def check_the_run_tracks_particles(done: Run) -> None:
+    tracks = tracks_of_run(done)
     x, t = tracks["x"], tracks["time"]
     assert x.shape == t.shape and x.shape[0] == 20  # max_particles spread over the 100 cells
     assert np.isfinite(x).any() and np.isnan(x).any()  # every track ends, padded with NaN

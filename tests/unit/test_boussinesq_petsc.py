@@ -123,12 +123,10 @@ def test_petsc_surface_models_match_dupuit_and_scipy_engine(surface: str, scratc
     petsc_sim = solve(
         model,
         "boussinesq",
-        bq.Options(backend="petsc", surface_interaction_model=surface, tol_residual_inf=1.0e-12),
+        bq.Options(engine="petsc", surface=surface, tolerance_flux=1.0e-12),
         call,
     )
-    local_sim = solve(
-        model, "boussinesq", bq.Options(backend="local", tol_residual_inf=1.0e-12), call
-    )
+    local_sim = solve(model, "boussinesq", bq.Options(engine="local", tolerance_flux=1.0e-12), call)
     head_petsc = petsc_sim.native["heads"][0]
     head_local = local_sim.native["heads"][0]
 
@@ -150,12 +148,10 @@ def test_transient_petsc_matches_local_engine_within_1mm(surface: str, scratch) 
     petsc_sim = solve(
         model,
         "boussinesq",
-        bq.Options(backend="petsc", surface_interaction_model=surface, tol_residual_inf=1.0e-12),
+        bq.Options(engine="petsc", surface=surface, tolerance_flux=1.0e-12),
         call,
     )
-    local_sim = solve(
-        model, "boussinesq", bq.Options(backend="local", tol_residual_inf=1.0e-12), call
-    )
+    local_sim = solve(model, "boussinesq", bq.Options(engine="local", tolerance_flux=1.0e-12), call)
     assert (
         float(np.abs(petsc_sim.native["heads"] - local_sim.native["heads"]).max())
         <= ENGINE_PARITY_M
@@ -165,9 +161,9 @@ def test_transient_petsc_matches_local_engine_within_1mm(surface: str, scratch) 
 def _petsc_runtime(tol: float, max_iterations: int) -> bq.Runtime:
     """Complementarity PETSc Runtime for direct step-level obstacle tests."""
     opts = bq.Options(
-        backend="petsc",
-        surface_interaction_model="complementarity",
-        tol_residual_inf=tol,
+        engine="petsc",
+        surface="complementarity",
+        tolerance_flux=tol,
         max_iterations=max_iterations,
     )
     return bq.runtime_of(opts, "petsc")
@@ -271,9 +267,9 @@ def test_regularized_partition_solves_rows_emptied_by_dry_cells() -> None:
     """Drying twice leaves dry cells among dry cells, a singular Jacobian that still solves."""
     mesh = _hillslope()
     opts = bq.Options(
-        backend="petsc",
-        surface_interaction_model="regularized_partition",
-        tol_residual_inf=1.0e-8,
+        engine="petsc",
+        surface="regularized_partition",
+        tolerance_flux=1.0e-8,
         max_iterations=80,
     )
     rt = bq.runtime_of(opts, "petsc")
@@ -288,16 +284,7 @@ def test_regularized_partition_solves_rows_emptied_by_dry_cells() -> None:
 @pytest.mark.parametrize(
     ("options", "code"),
     [
-        pytest.param(
-            bq.Options(surface_interaction_model="vi_obstacle"), "E407", id="petsc_surface_on_auto"
-        ),
-        pytest.param(
-            bq.Options(
-                backend="petsc", surface_interaction_model="ts_vi_obstacle", ts_vi_adapt=True
-            ),
-            "E407",
-            id="ts_vi_adapt",
-        ),
+        pytest.param(bq.Options(surface="vi_obstacle"), "E407", id="petsc_surface_on_auto"),
     ],
 )
 def test_petsc_option_refusals(options: bq.Options, code: str) -> None:

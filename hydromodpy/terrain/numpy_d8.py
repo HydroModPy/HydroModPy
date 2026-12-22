@@ -52,7 +52,7 @@ def condition(
     the border cells left as they are."""
     if method != "fill":
         raise TerrainError(
-            f"numpy_d8 conditions with fill, not {method!r}. Use dem_correc_type = 'fill' "
+            f"numpy_d8 conditions with fill, not {method!r}. Use conditioning = 'fill' "
             "or terrain_engine = 'whitebox_workflows'",
             code="E1001",
         )
@@ -227,7 +227,7 @@ def _snap_window(
         what = "cell of the stream network" if stream else "data cell"
         raise TerrainError(
             f"snapping the outlet at ({x}, {y}) found no {what} in a window of {distance} m. "
-            "Move the outlet or raise snap_dist",
+            "Move the outlet or raise site.snap_window",
             code="E1002",
         )
     rr, cc = np.nonzero(ok)

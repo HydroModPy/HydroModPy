@@ -1,10 +1,10 @@
 """Refusals of the MODPATH 6 transport, one input per row: error class and code.
 
-The option rows play the Pydantic validators of [transport.modpath]. The build rows solve
-one small NWT flow first, then refuse what the build refuses: a mesh MODPATH reads no DIS
-grid of, a run with drains but no recharge, a release raster off the grid or gone, a
-borehole below the aquifer, a draw larger than the release, the files of the flow gone,
-and a flow MODPATH does not follow.
+The option rows play the Pydantic validators of [transport.<label>] with solver =
+"modpath". The build rows solve one small NWT flow first, then refuse what the build
+refuses: a mesh MODPATH reads no DIS grid of, a run with drains but no recharge, a release
+raster off the grid or gone, a borehole below the aquifer, a draw larger than the release,
+the files of the flow gone, and a flow MODPATH does not follow.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from tests.scenarios.test_modpath_runs import strip
 def solved_flow(scratch: Path, **model_kw) -> tuple[Model, Sim, Call]:
     model = strip(3600.0, **model_kw)
     call = Call.local(scratch)
-    flow = solve(model, "modflow_nwt", nwt.Options(name="flow"), call)
+    flow = solve(model, "modflow_nwt", nwt.Options(), call)
     return model, flow, call
 
 
@@ -38,12 +38,12 @@ def solved_flow(scratch: Path, **model_kw) -> tuple[Model, Sim, Call]:
 @pytest.mark.parametrize(
     ("options", "match"),
     [
-        ({"track_dir": "custom"}, "no starting location"),
-        ({"track_dir": "sideways"}, "forward.*backward"),
-        ({"bore_depth": [2.0, 0.0]}, "depths under the ground"),
-        ({"bore_depth": [-1.0]}, "depths under the ground"),
+        ({"direction": "custom"}, "no starting location"),
+        ({"direction": "sideways"}, "'forward' or 'backward'"),
+        ({"bore_depth": [2.0, 0.0]}, "bore_depth"),
+        ({"bore_depth": [-1.0]}, "bore_depth"),
         ({"bore_depth": [2.0], "zloc_div": True}, "no layer left to divide"),
-        ({"sel_random": 0}, "greater than or equal to 1"),
+        ({"draw": 0}, "greater than or equal to 1"),
         ({"porosity": 1.5}, "less than or equal to 1"),
         ({"no_such_key": 1}, "extra"),
     ],
@@ -85,7 +85,7 @@ def test_a_run_with_drains_but_no_recharge_is_refused(scratch):
 
 def test_a_release_raster_gone_is_refused(scratch):
     model, flow, call = solved_flow(scratch)
-    options = Options(porosity=0.2, zone_partic="gone.tif")
+    options = Options(porosity=0.2, release="gone.tif")
     with pytest.raises(SolverError, match="E405"):
         solve(model, "modpath", options, call, upstream=(flow,))
 
@@ -106,7 +106,7 @@ def test_a_release_raster_off_the_grid_is_refused(scratch):
         transform=rasterio.Affine(10.0, 0.0, 0.0, 0.0, -10.0, 20.0),
     ) as dst:
         dst.write(np.ones((2, 2), dtype=np.float32), 1)
-    options = Options(porosity=0.2, zone_partic=str(raster))
+    options = Options(porosity=0.2, release=str(raster))
     with pytest.raises(SolverError, match="E405"):
         solve(model, "modpath", options, call, upstream=(flow,))
 
@@ -121,7 +121,7 @@ def test_a_borehole_below_the_aquifer_is_refused(scratch):
 def test_a_draw_larger_than_the_release_is_refused(scratch):
     model, flow, call = solved_flow(scratch)
     n_active = 3 * 8  # the two held columns are not active
-    options = Options(porosity=0.2, sel_random=n_active)
+    options = Options(porosity=0.2, draw=n_active)
     with pytest.raises(SolverError, match="E405"):
         solve(model, "modpath", options, call, upstream=(flow,))
 

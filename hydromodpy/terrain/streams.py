@@ -9,7 +9,7 @@ to the watershed. Drainage density is ``D_d = L / A_basin`` in km/km2.
 
 Assumptions and units: square DEM pixels in a projected CRS, lengths in m, areas in km2,
 Whitebox D8 bitmask pointer codes (`D8_WBT`). Science comes first; vector storage helpers and
-the `[geographic.river_network]` options section follow at the end.
+the `[site.streams]` options section follow at the end.
 """
 
 from __future__ import annotations
@@ -17,15 +17,16 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, field_validator
 
 from hydromodpy.errors import ConfigError, TerrainError
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.engine import D8_WBT
-from hydromodpy.units import Length
+from hydromodpy.units import Length, kind_of, parse, to_si
 
 SQUARE_METRES_PER_KM2 = 1_000_000.0
 METRES_PER_KM = 1_000.0
@@ -41,38 +42,35 @@ STREAMS_PRUNED = "river_streams_pruned"
 ORDER = "river_stream_order_strahler"
 LINKS = "river_stream_link_id"
 
-# Feature stem of each hydrographic network role; stored under `geographic_<stem>`.
-FEATURES = {
-    "reference": "hydrographic_network_reference",
-    "reference_permanent": "hydrographic_network_reference_permanent",
-    "generated": "hydrographic_network_generated",
-    "simulated_active": "hydrographic_network_simulated_active",
+NETWORK_TABLES = {
+    "generated": "stream_network",
+    "reference": "stream_network_observed",
+    "reference_permanent": "stream_network_observed_permanent",
+    "simulated_active": "stream_network_simulated",
 }
+"""Role of a river network -> its table in a run."""
 
 
 # 1. Extraction from the DEM and D8 receivers.
 
 
-def threshold_cells(options: RiverNetwork, cell: float) -> float:
+def threshold_cells(options: Streams, cell: float) -> float:
     """Convert the stream initiation threshold to an upstream cell count.
 
-    Under ``threshold_mode == 'area_km2'``, returns ``threshold_area_km2 * 1e6 / cell^2``
-    where `cell` is the DEM pixel side in m. Bounds on positive thresholds are enforced by
-    `RiverNetwork`.
+    An area threshold `A` is `A / cell^2` cells for a DEM pixel of side `cell` m (the area
+    in m2 over the pixel area in m2); a cell-count threshold is itself.
     """
     if not cell > 0.0:
         raise TerrainError(
             f"DEM cell size must be positive, got {cell}; check the DEM", code="E1003"
         )
-    if options.threshold_mode == "area_km2":
-        if options.threshold_area_km2 is None:
-            raise ConfigError(
-                "set threshold_area_km2 under [geographic.river_network]", code="E102"
-            )
-        return float(options.threshold_area_km2) * SQUARE_METRES_PER_KM2 / (float(cell) ** 2)
-    if options.threshold_cells is None:
-        raise ConfigError("set threshold_cells under [geographic.river_network]", code="E102")
-    return float(options.threshold_cells)
+    area_m2 = options.threshold_area_m2
+    if area_m2 is not None:
+        return area_m2 / (float(cell) ** 2)
+    count = options.threshold_count
+    if count is None:
+        raise ConfigError("site.streams.threshold needs an area or a cell count", code="E102")
+    return float(count)
 
 
 def active_channel(site: Site) -> Raster | None:
@@ -94,17 +92,13 @@ def _positive(raster: Raster) -> np.ndarray:
     return values[(values > 0) & valid]
 
 
-def network(
-    site: Site, options: RiverNetwork, work: Path
-) -> tuple[dict[str, Raster], object, dict]:
+def network(site: Site, options: Streams, work: Path) -> tuple[dict[str, Raster], object, dict]:
     """Extract the stream rasters, watershed-clipped lines and summary metrics of `site`.
 
     Requires `site.conditioned`, `site.pointer` and `site.polygons['watershed']`. Returns
     `(rasters, lines, summary)` with lengths in m, areas in km2 and drainage density in
-    km/km2. Returns `({}, None, {'enabled': False})` when `options.enabled` is False.
+    km/km2.
     """
-    if not options.enabled:
-        return {}, None, {"enabled": False}
     from hydromodpy.terrain import vectors, whitebox
 
     watershed = site.polygons.get("watershed")
@@ -126,17 +120,15 @@ def network(
     rasters[STREAMS_FULL] = streams
     rasters[STREAMS] = clipped(streams)
     active = streams
-    if options.prune_short_streams:
-        active = whitebox.remove_short_streams(
-            pointer, streams, float(options.min_stream_length_m), work
-        )
+    if options.prune is not None:
+        active = whitebox.remove_short_streams(pointer, streams, float(options.prune), work)
         rasters[STREAMS_PRUNED_FULL] = active
         rasters[STREAMS_PRUNED] = clipped(active)
-    if options.compute_strahler_order:
+    if options.order:
         order = whitebox.strahler_order(pointer, active, work)
         rasters[ORDER_FULL] = order
         rasters[ORDER] = clipped(order)
-    if options.compute_stream_links:
+    if options.links:
         links = whitebox.stream_links(pointer, active, work)
         rasters[LINKS_FULL] = links
         rasters[LINKS] = clipped(links)
@@ -149,7 +141,7 @@ def network(
 def _with_attributes(lines):
     """Attach 1-based `FID` and `STRM_VAL` stream-flag columns dropped by polygon clipping.
 
-    `geographic_hydrographic_network_generated` and default hydrography rasterization read
+    the table `stream_network` and default hydrography rasterization read
     these two columns.
     """
     import geopandas as gpd
@@ -166,14 +158,9 @@ def _with_attributes(lines):
 
 
 def _summary(
-    options: RiverNetwork, threshold: float, active: Raster, order: Raster | None, lines, watershed
+    options: Streams, threshold: float, active: Raster, order: Raster | None, lines, watershed
 ) -> dict:
     """Compute scalar geomorphological diagnostics for the extracted stream network."""
-    value = (
-        options.threshold_area_km2
-        if options.threshold_mode == "area_km2"
-        else options.threshold_cells
-    )
     count = len(lines)
     length_m = 0.0 if count == 0 else float(np.sum(np.asarray(lines.length, dtype=float)))
     area_km2 = abs(float(watershed.area)) / SQUARE_METRES_PER_KM2
@@ -183,9 +170,7 @@ def _summary(
         orders = _positive(order)
         max_order = float(np.max(orders)) if orders.size else None
     return {
-        "enabled": True,
-        "threshold_mode": options.threshold_mode,
-        "threshold_value": None if value is None else float(value),
+        "threshold": options.threshold,
         "threshold_cells": float(threshold),
         "stream_pixel_count": int(_positive(active).size),
         "segment_count": int(count),
@@ -217,12 +202,12 @@ def d8_receivers(pointer: np.ndarray) -> np.ndarray:
 
 
 def table_name(role: str) -> str:
-    """Storage table name ``geographic_<feature>`` for a hydrographic network role."""
-    if role not in FEATURES:
+    """The table of a run that holds the river network of a role of `NETWORK_TABLES`."""
+    if role not in NETWORK_TABLES:
         raise ConfigError(
-            f"unknown network role {role!r}; use one of {', '.join(FEATURES)}", code="E101"
+            f"no river network {role!r}; use one of {', '.join(NETWORK_TABLES)}", code="E101"
         )
-    return f"geographic_{FEATURES[role]}"
+    return NETWORK_TABLES[role]
 
 
 def network_table(site: Site):
@@ -286,34 +271,53 @@ def river_trace(network_frame) -> tuple:
 # 3. Options section.
 
 
-class RiverNetwork(BaseModel):
-    """[geographic.river_network] stream extraction settings from DEM flow accumulation."""
+class Streams(Options):
+    """[site.streams] the river network drawn from the DEM by flow accumulation."""
 
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(False, description="Extract the stream network from the DEM.")
-    threshold_mode: Literal["area_km2", "cells"] = Field(
-        "area_km2", description="Initiation threshold unit: 'area_km2' or 'cells'."
+    threshold: float | str = Field(
+        description='Initiation threshold: "0.5 km2" of contributing area, or "500 cells".'
     )
-    threshold_area_km2: float | None = Field(None, gt=0, description="Initiation area, km2.")
-    threshold_cells: float | None = Field(None, gt=0, description="Initiation count, cells.")
-    prune_short_streams: bool = Field(False, description="Prune short headwater streams.")
-    min_stream_length_m: Length = Field(0.0, ge=0, description="Minimum headwater length, m.")
-    compute_strahler_order: bool = Field(True, description="Compute Strahler order raster.")
-    compute_stream_links: bool = Field(True, description="Compute stream link id raster.")
-    all_vertices: bool = Field(False, description="Keep every raster vertex when vectorizing.")
+    prune: Length | None = Field(
+        None,
+        ge=0,
+        description="Remove the reaches shorter than this, in m. Unset keeps every reach.",
+    )
+    order: bool = Field(True, description="Compute the Strahler order raster.")
+    links: bool = Field(True, description="Compute the stream link identifier raster.")
+    all_vertices: bool = Field(
+        False, description="Keep every raster vertex when vectorizing the network."
+    )
 
-    @model_validator(mode="after")
-    def _one_threshold(self) -> RiverNetwork:
-        if not self.enabled:
-            return self
-        if self.threshold_mode == "area_km2":
-            if self.threshold_area_km2 is None:
-                raise ValueError("HMPY.E102: threshold_mode='area_km2' needs threshold_area_km2")
-            if self.threshold_cells is not None:
-                raise ValueError("HMPY.E102: omit threshold_cells when threshold_mode='area_km2'")
-        else:
-            if self.threshold_cells is None:
-                raise ValueError("HMPY.E102: threshold_mode='cells' needs threshold_cells")
-            if self.threshold_area_km2 is not None:
-                raise ValueError("HMPY.E102: omit threshold_area_km2 when threshold_mode='cells'")
-        return self
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def _threshold_with_a_unit(cls, value: Any) -> Any:
+        """Keep the threshold as a text with its unit; a bare number has none."""
+        if not isinstance(value, str):
+            raise ValueError(
+                'site.streams.threshold needs its unit, for example "0.5 km2" or "500 cells"'
+            )
+        number, unit = parse(value)
+        text = unit.strip().lower()
+        if text in ("cell", "cells"):
+            if number <= 0.0:
+                raise ValueError("site.streams.threshold must be > 0")
+            return f"{number!r} cells"
+        if text and kind_of(text) == "area":
+            if float(to_si(number, text, "area")) <= 0.0:
+                raise ValueError("site.streams.threshold must be > 0")
+            return value.strip()
+        raise ValueError(f'site.streams.threshold {value!r}: write "0.5 km2" or "500 cells"')
+
+    @property
+    def threshold_area_m2(self) -> float | None:
+        """The threshold as a contributing area in m2, None for a cell count."""
+        number, unit = parse(str(self.threshold))
+        if unit.strip().lower() in ("cell", "cells"):
+            return None
+        return float(to_si(number, unit, "area"))
+
+    @property
+    def threshold_count(self) -> float | None:
+        """The threshold as an upstream cell count, None for an area."""
+        number, unit = parse(str(self.threshold))
+        return float(number) if unit.strip().lower() in ("cell", "cells") else None

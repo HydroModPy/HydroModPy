@@ -38,12 +38,11 @@ def write_raster(path: Path, values: np.ndarray, crs="EPSG:2154", nodata=-9999.0
 def test_the_source_keys_of_the_three_families_and_the_series():
     assert sorted(lakes.SOURCES) == [
         "lake_abacus_file", "lake_abacus_url", "lake_bathymetry_file", "lake_bathymetry_url",
-        "lake_geometry_file", "lake_geometry_url", "lake_inflow_file", "lake_levels_file",
+        "lake_geometry_file", "lake_geometry_url", "lake_inflow_file", "lake_level_file",
         "lake_outflow_file", "lake_withdrawal_file",
     ]  # fmt: skip
     assert sorted(rasters.SOURCES) == [
-        "layer_base_file", "layer_base_url", "property_map_file", "soil_capacity_file",
-        "soil_capacity_url", "substratum_file", "substratum_url",
+        "maps_file", "maps_url", "soil_capacity_file", "soil_capacity_url",
     ]  # fmt: skip
 
 
@@ -58,28 +57,32 @@ def test_a_user_raster_reads_back_its_crs_transform_and_values(tmp_path):
     assert raster.transform == (1.0, 0.0, 0.0, 0.0, -1.0, 2.0)
     np.testing.assert_array_equal(raster.values, [[1.0, 2.0, np.nan], [4.0, 5.0, 6.0]])
     assert len(got.sha256) == 64
-    assert got.name is None
-    named = ask(
-        rasters.layer_base_file,
-        rasters.LayerBaseFile(path="ru.tif", name="bottom"),
-        tmp_path,
-        call,
-        "layer_base",  # fmt: skip
-    )
-    assert named.name == "bottom"
 
 
 def test_a_raster_without_a_crs_is_refused_unless_the_entry_writes_one(tmp_path):
     write_raster(tmp_path / "r.tif", np.full((2, 2), 42.0, dtype="float32"), crs=None)
     call = Call.local(tmp_path, data_root=tmp_path)
     with pytest.raises(DataError, match="declares no CRS") as info:
-        ask(rasters.substratum_file, rasters.SubstratumFile(path="r.tif"), tmp_path, call,
-            "substratum")  # fmt: skip
+        ask(rasters.map_file, rasters.MapEntry(path="r.tif"), tmp_path, call, "maps")
     assert info.value.code == "E201"
-    # only a default_crs written in the entry is used, never the default of the class
-    spec = rasters.SubstratumFile(path="r.tif", default_crs="EPSG:4326")
-    got = ask(rasters.substratum_file, spec, tmp_path, call, "substratum")
+    spec = rasters.MapEntry(path="r.tif", crs="EPSG:4326")
+    got = ask(rasters.map_file, spec, tmp_path, call, "maps")
     assert got.rasters[0].crs == "EPSG:4326"
+
+
+@pytest.mark.parametrize("dtype", ["float32", "int32"])
+def test_a_unit_converts_the_values_and_never_the_nodata_code(tmp_path, dtype):
+    import rasterio
+
+    with rasterio.open(
+        tmp_path / "k.tif", "w", driver="GTiff", width=2, height=1, count=1, dtype=dtype,
+        crs="EPSG:2154", transform=from_origin(0.0, 1.0, 1.0, 1.0), nodata=-9999,
+    ) as dst:  # fmt: skip
+        dst.write(np.array([[86400, -9999]], dtype=dtype), 1)
+    call = Call.local(tmp_path, data_root=tmp_path)
+    spec = rasters.MapEntry(path="k.tif", unit="m/day")
+    got = ask(rasters.map_file, spec, tmp_path, call, "maps").rasters[0]
+    np.testing.assert_allclose(got.values, [[1.0, np.nan]])
 
 
 def test_a_missing_file_is_refused(tmp_path):
@@ -206,16 +209,7 @@ def test_the_bathymetry_is_read_and_matched_by_the_id_in_the_file_name(tmp_path)
 
 
 SECTION_REFUSALS = [
-    (lakes.LakeGeometryData, {"id": "x", "sources": [{"path": "a.gpkg"}]}, "lake_id of its table"),
-    (lakes.LakeBathymetryData, {"id": "x", "sources": [{"path": "a.tif"}]}, "lake_id of its table"),
-    (lakes.LakeAbacusData, {"id": "x", "sources": [{"path": "a.csv"}]}, "names the lake its table"),
-    (rasters.LayerBaseData, {"sources": [{"source": "file", "name": "b", "path": "a"},
-                                          {"source": "file", "name": "b", "path": "c"}]},
-     "names a base twice"),
-    (rasters.PropertyMapData, {"sources": [{"name": "k", "path": "a"}, {"name": "k", "path": "c"}]},
-     "names a map twice"),
     (rasters.SoilCapacityData, {"sources": [{"path": "a"}, {"path": "b"}]}, "at most 1"),
-    (rasters.SubstratumData, {"sources": []}, "at least 1"),
 ]  # fmt: skip
 
 
@@ -231,7 +225,7 @@ def test_section_refusals(section, data, match):
         ("lake_inflow", "lake_inflow", "m3/s", [3.0] * 5),
         ("lake_outflow", "lake_outflow", "m3/s", [3.0] * 5),
         ("lake_withdrawal", "lake_withdrawal", "m3/s", [3.0] * 5),
-        ("lake_levels", "lake_level", "m", [85.0, 85.5, 86.0, 86.5, 87.0]),
+        ("lake_level", "lake_level", "m", [85.0, 85.5, 86.0, 86.5, 87.0]),
     ],
 )
 def test_series_read_one_chronicle_per_lake(tmp_path, variable, record, unit, values):

@@ -14,10 +14,10 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
@@ -26,7 +26,18 @@ from hydromodpy.terrain.dem import Raster
 from . import cache, france, http
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import cached_row, declared_crs, first_file
-from .source import Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    CrsOptions,
+    DataSection,
+    Loaded,
+    MaskedOptions,
+    PointColumns,
+    RefreshOptions,
+    Request,
+    UrlOptions,
+    source,
+    url_source,
+)
 
 BRGM_LICENSE = "etalab-2.0"
 """The SPDX licence the BRGM service states, declared at its sources."""
@@ -37,31 +48,20 @@ BRGM_50K_URL = "https://infoterre.brgm.fr/telechargements/BDCharm50/GEO050K_HARM
 FGEOL_LAYER = "S_FGEOL_2154"
 
 
-class _Base(BaseModel):
-    """What every geology source entry reads: the mask, the extent and the cache refresh."""
+class _Base(MaskedOptions, RefreshOptions):
+    """What every geology source entry reads: the mask and the cache refresh."""
 
-    model_config = ConfigDict(extra="forbid")
 
-    mask_path: Path | None = Field(None, description="Mask polygon file asked over.")
-    extent: Literal["watershed", "study_area"] | None = Field(
-        None, description="Ask over the project extent."
+class _Map(_Base, PointColumns, CrsOptions):
+    """A map read from a file: its code column, its labels table and the columns of a csv."""
+
+    code_column: str | None = Field(
+        None,
+        description="Column of the zone code. Required for a vector file; defaults to 'geology_code' for CSV points.",
     )
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
-
-
-class _Map(_Base):
-    """A map read from a file: its code column, its values table and the columns of a csv."""
-
-    code_field: str | None = Field(
-        None, description="Column of the zone code of each polygon. Required for a vector file."
-    )
-    values_table_path: Path | None = Field(
+    labels: Path | None = Field(
         None, description="CSV with geology_code and description columns, one row per code."
     )
-    col_x: str = Field("x", description="Column of the X coordinate in a csv.")
-    col_y: str = Field("y", description="Column of the Y coordinate in a csv.")
-    col_code: str = Field("geology_code", description="Column of the zone code in a csv.")
-    default_crs: str = Field("EPSG:2154", description="CRS of the csv points.")
 
 
 class GeologyFile(_Map):
@@ -69,8 +69,7 @@ class GeologyFile(_Map):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Geology file or folder. Relative: project folder, workspace:<name> reads "
-        "data/geology/<name>."
+        description="Geology file or folder. Relative to the project file, or data:<path>."
     )
 
 
@@ -92,31 +91,18 @@ class GeologyBrgm50k(_Base):
     source: Literal["brgm_50k"] = "brgm_50k"
 
 
-class GeologyData(BaseModel):
+class GeologyData(DataSection):
     """[data.geology]: the sources of the geological map."""
 
-    model_config = ConfigDict(extra="forbid")
+    variable: ClassVar[str] = "geology"
     sources: list[
         Annotated[
             GeologyFile | GeologyUrl | GeologyBrgm1m | GeologyBrgm50k, Field(discriminator="source")
         ]
     ] = Field(default_factory=lambda: [GeologyBrgm1m()], min_length=1)
-    id: str = Field(
-        "field_geology",
-        pattern=r"^[a-z][a-z0-9_]*$",
-        description="Identifier of the geology field.",
+    samples: int = Field(
+        8, ge=2, description="Points per side of a cell that measure a raster map."
     )
-    cell_samples_per_axis: int = Field(8, description="Kept at 8, see [domain.supports].")
-
-    @field_validator("cell_samples_per_axis")
-    @classmethod
-    def _samples_belong_to_the_support(cls, value: int) -> int:
-        if value != 8:
-            raise ValueError(
-                "the samples of a cell belong to the support that reads the map: "
-                "set [domain.supports.<id>] default_cell_samples_per_axis"
-            )
-        return value
 
 
 @dataclass(frozen=True)
@@ -125,6 +111,7 @@ class GeologyLoaded(Loaded):
 
     code_field: str = BRGM_CODE_FIELD
     values: dict[str, str] = field(default_factory=dict)  # code to description
+    samples: int = 8  # [data] geology samples
 
 
 def zone_key(code: Any) -> str:
@@ -195,7 +182,7 @@ def _vector(path: Path, code_field: str, request: Request) -> Any:
     if code_field not in gdf.columns:
         raise DataError(
             f"column '{code_field}' not found in {path}, it holds {list(gdf.columns)}. "
-            "Set code_field to one of them",
+            "Set code_column to one of them",
             code="E201",
         )
     gdf["zone_key"] = [zone_key(code) for code in gdf[code_field]]
@@ -254,15 +241,15 @@ def _points(path: Path, spec: Any, request: Request) -> Any:
     from shapely.geometry import Point, box
     from shapely.ops import voronoi_diagram
 
-    cols = [spec.col_x, spec.col_y]
-    col_code = spec.col_code
-    crs = spec.default_crs
+    cols = [spec.x_column, spec.y_column]
+    col_code = spec.code_column or "geology_code"
+    crs = spec.crs or "EPSG:2154"
     bbox = None if request.bbox is None else _bbox_in(tuple(request.bbox), request.crs, crs)
     frame = pd.read_csv(str(path))
     for col in (*cols, col_code):
         if col not in frame.columns:
             raise DataError(
-                f"column '{col}' not found in {path}. Set col_x, col_y and col_code to "
+                f"column '{col}' not found in {path}. Set x_column, y_column and code_column to "
                 "the columns of the file",
                 code="E201",
             )
@@ -293,17 +280,17 @@ def _points(path: Path, spec: Any, request: Request) -> Any:
 
 def _values_table(spec: Any, call: Call) -> dict[str, str]:
     """The code to description table of the entry as zone keys, or an empty one."""
-    given = spec.values_table_path
+    given = spec.labels
     if given is None:
         return {}
     import pandas as pd
 
-    path = given if Path(given).is_absolute() else call.data_root / given
+    path = given if Path(given).is_absolute() else call.root / given
     table = pd.read_csv(path)
     for col in ("geology_code", "description"):
         if col not in table.columns:
             raise DataError(
-                f"column '{col}' not found in the values table {path}, which holds "
+                f"column '{col}' not found in the labels table {path}, which holds "
                 f"{list(table.columns)}. Write geology_code and description",
                 code="E201",
             )
@@ -316,7 +303,7 @@ def _values_table(spec: Any, call: Call) -> dict[str, str]:
 def read_file(spec: Any, request: Request, call: Call) -> GeologyLoaded:
     """The map of `spec.path`, where it lies, cropped to the box of the request."""
     path = Path(spec.path)
-    path = path if path.is_absolute() else call.data_root / path
+    path = path if path.is_absolute() else call.root / path
     if not path.exists():
         raise DataError(f"geology path not found: {path}. Check 'path'", code="E200")
     if path.is_dir():
@@ -325,10 +312,10 @@ def read_file(spec: Any, request: Request, call: Call) -> GeologyLoaded:
     ext = path.suffix.strip().lower()
     values = _values_table(spec, call)
     if ext in (".shp", ".gpkg", ".geojson", ".json"):
-        code = spec.code_field
+        code = spec.code_column
         if not code:
             raise DataError(
-                f"'code_field' is required for a vector geology source ({path.name}). Set it "
+                f"'code_column' is required for a vector geology source ({path.name}). Set it "
                 "to the column that holds the geology codes",
                 code="E200",
             )
@@ -341,7 +328,11 @@ def read_file(spec: Any, request: Request, call: Call) -> GeologyLoaded:
     if ext == ".csv":
         gdf = _points(path, spec, request)
         return GeologyLoaded(
-            "geology", features=gdf, files=(path,), code_field=spec.col_code, values=values
+            "geology",
+            features=gdf,
+            files=(path,),
+            code_field=spec.code_column or "geology_code",
+            values=values,
         )
     raise DataError(
         f"unsupported geology format {ext!r}: use a vector (shp, gpkg, geojson), "
@@ -504,13 +495,13 @@ def _brgm(name: str, build):
 
         bbox = france.bbox_2154(request.bbox, request.crs)
         locked = locked_of(call)
-        row = cached_row(call, "geology", name, bbox, refresh=spec.force_refresh)
+        row = cached_row(call, "geology", name, bbox, refresh=spec.refresh)
         if row is None:
             reject_frozen(
                 locked,
                 f"forbids a download: {key_of('geology', name, None)} is not in the data cache",
             )
-            path = build(request.folder, bbox, call, spec.force_refresh)
+            path = build(request.folder, bbox, call, spec.refresh)
             row = cache.record(
                 call.data_root,
                 path,

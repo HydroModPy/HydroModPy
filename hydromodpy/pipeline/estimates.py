@@ -1,29 +1,26 @@
-"""The recharge reports of a run, written beside its results and never read by the model.
+"""What the run says of its recharge, kept in the `reports` of its provenance.
 
-`volume_closure.json` says which factor scaled the forcing and why. `soil_budget.json`
-(a soil run) holds the yearly water budget, the recharge for other capacities, the gauged
-discharge, the ru that closes the budget and the infiltration ratio the gauge suggests.
-`recharge_estimates.json` (`[recharge_estimates]`) holds one row per method, year or month,
-and why a method gave none.
+`volume_closure` says which factor scaled the forcing and why. `soil_budget` (a run with a soil)
+holds the yearly water budget, the recharge for other capacities, the gauged discharge, the capacity
+that closes the budget and the infiltration ratio the gauge suggests. `recharge_estimates` holds one
+row per method, year or month, and why a method gave none. The model reads none of them.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict
-from pathlib import Path
 
 import numpy as np
 
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import DataError, HmpError
-from hydromodpy.io import write_document
 from hydromodpy.model.climate import DAYS_PER_YEAR, basin_series, gauge_mm_per_day
 from hydromodpy.model.estimates import (
     RechargeEstimatesOptions,
     estimate_recharge,
     gauge_infiltration_ratio,
 )
-from hydromodpy.model.soil import SoilProduct, soil_of
+from hydromodpy.model.soil import SoilProduct, mean_capacity_mm, soil_of
 from hydromodpy.model.soil_budget import (
     budget_terms,
     law_water,
@@ -34,8 +31,6 @@ from hydromodpy.pipeline.data import DataStep, area_of, estimates_of
 from hydromodpy.terrain.dem import Site
 from hydromodpy.time import TimeAxis
 
-DOCUMENT_VERSION = "1.0"
-
 
 def soil_report(soil: SoilProduct, loaded: dict[str, Loaded], area_km2: float | None) -> dict:
     """The soil budget of a soil run and what the outlet gauge says of it."""
@@ -45,21 +40,21 @@ def soil_report(soil: SoilProduct, loaded: dict[str, Loaded], area_km2: float | 
         "start": str(np.datetime_as_string(soil.days[0], unit="D")),
         "end": str(np.datetime_as_string(soil.days[-1], unit="D")),
         "method": soil.options.method,
-        "ru_mm": float(soil.options.ru),
+        "ru_mm": float(mean_capacity_mm(soil.options, soil.columns)),
         "spinup_cycles": soil.spinup_cycles,
         "never_full_columns": soil.never_full_columns,
         "mm_per_year": budget_terms(soil),
         "ru_ladder": ru_ladder(soil),
     }
     try:
-        gauge = gauge_mm_per_day(loaded.get("hydrometry"), area_km2)
+        gauge = gauge_mm_per_day(loaded.get("discharge"), area_km2)
         gauge = gauge.reindex(pd.DatetimeIndex(soil.days))
         if not gauge.notna().any():
             raise DataError("the gauge has no value on the days of the run", code="E206")
     except DataError as error:
         return report | {"gauge": {"reason": str(error)}}
     report["gauge"] = {
-        "station": loaded["hydrometry"].records[0].station_id,
+        "station": loaded["discharge"].records[0].station_id,
         "mm_per_year": float(gauge.mean()) * DAYS_PER_YEAR,
         "days": int(gauge.notna().sum()),
         "catchment_area_km2": area_km2,
@@ -87,7 +82,7 @@ def estimates_report(
     time: TimeAxis,
     soil: SoilProduct | None,
 ) -> dict:
-    """The comparison of `[recharge_estimates]`: its rows and the methods that gave none."""
+    """The comparison of `[model.recharge_estimates]`: its rows and the methods that gave none."""
     import pandas as pd
 
     outline = site.polygons.get("watershed")
@@ -129,13 +124,13 @@ def estimates_report(
             compared["+".join(dict.fromkeys(s.source for s in config.data.recharge.sources))] = (
                 aside
             )
-    window = config.simulation.time
+    run = config.run
     rows, more = estimate_recharge(
         options,
         step.loaded,
         area_km2=area_of(site),
         outline=outline,
-        window=None if window is None else (window.start_datetime, window.end_datetime),
+        window=None if run.start is None else (run.start, run.end),
         run_water=run_water,
         rain_minus_etr=rain_minus_etr,
         compared=compared,
@@ -143,25 +138,22 @@ def estimates_report(
     return {"rows": rows, "skipped": skipped | more}
 
 
-def write_recharge_reports(
-    folder: Path, config, site: Site, step: DataStep, time: TimeAxis
-) -> None:
-    """Write in the run folder the closure, soil and estimate documents the project asks for."""
+def recharge_reports(
+    config, site: Site, step: DataStep, time: TimeAxis, soil: SoilProduct | None
+) -> dict[str, dict]:
+    """The closure, the soil budget and the recharge estimates of a run, the ones it asks for.
+
+    `soil` is the daily balance of the columns, which the Model keeps on its cells only.
+    """
+    reports = {}
     if step.closure is not None:
         closure = asdict(step.closure) | {"warning": step.closure.warning()}
         for bound in ("start", "end"):
             closure[bound] = None if closure[bound] is None else closure[bound].isoformat()
-        _write(folder, "volume_closure", closure)
-    section = config.flow.sinks_sources.recharge.soil
-    # The Model keeps the rates on its cells only, so the columns are computed again here.
-    soil = None if section is None else soil_of(step.loaded, section, time, site)
+        reports["volume_closure"] = closure
     if soil is not None:
-        _write(folder, "soil_budget", soil_report(soil, step.loaded, area_of(site)))
+        reports["soil_budget"] = soil_report(soil, step.loaded, area_of(site))
     options = estimates_of(config)
     if options is not None:
-        report = estimates_report(options, config, site, step, time, soil)
-        _write(folder, "recharge_estimates", report)
-
-
-def _write(folder: Path, name: str, document: dict) -> None:
-    write_document(folder / f"{name}.json", document, f"hydromodpy.{name}", DOCUMENT_VERSION)
+        reports["recharge_estimates"] = estimates_report(options, config, site, step, time, soil)
+    return reports

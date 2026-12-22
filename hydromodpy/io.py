@@ -8,6 +8,7 @@ refuses a document that carries another.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -96,6 +97,8 @@ def _plain(obj: Any) -> Any:
         return [_plain(v) for v in obj]
     if isinstance(obj, Path):
         return obj.as_posix()
+    if isinstance(obj, dt.date | dt.time):
+        return obj.isoformat()
     if hasattr(obj, "tolist"):  # numpy scalar or array
         return _plain(obj.tolist())
     return obj
@@ -211,14 +214,6 @@ def write_parquet(
         staged.unlink(missing_ok=True)
         raise
     return target
-
-
-def read_parquet_metadata(path: Path | str) -> dict[str, str]:
-    """The key-value metadata of a Parquet file, without the pandas block."""
-    import pyarrow.parquet as pq
-
-    raw = pq.read_schema(native_path(path)).metadata or {}
-    return {k.decode(): v.decode() for k, v in raw.items() if k != b"pandas"}
 
 
 # -- File lock -------------------------------------------------------------------
@@ -360,20 +355,6 @@ def lock_is_mine(path: Path | str, info: LockInfo) -> bool:
         return _parse(Path(path).read_bytes()) == info
     except OSError:
         return False
-
-
-def renew_lock(path: Path | str, info: LockInfo) -> LockInfo:
-    """Date a lock again, for a holder that works longer than the stale age.
-
-    A lock taken back meanwhile is left to its new holder, and `info` is returned as it was.
-    """
-    if not lock_is_mine(path, info):
-        return info
-    fresh = LockInfo(info.pid, info.host, time.time(), info.token)
-    with open(path, "r+b") as handle:
-        handle.truncate(0)
-        handle.write(json.dumps(asdict(fresh)).encode("utf-8"))
-    return fresh
 
 
 @contextmanager

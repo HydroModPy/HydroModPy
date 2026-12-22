@@ -19,13 +19,10 @@ def ep(name: str, value: str) -> metadata.EntryPoint:
 
 @pytest.fixture
 def declare(monkeypatch):
-    """Make `importlib.metadata` list the given entry points for the group `hydromodpy.solver`."""
+    """Make the environment list the given entry points and no other."""
 
     def declare(*points: metadata.EntryPoint) -> None:
-        def entry_points(*, group: str):
-            return [p for p in points if p.group == group]
-
-        monkeypatch.setattr(registry.metadata, "entry_points", entry_points)
+        monkeypatch.setattr(registry, "installed", lambda: metadata.EntryPoints(points))
 
     return declare
 

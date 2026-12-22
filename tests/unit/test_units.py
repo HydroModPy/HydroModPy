@@ -120,7 +120,7 @@ def test_a_duration_in_days_reads_a_bare_number_as_days(value):
         (1.0, "furlong", "length", "accepted for length: .*km"),
         (1.0, "mm/day", "length", "a velocity unit, not length"),
         (1.0, "m", "weight", "unknown kind 'weight'"),
-        (True, "m", None, "boolean"),
+        (True, "m", None, "not a quantity"),
     ],
 )
 def test_a_bad_unit_or_kind_is_refused(value, unit, kind, match):

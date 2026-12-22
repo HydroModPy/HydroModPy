@@ -105,7 +105,7 @@ def generated_plan(algorithm: str = "delaunay") -> tuple[MeshOptions, MeshPlan]:
         lines=families(GEN_LINES, GEN_ORIGIN),
         size_field=SizeField(np.full((16, 16), 50.0), grid),
     )
-    return MeshOptions(engine="triangle", triangle={"algorithm": algorithm}), plan
+    return MeshOptions(engine="triangle", algorithm=algorithm), plan
 
 
 READ = MeshOptions(engine="triangle")
@@ -202,11 +202,9 @@ def test_a_group_edge_off_the_mesh_is_refused():
         triangle(READ, read_plan(bad))
 
 
-def test_the_algorithm_is_delaunay_without_a_section():
+def test_the_algorithm_is_delaunay_by_default():
     assert algorithm_of(READ) == "delaunay"
-    assert (
-        algorithm_of(MeshOptions(engine="triangle", triangle={"algorithm": "frontal"})) == "frontal"
-    )
+    assert algorithm_of(MeshOptions(engine="triangle", algorithm="frontal")) == "frontal"
     assert ENGINES == {"triangle": triangle}
 
 

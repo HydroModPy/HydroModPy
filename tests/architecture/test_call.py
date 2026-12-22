@@ -16,10 +16,12 @@ FIELDS = {
     "lock": "Path | None",
     "stop_flag": "Path | None",
     "clock": "Clock",
+    "pulse": "Callable[[], None] | None",
+    "deadline": "float | None",
 }
 
 
-def test_the_call_has_its_six_fields_and_no_more():
+def test_the_call_has_its_eight_fields_and_no_more():
     found = {f.name: f.type for f in dataclasses.fields(Call)}
     assert found == FIELDS
 
@@ -30,9 +32,15 @@ def test_the_call_is_frozen(scratch):
         call.root = scratch / "other"  # type: ignore[misc]
 
 
-def test_no_field_holds_a_number_or_an_array():
+def test_no_field_holds_a_science_value():
     for f in dataclasses.fields(Call):
-        assert not any(word in f.type for word in ("float", "int", "ndarray", "dict")), f.name
+        assert not any(word in f.type for word in ("ndarray", "dict", "Model")), f.name
+    # the only number the Call may hold is its deadline, a bound: the monotonic instant
+    # at which the seconds of the bounds are used up, never a value of the aquifer
+    numbers = [
+        f.name for f in dataclasses.fields(Call) if any(w in f.type for w in ("float", "int"))
+    ]
+    assert numbers == ["deadline"]
 
 
 def test_bounds_and_clock_are_their_own_types(scratch):

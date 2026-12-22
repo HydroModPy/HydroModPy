@@ -108,4 +108,4 @@ def etp_on_grid(
 
 
 ETP = {"oudin": oudin, "hamon": hamon}
-"""Temperature-based ETP formulas selectable under ``[data.etp] formula``."""
+"""Temperature-based ETP formulas selectable under ``[data.pet] formula``."""

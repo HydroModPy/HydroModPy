@@ -17,6 +17,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 from importlib import metadata
 from types import MappingProxyType
 
@@ -34,9 +35,15 @@ class PluginNote:
     reason: str
 
 
+@cache
+def installed() -> metadata.EntryPoints:
+    """The entry points of the environment, read once: a registry is asked many times in a run."""
+    return metadata.entry_points()
+
+
 def entry_points(group: str) -> list[metadata.EntryPoint]:
     """The entry points of one group of the installed distributions, sorted by name."""
-    return sorted(metadata.entry_points(group=PREFIX + group), key=lambda e: (e.name, e.value))
+    return sorted(installed().select(group=PREFIX + group), key=lambda e: (e.name, e.value))
 
 
 def plugins(

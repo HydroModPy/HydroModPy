@@ -128,12 +128,9 @@ def test_apply_lake_mask():
 
 def test_resolve_occupied_layers():
     lakes = {
-        "a": LakeOptions.model_validate({"enabled": True, "bedleak": 1e-6, "initial_stage": 1.0}),
+        "a": LakeOptions.model_validate({"bed_leakance": 1e-6, "initial_stage": 1.0}),
         "b": LakeOptions.model_validate(
-            {"enabled": True, "bedleak": 1e-6, "initial_stage": 1.0, "occupied_layers": 3}
-        ),
-        "c": LakeOptions.model_validate(
-            {"enabled": False, "bedleak": 1e-6, "initial_stage": 1.0, "occupied_layers": 2}
+            {"bed_leakance": 1e-6, "initial_stage": 1.0, "occupied_layers": 3}
         ),
     }
     assert resolve_occupied_layers(lakes) == {"a": 1, "b": 3}
@@ -157,10 +154,9 @@ def test_carve_puts_the_flat_bed_at_the_occupied_layer_bottom():
     column = column_of(grid)
     options = LakeOptions.model_validate(
         {
-            "enabled": True,
-            "bedleak": 1e-6,
+            "bed_leakance": 1e-6,
             "initial_stage": 10.0,
-            "bed_reconstruction": {"enabled": True, "reconcile_to_abacus": False},
+            "bed": {"reconcile_to_abacus": False},
         }
     )
     carved, beds = carve_lake_bed(

@@ -131,11 +131,10 @@ def test_a_declared_stream_runoff_stays():
 def test_a_declared_lake_forcing_wins():
     loaded = catchment_lake_series(["a"], RATE, RATE, RATE, {"a": BASIN})["a"]
     options = LakeOptions(
-        enabled=True,
         initial_stage=1.0,
-        bedleak=1e-6,
-        rainfall={"kind": "constant", "value": 4.0e-9},
-        runoff={"kind": "constant", "value": 2.0},
+        bed_leakance=1e-6,
+        rainfall={"value": 4.0e-9, "unit": "m/s"},
+        runoff=2.0,
     )
     forcings = lake_forcings(options, "a", three_periods(), Path("."), series_values=loaded)
     np.testing.assert_allclose(forcings["rainfall"], 4.0e-9)
@@ -150,11 +149,11 @@ def test_rain_and_evaporation_in_mm_per_day_become_m_per_s():
     values[1] = np.nan  # a missing day is left out of its period mean
     for variable in ("precipitation", "etp"):
         record = Record(stamps=days, values=values, unit="mm/day", source="test")
-        rate = catchment_rate(time, Loaded(variable, records=(record,)), variable, "fail")
+        rate = catchment_rate(time, Loaded(variable, records=(record,)), variable, "refuse")
         np.testing.assert_allclose(rate, np.array([1.0, 3.0, 5.0]) / 86400e3, rtol=1e-12)
 
 
 def test_an_undated_run_reads_no_series():
     record = Record(stamps=np.array(["2003-01-01"], "datetime64[s]"), values=np.ones(1),
                     unit="mm/day", source="test")  # fmt: skip
-    assert catchment_rate(undated(), Loaded("etp", records=(record,)), "etp", "fail") is None
+    assert catchment_rate(undated(), Loaded("etp", records=(record,)), "etp", "refuse") is None

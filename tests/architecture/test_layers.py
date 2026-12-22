@@ -30,6 +30,7 @@ ORDER = [
         "store",
         "scoring",
         "registry",
+        "options",
     ],
     ["grid"],
     ["terrain"],

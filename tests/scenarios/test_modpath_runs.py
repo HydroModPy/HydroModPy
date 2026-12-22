@@ -6,7 +6,7 @@ velocity v = K i / n of a uniform flow, the return of a particle to its start wh
 forward run is followed by a backward one, and the residence time of a 1D aquifer with a
 uniform recharge, t = n H / R ln(x_stop / x0), where the water divide is at the no-flow
 west edge, the fixed head holds the east cell and the particle stops at the west face of
-that cell. One test runs a small TOML project through `pipeline.run.run_file`.
+that cell. One test runs a small TOML project.
 """
 
 from __future__ import annotations
@@ -17,11 +17,14 @@ import numpy as np
 import pytest
 
 from hydromodpy.call import Call
+from hydromodpy.config.load import load
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
+from hydromodpy.pipeline.run import run
+from hydromodpy.runs.run import Run
 from hydromodpy.solvers import modpath, nwt, read, solve
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
@@ -120,7 +123,7 @@ def strip(
 def play(model: Model, scratch: Path, name: str, options: modpath.Options | None = None):
     """Solve the flow with NWT, carry MODPATH on it, and read the tracks in memory."""
     call = Call.local(scratch)
-    flow = solve(model, "modflow_nwt", nwt.Options(name=name), call)
+    flow = solve(model, "modflow_nwt", nwt.Options(), call)
     sim = solve(
         model, "modpath", options or modpath.Options(porosity=POROSITY), call, upstream=(flow,)
     )
@@ -129,10 +132,27 @@ def play(model: Model, scratch: Path, name: str, options: modpath.Options | None
     return sim, store
 
 
+def _tracks(store: MemoryStore | Run) -> dict[str, np.ndarray]:
+    """Start and end arrays per particle from `particle_tracks` (times returned in days)."""
+    run_of = isinstance(store, Run)
+    df = store.table("particle_tracks") if run_of else store.tables["particle_tracks"]
+    starts = df.sort_values("step").groupby("particle", sort=True).first()
+    ends = df.sort_values("step").groupby("particle", sort=True).last()
+    return {
+        "x0": starts["x"].to_numpy(dtype=float),
+        "y0": starts["y"].to_numpy(dtype=float),
+        "z0": starts["z"].to_numpy(dtype=float),
+        "end_x": ends["x"].to_numpy(dtype=float),
+        "end_z": ends["z"].to_numpy(dtype=float),
+        "end_time": ends["time"].to_numpy(dtype=float) / 86400.0,
+    }
+
+
 def particle_of(store: MemoryStore, row: int, col: int) -> int:
     """The index of the particle released in the cell (row, col), from its start position."""
-    x = store.fields["particle_x"][:, 0]
-    y = store.fields["particle_y"][:, 0]
+    tr = _tracks(store)
+    x = tr["x0"]
+    y = tr["y0"]
     want_x = X0 + (col + 0.5) * DX_M
     want_y = Y0 + (NROW - row - 0.5) * DX_M  # row 0 is the north, the highest y
     hits = np.nonzero((np.isclose(x, want_x)) & (np.isclose(y, want_y)))[0]
@@ -149,7 +169,8 @@ def test_uniform_flow_moves_a_particle_at_K_i_over_n(scratch):
     p = particle_of(store, 0, 2)
     gradient = 1.0 / ((NCOL - 1) * DX_M)
     expected = K_M_S * gradient / POROSITY * seconds
-    got = store.fields["particle_endpoint_x"][p] - store.fields["particle_x"][p, 0]
+    tr = _tracks(store)
+    got = tr["end_x"][p] - tr["x0"][p]
     assert abs(got - expected) <= 1e-3 * expected + 0.01
 
 
@@ -160,7 +181,8 @@ def test_forward_then_backward_brings_a_particle_back_to_its_start(scratch):
     model = strip(seconds)
     _, forward = play(model, scratch / "fw", "forward")
     p = particle_of(forward, 0, 2)
-    end_x = forward.fields["particle_endpoint_x"][p]
+    fw = _tracks(forward)
+    end_x = fw["end_x"][p]
     assert abs(end_x - (X0 + (2 + 1 + 0.5) * DX_M)) < 0.01  # it ended one cell east
     col = int((end_x - X0) // DX_M)
     import rasterio
@@ -181,10 +203,10 @@ def test_forward_then_backward_brings_a_particle_back_to_its_start(scratch):
         crs="EPSG:2154",
     ) as dst:
         dst.write(values, 1)
-    options = modpath.Options(porosity=POROSITY, track_dir="backward", zone_partic=str(raster))
+    options = modpath.Options(porosity=POROSITY, direction="backward", release=str(raster))
     _, backward = play(model, scratch / "bw", "backward", options)
-    start_x = forward.fields["particle_x"][p, 0]
-    assert abs(backward.fields["particle_endpoint_x"][0] - start_x) <= 0.01
+    start_x = fw["x0"][p]
+    assert abs(_tracks(backward)["end_x"][0] - start_x) <= 0.01
 
 
 def test_residence_time_in_a_1d_aquifer_with_uniform_recharge(scratch):
@@ -196,11 +218,12 @@ def test_residence_time_in_a_1d_aquifer_with_uniform_recharge(scratch):
     model = strip(86400.0, recharge_m_s=recharge, west_head=None, steady=True)
     _, store = play(model, scratch / "res", "residence")
     p = particle_of(store, 0, 2)
-    x0 = store.fields["particle_x"][p, 0] - X0
+    tr = _tracks(store)
+    x0 = tr["x0"][p] - X0
     x_stop = (NCOL - 1) * DX_M
     expected_days = POROSITY * THICKNESS_M / recharge * np.log(x_stop / x0) / 86400.0
-    got_days = store.fields["particle_endpoint_time"][p]
-    assert store.fields["particle_endpoint_x"][p] == pytest.approx(X0 + x_stop, abs=0.01)
+    got_days = tr["end_time"][p]
+    assert tr["end_x"][p] == pytest.approx(X0 + x_stop, abs=0.01)
     assert abs(got_days - expected_days) <= 5e-3 * expected_days
 
 
@@ -210,10 +233,11 @@ def test_the_tracks_are_in_the_crs_of_the_mesh(scratch):
     model = strip(3600.0)
     _, store = play(model, scratch / "crs", "crs")
     p = particle_of(store, 0, 2)
-    assert store.fields["particle_x"][p, 0] == pytest.approx(X0 + 2.5 * DX_M, abs=1e-6)
-    assert store.fields["particle_y"][p, 0] == pytest.approx(Y0 + (NROW - 0.5) * DX_M, abs=1e-6)
+    tr = _tracks(store)
+    assert tr["x0"][p] == pytest.approx(X0 + 2.5 * DX_M, abs=1e-6)
+    assert tr["y0"][p] == pytest.approx(Y0 + (NROW - 0.5) * DX_M, abs=1e-6)
     p_south = particle_of(store, NROW - 1, 2)
-    assert store.fields["particle_y"][p_south, 0] == pytest.approx(Y0 + 0.5 * DX_M, abs=1e-6)
+    assert tr["y0"][p_south] == pytest.approx(Y0 + 0.5 * DX_M, abs=1e-6)
 
 
 def test_each_release_zone(scratch):
@@ -222,7 +246,7 @@ def test_each_release_zone(scratch):
     model = strip(3600.0)
     _, store = play(model, scratch / "zones", "domain")
     # the two held columns are constant-head, not active cells
-    assert store.fields["particle_x"].shape[0] == NROW * (NCOL - 2)
+    assert _tracks(store)["x0"].size == NROW * (NCOL - 2)
     import rasterio
     from rasterio.transform import from_origin
 
@@ -241,11 +265,11 @@ def test_each_release_zone(scratch):
         crs="EPSG:2154",
     ) as dst:
         dst.write(values, 1)
-    options = modpath.Options(porosity=POROSITY, zone_partic=str(raster))
+    options = modpath.Options(porosity=POROSITY, release=str(raster))
     _, one = play(model, scratch / "zones2", "raster", options)
-    assert one.fields["particle_x"].shape[0] == 1
+    assert _tracks(one)["x0"].size == 1
     p = particle_of(one, 1, 4)
-    assert one.fields["particle_x"][p, 0] == pytest.approx(X0 + 4.5 * DX_M, abs=1e-6)
+    assert _tracks(one)["x0"][p] == pytest.approx(X0 + 4.5 * DX_M, abs=1e-6)
 
 
 def test_a_seepage_drain_in_two_layers_stops_the_water_and_gives_it_back(scratch):
@@ -262,141 +286,76 @@ def test_a_seepage_drain_in_two_layers_stops_the_water_and_gives_it_back(scratch
         ncol=n, nlay=2, time=time_axis((1.0,), steady=True), recharge=1e-8, boundaries=(drain,)
     )
     _, forward = play(model, scratch, "down", modpath.Options(porosity=POROSITY))
-    x_end = np.asarray(forward.fields["particle_endpoint_x"])
+    x_end = _tracks(forward)["end_x"]
     assert x_end.size == n
     assert (x_end <= DX_M).all()
-    back = modpath.Options(porosity=POROSITY, zone_partic="seepage_clip", track_dir="backward")
+    back = modpath.Options(porosity=POROSITY, release="seepage_clip", direction="backward")
     _, backward = play(model, scratch, "up", back)
-    assert np.asarray(backward.fields["particle_x"]).shape[0] == 1  # one seepage cell
-    assert float(np.asarray(backward.fields["particle_endpoint_x"])[0]) > DX_M
+    assert _tracks(backward)["x0"].size == 1  # one seepage cell
+    assert float(_tracks(backward)["end_x"][0]) > DX_M
 
 
-def test_sel_random_repeats_a_run(scratch):
+def test_draw_repeats_a_run(scratch):
     """The draw uses a fixed seed, so two runs release and track the same particles."""
     model = strip(3600.0)
-    options = modpath.Options(porosity=POROSITY, sel_random=5)
+    options = modpath.Options(porosity=POROSITY, draw=5)
     _, first = play(model, scratch / "a", "draw_a", options)
     _, second = play(model, scratch / "b", "draw_b", options)
-    assert first.fields["particle_x"].shape[0] == 5
-    for name in ("particle_x", "particle_y", "particle_z", "particle_time"):
-        np.testing.assert_array_equal(first.fields[name], second.fields[name])
+    assert _tracks(first)["x0"].size == 5
+    for name in ("x", "y", "z", "time"):
+        np.testing.assert_array_equal(
+            first.tables["particle_tracks"][name].to_numpy(),
+            second.tables["particle_tracks"][name].to_numpy(),
+        )
 
 
-PROJECT = """export = []
+PROJECT = """
+[run]
+name = "strip_modpath"
+keep_solver_files = true
+precision = "exact"
 
-[workflow]
-mode = "simulation"
-
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "validation_linear_head"
-
-[geographic.synthetic.grid]
-length_x = 200.0
-length_y = 50.0
-nx = 20
-ny = 5
-
-[geographic.synthetic.topography]
-kind = "flat"
+[site.synthetic]
+size = [200.0, 50.0]
+cells = [20, 5]
+corner = [0.0, 0.0]
+shape = "flat"
 base_elevation = 20.0
 
-[domain.depth_model]
-kind = "constant_thickness"
+[model]
 thickness = 20.0
+K = 1e-4
+initial = { head = "17.5 m" }
 
-[domain.layers]
-nlay = 1
+[model.boundaries]
+west = "20 m"
+east = "15 m"
 
-[data]
-types = []
-
-[flow]
-flow_regime = "steady"
-param_list = ["K"]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 0.0001
-
-[flow.bc.west_side]
-enabled = true
-id = "west_side"
-value = 20.0
-units = "m"
-kind = "dirichlet"
-application_domain = "west side"
-
-[flow.bc.east_side]
-enabled = true
-id = "east_side"
-value = 15.0
-units = "m"
-kind = "dirichlet"
-application_domain = "east side"
-
-[flow.ic.h]
-value = "17.5 m"
-units = "m"
-kind = "custom"
-
-[flow.sinks_sources]
-
-[transport.modpath]
-porosity = 0.2
-
-[simulation]
-name = "strip_modpath"
-
-[[simulation.process]]
-id = "flow_main"
-kind = "flow"
-solvers = ["modflow_nwt"]
-
-[[simulation.process]]
-id = "transport_main"
-kind = "transport"
-solvers = ["modpath"]
-
-[simulation.results]
-keep_solver_files = true
-
-[simulation.results.persistence]
-field_precision = "exact"
-
-[solver.modflow_nwt.runtime.nwt]
+[solver]
+name = "modflow_nwt"
 headtol = 1e-7
 fluxtol = 1e-9
 
-[display]
-enabled = false
-
-[observation]
+[transport.particles]
+solver = "modpath"
+porosity = 0.2
 """
 
 
 def test_a_small_toml_project_runs_the_transport_end_to_end(scratch):
-    from hydromodpy.pipeline.run import run_file
-
     project = scratch / "project.toml"
     project.write_text(PROJECT)
-    result = run_file(project)
-    assert len(result.transports) == 1
-    store = MemoryStore()
-    read(result.transports[0], store)
-    n_particles = store.fields["particle_x"].shape[0]
+    done = run(load(project))
+    assert list(done.table("particle_tracks")["transport"].unique()) == ["particles"]
+    tr = _tracks(done)
+    n_particles = tr["x0"].size
     # one particle per active cell: the two held columns are constant-head, not active
     assert n_particles == 5 * (20 - 2)
     # the run folder keeps the MODPATH log in the work folder of the transport, not beside it
-    transport_folder = result.transports[0].folder
-    assert (transport_folder / "MPATH6.LOG").is_file()
+    assert len(list((done.path / "solver").glob("*/MPATH6.LOG"))) == 1
     assert not (scratch / "MPATH6.LOG").exists()
     # every particle moved east, with the flow
-    moved = store.fields["particle_endpoint_x"] - store.fields["particle_x"][:, 0]
+    moved = tr["end_x"] - tr["x0"]
     assert np.all(moved > 0.0)
 
 
@@ -409,15 +368,16 @@ def test_a_backward_particle_rises_to_the_water_table_where_its_water_entered(sc
     recharge = 1.0e-8
     age_d = POROSITY * THICKNESS_M / recharge * np.log(2.0) / 86400.0
     model = strip(4.0 * age_d * 86400.0, recharge_m_s=recharge, west_head=None, steady=True)
-    options = modpath.Options(track_dir="backward", porosity=POROSITY)
+    options = modpath.Options(direction="backward", porosity=POROSITY)
     _, store = play(model, scratch, "age", options)
-    x0 = store.fields["particle_x"][:, 0] - X0
+    tr = _tracks(store)
+    x0 = tr["x0"] - X0
     inside = x0 > DX_M  # the velocity of the cell on the divide is not linear from zero
-    np.testing.assert_allclose(store.fields["particle_z"][:, 0], 0.5 * THICKNESS_M, atol=1e-3)
-    np.testing.assert_allclose(store.fields["particle_endpoint_z"], THICKNESS_M, atol=1e-3)
-    entered = store.fields["particle_endpoint_x"][inside] - X0
+    np.testing.assert_allclose(tr["z0"], 0.5 * THICKNESS_M, atol=1e-3)
+    np.testing.assert_allclose(tr["end_z"], THICKNESS_M, atol=1e-3)
+    entered = tr["end_x"][inside] - X0
     np.testing.assert_allclose(entered, 0.5 * x0[inside], rtol=1e-3)
-    np.testing.assert_allclose(store.fields["particle_endpoint_time"][inside], age_d, rtol=1e-3)
+    np.testing.assert_allclose(tr["end_time"][inside], age_d, rtol=1e-3)
 
 
 def test_the_stop_zone_reads_the_drain_and_the_recharge_of_the_whole_run(scratch):
@@ -432,7 +392,7 @@ def test_the_stop_zone_reads_the_drain_and_the_recharge_of_the_whole_run(scratch
         boundaries=(Drain(np.zeros(1, int), np.array([5]), np.array([6.0]), np.array([1.0e-2])),),
         initial=HeadRule("custom", 6.0),
     )
-    flow = solve(model, "modflow_nwt", nwt.Options(name="mean"), Call.local(scratch))
+    flow = solve(model, "modflow_nwt", nwt.Options(), Call.local(scratch))
     cbc = next(flow.folder.glob("*.cbc"))
     drained, recharge = modpath.drain_and_recharge(cbc, 1, n)
     mean = (10.0 * 1.0e-9 + 30.0 * 4.0e-8) / 40.0 * 100.0  # m3/s in a cell of 100 m2

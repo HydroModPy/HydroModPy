@@ -14,7 +14,6 @@ from hydromodpy.data.source import Loaded
 from hydromodpy.errors import DataError
 from hydromodpy.model.soil import (
     SoilParameters,
-    balance_residual,
     compute_soil,
     full_soil,
     run_soil_balance,
@@ -40,10 +39,28 @@ from hydromodpy.model.soil_laws import (
     transit_in_history,
 )
 from hydromodpy.model.soil_options import SeasonalKc, SoilOptions
-from hydromodpy.model.soil_store import read_soil, write_soil
 from hydromodpy.terrain.dem import Raster
 
 # -- storage laws: conservation, bounds and monotonicity ------------------------------------
+
+
+def balance_residual(precipitation: np.ndarray, fluxes) -> np.ndarray:
+    """Daily mass-balance residual ``P - ETR - R - Q - sum(dS)`` in mm/day (near machine epsilon)."""
+
+    def delta(stored: np.ndarray, start: np.ndarray) -> np.ndarray:
+        return stored - np.concatenate([start[np.newaxis, :], stored[:-1]], axis=0)
+
+    return (
+        precipitation
+        - fluxes.etr
+        - fluxes.recharge
+        - fluxes.runoff
+        - delta(fluxes.soil_storage, fluxes.soil_storage_start)
+        - delta(fluxes.transit_storage, fluxes.transit_storage_start)
+        - delta(fluxes.cn_storage, fluxes.cn_storage_start)
+        - delta(fluxes.lag_storage, fluxes.lag_storage_start)
+        - delta(fluxes.snow_storage, fluxes.snow_storage_start)
+    )
 
 
 @pytest.mark.parametrize("name", list(LAWS))
@@ -358,39 +375,24 @@ def test_aggregate_to_cells_and_uniform_columns():
 # -- product I/O and options ----------------------------------------------------------------
 
 
-def test_write_and_read_soil_round_trip(scratch):
-    days = np.arange(np.datetime64("2020-01-01"), np.datetime64("2020-01-31"))
-    p = np.full((30, 2, 2), 4.0)
-    e = np.full((30, 2, 2), 1.5)
-    options = SoilOptions(ru=150.0, transit_time=5.0, spinup="none")
-    product = compute_soil(
-        p, e, options, days, np.array([250.0, 750.0]), np.array([250.0, 750.0]), "EPSG:2154"
-    )
-    write_soil(product, scratch)
-    stored = np.load(scratch / "soil.npz")
-    assert {"days", "recharge_grid", "fluxes_runoff_quick", "columns_basin_weight", "ru_mm"} <= set(
-        stored.files
-    )
-    assert json.loads((scratch / "soil.json").read_text())["crs"] == "EPSG:2154"
-    back = read_soil(scratch, options)
-    for name in ("recharge", "residual_etp", "runoff", "days", "precipitation", "etp"):
-        assert np.array_equal(getattr(back, name), getattr(product, name))
-    assert np.array_equal(back.fluxes.soil_storage, product.fluxes.soil_storage)
-
-
 @pytest.mark.parametrize(
     ("given", "field", "expected"),
     [
-        ({"ru": "12 cm"}, "ru", 120.0),
-        ({"ru": "150 mm"}, "ru", 150.0),
-        ({"ru": 90}, "ru", 90.0),
-        ({"ru": 1, "transit_time": "1 week"}, "transit_time", 7.0),
-        ({"ru": 1, "runoff_lag": "12 hours"}, "runoff_lag", 0.5),
+        ({"capacity": "12 cm"}, "capacity_mm", 120.0),
+        ({"capacity": "150 mm"}, "capacity_mm", 150.0),
+        ({"capacity": {"map": "ru", "mean": "90 mm"}}, "capacity_mm", 90.0),
+        ({"capacity": 0}, "capacity_mm", 0.0),
+        ({"capacity": "1 mm", "transit_time": "1 week"}, "transit_time", 7.0),
+        ({"capacity": "1 mm", "runoff_lag": "12 hours"}, "runoff_lag", 0.5),
     ],
 )
 def test_options_unit_strings_and_defaults(given, field, expected):
     assert getattr(SoilOptions(**given), field) == pytest.approx(expected, rel=1e-12)
-    soil = SoilOptions(ru=150)
+
+
+def test_options_defaults_and_short_forms():
+    soil = SoilOptions.model_validate("150 mm")
+    assert soil.capacity.value == 150.0
     assert (soil.method, soil.alpha, soil.kc, soil.spinup, soil.snow) == (
         "fao56",
         0.45,
@@ -398,11 +400,10 @@ def test_options_unit_strings_and_defaults(given, field, expected):
         "first_year",
         None,
     )
-    assert isinstance(
-        SoilOptions(ru=150, kc={"low": 0.6, "high": 1.15, "months": [4, 6, 8, 10]}).kc, SeasonalKc
-    )
-    assert SoilOptions(ru=150, snow={"enabled": False}).snow is None
-    assert SoilOptions(ru=150, snow={"enabled": True}).snow.melt_full == 6.0
+    seasonal = {"low": 0.6, "high": 1.15, "months": [4, 6, 8, 10]}
+    assert isinstance(SoilOptions(capacity="150 mm", kc=seasonal).kc, SeasonalKc)
+    assert SoilOptions(capacity="150 mm", snow=False).snow is None
+    assert SoilOptions(capacity="150 mm", snow=True).snow.melt_full == 6.0
 
 
 # -- the weather grids of the balance ---------------------------------------------------------
@@ -425,7 +426,7 @@ def weather(name, first="2001-01-01", y=(4000.0, 0.0), crs="EPSG:2154", variable
 def test_the_balance_reads_the_run_days_of_a_longer_grid_named_by_its_product():
     rain = weather("precipitation", "2000-12-30", variable="precipitation_total", days=20)
     found, etp, temperature = weather_grids(
-        {"precipitation": rain, "etp": weather("etp")}, RUN_DAYS, "EPSG:2154"
+        {"precipitation": rain, "pet": weather("pet")}, RUN_DAYS, "EPSG:2154"
     )
     assert temperature is None
     assert found.values[0, :, 0].tolist() == [4.0, 5.0]  # the third day of the file
@@ -435,14 +436,14 @@ def test_the_balance_reads_the_run_days_of_a_longer_grid_named_by_its_product():
 @pytest.mark.parametrize(
     ("etp", "fragment"),
     [
-        (weather("etp", "1975-01-01"), "misses 10 days"),
-        (weather("etp", y=(0.0, 4000.0)), "differ along y"),
-        (weather("etp", crs="EPSG:4326"), "EPSG:4326"),
-        (Loaded("etp", fields=weather("etp").fields * 2), "keep one source"),
-        (Loaded("etp"), "needs a"),
+        (weather("pet", "1975-01-01"), "misses 10 days"),
+        (weather("pet", y=(0.0, 4000.0)), "differ along y"),
+        (weather("pet", crs="EPSG:4326"), "EPSG:4326"),
+        (Loaded("pet", fields=weather("pet").fields * 2), "keep one source"),
+        (Loaded("pet"), "needs a"),
     ],
 )
 def test_the_balance_refuses_a_grid_it_cannot_pair(etp, fragment):
-    loaded = {"precipitation": weather("precipitation"), "etp": etp}
+    loaded = {"precipitation": weather("precipitation"), "pet": etp}
     with pytest.raises(DataError, match=fragment):
         weather_grids(loaded, RUN_DAYS, "EPSG:2154")

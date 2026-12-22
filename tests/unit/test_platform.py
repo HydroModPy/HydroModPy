@@ -181,44 +181,13 @@ def test_terminate_as_interrupt_does_nothing_off_the_main_thread():
 
 
 def test_env_reads_a_listed_name_and_refuses_the_others(monkeypatch):
-    monkeypatch.setenv("HMP_USER", "ada")
-    monkeypatch.delenv("HMP_VERBOSITY", raising=False)
-    assert plat.env("HMP_USER") == "ada"
-    assert plat.env("HMP_VERBOSITY") is None
-    assert plat.env("HMP_VERBOSITY", "normal") == "normal"
+    monkeypatch.setenv("HMP_BIN", "ada")
+    monkeypatch.delenv("HMP_EXAMPLES_SOURCE", raising=False)
+    assert plat.env("HMP_BIN") == "ada"
+    assert plat.env("HMP_EXAMPLES_SOURCE") is None
+    assert plat.env("HMP_EXAMPLES_SOURCE", "normal") == "normal"
     with pytest.raises(ValueError, match="not in platform.ENVIRONMENT"):
         plat.env("HOME")
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("1", True),
-        ("yes", True),
-        ("anything", True),
-        ("", False),
-        ("0", False),
-        ("False", False),
-        ("no", False),
-        (None, False),
-    ],
-)
-def test_env_flag(monkeypatch, value, expected):
-    if value is None:
-        monkeypatch.delenv("HMP_NO_PROGRESS", raising=False)
-    else:
-        monkeypatch.setenv("HMP_NO_PROGRESS", value)
-    assert plat.env_flag("HMP_NO_PROGRESS") is expected
-
-
-def test_env_prefixed(monkeypatch):
-    monkeypatch.setenv("HMP_SET_simulation__run_id", "7")
-    monkeypatch.setenv("HMP_SET_mesh__size", "50")
-    found = plat.env_prefixed("HMP_SET_")
-    assert found["simulation__run_id"] == "7"
-    assert found["mesh__size"] == "50"
-    with pytest.raises(ValueError, match="not a prefix"):
-        plat.env_prefixed("HMP_USER")
 
 
 def test_every_environment_name_has_a_meaning():

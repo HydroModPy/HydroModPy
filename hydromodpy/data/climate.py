@@ -22,10 +22,11 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
+from hydromodpy.options import Options
 
 from . import http
 from .chronicles import read_chronicles
@@ -64,7 +65,7 @@ class Member:
 
 
 PRODUCTS: dict[str, dict[str, Member]] = {
-    "etp": {"": Member("etp", ("ETP_Q",))},
+    "pet": {"": Member("pet", ("ETP_Q",))},
     "humidity": {"": Member("humidity", ("HU_Q",))},
     "precipitation": {
         "liquid": Member("precipitation_liquid", ("PRELIQ_Q",)),
@@ -84,7 +85,7 @@ PRODUCTS: dict[str, dict[str, Member]] = {
 """The nine SIM2 variables: each key of a product is a `components` value."""
 
 DEFAULT_COMPONENTS = {"precipitation": ("total",), "radiation": ("atmospheric", "visible")}
-EXPLORE2_VARIABLES = ("precipitation", "etp", "recharge", "runoff")
+EXPLORE2_VARIABLES = ("precipitation", "pet", "recharge", "runoff")
 
 
 # -- options --------------------------------------------------------------------------------------
@@ -96,13 +97,20 @@ class Series(FileOptions):
     components: list[str] | None = Field(
         None, description="Parts of a SIM2 product. Unset: the default."
     )
-    crs: str | None = Field(None, description="CRS of a NetCDF that declares none.")
     nodata: float | int | str | None = Field(
         None, description="No-data code of a NetCDF that declares none."
     )
 
 
-class FileSeries(Series):
+class NetcdfName(Options):
+    """Shared by the two sources that may read a NetCDF of the user."""
+
+    variable: str | None = Field(
+        None, description="Name of the variable in a NetCDF. Unset: the name of the kind."
+    )
+
+
+class FileSeries(NetcdfName, Series):
     """`source = "file"`: a folder of chronicles, one chronicle, a NetCDF or a GeoTIFF."""
 
     source: Literal["file"]
@@ -116,7 +124,7 @@ class FileSeries(Series):
         return self
 
 
-class UrlSeries(Series, UrlOptions):
+class UrlSeries(NetcdfName, Series, UrlOptions):
     """`source = "url"`: the file is downloaded into the cache, then read as a file."""
 
     source: Literal["url"]
@@ -217,19 +225,19 @@ class SoilMoistureData(Section):
     variable: ClassVar[str] = "soil_moisture"
 
 
-class EtpData(Section):
-    """[data.etp] sources, or a formula computed from the temperature."""
+class PetData(Section):
+    """[data.pet] sources, or a formula computed from the temperature."""
 
-    variable: ClassVar[str] = "etp"
+    variable: ClassVar[str] = "pet"
     formula: str | None = Field(
-        None, description="Compute the etp from the daily temperature instead of loading it."
+        None, description="Compute the pet from the daily temperature instead of loading it."
     )
 
     @model_validator(mode="after")
-    def _sources_xor_formula(self) -> EtpData:
+    def _sources_xor_formula(self) -> PetData:
         if self.sources and self.formula is not None:
             raise ValueError(
-                "[data.etp] takes its etp from sources or computes it with a formula: write [[data.etp.sources]], or formula = 'oudin', one of the two"
+                "[data.pet] takes its pet from sources or computes it with a formula: write sources, or formula = 'oudin', one of the two"
             )
         return self
 
@@ -243,48 +251,34 @@ class RunoffData(Section):
     )
 
 
-class ClosureWindow(BaseModel):
-    """A closed range of days, both included."""
+class ClosureOptions(Options):
+    """[data] closure: one factor on the recharge and the runoff, so their volume matches a gauge.
 
-    model_config = ConfigDict(extra="forbid")
-    start: date = Field(description="First day F is computed on, ISO date.")
-    end: date = Field(description="Last day F is computed on, included, ISO date.")
+    A text names the discharge station, "gauge" for the one of [site]. The factor is then
+    mean(discharge) / mean(recharge + runoff) on the common days from `start` to `end`.
+    """
 
-    @model_validator(mode="after")
-    def _ordered(self) -> ClosureWindow:
-        if self.end < self.start:
-            raise ValueError(
-                f"[data.volume_closure] window ends on {self.end}, before it starts on {self.start}: swap the two dates"
-            )
-        return self
+    shorthand = "station"
+    choices = ({"factor": (), "station": ("start", "end")},)
 
-
-class VolumeClosureOptions(BaseModel):
-    """[data.volume_closure] one factor F on the recharge and the runoff."""
-
-    model_config = ConfigDict(extra="forbid")
-    factor: Literal["gauge"] | Annotated[float, Field(gt=0.0, allow_inf_nan=False)] = Field(
-        description='"gauge" computes F against the gauge over the window, a number is F by hand.'
+    station: str = Field(
+        "gauge", description='Discharge station the volume is closed on. "gauge": [site] gauge.'
     )
-    window: ClosureWindow | None = Field(
-        None, description='Days F is computed on, only with factor = "gauge". Unset: the run.'
+    start: date | None = Field(
+        None, description="First day the factor is computed on. Unset: the run."
+    )
+    end: date | None = Field(None, description="Last day, included. Unset: the run.")
+    factor: float | None = Field(
+        None,
+        gt=0.0,
+        allow_inf_nan=False,
+        description="Factor written by hand, -. No station is read.",
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _factor_is_written(cls, data: object) -> object:
-        if isinstance(data, dict) and "factor" not in data:
-            raise ValueError(
-                '[data.volume_closure] turns on only with factor written: factor = "gauge" computes F against the gauge, factor = <number> applies F written by hand. Remove the section to keep the forcing as it is'
-            )
-        return data
-
     @model_validator(mode="after")
-    def _one_form(self) -> VolumeClosureOptions:
-        if self.factor != "gauge" and self.window is not None:
-            raise ValueError(
-                '[data.volume_closure] window is read only when factor = "gauge": a written factor reads no window. Remove window, or write factor = "gauge"'
-            )
+    def _ordered_window(self) -> ClosureOptions:
+        if self.start is not None and self.end is not None and self.end < self.start:
+            raise ValueError(f"end ({self.end}) is before start ({self.start}): swap them")
         return self
 
 
@@ -380,7 +374,7 @@ def sim2_source(variable: str) -> Callable:
 
 # -- Explore2 -------------------------------------------------------------------------------------
 
-EXPLORE2_NAMES = {"precipitation": "prtotAdjust", "etp": "evspsblpotAdjust"}
+EXPLORE2_NAMES = {"precipitation": "prtotAdjust", "pet": "evspsblpotAdjust"}
 DEPTH_PER_DAY = {"mm", "mm/day", "mm/d", "mm day-1", "mm d-1", "mm.j-1", "mm/j"}
 STANDARD_CALENDARS = ("standard", "gregorian", "proleptic_gregorian")
 METRE_TOKENS = {"m", "metre", "metres", "meter", "meters"}
@@ -551,7 +545,7 @@ def explore2_source(variable: str) -> Callable:
         selectors=("extent",),
     )
     def explore2(spec, request: Request, call: Call) -> Loaded:
-        path = call.data_root / spec.path
+        path = call.root / spec.path
         if not path.is_file():
             raise NotFoundError(f"[data.{variable}] explore2 file not found: {path}. Fix the path")
         return Loaded(
@@ -623,16 +617,19 @@ def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
 
     target = INTERNAL_UNIT[variable]
     ds = xr.open_dataset(path)
-    if variable not in ds.data_vars:
+    name = spec.variable or variable
+    if name not in ds.data_vars:
         raise DataError(
-            f"{path.name} does not contain variable {variable!r}, it has {list(ds.data_vars)}. Rename the variable to {variable!r}",
+            f"{path.name} does not contain variable {name!r}, it has {list(ds.data_vars)}. Set variable to one of them",
             code="E201",
         )
+    if name != variable:
+        ds = ds.rename({name: variable})
     # xarray moves _FillValue to the encoding when it masks: read it before any conversion.
     declared = _attr(ds[variable].attrs, ("nodata", "_FillValue", "missing_value"))
     if declared is None:
         declared = _encoded_fill(ds[variable].encoding)
-    unit = spec.source_unit
+    unit = spec.unit
     if not (unit and str(unit).strip()):
         unit = _attr(ds[variable].attrs, ("units", "unit")) or _attr(ds.attrs, ("units", "unit"))
     unit = str(unit).strip() if unit else target
@@ -686,7 +683,7 @@ def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
         nodata, crs, transform = src.nodata, str(src.crs), src.transform
     if not np.isnan(nodata):
         values = np.where(values != float(nodata), values, np.nan)
-    unit = (spec.source_unit or "").strip() or INTERNAL_UNIT[variable]
+    unit = (spec.unit or "").strip() or INTERNAL_UNIT[variable]
     values = np.asarray(convert(values, unit, INTERNAL_UNIT[variable]), dtype=float)
     raster = Raster(values, tuple(transform)[:6], crs, float(nodata))
     return Loaded(variable=variable, rasters=(raster,), files=(path,))
@@ -700,7 +697,7 @@ def file_source(variable: str) -> Callable:
 
     @source(variable, "file", kind="files")
     def file(spec, request: Request, call: Call) -> Loaded:
-        path = call.data_root / spec.path
+        path = call.root / spec.path
         if not path.exists():
             raise NotFoundError(
                 f"[data.{variable}] file source path not found: {path}. Fix the path"
@@ -739,7 +736,7 @@ SOURCES = {
 
 SECTIONS = {
     "precipitation": PrecipitationData,
-    "etp": EtpData,
+    "pet": PetData,
     "temperature": TemperatureData,
     "humidity": HumidityData,
     "radiation": RadiationData,

@@ -1,0 +1,133 @@
+"""What varies in time in a Model, and the two ways to change it as a whole.
+
+A Model holds each forcing as an array whose first axis is the stress period: recharge, evaporation,
+wells, fixed heads, lakes, streams, and the drains when their conductance moves. `over_periods`
+applies one operation to all of them, so the list of what varies is written once. Two callers:
+`initial.steady_forcing` takes the mean over the run, and `window_of` keeps the periods of one window.
+
+A long run may be cut in windows, each one started from the end of the one before. The Model is built
+once for the whole run, so the soil balance and the records do not know the cut, and a window gives
+the numbers of the run in one piece. A cut inside a stress period would change them, so it is refused.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pandas as pd
+
+from hydromodpy.errors import ConfigError
+from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.time import TimeAxis, parse_step
+
+if TYPE_CHECKING:
+    from hydromodpy.model.model import Model
+
+Rows = Callable[[np.ndarray], np.ndarray]
+"""An operation on the first axis of an array, (nper, ...) to (any, ...)."""
+
+
+def over_periods(
+    model: Model, time: TimeAxis, rates: Rows, heads: Rows, drain: Callable[[Drain], Drain]
+) -> Model:
+    """The Model on another time axis: `rates` changes each flux, `heads` each fixed head."""
+
+    def maybe(values: np.ndarray | None) -> np.ndarray | None:
+        return None if values is None else rates(values)
+
+    evaporation = model.evaporation
+    if evaporation is not None:
+        evaporation = dataclasses.replace(evaporation, rate=rates(evaporation.rate))
+    boundaries = tuple(
+        dataclasses.replace(b, head=heads(b.head))
+        if isinstance(b, FixedHead)
+        else drain(b)
+        if isinstance(b, Drain)
+        else b
+        for b in model.boundaries
+    )
+    lakes = tuple(
+        dataclasses.replace(
+            lake,
+            forcings={name: rates(values) for name, values in lake.forcings.items()},
+            band_runoff_rate=maybe(lake.band_runoff_rate),
+        )
+        for lake in model.lakes
+    )
+    moving = ("inflow", "runoff", "rainfall", "evaporation", "diversion_flow")
+    rivers = tuple(
+        dataclasses.replace(net, **{name: maybe(getattr(net, name)) for name in moving})
+        for net in model.rivers
+    )
+    return dataclasses.replace(
+        model,
+        time=time,
+        recharge=maybe(model.recharge),
+        recharge_deficit=maybe(model.recharge_deficit),
+        evaporation=evaporation,
+        etp=maybe(model.etp),
+        runoff=maybe(model.runoff),
+        boundaries=boundaries,
+        wells=tuple(dataclasses.replace(well, rate=rates(well.rate)) for well in model.wells),
+        lakes=lakes,
+        rivers=rivers,
+    )
+
+
+def windows(time: TimeAxis, length: str) -> list[slice]:
+    """The stress periods of each window of a calendar `length`, the last one maybe shorter.
+
+    A window ends where a period does, `start + k * length`; another edge is refused (E101).
+    """
+    count, unit = parse_step(length)
+    first, last = pd.Timestamp(time.start), pd.Timestamp(time.ends[-1])
+    cuts, begin, k = [], 0, 1
+    while begin < time.ends.size:
+        edge = min(first + pd.DateOffset(**{f"{unit}s": count * k}), last)
+        stop = int(np.searchsorted(time.ends, np.datetime64(edge, "s"), side="left"))
+        if time.ends[stop] != np.datetime64(edge, "s"):
+            raise ConfigError(
+                f"[run] chunk = {length!r} cuts a period at {edge:%Y-%m-%d %H:%M}, the period ends "
+                f"on {time.ends[stop]}: give a whole number of steps",
+                code="E101",
+            )
+        cuts.append(slice(begin, stop + 1))
+        begin, k = stop + 1, k + 1
+    return cuts
+
+
+def window_of(model: Model, periods: slice) -> Model:
+    """The Model of the stress periods of one window. Its first head is still the one of the run."""
+    time = model.time
+
+    def kept(values: np.ndarray) -> np.ndarray:
+        rows = np.asarray(values)
+        # one row stands for every period, a drain or a level that never moves
+        return rows if rows.shape[0] == 1 else rows[periods]
+
+    def drain(one: Drain) -> Drain:
+        if one.periods is None:
+            still = np.ndim(one.conductance) == 1
+            return one if still else dataclasses.replace(one, conductance=kept(one.conductance))
+        begins = np.asarray(one.periods, dtype=np.int64)
+        in_force = int(np.searchsorted(begins, periods.start, side="right")) - 1
+        rows = [in_force, *np.flatnonzero((begins > periods.start) & (begins < periods.stop))]
+        return dataclasses.replace(
+            one,
+            conductance=np.asarray(one.conductance)[rows],
+            periods=np.maximum(begins[rows] - periods.start, 0),
+        )
+
+    begin = time.start if periods.start == 0 else time.ends[periods.start - 1]
+    axis = TimeAxis(
+        start=begin,
+        ends=time.ends[periods],
+        steady=time.steady[periods],
+        nstp=time.nstp[periods],
+        tsmult=time.tsmult[periods],
+        dated=time.dated,
+    )
+    return over_periods(model, axis, kept, kept, drain)

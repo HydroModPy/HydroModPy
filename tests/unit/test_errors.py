@@ -1,4 +1,4 @@
-"""Errors: the 80 registered codes, their category, their exit code and their message."""
+"""Errors: the registered codes, their category, their exit code and their message."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 from hydromodpy import errors
 from hydromodpy.errors import (
     CODES,
-    EXIT_CODES,
     ConfigError,
     DataError,
     HmpError,
@@ -21,7 +20,6 @@ from hydromodpy.errors import (
     UnknownFieldError,
     error_code,
     exit_code_for,
-    step_error,
 )
 
 # (code, category, exit code): the registry contract, one row per code.
@@ -29,14 +27,9 @@ CODE_ROWS = [
     ("E000", "HmpError", 1),
     ("E001", "UsageError", 2),
     ("E002", "NotFoundError", 10),
-    ("E003", "HmpError", 1),
     ("E100", "ConfigError", 14),
     ("E101", "ConfigError", 14),
     ("E102", "ConfigError", 14),
-    ("E103", "ConfigError", 14),
-    ("E104", "ConfigError", 14),
-    ("E105", "ConfigError", 14),
-    ("E106", "ConfigError", 14),
     ("E107", "ConfigError", 14),
     ("E108", "ConfigError", 14),
     ("E200", "DataError", 16),
@@ -59,22 +52,12 @@ CODE_ROWS = [
     ("E401", "SolverError", 15),
     ("E402", "SolverError", 15),
     ("E403", "SolverError", 15),
-    ("E404", "SolverError", 15),
     ("E405", "SolverError", 15),
     ("E406", "SolverError", 15),
     ("E407", "SolverError", 15),
-    ("E408", "SolverError", 15),
     ("E500", "PipelineError", 1),
-    ("E501", "PipelineError", 1),
-    ("E502", "PipelineError", 1),
-    ("E503", "PipelineError", 1),
     ("E504", "PipelineError", 1),
-    ("E505", "PipelineError", 1),
-    ("E506", "PipelineError", 1),
     ("E507", "PipelineError", 1),
-    ("E508", "PipelineError", 1),
-    ("E509", "PipelineError", 1),
-    ("E510", "PipelineError", 1),
     ("E511", "PipelineError", 23),
     ("E600", "CalibrationError", 21),
     ("E601", "CalibrationError", 21),
@@ -84,20 +67,10 @@ CODE_ROWS = [
     ("E701", "DisplayError", 1),
     ("E702", "DisplayError", 1),
     ("E800", "StoreError", 1),
-    ("E801", "StoreError", 1),
-    ("E802", "StoreError", 1),
     ("E803", "StoreError", 13),
     ("E804", "StoreError", 12),
-    ("E805", "StoreError", 17),
-    ("E806", "StoreError", 18),
-    ("E807", "StoreError", 19),
-    ("E808", "StoreError", 22),
-    ("E809", "StoreError", 12),
-    ("E821", "StoreError", 1),
-    ("E822", "StoreError", 1),
     ("E823", "NotFoundError", 10),
     ("E824", "StoreError", 11),
-    ("E825", "NotFoundError", 10),
     ("E900", "ResultsError", 1),
     ("E901", "ResultsError", 1),
     ("E1000", "TerrainError", 15),
@@ -105,34 +78,10 @@ CODE_ROWS = [
     ("E1002", "TerrainError", 15),
     ("E1003", "TerrainError", 15),
     ("E1004", "TerrainError", 15),
-    ("E1100", "UsageError", 2),
 ]
 
-# The exit codes of the command line, one per failure kind.
-EXIT_ROWS = {
-    "ok": 0,
-    "generic": 1,
-    "usage": 2,
-    "not_found": 10,
-    "schema_mismatch": 11,
-    "write_conflict": 12,
-    "read_only": 13,
-    "config": 14,
-    "solver": 15,
-    "data": 16,
-    "cross_projects": 17,
-    "backup_failed": 18,
-    "migration_failed": 19,
-    "ambiguous_reference": 20,
-    "calibration": 21,
-    "catalog_unreadable": 22,
-    "cases_failed": 23,
-    "interrupted": 130,
-}
 
-
-def test_the_codes_are_the_80_registered():
-    assert len(CODE_ROWS) == 80
+def test_the_codes_are_the_registered_ones():
     assert set(CODES) == {row[0] for row in CODE_ROWS}
 
 
@@ -147,10 +96,6 @@ def test_a_code_has_its_category_its_exit_code_and_its_line(code, category, exit
     assert error.exit_code == exit_code
     assert exit_code_for(error) == exit_code
     assert error_code(error) == f"HMPY.{code}"
-
-
-def test_the_exit_codes_are_the_registered_ones():
-    assert EXIT_CODES == EXIT_ROWS
 
 
 @pytest.mark.parametrize(
@@ -183,9 +128,9 @@ def test_a_category_raises_with_its_own_code_by_default(klass, default):
     [
         (ConfigError, "E200"),  # a data code on a config error
         (ConfigError, "E999"),  # a code that does not exist
-        (ConfigError, "HMPY.E104"),  # the prefix is not part of the code
-        (ConfigError, "e104"),
-        (HmpError, "E104"),  # the base class takes only its own codes
+        (ConfigError, "HMPY.E101"),  # the prefix is not part of the code
+        (ConfigError, "e101"),
+        (HmpError, "E101"),  # the base class takes only its own codes
     ],
 )
 def test_a_code_of_another_category_or_unknown_is_refused(klass, code):
@@ -215,46 +160,11 @@ def test_exit_code_of_any_exception(exc, expected):
         (FileNotFoundError("a"), "HMPY.E002"),
         (FileExistsError("a"), "HMPY.E804"),
         (ValueError("a"), "HMPY.E000"),
-        (ConfigError("a", code="E104"), "HMPY.E104"),
+        (ConfigError("a", code="E101"), "HMPY.E101"),
     ],
 )
 def test_error_code_of_any_exception(exc, expected):
     assert error_code(exc) == expected
-
-
-@pytest.mark.parametrize(
-    ("cause", "exit_code", "code"),
-    [
-        (ConfigError("bad", code="E104"), 14, "HMPY.E104"),
-        (StoreError("held", code="E804"), 12, "HMPY.E804"),
-        (FileNotFoundError("gone"), 10, "HMPY.E002"),
-        (ValueError("bug"), 1, "HMPY.E000"),
-    ],
-)
-def test_a_step_error_takes_the_exit_code_and_the_code_of_its_cause(cause, exit_code, code):
-    error = step_error("solve", cause, sim_id="s1", run_id="r1")
-    assert error.code == "E501"
-    assert str(error).startswith("HMPY.E501: step 'solve' failed: ")
-    assert exit_code_for(error) == exit_code
-    assert error_code(error) == code
-    assert error.cause is cause
-
-
-def test_an_error_carries_its_sim_id_and_run_id():
-    error = ConfigError("x", code="E101", sim_id="sim", run_id="run")
-    assert (error.sim_id, error.run_id) == ("sim", "run")
-    assert error.to_dict() == {
-        "code": "HMPY.E101",
-        "title": CODES["E101"][1],
-        "detail": "x",
-        "sim_id": "sim",
-        "run_id": "run",
-    }
-
-
-def test_in_run_fills_the_ids_and_keeps_the_ones_already_set():
-    error = DataError("x", run_id="first").in_run(sim_id="sim", run_id="second")
-    assert (error.sim_id, error.run_id) == ("sim", "first")
 
 
 def test_the_message_is_one_line():
@@ -262,13 +172,8 @@ def test_the_message_is_one_line():
     assert str(ConfigError("", code="E100")) == "HMPY.E100"
 
 
-def test_details_are_kept_per_fault():
-    error = ConfigError("two faults", code="E101", details=[{"pointer": "/a"}, {"pointer": "/b"}])
-    assert error.to_dict()["details"] == [{"pointer": "/a"}, {"pointer": "/b"}]
-
-
 def test_unknown_field_error_lists_the_fields_sorted():
-    error = UnknownFieldError("heads", ["head", "budget"], sim_id="s")
+    error = UnknownFieldError("heads", ["head", "budget"])
     assert error.code == "E901"
     assert error.exit_code == 1
     assert isinstance(error, ResultsError)
@@ -276,7 +181,6 @@ def test_unknown_field_error_lists_the_fields_sorted():
         str(error) == "HMPY.E901: Field 'heads' is not registered. Available fields: budget, head"
     )
     assert error.available == ("budget", "head")
-    assert error.sim_id == "s"
 
 
 def test_not_found_is_a_file_not_found_error():
@@ -286,16 +190,15 @@ def test_not_found_is_a_file_not_found_error():
 @pytest.mark.parametrize(
     "error",
     [
-        ConfigError("x", code="E104", sim_id="s", run_id="r"),
-        StoreError("y", code="E808", details=[{"pointer": "/p"}]),
-        UnknownFieldError("a", ["b"], run_id="r"),
+        ConfigError("x", code="E101"),
+        StoreError("y", code="E804"),
+        UnknownFieldError("a", ["b"]),
         NotFoundError("z", code="E211"),
     ],
 )
-def test_an_error_survives_pickle_with_its_code_and_ids(error):
+def test_an_error_survives_pickle_with_its_code(error):
     copy = pickle.loads(pickle.dumps(error))
     assert type(copy) is type(error)
     assert str(copy) == str(error)
     assert copy.code == error.code
-    assert (copy.sim_id, copy.run_id) == (error.sim_id, error.run_id)
-    assert copy.details == error.details
+    assert copy.__dict__ == error.__dict__

@@ -65,23 +65,23 @@ def test_first_order_decay_follows_the_implicit_step_law(scratch: Path):
     folder = scratch / "decay"
     folder.mkdir(parents=True, exist_ok=True)
     call = Call.local(folder)
-    flow = run_flow(model, call, name="box")
+    flow = run_flow(model, call)
     sim = solve(
         model,
-        "modflow6",
+        "modflow6_gwt",
         mf6_gwt.Options(
-            spc_name="NO3",
-            sconc_init=START_CONCENTRATION,
-            sconc_input=0.0,
+            initial_concentration=START_CONCENTRATION,
+            recharge_concentration=0.0,
             porosity=POROSITY,
             react_order=1,
-            rate_decay=DECAY_RATE_PER_S,
+            decay_rate=f"{DECAY_RATE_PER_S} 1/s",
         ),
         call,
         upstream=(flow,),
+        label="NO3",
     )
     store = read_results(flow, sim)
-    conc = store.fields["concentration/NO3"][:, 0, 0]
+    conc = store.fields["concentration_no3"][:, 0, 0]
     times = np.asarray(flow.native["times"], dtype=float)
     dt = TOTAL_SECONDS / STEPS
     steps = np.arange(1, STEPS + 1)

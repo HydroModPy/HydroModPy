@@ -30,6 +30,7 @@ from hydromodpy.errors import SolverError
 from hydromodpy.grid import geometry
 from hydromodpy.model import Model
 from hydromodpy.model.initial import PriorState, SolvedState
+from hydromodpy.model.lakes import release_key
 from hydromodpy.model.streams import forcing_targets
 from hydromodpy.time import TimeAxis, lengths
 
@@ -222,19 +223,45 @@ def _changed_rows(
             previous = value
 
 
+def _series_rows(
+    rows: dict[int, list],
+    ts_series: list[Ts6Series],
+    time: TimeAxis,
+    number: int,
+    keyword: str,
+    name: str,
+    series: np.ndarray,
+    *,
+    mode: str,
+    ts6_min_periods: int,
+) -> None:
+    """One PERIOD setting of a lake or an outlet from its values per period.
+
+    A constant is a single row in period 0. A series that moves is a TS6 series `name` set in
+    period 0, or one row in each period where the value changes.
+    """
+    nper = int(time.ends.size)
+    values = np.asarray(series, dtype=float).ravel()
+    name = name[:MAX_TS6_NAME_LEN]
+    if values.size <= 1 or bool(np.all(values == values[0])):
+        rows.setdefault(0, []).append([number, keyword, float(values[0])])
+    elif _use_ts6(nper, mode, ts6_min_periods):
+        rows.setdefault(0, []).append([number, keyword, name])
+        times, vals = _ts6_times_and_values(time, values[:nper])
+        ts_series.append(Ts6Series(name=name, times=times, values=vals))
+    else:
+        _changed_rows(rows, number, keyword, values, nper)
+
+
 def _lak_period_rows(
     model: Model, lakes: Sequence, outlets: Sequence, *, mode: str, ts6_min_periods: int
 ) -> tuple[dict[int, list], list[Ts6Series]]:
-    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet rates.
-
-    One lake forcing is constant (a single row in period 0), a TS6 series name in period 0,
-    or one row per period where its value changes.
-    """
+    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet releases."""
     time = model.time
     steady = np.asarray(time.steady, dtype=bool)
     rows: dict[int, list] = {}
     ts_series: list[Ts6Series] = []
-    nper = int(time.ends.size)
+    how = {"mode": mode, "ts6_min_periods": ts6_min_periods}
     for index, lake in enumerate(lakes):
         if lake.steady_hold and steady.size and bool(steady[0]):
             rows.setdefault(0, []).append([index, "status", "CONSTANT"])
@@ -247,27 +274,14 @@ def _lak_period_rows(
                 continue
             if keyword == "runoff" and lake.band_runoff_rate is not None:
                 continue  # set at each step (`lake_bands`); a TS6 series would overwrite it
-            values = np.asarray(values, dtype=float).ravel()
-            name = f"lak{index}_{keyword}"[:MAX_TS6_NAME_LEN]
-            if values.size <= 1 or bool(np.all(values == values[0])):
-                rows.setdefault(0, []).append([index, keyword, float(values[0])])
-            elif _use_ts6(nper, mode, ts6_min_periods):
-                rows.setdefault(0, []).append([index, keyword, name])
-                times, vals = _ts6_times_and_values(time, values[:nper])
-                ts_series.append(Ts6Series(name=name, times=times, values=vals))
-            else:
-                _changed_rows(rows, index, keyword, values, nper)
+            name = f"lak{index}_{keyword}"
+            _series_rows(rows, ts_series, time, index, keyword, name, values, **how)
     for outlet in outlets:
-        if str(outlet.kind).upper() != "SPECIFIED":
+        if outlet.kind != "SPECIFIED":
             continue
-        if outlet.rate is not None:
-            rows.setdefault(0, []).append([int(outlet.index), "rate", float(outlet.rate)])
-        elif outlet.forcing is not None:
-            raise SolverError(
-                f"lakes outlet {int(outlet.index)} is SPECIFIED with a transient forcing; give "
-                "it a constant rate.",
-                code="E405",
-            )
+        number = int(outlet.index)
+        values = lakes[outlet.lake].forcings[release_key(number)]
+        _series_rows(rows, ts_series, time, number, "rate", f"lak_out{number}_rate", values, **how)
     return rows, ts_series
 
 
@@ -733,8 +747,8 @@ def add_packages(gwf, model: Model, name: str, options) -> dict:
     """Add LAK, SFR and MVR to a flopy GWF model.
 
     Returns `{"meta": {"<name>.<lak|sfr>.meta.json": record}}`, one record per LAK and SFR
-    package, under the key the reader of the run asks for to name the observations. `options.process_specific` arbitrates
-    inline versus TS6 forcings.
+    package, under the key the reader of the run asks for to name the observations. The flat
+    keys `lak_forcing_mode` and `ts6_min_periods` of [solver] arbitrate inline versus TS6.
     """
     if len(model.rivers) > 1:
         raise SolverError(
@@ -742,9 +756,8 @@ def add_packages(gwf, model: Model, name: str, options) -> dict:
             "(merge the networks or split the model).",
             code="E405",
         )
-    ps = options.process_specific
-    mode = str(ps.lak_forcing_mode)
-    ts6_min_periods = int(ps.ts6_min_periods)
+    mode = str(options.lak_forcing_mode)
+    ts6_min_periods = int(options.ts6_min_periods)
     transfers = list(model.transfers)
     meta = {}
     if model.lakes:

@@ -81,17 +81,17 @@ def _run_gwt_column(engine: str, scratch: Path, h: float, nstp: int):
     flow = run_flow(model, call)
     sim = solve(
         model,
-        "modflow6",
+        "modflow6_gwt",
         mf6_gwt.Options(
-            spc_name="NO3",
-            sconc_init=0.0,
-            sconc_input=1.0,
+            initial_concentration=0.0,
+            recharge_concentration=1.0,
             porosity=0.3,
             disp_long=D_M2_PER_S / V_M_PER_S,
             scheme="TVD",
         ),
         call,
         upstream=(flow,),
+        label="NO3",
     )
     store = read_results(flow, sim)
     times = np.asarray(flow.native["times"], dtype=float)
@@ -190,26 +190,21 @@ def test_mt3dms_column_behind_modflow_nwt_matches_the_flux_inlet_solution(scratc
     folder = scratch / "mt3d"
     folder.mkdir(parents=True, exist_ok=True)
     call = Call.local(folder)
-    flow_options = mt3dms.flow_options(
-        nwt.Options(
-            name="col",
-            runtime=nwt.Runtime(nwt=nwt.NwtOptions(headtol=1e-7, fluxtol=1e-9)),
-        )
-    )
+    flow_options = mt3dms.flow_options(nwt.Options(headtol=1e-7, fluxtol=1e-9))
     flow = solve(model, "modflow_nwt", flow_options, call)
     sim = solve(
         model,
         "mt3dms",
         mt3dms.Options(
-            spc_name="NO3",
-            sconc_init=0.0,
-            sconc_input=1.0,
+            initial_concentration=0.0,
+            recharge_concentration=1.0,
             porosity=0.3,
             disp_long=D_M2_PER_S / V_M_PER_S,
             scheme="TVD",
         ),
         call,
         upstream=(flow,),
+        label="NO3",
     )
     store = read_results(flow, sim)
     times = np.cumsum(np.asarray(lengths(model.time), dtype=float))

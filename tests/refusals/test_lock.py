@@ -40,11 +40,11 @@ def frozen(scratch: Path):
     """A project whose lockfile pins station A and the user file `inputs/dem.tif`."""
     project = scratch / "project"
     root = project / "data"
-    folder = root / "hydrometry"
+    folder = root / "discharge"
     folder.mkdir(parents=True)
-    chronicle = folder / "hydrometry_hubeau_A_2000.csv"
+    chronicle = folder / "discharge_hubeau_A_2000.csv"
     chronicle.write_text("datetime,value\n2000-01-01,1.0\n")
-    cache.record(root, chronicle, variable="hydrometry", source="hubeau", station_id="A")
+    cache.record(root, chronicle, variable="discharge", source="hubeau", station_id="A")
     mine = project / "inputs" / "dem.tif"
     mine.parent.mkdir()
     mine.write_bytes(b"dem")
@@ -55,14 +55,14 @@ def frozen(scratch: Path):
 
 
 def find(root: Path, locked, station: str):
-    return cache.find(cache.scan(root), "hydrometry", "hubeau", station_id=station, locked=locked)
+    return cache.find(cache.scan(root), "discharge", "hubeau", station_id=station, locked=locked)
 
 
 def record(root: Path, locked, station: str) -> None:
-    path = root / "hydrometry" / f"hydrometry_hubeau_{station}_2000.csv"
+    path = root / "discharge" / f"discharge_hubeau_{station}_2000.csv"
     path.write_text("datetime,value\n")
     cache.record(
-        root, path, variable="hydrometry", source="hubeau", station_id=station, locked=locked
+        root, path, variable="discharge", source="hubeau", station_id=station, locked=locked
     )
 
 
@@ -72,7 +72,7 @@ def row_not_pinned(root, locked):
 
 
 def other_bytes(root, locked):
-    path = root / "hydrometry" / "hydrometry_hubeau_A_2000.csv"
+    path = root / "discharge" / "discharge_hubeau_A_2000.csv"
     path.write_text("datetime,value\n2000-01-01,2.0\n")
     side = cache.read_sidecar(path)
     cache.write_sidecar(path, side.model_copy(update={"sha256": sha256_file(path)}))
@@ -82,8 +82,8 @@ def other_bytes(root, locked):
 def empty_answer(root, locked):
     cache.record_empty(
         root,
-        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_C"),
-        variable="hydrometry",
+        cache.empty_path_for(root / "discharge", "discharge_hubeau_C"),
+        variable="discharge",
         source="hubeau",
         station_id="C",
         locked=locked,
@@ -120,8 +120,8 @@ def user_file_nobody_pinned(root, locked):
 def empty_where_file_is_pinned(root, locked):
     cache.record_empty(
         root,
-        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_A"),
-        variable="hydrometry",
+        cache.empty_path_for(root / "discharge", "discharge_hubeau_A"),
+        variable="discharge",
         source="hubeau",
         station_id="A",
     )
@@ -131,8 +131,8 @@ def empty_where_file_is_pinned(root, locked):
 def empty_nobody_pinned(root, locked):
     cache.record_empty(
         root,
-        cache.empty_path_for(root / "hydrometry", "hydrometry_hubeau_Q"),
-        variable="hydrometry",
+        cache.empty_path_for(root / "discharge", "discharge_hubeau_Q"),
+        variable="discharge",
         source="hubeau",
         station_id="Q",
     )
@@ -142,14 +142,14 @@ def empty_nobody_pinned(root, locked):
 FROZEN = [
     pytest.param(
         lambda r, k: find(r, k, "Z"),
-        "Frozen data mode forbids cache misses: hydrometry/hubeau/Z is absent from the data cache",
+        "Frozen data mode forbids cache misses: discharge/hubeau/Z is absent from the data cache",
         id="a miss",
     ),
     pytest.param(
         row_not_pinned, "forbids data cache rows absent from hydromodpy.lock", id="a row not pinned"
     ),
     pytest.param(
-        other_bytes, "detected a SHA-256 mismatch for hydrometry/hubeau/A", id="other bytes"
+        other_bytes, "detected a SHA-256 mismatch for discharge/hubeau/A", id="other bytes"
     ),
     pytest.param(
         lambda r, k: record(r, k, "B"),
@@ -162,8 +162,8 @@ FROZEN = [
         id="a new empty answer",
     ),
     pytest.param(
-        lambda r, k: lock.reject_frozen(k, "forbids a download: hydrometry/hubeau/A is asked"),
-        "Frozen data mode forbids a download: hydrometry/hubeau/A is asked",
+        lambda r, k: lock.reject_frozen(k, "forbids a download: discharge/hubeau/A is asked"),
+        "Frozen data mode forbids a download: discharge/hubeau/A is asked",
         id="a download",
     ),
     pytest.param(
@@ -178,11 +178,11 @@ FROZEN = [
     ),
     pytest.param(
         empty_where_file_is_pinned,
-        "found an empty answer for hydrometry/hubeau/A, and hydromodpy.lock pins the file",
+        "found an empty answer for discharge/hubeau/A, and hydromodpy.lock pins the file",
         id="empty where a file is pinned",
     ),
     pytest.param(
-        empty_nobody_pinned, r"hydrometry/hubeau/Q \(an empty answer\)", id="empty not pinned"
+        empty_nobody_pinned, r"discharge/hubeau/Q \(an empty answer\)", id="empty not pinned"
     ),
 ]
 
@@ -235,27 +235,27 @@ def test_a_lockfile_of_another_version_is_refused(scratch, text, said):
     with pytest.raises(StoreError, match=said) as raised:
         lock.read_inputs(path)
     assert raised.value.code == "E824"
-    assert "Write it again with `hmp data lock`." in str(raised.value)
+    assert "Write it again with `hmp lock`." in str(raised.value)
 
 
 # -- hosts and URLs ---------------------------------------------------------------------------------
 
 
 def request(root: Path, **kw) -> Request:
-    return Request("hydrometry", root / "hydrometry", **kw)
+    return Request("discharge", root / "discharge", **kw)
 
 
 def test_a_host_outside_the_bounds_is_refused_before_the_source_runs(scratch):
     ran: list = []
 
-    @source("hydrometry", "hubeau", hosts=("hubeau.eaufrance.fr", "other.example"), kind="files")
+    @source("discharge", "hubeau", hosts=("hubeau.eaufrance.fr", "other.example"), kind="files")
     def hubeau(spec, request, call):
         ran.append(1)
-        return Loaded("hydrometry")
+        return Loaded("discharge")
 
     call = Call.bounded(scratch, hosts={"geo.example"})
     with pytest.raises(
-        ConfigError, match="asking hydrometry_hubeau: the host 'hubeau.eaufrance.fr'"
+        ConfigError, match="asking discharge_hubeau: the host 'hubeau.eaufrance.fr'"
     ) as e:
         hubeau(Spec(), request(scratch), call)
     assert e.value.code == "E107" and "--allow-host" in str(e.value) and ran == []
@@ -268,10 +268,10 @@ def test_a_source_that_names_no_host_is_not_checked_by_the_wrapper(scratch):
     """The wrapper checks only the declared hosts; the HTTP client guards each request."""
     ran: list = []
 
-    @source("hydrometry", "hubeau", kind="files")
+    @source("discharge", "hubeau", kind="files")
     def hubeau(spec, request, call):
         ran.append(1)
-        return Loaded("hydrometry")
+        return Loaded("discharge")
 
     hubeau(Spec(), request(scratch), Call.bounded(scratch, hosts=()))
     assert ran == [1]
@@ -329,9 +329,9 @@ def test_the_options_of_a_url_source_are_refused_at_reading(fields, said):
 
 def test_a_url_source_serves_only_the_host_of_its_url(scratch):
     reads: list = []
-    run = url_source("etp", lambda spec, request, call: reads.append(spec) or Loaded("etp"))
+    run = url_source("pet", lambda spec, request, call: reads.append(spec) or Loaded("pet"))
     spec = UrlOptions(url="https://data.example/f.nc")
-    req = Request("etp", scratch / "etp")
+    req = Request("pet", scratch / "pet")
     with pytest.raises(ConfigError, match="the host 'data.example' is not allowed"):
         run(spec, req, Call.bounded(scratch, hosts={"other.example"}))
     assert reads == []
@@ -341,11 +341,11 @@ def test_a_frozen_run_never_downloads_a_url(scratch):
     pin = scratch / "hydromodpy.lock"
     lock.lock_project(pin, scratch / "data")
     call = Call(**{**Call.bounded(scratch, hosts={"data.example"}).__dict__, "lock": pin})
-    with pytest.raises(DataError, match="forbids a download: etp/url/- is not cached") as raised:
+    with pytest.raises(DataError, match="forbids a download: pet/url/- is not cached") as raised:
         fetch_url(
-            "etp",
+            "pet",
             UrlOptions(url="https://data.example/f.nc"),
-            Request("etp", scratch / "data" / "etp"),
+            Request("pet", scratch / "data" / "pet"),
             call,
         )
     assert raised.value.code == "E210"
@@ -356,10 +356,10 @@ def test_a_frozen_run_never_downloads_a_url(scratch):
 
 def make(period="optional", kind="files", selectors=(), names=None):
     @source(
-        "hydrometry", "hubeau", hosts=(), period=period, kind=kind, selectors=selectors, names=names
+        "discharge", "hubeau", hosts=(), period=period, kind=kind, selectors=selectors, names=names
     )
     def hubeau(spec, request, call):
-        return Loaded("hydrometry")
+        return Loaded("discharge")
 
     return hubeau
 
@@ -378,9 +378,9 @@ def test_a_period_the_source_cannot_serve_is_refused(scratch):
 
 
 SELECTORS = [
-    (Spec(), {}, ("extent", "station_ids"), "selects nothing", "E207"),
-    (Spec(station_ids=["A"]), {"bbox": (0, 0, 1, 1)}, ("extent", "station_ids"), "at once", "E208"),
-    (Spec(station_ids=["A"]), {}, ("extent",), r"does not select by \['station_ids'\]", "E208"),
+    (Spec(), {}, ("extent", "stations"), "selects nothing", "E207"),
+    (Spec(stations=["A"]), {"bbox": (0, 0, 1, 1)}, ("extent", "stations"), "at once", "E208"),
+    (Spec(stations=["A"]), {}, ("extent",), r"does not select by \['stations'\]", "E208"),
 ]
 
 
@@ -398,13 +398,13 @@ def test_a_path_outside_the_roots_of_the_call_is_refused(scratch):
         make()(Spec(path=Path("/elsewhere/data.csv")), request(scratch), call)
     assert raised.value.code == "E107"
     with pytest.raises(ConfigError, match="outside the allowed roots"):
-        make()(Spec(mask_path=Path("/elsewhere/mask.shp")), request(scratch), call)
+        make()(Spec(mask=Path("/elsewhere/mask.shp")), request(scratch), call)
 
 
-def field_source(dataset, names=("etp",)):
-    @source("etp", "sim2", hosts=(), kind="fields", names=names)
+def field_source(dataset, names=("pet",)):
+    @source("pet", "sim2", hosts=(), kind="fields", names=names)
     def sim2(spec, request, call):
-        return Loaded("etp", fields=(dataset,))
+        return Loaded("pet", fields=(dataset,))
 
     return sim2
 
@@ -413,7 +413,7 @@ def test_a_field_the_source_did_not_declare_is_refused(scratch):
     import xarray as xr
 
     ds = xr.Dataset({"rain": (("x",), np.ones(2))})
-    req = Request("etp", scratch / "etp", bbox=(0, 0, 1, 1), crs="EPSG:2154")
+    req = Request("pet", scratch / "pet", bbox=(0, 0, 1, 1), crs="EPSG:2154")
     with pytest.raises(DataError, match=r"produced \['rain'\], which its declaration") as raised:
         field_source(ds)(Spec(), req, Call.local(scratch, data_root=scratch / "data"))
     assert raised.value.code == "E209"
@@ -422,16 +422,16 @@ def test_a_field_the_source_did_not_declare_is_refused(scratch):
 def test_a_field_with_no_crs_is_refused(scratch):
     import xarray as xr
 
-    ds = xr.Dataset({"etp": (("x",), np.ones(2))})
-    req = Request("etp", scratch / "data" / "etp", bbox=(0, 0, 1, 1))
-    with pytest.raises(DataError, match="answered 'etp' with no CRS") as raised:
+    ds = xr.Dataset({"pet": (("x",), np.ones(2))})
+    req = Request("pet", scratch / "data" / "pet", bbox=(0, 0, 1, 1))
+    with pytest.raises(DataError, match="answered 'pet' with no CRS") as raised:
         field_source(ds)(Spec(), req, Call.local(scratch, data_root=scratch / "data"))
     assert raised.value.code == "E209" and not list((scratch / "data").rglob("*.nc"))
 
 
 SIDECARS = [
     ({"source": "hubeau", "sha256": "0" * 64, "bytes": 1}, "names no variable"),
-    ({"source": "hubeau", "sha256": "0" * 64, "variable": "hydrometry"}, "carries no bytes"),
+    ({"source": "hubeau", "sha256": "0" * 64, "variable": "discharge"}, "carries no bytes"),
 ]
 
 

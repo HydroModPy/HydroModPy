@@ -165,9 +165,9 @@ def test_each_product_reaches_its_si_unit(code, variable, unit):
 def test_a_served_discharge_is_converted_by_one_factor(wire, online):
     root, call = online
     hydro_net(wire, {"J000000001": [("2020-01-01", 9000.0), ("2020-01-02", 2500.0)]})
-    spec = stations.HydrometryHubeau(source="hubeau", station_ids=["J000000001"], product="QmM")
-    request = request_of(root, "hydrometry", start=datetime(2020, 1, 1), end=datetime(2020, 1, 2))
-    (rec,) = stations.SOURCES["hydrometry_hubeau"](spec, request, call).records
+    spec = stations.DischargeHubeau(source="hubeau", stations=["J000000001"], product="QmM")
+    request = request_of(root, "discharge", start=datetime(2020, 1, 1), end=datetime(2020, 1, 2))
+    (rec,) = stations.SOURCES["discharge_hubeau"](spec, request, call).records
     assert rec.values.tolist() == [9.0, 2.5]  # l/s to m3/s
     assert (rec.variable, rec.unit) == ("discharge", "m3/s")
     assert (rec.x, rec.y, rec.crs) == (-1.2, 48.4, "EPSG:4326")
@@ -182,9 +182,9 @@ def test_a_window_keeps_only_the_samples_inside_it(wire, online):
         wire,
         {"J000000001": [("2019-12-31", 1000.0), ("2020-01-05", 2000.0), ("2020-02-01", 3000.0)]},
     )
-    spec = stations.HydrometryHubeau(source="hubeau", station_ids=["J000000001"], product="QmnJ")
-    request = request_of(root, "hydrometry", start=datetime(2020, 1, 1), end=datetime(2020, 1, 31))
-    (rec,) = stations.SOURCES["hydrometry_hubeau"](spec, request, call).records
+    spec = stations.DischargeHubeau(source="hubeau", stations=["J000000001"], product="QmnJ")
+    request = request_of(root, "discharge", start=datetime(2020, 1, 1), end=datetime(2020, 1, 31))
+    (rec,) = stations.SOURCES["discharge_hubeau"](spec, request, call).records
     assert rec.values.tolist() == [2.0]  # the service is asked only inside the window
     assert str(rec.stamps[0])[:10] == "2020-01-05"
     (asked,) = wire.params("/obs_elab")
@@ -202,16 +202,16 @@ def test_the_mask_keeps_exactly_the_stations_inside_the_polygon(wire, online):
     places = {"IN": (-1.196, 48.376), "OUT": (-4.0, 48.6)}
     hydro_net(wire, {sid: [("2020-01-01", 1000.0)] for sid in places}, places)
     mask = box(*BOX)
-    search = request_of(root, "hydrometry", bbox=BOX, mask=mask)
-    spec = stations.HydrometryHubeau(source="hubeau", product="QmnJ")
+    search = request_of(root, "discharge", bbox=BOX, mask=mask)
+    spec = stations.DischargeHubeau(source="hubeau", product="QmnJ")
     with pytest.warns(UserWarning, match="outside the mask"):
-        loaded = stations.SOURCES["hydrometry_hubeau"](spec, search, call)
+        loaded = stations.SOURCES["discharge_hubeau"](spec, search, call)
     assert [r.station_id for r in loaded.records] == ["IN"]
     assert loaded.dropped == ("OUT: outside the mask the watershed",)
     # a named station is kept even outside the mask
-    named = stations.HydrometryHubeau(source="hubeau", station_ids=["IN", "OUT"], product="QmnJ")
-    loaded = stations.SOURCES["hydrometry_hubeau"](
-        named, request_of(root, "hydrometry", mask=mask), call
+    named = stations.DischargeHubeau(source="hubeau", stations=["IN", "OUT"], product="QmnJ")
+    loaded = stations.SOURCES["discharge_hubeau"](
+        named, request_of(root, "discharge", mask=mask), call
     )
     assert [r.station_id for r in loaded.records] == ["IN", "OUT"]
 
@@ -222,9 +222,9 @@ def test_the_mask_keeps_exactly_the_stations_inside_the_polygon(wire, online):
 def test_a_search_projects_the_box_to_wgs84(wire, online):
     root, call = online
     hydro_net(wire, {"J000000001": [("2020-01-01", 1000.0)]})
-    spec = stations.HydrometryHubeau(source="hubeau", product="QmnJ")
-    request = request_of(root, "hydrometry", bbox=BOX)
-    stations.SOURCES["hydrometry_hubeau"](spec, request, call)
+    spec = stations.DischargeHubeau(source="hubeau", product="QmnJ")
+    request = request_of(root, "discharge", bbox=BOX)
+    stations.SOURCES["discharge_hubeau"](spec, request, call)
     sent = next(p for p in wire.params("/referentiel/stations") if "bbox" in p)["bbox"]
     west, south, east, north = (float(v) for v in sent.split(","))
     assert -1.5 < west < east < -1.0 and 48.3 < south < north < 48.5  # the box is in degrees
@@ -246,14 +246,14 @@ def test_the_fallback_radius_grows_the_box_once(wire, online):
 
     wire.route("/referentiel/stations", answer)
     wire.route("/obs_elab", {"data": [{"date_obs_elab": "2020-01-01", "resultat_obs_elab": 1000}]})
-    request = request_of(root, "hydrometry", bbox=BOX)
-    plain = stations.SOURCES["hydrometry_hubeau"](
-        stations.HydrometryHubeau(source="hubeau"), request, call
+    request = request_of(root, "discharge", bbox=BOX)
+    plain = stations.SOURCES["discharge_hubeau"](
+        stations.DischargeHubeau(source="hubeau"), request, call
     )
     assert plain.records == () and len(seen) == 1
     seen.clear()
-    wide = stations.HydrometryHubeau(source="hubeau", fallback_search_radius_km=50.0)
-    loaded = stations.SOURCES["hydrometry_hubeau"](wide, request, call)
+    wide = stations.DischargeHubeau(source="hubeau", search_radius="50 km")
+    loaded = stations.SOURCES["discharge_hubeau"](wide, request, call)
     assert [r.station_id for r in loaded.records] == ["J000000001"]
     first, second = ([float(v) for v in s.split(",")] for s in seen)
     assert (
@@ -284,9 +284,9 @@ def test_the_nearest_station_is_the_closest_one(wire, online):
 
     wire.route("/stations", stations_answer)
     wire.route("/chroniques", {"data": [{"date_mesure": "2020-01-01", "niveau_nappe_eau": 40.0}]})
-    spec = stations.PiezometryHubeau(source="hubeau", product="level", nearest=True)
-    request = request_of(root, "piezometry", bbox=BOX)
-    loaded = stations.SOURCES["piezometry_hubeau"](spec, request, call)
+    spec = stations.GroundwaterLevelHubeau(source="hubeau", product="level", nearest=True)
+    request = request_of(root, "groundwater_level", bbox=BOX)
+    loaded = stations.SOURCES["groundwater_level_hubeau"](spec, request, call)
     assert [r.station_id for r in loaded.records] == ["BSS1"]  # the box centre is near BSS1
 
 
@@ -310,10 +310,10 @@ def test_max_stations_keeps_the_first_stations_with_data(wire, online):
         {"J000000002": [("2020-01-01", 1000.0)], "J000000003": [("2020-01-01", 1000.0)]},
         places,
     )
-    spec = stations.HydrometryHubeau(source="hubeau", product="QmnJ", max_stations=1)
-    request = request_of(root, "hydrometry", bbox=BOX)
+    spec = stations.DischargeHubeau(source="hubeau", product="QmnJ", max_stations=1)
+    request = request_of(root, "discharge", bbox=BOX)
     with pytest.warns(UserWarning, match="dropped"):
-        loaded = stations.SOURCES["hydrometry_hubeau"](spec, request, call)
+        loaded = stations.SOURCES["discharge_hubeau"](spec, request, call)
     assert [r.station_id for r in loaded.records] == ["J000000002"]
 
 
@@ -322,16 +322,16 @@ def test_a_site_code_gets_the_sensor_suffix_and_an_obs_without_value_is_dropped(
     hydro_net(
         wire, {"J000000001": [("2020-01-01", None), ("2020-01-02", "n/a"), ("2020-01-03", 1000.0)]}
     )
-    spec = stations.HydrometryHubeau(source="hubeau", station_ids=["J0000000"], product="QmnJ")
-    request = request_of(root, "hydrometry", start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
-    (rec,) = stations.SOURCES["hydrometry_hubeau"](spec, request, call).records
+    spec = stations.DischargeHubeau(source="hubeau", stations=["J0000000"], product="QmnJ")
+    request = request_of(root, "discharge", start=datetime(2020, 1, 1), end=datetime(2020, 1, 3))
+    (rec,) = stations.SOURCES["discharge_hubeau"](spec, request, call).records
     assert rec.station_id == "J000000001" and rec.values.tolist() == [1.0]
 
 
 # -- the four chains ------------------------------------------------------------------------------
 
 
-def test_piezometry_reads_the_level_or_the_depth_in_metres(wire, online):
+def test_groundwater_level_reads_the_level_or_the_depth_in_metres(wire, online):
     root, call = online
     rows = [
         {"date_mesure": "2020-01-01", "niveau_nappe_eau": 44.5, "profondeur_nappe": 3.1},
@@ -343,15 +343,17 @@ def test_piezometry_reads_the_level_or_the_depth_in_metres(wire, online):
     wire.route(
         "/stations", {"data": [{"code_bss": "BSS1", "geometry": {"coordinates": [-1.5, 48.1]}}]}
     )
-    request = request_of(root, "piezometry", start=datetime(2019, 6, 1), end=datetime(2020, 3, 1))
+    request = request_of(
+        root, "groundwater_level", start=datetime(2019, 6, 1), end=datetime(2020, 3, 1)
+    )
     for product, variable, values in (
         ("level", "groundwater_level", [44.5, 44.4]),
         ("depth", "groundwater_depth", [3.1, 3.2]),
     ):
-        spec = stations.PiezometryHubeau(
-            source="hubeau", station_ids=["BSS1"], product=product, force_refresh=True
+        spec = stations.GroundwaterLevelHubeau(
+            source="hubeau", stations=["BSS1"], product=product, refresh=True
         )
-        (rec,) = stations.SOURCES["piezometry_hubeau"](spec, request, call).records
+        (rec,) = stations.SOURCES["groundwater_level_hubeau"](spec, request, call).records
         assert (rec.variable, rec.unit, rec.values.tolist()) == (variable, "m", values)
         assert (rec.x, rec.y) == (-1.5, 48.1)
     years = {p["date_debut_mesure"][:4] for p in wire.params("/chroniques")}
@@ -367,11 +369,9 @@ def test_onde_codes_map_to_the_flow_states_and_unknown_codes_are_skipped(wire, o
     ]
     wire.route("/observations", {"count": len(observations), "data": observations})
     wire.route("/stations", {"data": [{"code_station": "S1", "longitude": -1.3, "latitude": 48.2}]})
-    spec = stations.IntermittencyHubeau(source="hubeau", station_ids=["S1"])
-    request = request_of(
-        root, "intermittency", start=datetime(2020, 1, 1), end=datetime(2020, 1, 31)
-    )
-    (rec,) = stations.SOURCES["intermittency_hubeau"](spec, request, call).records
+    spec = stations.FlowStateHubeau(source="hubeau", stations=["S1"])
+    request = request_of(root, "flow_state", start=datetime(2020, 1, 1), end=datetime(2020, 1, 31))
+    (rec,) = stations.SOURCES["flow_state_hubeau"](spec, request, call).records
     assert rec.values.tolist() == [
         5,
         4,
@@ -409,13 +409,13 @@ def test_water_quality_gives_one_record_per_parameter_and_filters(wire, online):
         "/station_pc", {"data": [{"code_station": "W1", "longitude": -1.4, "latitude": 47.6}]}
     )
     request = request_of(root, "water_quality")
-    spec = stations.WaterQualityHubeau(source="hubeau", station_ids=["W1"])
+    spec = stations.WaterQualityHubeau(source="hubeau", stations=["W1"])
     both = stations.SOURCES["water_quality_hubeau"](spec, request, call).records
     assert {r.variable: (r.values.size, r.unit) for r in both} == {
         "Nitrates": (1, "mg/L"),
         "pH": (2, "u"),
     }
-    only = stations.WaterQualityHubeau(source="hubeau", station_ids=["W1"], parameters=["NITRATES"])
+    only = stations.WaterQualityHubeau(source="hubeau", stations=["W1"], parameters=["NITRATES"])
     (rec,) = stations.SOURCES["water_quality_hubeau"](only, request, call).records
     assert rec.variable == "Nitrates"
 
@@ -469,7 +469,7 @@ def folder_of(
 
 
 def read_recharge(folder: Path, ids, period=None, **keys):
-    spec = stations.StationFile(source="file", path=folder, station_ids=ids, **keys)
+    spec = stations.StationFile(source="file", path=folder, stations=ids, **keys)
     start, end = period or (None, None)
     return chronicles.read_chronicles(
         spec,
@@ -509,7 +509,7 @@ def test_the_mask_of_a_file_source_keeps_exactly_the_stations_inside(scratch):
     )
     assert "outside the mask" in " ".join(loaded.warnings)
     assert [r.station_id for r in loaded.records] == ["IN"]
-    named = stations.StationFile(source="file", path=folder, station_ids=["IN", "OUT"])
+    named = stations.StationFile(source="file", path=folder, stations=["IN", "OUT"])
     kept = chronicles.read_chronicles(
         named, request, Call.local("."), variable="recharge", unit="mm/day"
     )
@@ -582,16 +582,14 @@ def test_flow_codes_are_clamped_to_integers_one_to_five(scratch):
         scratch,
         ("S1",),
         {
-            "intermittency_custom_S1_20200101_20200104_D.csv": "2020-01-01,0\n2020-01-02,1\n2020-01-03,3\n2020-01-04,7\n"
+            "flow_state_custom_S1_20200101_20200104_D.csv": "2020-01-01,0\n2020-01-02,1\n2020-01-03,3\n2020-01-04,7\n"
         },
         unit="code",
-        variable="intermittency",
+        variable="flow_state",
     )
-    spec = stations.StationFile(source="file", path=folder, station_ids=["S1"])
-    request = Request(
-        "intermittency", folder, start=datetime(2020, 1, 1), end=datetime(2020, 1, 31)
-    )
-    loaded = stations.SOURCES["intermittency_file"](spec, request, Call.local("."))
+    spec = stations.StationFile(source="file", path=folder, stations=["S1"])
+    request = Request("flow_state", folder, start=datetime(2020, 1, 1), end=datetime(2020, 1, 31))
+    loaded = stations.SOURCES["flow_state_file"](spec, request, Call.local("."))
     (rec,) = loaded.records
     assert rec.values.tolist() == [1.0, 1.0, 3.0, 5.0]  # clamped to [1, 5], never expanded
     assert (rec.unit, rec.variable) == ("code", "flow_state")
@@ -601,7 +599,7 @@ def test_a_column_name_of_the_spec_replaces_the_default(scratch):
     folder = folder_of(scratch, ("S1",), {})
     (folder / "recharge_custom_S1.csv").write_text("timestamp,flow\n2020-01-01,4.0\n")
     spec = stations.StationFile(
-        source="file", path=folder, col_datetime="timestamp", col_value="flow"
+        source="file", path=folder, date_column="timestamp", value_column="flow"
     )
     (rec,) = chronicles.read_chronicles(
         spec, Request("recharge", folder), Call.local("."), variable="recharge", unit="mm/day"
@@ -609,12 +607,12 @@ def test_a_column_name_of_the_spec_replaces_the_default(scratch):
     assert rec.values.tolist() == [4.0]
 
 
-def test_the_unit_of_the_location_file_wins_over_source_unit(scratch):
+def test_the_unit_of_the_location_file_wins_over_the_written_unit(scratch):
     loc = scratch / "loc"
     loc.mkdir()
     (loc / "recharge_custom_LOC.csv").write_text("id,x,y,crs,unit\nA,1,2,EPSG:2154,m\n")
     (loc / "recharge_custom_A.csv").write_text("datetime,value\n2000-01-01,2.0\n")
-    spec = stations.StationFile(source="file", path=loc, source_unit="mm/day")
+    spec = stations.StationFile(source="file", path=loc, unit="mm/day")
     with pytest.raises(DataError) as raised:
         chronicles.read_chronicles(
             spec, Request("recharge", loc), Call.local("."), variable="recharge", unit="mm/day"
@@ -627,34 +625,34 @@ def test_the_unit_of_the_location_file_wins_over_source_unit(scratch):
 
 def test_the_sources_and_sections_of_the_module():
     assert sorted(stations.SOURCES) == [
-        "hydrometry_file",
-        "hydrometry_hubeau",
-        "intermittency_file",
-        "intermittency_hubeau",
-        "piezometry_file",
-        "piezometry_hubeau",
+        "discharge_file",
+        "discharge_hubeau",
+        "flow_state_file",
+        "flow_state_hubeau",
+        "groundwater_level_file",
+        "groundwater_level_hubeau",
         "water_quality_file",
         "water_quality_hubeau",
     ]
     assert sorted(stations.SECTIONS) == [
-        "hydrometry",
-        "intermittency",
-        "piezometry",
+        "discharge",
+        "flow_state",
+        "groundwater_level",
         "water_quality",
     ]
 
 
 def test_a_section_picks_the_options_class_of_each_source_by_its_name():
-    section = stations.SECTIONS["hydrometry"].model_validate(
+    section = stations.SECTIONS["discharge"].model_validate(
         {
-            "date_start": "2015-01-01",
-            "date_end": "2020-12-31",
+            "start": "2015-01-01",
+            "end": "2020-12-31",
             "sources": [
-                {"source": "hubeau", "station_ids": ["J001401001"], "product": "QixM"},
-                {"source": "file", "path": "data/hydrometry"},
+                {"source": "hubeau", "stations": ["J001401001"], "product": "QixM"},
+                {"source": "file", "path": "data/discharge"},
             ],
         }
     )
     hubeau, file = section.sources
-    assert isinstance(hubeau, stations.HydrometryHubeau) and hubeau.product == "QIXM"
-    assert isinstance(file, stations.StationFile) and file.default_crs == "EPSG:4326"
+    assert isinstance(hubeau, stations.DischargeHubeau) and hubeau.product == "QIXM"
+    assert isinstance(file, stations.StationFile) and file.crs is None

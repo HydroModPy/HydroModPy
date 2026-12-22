@@ -1,69 +1,45 @@
-"""The static fields a run writes beside the heads, in `fields.zarr` of the run folder.
+"""Static fields written beside the solved time series in the flat root of `fields.zarr`.
 
-The solver writes the time-varying fields and the derived properties; this step writes
-what the run knows around them. The store follows the CF-1.11 and UGRID-1.0 conventions,
-so any reader that opens it can plot the grid and locate it on the ground:
+The store follows CF-1.11, ACDD-1.3, and UGRID-1.0 so xugrid, xarray, and QGIS open the
+root group directly:
 
-- the CRS is written as CF grid-mapping attributes, on the root `crs` variable and on
-  each raster `<name>_crs` variable, the way a NetCDF reader expects them;
-- the UGRID `mesh/` group holds the topology of the grid (nodes, faces, cells) plus the
-  vertical arrays of the solved column: `topography`, `z_interfaces`, `layer_thickness`,
-  `idomain`;
-- the descent of the model is stored under `mesh/descent_*`, one array per face, with the
-  report counts as attributes of the receiver array;
-- the rasters of the geographic step are stored under `geographic/`, each on its own
-  x/y grid with its own transform: putting them on the DEM grid would resample them and
-  lose the resolution they were read at.
-
-The activity flags of `mesh/idomain` are integers because MODFLOW reads idomain as
-integers: -1 pass-through, 0 inactive, 1 active. All altitudes are metres, all areas
-square metres.
+- `crs` sits at the root with the full CF grid-mapping dictionary, WKT, and `epsg_code`;
+- UGRID 2D topology (`mesh`, `node_x`, `node_y`, `face_x`, `face_y`, anticlockwise
+  `face_node_connectivity`, `edge_node_connectivity`, `edge_face_connectivity`) sits at
+  the root;
+- column, area, drainage, catchment, streambed, and descent fields sit at their `FIELDS`
+  names at the root (`ground_altitude`, `layer_top`, `layer_bottom`, `cell_activity`,
+  `cell_area`, `catchment_fraction`, `drain_altitude`, `descent_receiver`);
+- terrain rasters sit under `terrain/<name>/` (`values`, `x`, `y`, `crs`) on their native
+  pixel grids so no resampling loses resolution.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from hydromodpy.fields import FIELDS
+from hydromodpy.budget import mean_rate
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.mesh.layout import DIMENSIONS as MESH_DIMENSIONS
 from hydromodpy.mesh.layout import ugrid, ugrid_attrs
 from hydromodpy.model import Model
+from hydromodpy.model.boundaries import Drain
 from hydromodpy.runs.zarr_store import FolderStore, blosc
+from hydromodpy.store import FORMAT
 from hydromodpy.terrain.delineate import STORED_RASTERS, geographic_fields
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.routing import resolve_diagonal_neighbors
+from hydromodpy.time import lengths
 
 RASTER_NODATA = -9999.0
-"""No-data value of a geographic raster that declares none, the usual GeoTIFF nodata."""
+"""No-data value of a terrain raster that declares none."""
 
-BASIN_VERSION = 1
-"""Version of the basin rule, stored with the basin so a reader knows which rule found the outlet."""
-
-ROOT_CRS_KEYS = (
-    "grid_mapping_name",
-    "crs_wkt",
-    "epsg_code",
-    "semi_major_axis",
-    "inverse_flattening",
-)
-"""The CF grid-mapping attributes the root `crs` variable carries, with the WKT and the EPSG code."""
-
-Z_INTERFACE_ATTRS: dict[str, object] = {
-    "long_name": "Altitude of layer interfaces",
-    "units": "m",
-    "standard_name": "altitude",
-    "positive": "up",
-}
-"""The attributes of `mesh/z_interfaces`, altitudes in metres, positive up."""
-
-IDOMAIN_FLAGS: dict[str, object] = {
-    "_FillValue": -128,
+CELL_ACTIVITY_FLAGS: dict[str, object] = {
     "missing_value": -128,
     "flag_values": [-1, 0, 1],
     "flag_meanings": "pass_through inactive active",
 }
-"""The activity flags of `mesh/idomain` in the MODFLOW convention, with the int8 fill value."""
+"""Activity flag metadata of `cell_activity`: 1 active, 0 inactive, -1 pass-through."""
 
 _DEGREE_AXES = {
     "x": {"standard_name": "longitude", "units": "degrees_east"},
@@ -76,7 +52,7 @@ _METRE_AXES = {
 
 
 def crs_attributes(crs: str | None) -> dict[str, object]:
-    """The CF grid-mapping attributes of a CRS, `to_cf` plus `epsg_code`; empty without one."""
+    """Full CF grid-mapping attributes of a CRS, with `crs_wkt` and `epsg_code` when known."""
     if not crs:
         return {}
     from pyproj import CRS
@@ -95,29 +71,8 @@ def crs_attributes(crs: str | None) -> dict[str, object]:
     return attrs
 
 
-def _grid_mapping_attrs(crs: str) -> dict[str, object]:
-    """The CF grid-mapping attributes of a raster `<name>_crs` variable, from `to_cf`."""
-    if not crs:
-        return {}
-    from pyproj import CRS
-    from pyproj.exceptions import CRSError
-
-    try:
-        return dict(CRS.from_user_input(crs).to_cf())
-    except CRSError:
-        return {}
-
-
-def _root_crs_attrs(crs: str) -> dict[str, object]:
-    """The attributes of the root `crs` variable: the CF keys of ROOT_CRS_KEYS, with fallbacks."""
-    attrs = {k: v for k, v in crs_attributes(crs).items() if k in ROOT_CRS_KEYS}
-    attrs.setdefault("grid_mapping_name", "latitude_longitude")
-    attrs.setdefault("crs_wkt", str(crs))
-    return attrs
-
-
 def _is_geographic(crs: str) -> bool:
-    """Whether the CRS is geographic, so its axes are degrees and not metres."""
+    """Whether `crs` is geographic (degrees) rather than projected (metres)."""
     from pyproj import CRS
     from pyproj.exceptions import CRSError
 
@@ -125,6 +80,67 @@ def _is_geographic(crs: str) -> bool:
         return bool(CRS.from_user_input(crs).is_geographic)
     except CRSError:
         return False
+
+
+def _geospatial_bounds(grid: Grid, crs: str | None) -> dict[str, object]:
+    """ACDD-1.3 geospatial bounding attributes from the mesh nodes."""
+    xy = np.asarray(grid.vertices, dtype=np.float64)[:, :2]
+    if xy.size == 0:
+        return {}
+    xmin, ymin = float(xy[:, 0].min()), float(xy[:, 1].min())
+    xmax, ymax = float(xy[:, 0].max()), float(xy[:, 1].max())
+    bounds: dict[str, object] = {
+        "geospatial_x_min": xmin,
+        "geospatial_x_max": xmax,
+        "geospatial_y_min": ymin,
+        "geospatial_y_max": ymax,
+    }
+    if not crs:
+        return bounds
+    from pyproj import CRS, Transformer
+    from pyproj.exceptions import CRSError
+
+    try:
+        src = CRS.from_user_input(crs)
+        tx = Transformer.from_crs(src, CRS.from_epsg(4326), always_xy=True)
+        corners_x = [xmin, xmax, xmax, xmin]
+        corners_y = [ymin, ymin, ymax, ymax]
+        lons, lats = tx.transform(corners_x, corners_y)
+        if np.all(np.isfinite(lons)) and np.all(np.isfinite(lats)):
+            bounds |= {
+                "geospatial_lon_min": float(min(lons)),
+                "geospatial_lon_max": float(max(lons)),
+                "geospatial_lat_min": float(min(lats)),
+                "geospatial_lat_max": float(max(lats)),
+            }
+    except CRSError:
+        pass
+    return bounds
+
+
+def anticlockwise_faces(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Orient every face vertex ring anticlockwise (positive shoelace area) in place of order.
+
+    Face indices do not move; only the node order of clockwise polygons is reversed, keeping
+    trailing -1 padding at the end of each row.
+    """
+    xy = np.asarray(vertices, dtype=np.float64)[:, :2]
+    out = np.array(cells, dtype=np.int32, copy=True)
+    if out.ndim != 2 or out.shape[0] == 0 or out.shape[1] < 3:
+        return out
+    counts = (out >= 0).sum(axis=1)
+    cols = np.arange(out.shape[1])[None, :]
+    valid = cols < counts[:, None]
+    nxt = np.where(cols + 1 < counts[:, None], cols + 1, 0)
+    rows = np.arange(out.shape[0])[:, None]
+    origin = xy[np.where(counts > 0, out[:, 0], 0)]
+    p = np.where(valid[..., None], xy[np.where(valid, out, 0)], 0.0) - origin[:, None]
+    q = np.where(valid[..., None], xy[np.where(valid, out[rows, nxt], 0)], 0.0) - origin[:, None]
+    signed_double = np.where(valid, p[..., 0] * q[..., 1] - q[..., 0] * p[..., 1], 0.0).sum(axis=1)
+    for i in np.flatnonzero(signed_double < 0.0):
+        k = int(counts[i])
+        out[i, :k] = out[i, k - 1 :: -1]
+    return out
 
 
 def _raster_fill(dtype: np.dtype, nodata: float) -> float | int | None:
@@ -138,67 +154,113 @@ def _raster_fill(dtype: np.dtype, nodata: float) -> float | int | None:
     return None
 
 
-def _write_mesh(store: FolderStore, grid: Grid, n_layers: int) -> None:
-    """The UGRID `mesh/` group of the grid, with the layer count of the model."""
-    has_crs = grid.crs is not None
-    arrays = ugrid(grid, crs_variable=has_crs)
+def _write_mesh(store: FolderStore, grid: Grid, crs: str | None) -> None:
+    """Write flat root UGRID-1.0 topology with anticlockwise faces and mesh metadata."""
+    has_crs = bool(crs)
+    arrays = ugrid(grid, crs_variable=False)
     attrs = ugrid_attrs(grid, crs_variable=has_crs)
     group_attrs = attrs.pop("mesh")
-    group_attrs["n_layers"] = int(n_layers)
-    if has_crs:
-        cf = crs_attributes(grid.crs)
-        attrs["crs"] = _root_crs_attrs(grid.crs or "")
-        group_attrs["crs"] = cf.get("crs_wkt", str(grid.crs))
-    mesh = store.root().require_group("mesh")
-    mesh.attrs.update(group_attrs)
+    root = store.root()
+    root_meta: dict[str, object] = {
+        "mesh_engine": group_attrs["engine"],
+        "start_index": 0,
+        "n_nodes": int(group_attrs["n_nodes"]),
+        **_geospatial_bounds(grid, crs),
+    }
+    if "engine_seed" in group_attrs:
+        root_meta["engine_seed"] = int(group_attrs["engine_seed"])
+    if "structured_shape" in group_attrs:
+        root_meta["structured_shape"] = group_attrs["structured_shape"]
+    root.attrs.update(root_meta)
+
+    arrays["face_node_connectivity"] = anticlockwise_faces(
+        grid.vertices, arrays["face_node_connectivity"]
+    )
+    arrays.pop("vertices", None)  # node_x and node_y carry the UGRID node coordinates
+    topology = arrays.pop("topology")
+    topology_attrs = attrs.pop("topology")
+    store.write_array("mesh", topology, (), topology_attrs)
     for name, values in arrays.items():
-        store.write_array(
-            f"mesh/{name}", values, MESH_DIMENSIONS.get(name, ()), attrs.get(name, {})
-        )
+        item_attrs = dict(attrs.get(name, {}))
+        dims = MESH_DIMENSIONS.get(name, ())
+        if name in ("face_family", "face_zone"):
+            item_attrs |= {"mesh": "mesh", "location": "face", "units": "1"}
+            if has_crs:
+                item_attrs["grid_mapping"] = "crs"
+        elif name == "edge_family":
+            item_attrs |= {"mesh": "mesh", "location": "edge", "units": "1"}
+        store.write_array(name, values, dims, item_attrs)
 
 
-def _array_at(store: FolderStore, path: str):
-    """The stored array at `path` of fields.zarr."""
-    group = store.root()
-    *parents, leaf = path.split("/")
-    for part in parents:
-        group = group[part]
-    return group[leaf]
-
-
-def _write_column(store: FolderStore, model: Model) -> None:
-    """What the solved column adds to the mesh: topography, interfaces, thickness, activity."""
+def _write_column(store: FolderStore, grid: Grid, model: Model) -> None:
+    """Write cell areas, ground altitude, layer bounds, activity, drains, and streambeds."""
     column = model.column
     top = np.asarray(column.top, dtype=np.float64).reshape(-1)
     botm = np.atleast_2d(np.asarray(column.botm, dtype=np.float64))
-    interfaces = np.vstack([top.reshape(1, -1), botm])
-    column_fields = {
-        "topography": top,
-        "layer_thickness": interfaces[:-1] - interfaces[1:],
-        "idomain": np.atleast_2d(np.asarray(column.idomain)).astype("int8"),
-    }
-    for name, values in column_fields.items():
-        store.write_field(name, values)
-    store.write_array(
-        "mesh/z_interfaces", interfaces, ("layer_interface", "face"), Z_INTERFACE_ATTRS
-    )
-    _array_at(store, FIELDS["idomain"].path).attrs.update(IDOMAIN_FLAGS)
+    layer_top = np.vstack([top.reshape(1, -1), botm[:-1]])
+    store.write_field("cell_area", np.asarray(grid.area, dtype=np.float64))
+    store.write_field("ground_altitude", top)
+    store.write_field("layer_top", layer_top)
+    store.write_field("layer_bottom", botm)
+    store.write_field("cell_activity", np.atleast_2d(np.asarray(column.idomain)).astype("int8"))
+    store.root()["cell_activity"].attrs.update(CELL_ACTIVITY_FLAGS)
+
+    drains = [b for b in model.boundaries if isinstance(b, Drain)]
+    if drains:
+        altitude = np.full(grid.n_cells, np.nan, dtype=np.float64)
+        for drain in drains:
+            altitude[np.asarray(drain.cells, dtype=np.int64)] = np.asarray(
+                drain.elevation, dtype=np.float64
+            )
+        store.write_field("drain_altitude", altitude)
+
+    if model.rivers:
+        bed_top = np.full(grid.n_cells, np.nan, dtype=np.float64)
+        disconn = np.full(grid.n_cells, np.nan, dtype=np.float64)
+        for river in model.rivers:
+            cells = np.asarray(river.cell, dtype=np.int64)
+            valid = cells >= 0
+            bed_top[cells[valid]] = np.asarray(river.rtp, dtype=np.float64)[valid]
+            disconn[cells[valid]] = (
+                np.asarray(river.rtp, dtype=np.float64)[valid]
+                - np.asarray(river.rbth, dtype=np.float64)[valid]
+            )
+        store.write_field("streambed_altitude", bed_top)
+        store.write_field("streambed_disconnection_head", disconn)
 
 
-def _write_descent(store: FolderStore, grid: Grid, model: Model) -> None:
-    """The descent of the model under `mesh/descent_*`, and the open-water cells beside it."""
+def _write_mean_recharge(store: FolderStore, grid: Grid, model: Model, water: np.ndarray) -> None:
+    """The mean recharge the solver is given, on the active cells out of the water, m/s.
+
+    It scales the threshold of a stream. The budget holds less where a dry cell took none.
+    """
+    if model.recharge is None:
+        return
+    active = (np.atleast_2d(np.asarray(model.column.idomain)) > 0).any(axis=0)
+    mean = mean_rate(model.recharge, grid.area, lengths(model.time), active & ~water)
+    if np.isfinite(mean):
+        store.root().attrs["mean_recharge_m_s"] = mean
+
+
+def _write_descent(store: FolderStore, grid: Grid, model: Model, has_crs: bool) -> None:
+    """Write `catchment_fraction`, `descent_receiver` with outlet face, and descent masks."""
     descent = model.descent
+    face_meta: dict[str, object] = {"mesh": "mesh", "location": "face"}
+    if has_crs:
+        face_meta["grid_mapping"] = "crs"
     open_water = np.zeros(grid.n_cells, dtype=bool)
     if descent is None:
         for lake in model.lakes:
             open_water[np.asarray(lake.cells, dtype=np.int64)] = True
+        active = (np.atleast_2d(np.asarray(model.column.idomain)) > 0).any(axis=0)
+        store.write_field("catchment_fraction", active.astype(np.float64))
     else:
         open_water = np.asarray(descent.lake_of) >= 0
         diagonals = resolve_diagonal_neighbors(
             geometry(grid).padded, n_cells=grid.n_cells, requested=True
         )
+        store.write_field("descent_receiver", np.asarray(descent.receiver, dtype=np.int64))
         receiver_attrs: dict[str, object] = {
-            "long_name": "Receiver cell of the descent",
             "adjacency": "shared_nodes" if diagonals else "shared_faces",
             "epsilon": float(descent.epsilon),
             "n_raised": int(descent.n_raised),
@@ -210,87 +272,98 @@ def _write_descent(store: FolderStore, grid: Grid, model: Model) -> None:
             "max_lake_flood_m": float(descent.max_lake_flood_m),
             "max_pinned_raise_m": float(descent.max_pinned_raise_m),
         }
+        if descent.basin_outlet is not None:
+            receiver_attrs["outlet_face"] = int(descent.basin_outlet)
+        store.root()["descent_receiver"].attrs.update(receiver_attrs)
+
         descent_arrays = {
-            "descent_receiver": (descent.receiver, "int64", receiver_attrs),
             "descent_surface": (
                 descent.surface,
                 "float64",
-                {"long_name": "Filled surface of the descent"},
+                {"long_name": "Filled surface altitude of the descent", "units": "m"},
             ),
             "descent_base_level": (
                 descent.base_level,
                 "bool",
-                {"long_name": "Seeds of the descent, the rim and the constant-head cells"},
+                {
+                    "long_name": "Seeds of the descent: domain rim and constant-head cells",
+                    "units": "1",
+                },
             ),
             "descent_constant_head": (
                 descent.constant_head,
                 "bool",
-                {"long_name": "Constant-head cells, where water leaves the model"},
+                {"long_name": "Constant-head cells where water leaves the model", "units": "1"},
             ),
             "descent_raised": (
                 descent.raised,
                 "bool",
-                {"long_name": "Cells the descent raised"},
+                {"long_name": "Cells raised by depression filling", "units": "1"},
             ),
             "descent_channel": (
                 descent.channel,
                 "bool",
-                {"long_name": "Cells of the channel tree"},
+                {"long_name": "Cells belonging to the channel tree", "units": "1"},
             ),
             "descent_pinned": (
                 descent.pinned,
                 "bool",
-                {"long_name": "Cells draining to their pin"},
+                {"long_name": "Cells draining to their pinned channel", "units": "1"},
             ),
         }
         for name, (values, dtype, attrs) in descent_arrays.items():
-            store.write_array(f"mesh/{name}", np.asarray(values, dtype=dtype), ("face",), attrs)
+            store.write_array(name, np.asarray(values, dtype=dtype), ("face",), attrs | face_meta)
         feet = np.unique(np.asarray(descent.dam_foot, dtype=np.int64))
         store.write_array(
-            "mesh/descent_dam_foot",
+            "descent_dam_foot",
             feet,
             ("record",),
-            {"long_name": "Cells below the dams, where the stream under a lake starts"},
+            {"long_name": "Cells below dams where the stream under a lake starts", "units": "1"},
         )
         if descent.basin is not None:
             store.write_array(
-                "mesh/descent_basin",
+                "descent_basin",
                 np.asarray(descent.basin, dtype=bool),
                 ("face",),
                 {
-                    "long_name": "Basin of the descent at the catchment outlet",
+                    "long_name": "Basin of the descent draining to the catchment outlet",
+                    "units": "1",
                     "descent_outlet": int(descent.basin_outlet),
                     "basin_rule": str(descent.basin_rule),
                     "basin_area_m2": float(descent.basin_area_m2),
-                    "basin_seeded_at_outlet": bool(descent.basin_seeded_at_outlet),
-                    "basin_version": BASIN_VERSION,
+                    "basin_seeded_at_outlet": int(bool(descent.basin_seeded_at_outlet)),
+                    "basin_version": FORMAT,
+                    **face_meta,
                 },
             )
-        # The fraction weighs the cells inside the delineated catchment, so it is
-        # stored only when a basin exists.
-        if descent.basin is not None and descent.catchment_fraction is not None:
-            store.write_array(
-                "mesh/catchment_fraction",
-                np.asarray(descent.catchment_fraction, dtype=np.float64),
-                ("face",),
-                {
-                    "long_name": "Share of the cell area inside the delineated catchment polygon",
-                    "units": "1",
-                },
+        if descent.catchment_fraction is not None:
+            fraction = np.asarray(descent.catchment_fraction, dtype=np.float64)
+        elif descent.basin is not None:
+            fraction = np.asarray(descent.basin, dtype=np.float64)
+        else:
+            fraction = (
+                (np.atleast_2d(np.asarray(model.column.idomain)) > 0).any(axis=0).astype(np.float64)
             )
+        store.write_field("catchment_fraction", fraction)
+
+    _write_mean_recharge(store, grid, model, open_water)
     store.write_array(
-        "mesh/open_water",
+        "open_water",
         open_water,
         ("face",),
-        {"long_name": "Cells whose surface-water extent is an input of the model"},
+        {
+            "long_name": "Cells whose surface-water extent is an input of the model",
+            "units": "1",
+            **face_meta,
+        },
     )
 
 
-def _write_geographic(store: FolderStore, site: Site) -> None:
-    """The rasters of the geographic step under `geographic/`, each on its own x/y grid."""
+def _write_terrain(store: FolderStore, site: Site) -> None:
+    """Write terrain rasters under `terrain/<name>/` (`values`, `x`, `y`, `crs`)."""
     fields = geographic_fields(site)
     crs = site.crs or ""
-    cf = _grid_mapping_attrs(crs)
+    cf = crs_attributes(crs)
     geographic = _is_geographic(crs)
     for name in STORED_RASTERS:
         raster = site.rasters.get(name)
@@ -300,11 +373,12 @@ def _write_geographic(store: FolderStore, site: Site) -> None:
         transform = tuple(float(v) for v in raster.transform)
         nodata = float(raster.nodata) if raster.nodata is not None else RASTER_NODATA
         north_up = len(transform) >= 6 and transform[1] == 0.0 and transform[3] == 0.0
-        dims = tuple(f"{name}_dim{i}" for i in range(values.ndim))
+        dims = tuple(f"dim{i}" for i in range(values.ndim))
         if values.ndim >= 2 and north_up:
-            dims = (*dims[:-2], f"{name}_y", f"{name}_x")
+            dims = (*dims[:-2], "y", "x")
         fill = _raster_fill(values.dtype, nodata)
         attrs: dict[str, object] = {
+            "long_name": f"Terrain raster {name}",
             "transform": list(transform),
             "crs": crs,
             "nodata": nodata,
@@ -315,30 +389,34 @@ def _write_geographic(store: FolderStore, site: Site) -> None:
         if values.ndim >= 2 and north_up:
             for axis in "xy":
                 store.write_array(
-                    f"geographic/{name}_{axis}",
+                    f"terrain/{name}/{axis}",
                     np.asarray(fields[f"geographic/{name}_{axis}"], dtype=np.float64),
-                    (f"{name}_{axis}",),
+                    (axis,),
                     {
                         **(_DEGREE_AXES[axis] if geographic else _METRE_AXES[axis]),
-                        "long_name": f"{axis} coordinate of the pixel centre of {name}",
+                        "long_name": f"{axis} coordinate of pixel centre of {name}",
                         "axis": axis.upper(),
                     },
                 )
         if cf:
-            store.write_array(f"geographic/{name}_crs", np.zeros((), dtype="int32"), (), cf)
-            attrs["grid_mapping"] = f"{name}_crs"
+            store.write_array(f"terrain/{name}/crs", np.zeros((), dtype="int32"), (), cf)
+            attrs["grid_mapping"] = "crs"
         store.write_array(
-            f"geographic/{name}", values, dims, attrs, fill_value=fill, compressors=[blosc()]
+            f"terrain/{name}/values",
+            values,
+            dims,
+            attrs,
+            fill_value=fill,
+            compressors=[blosc()],
         )
 
 
 def write_fields(store: FolderStore, site: Site, grid: Grid, model: Model) -> None:
-    """Write the static fields of the run: the CRS, the mesh group, the column, the descent, the rasters."""
-    n_layers = int(np.atleast_2d(np.asarray(model.column.botm)).shape[0])
+    """Write static fields of the run: `crs`, flat UGRID mesh, column, descent, terrain rasters."""
     crs = site.crs or grid.crs
     if crs:
-        store.write_array("crs", np.zeros((), dtype="int32"), (), _root_crs_attrs(str(crs)))
-    _write_mesh(store, grid, n_layers)
-    _write_column(store, model)
-    _write_descent(store, grid, model)
-    _write_geographic(store, site)
+        store.write_array("crs", np.zeros((), dtype="int32"), (), crs_attributes(str(crs)))
+    _write_mesh(store, grid, str(crs) if crs else None)
+    _write_column(store, grid, model)
+    _write_descent(store, grid, model, bool(crs))
+    _write_terrain(store, site)

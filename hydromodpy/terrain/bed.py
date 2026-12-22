@@ -1,4 +1,4 @@
-"""Regularisation of the channel bed along the D8 tree, [geographic.bed_regularization].
+"""Regularisation of the channel bed along the D8 tree, [site.bed].
 
 A raw DEM read along its own channel rises downstream at many pixels. The weighted
 least-squares isotonic regression on the tree of channel pixels moves the bed as little as
@@ -26,9 +26,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from hydromodpy.errors import TerrainError
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT
 
@@ -51,11 +52,9 @@ _POOL_TOL = 1.0e-9
 _CHECK_TOL = 1.0e-9
 
 
-class BedRegularization(BaseModel):
-    """[geographic.bed_regularization] a monotone channel bed fitted with the least change."""
+class Bed(Options):
+    """[site.bed] a monotone channel bed fitted with the least change along the channel tree."""
 
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = Field(False, description="Regularise the channel bed.")
     min_slope: float = Field(1.0e-4, ge=0, description="Smallest bed slope kept, in m/m.")
 
 
@@ -628,7 +627,7 @@ def regularize_bed(
     dem: Raster,
     pointer: Raster,
     channel: np.ndarray,
-    options: BedRegularization,
+    options: Bed,
     barriers: Sequence[Barrier] = (),
     lakes: Sequence = (),
     gap: np.ndarray | None = None,
@@ -636,7 +635,7 @@ def regularize_bed(
 ) -> tuple[Raster, BedReport]:
     """The ground with its channel pixels regularised, and the report. `channel` is the
     boolean mask of the tree, `gap` the notch footprint, `snap_radius` the
-    `[geographic.crossings]` radius that snaps a barrier to the channel. Only pixels that
+    `[site.crossings]` radius that snaps a barrier to the channel. Only pixels that
     are channel, valid and outside every lake enter the tree; the result is the ground
     itself off the tree, on its grid and in its dtype."""
     from rasterio.features import geometry_mask

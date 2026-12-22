@@ -9,7 +9,7 @@ writes the MODPATH 6 inputs there with flopy, and `run` plays the `mp6` binary t
 `MPATH6.LOG` lands in the work folder and never in the folder of the user. `read` turns
 the pathline file into tracks in the CRS of the mesh, in days.
 
-The release cells come from `zone_partic`: `"domain"` (every active cell), `"seepage_clip"`
+The release cells come from `release`: `"domain"` (every active cell), `"seepage_clip"`
 (the cells whose water table reaches the drain bed, clipped by the catchment of the
 descent) or the path of a raster that marks them. Forward particles start at the water
 table: MODPATH measures the vertical position of a particle in an unconfined cell from
@@ -29,7 +29,7 @@ a cell, so no zone stops it.
 
 MODPATH counts x and y from the lower-left corner of the grid and rows of a regular grid
 go from the north, so the corner is added back and the tracks are in the CRS of the mesh.
-MODPATH time is in the unit the DIS file declares; the tracks are stored in days, counted from
+MODPATH time is in the unit the DIS file declares; the tracks are stored in seconds, counted from
 the release of the particles, back in time for a backward run.
 """
 
@@ -39,23 +39,25 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.budget import seepage_mask
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain
+from hydromodpy.model.descent import catchment_cells
+from hydromodpy.options import Options as OptionsBase
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import Sim, bring, execute, work_folder
+from hydromodpy.solvers import Sim, bring, execute, time_limit, work_folder
 from hydromodpy.solvers.transport import (
-    SECONDS_PER_DAY,
     porosity_of,
     require_porosity,
     tracks_of,
     write_tracks,
 )
 from hydromodpy.time import lengths
+from hydromodpy.units import Length
 
 KIND = "transport"
 REQUIRES = (("flow", "modflow_nwt"),)
@@ -63,22 +65,14 @@ SUPPORTS = frozenset()
 MESHES = frozenset({"regular"})
 COLUMN = None
 MUTABLE = frozenset()
-WRITES = (
-    "particle_x",
-    "particle_y",
-    "particle_z",
-    "particle_time",
-    "particle_endpoint_x",
-    "particle_endpoint_y",
-    "particle_endpoint_z",
-    "particle_endpoint_time",
-)
+WRITES = ("particle_tracks",)
+BINARIES = ("mp6",)
 
 TRANSPORT = "modpath"
 """The name of this transport in `TRANSPORTS` and in [transport]."""
 
 SELECTION_SEED = 20261221
-"""Seed of the random draw of `sel_random`, so a run with it releases the same particles."""
+"""Seed of the random draw of `draw`, so a run with it releases the same particles."""
 
 WATER_TABLE_ZLOC = 1.0 - 1.0e-6
 """zloc of a release at the water table. At exactly 1 a particle under a dry layer belongs to
@@ -160,45 +154,30 @@ def seepage_cells(model: Model, watertable: np.ndarray) -> np.ndarray:
     return seepage_mask(np.asarray(watertable, dtype=float), drain_bed(model), 0.0)
 
 
-def catchment_of(model: Model) -> np.ndarray | None:
-    """The catchment of the descent (n,), None when the descent holds none.
-
-    A basin found by the largest-basin rule is not a catchment, the same rule the flow read
-    applies to the budget zones.
-    """
-    descent = model.descent
-    if descent is None or descent.basin is None or descent.basin_rule == "largest_basin":
-        return None
-    mask = np.asarray(descent.basin, dtype=bool)
-    return mask if mask.any() else None
-
-
 def release_mask(
     model: Model, options: Options, call: Call, watertable: np.ndarray, active: np.ndarray
 ) -> np.ndarray:
-    """The release cells of `zone_partic` (n,), always inside the wet cells of the flow.
+    """The release cells of `release` (n,), always inside the wet cells of the flow.
 
     `active` is the (n,) mask of the cells that hold water and whose ibound is above zero, so
     neither a dry cell nor a constant-head one is a release cell. A raster is read on the
     solver grid, row 0 north, and marks the release cells where it is above zero; its path
     is relative to the root of the call.
     """
-    if options.zone_partic == "domain":
+    if options.release == "domain":
         mask = active
-    elif options.zone_partic == "seepage_clip":
+    elif options.release == "seepage_clip":
         mask = seepage_cells(model, watertable)
-        catchment = catchment_of(model)
+        catchment = catchment_cells(model.descent)
         if catchment is not None:
             mask = mask & catchment
     else:
         import rasterio
 
-        path = Path(options.zone_partic)
-        if not path.is_absolute():
-            path = Path(call.root) / path
+        path = Path(call.root) / options.release
         if not path.is_file():
             raise SolverError(
-                f"zone_partic = '{options.zone_partic}' is no raster under {call.root}; "
+                f"release = '{options.release}' is no raster under {call.root}; "
                 "write 'domain', 'seepage_clip', or the path of a raster",
                 code="E405",
             )
@@ -215,7 +194,7 @@ def release_mask(
     mask = mask & active
     if not mask.any():
         raise SolverError(
-            f"zone_partic = '{options.zone_partic}' marks no active cell, so no particle "
+            f"release = '{options.release}' marks no active cell, so no particle "
             "would be released; widen the release zone",
             code="E405",
         )
@@ -258,7 +237,7 @@ def starting_locations(
         if options.zloc_div and options.cell_div > 1:
             zlocs = (np.arange(options.cell_div) + 0.5) / options.cell_div
         else:
-            zlocs = np.array([WATER_TABLE_ZLOC if options.track_dir == "forward" else 0.5])
+            zlocs = np.array([WATER_TABLE_ZLOC if options.direction == "forward" else 0.5])
         k_cell = np.repeat(table_layer[None, :], zlocs.size, axis=0)  # (nz, ncell)
         z_cell = np.repeat(zlocs[:, None], cells.size, axis=1)
     else:
@@ -300,24 +279,24 @@ def starting_locations(
     return rows
 
 
-def select_rows(count: int, sel_random: int | None, sel_slice: int | None) -> np.ndarray:
+def select_rows(count: int, draw: int | None, every: int | None) -> np.ndarray:
     """The indices of the release rows to keep, in release order.
 
-    `sel_random` draws that many rows without replacement with SELECTION_SEED, so a run
-    repeats; `sel_slice` then keeps one row of every `sel_slice`.
+    `draw` draws that many rows without replacement with SELECTION_SEED, so a run
+    repeats; `every` then keeps one row of every `every`.
     """
     idx = np.arange(count)
-    if sel_random is not None:
-        if sel_random >= count:
+    if draw is not None:
+        if draw >= count:
             raise SolverError(
-                f"sel_random = {sel_random} but the release holds {count} particles; lower "
-                "sel_random below the number of released particles",
+                f"draw = {draw} but the release holds {count} particles; lower "
+                "draw below the number of released particles",
                 code="E405",
             )
-        idx = np.random.default_rng(SELECTION_SEED).choice(count, size=sel_random, replace=False)
+        idx = np.random.default_rng(SELECTION_SEED).choice(count, size=draw, replace=False)
         idx.sort()
-    if sel_slice is not None:
-        idx = idx[::sel_slice]
+    if every is not None:
+        idx = idx[::every]
     return idx
 
 
@@ -342,14 +321,14 @@ def dis_time_unit_s(dis: Path) -> float:
     )
 
 
-def reference_time_s(model: Model, track_dir: str) -> float:
+def reference_time_s(model: Model, direction: str) -> float:
     """The MODPATH reference time in s: 0 forward, the end of the last period backward.
 
     A forward run releases its particles at the start of the flow and tracks them to its
     end; a backward run releases them at the end of the last stress period and tracks them
     back to where the water entered, tracking time counting from that reference.
     """
-    if track_dir == "forward":
+    if direction == "forward":
         return 0.0
     return float(lengths(model.time).sum())
 
@@ -384,39 +363,39 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
 # --- the solver ----------------------------------------------------------------------------
 
 
-class Options(BaseModel):
-    """[transport.modpath] the release of the particles and the tracking direction."""
+class Options(OptionsBase):
+    """[transport.<label>] with solver = "modpath": the release of the particles and the direction."""
 
-    model_config = ConfigDict(extra="forbid")
-    zone_partic: str = Field(
+    solver: Literal["modpath"] = "modpath"
+    release: Literal["domain", "seepage_clip"] | Path = Field(
         "domain",
         description="Where particles are released: 'domain', 'seepage_clip', or the path of "
         "a raster that marks the release cells.",
     )
-    track_dir: Literal["forward", "backward"] = Field(
+    direction: Literal["forward", "backward"] = Field(
         "forward", description="Tracking direction: with the flow, or against it."
     )
-    bore_depth: list[float] | None = Field(
+    bore_depth: list[Length] | None = Field(
         None, description="Depths under the ground where the particles are released, m."
     )
     cell_div: int = Field(1, ge=1, description="Particles per cell axis in each cell.")
     zloc_div: bool = Field(
         False, description="Divide the water of the release layer by cell_div as well."
     )
-    sel_random: int | None = Field(
+    draw: int | None = Field(
         None, ge=1, description="Draw this many released particles at random, without replacement."
     )
-    sel_slice: int | None = Field(
+    every: int | None = Field(
         None, ge=1, description="Keep one released particle of every this many, in release order."
     )
     porosity: float | None = Field(None, gt=0, le=1, description="Effective porosity, -.")
 
-    @field_validator("track_dir", mode="before")
+    @field_validator("direction", mode="before")
     @classmethod
     def _refuse_custom(cls, value: object) -> object:
         if isinstance(value, str) and value.strip().lower() == "custom":
             raise ValueError(
-                "track_dir = 'custom' gives MODPATH no starting location, so no particle would "
+                "direction = 'custom' gives MODPATH no starting location, so no particle would "
                 "be released; write 'forward' or 'backward'"
             )
         return value
@@ -438,20 +417,20 @@ class Options(BaseModel):
         return self
 
 
-def foresee(model: Model, options: Options) -> None:
+def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a run MODPATH can say nothing about."""
-    require_porosity(options.porosity, model, TRANSPORT)
+    require_porosity(options.porosity, model, label)
     drained = any(isinstance(boundary, Drain) for boundary in model.boundaries)
     dry = model.recharge is None or not np.any(model.recharge)
-    if options.track_dir == "forward" and drained and dry:
+    if options.direction == "forward" and drained and dry:
         raise SolverError(
             "modpath stops a particle in a seepage cell whose drain takes at least the recharge "
-            "of the cell, and this run has no recharge; set [flow.sinks_sources.recharge]",
+            "of the cell, and this run has no recharge; set [model] recharge",
             code="E407",
         )
 
 
-def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
+def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
     """Build the MODPATH 6 deck of the solved flow in a work folder, without running it.
 
     The files of the flow are brought into the work folder, the MODPATH inputs are written
@@ -464,7 +443,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     import flopy
 
     flow = upstream[0]
-    forward = options.track_dir == "forward"
+    forward = options.direction == "forward"
     if model.grid.engine != "regular" or model.grid.shape is None:
         raise SolverError(
             f"modpath reads the DIS grid of MODFLOW-NWT and this mesh engine is "
@@ -478,7 +457,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             code="E407",
         )
     foresee(model, options)
-    porosity = porosity_of(options.porosity, model, TRANSPORT)
+    porosity = porosity_of(options.porosity, model, label or TRANSPORT)
     name = str(flow.native["name"])
     sim_name = str(flow.native["sim_name"])
     with work_folder(call, f"{name}_modpath") as folder:
@@ -487,7 +466,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             if not (folder / f"{sim_name}{extension}").is_file():
                 raise SolverError(
                     f"the transport reads {sim_name}{extension} of its flow, which is gone; set "
-                    "[simulation.results] keep_solver_files = true",
+                    "[run] keep_solver_files = true",
                     code="E406",
                 )
         mf = flopy.modflow.Modflow.load(
@@ -516,8 +495,8 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         )
         mp.array_free_format = True
         sentinels = (
-            float(flow.options.runtime.bas.hnoflo),
-            float(flow.options.runtime.upw.hdry),
+            float(flow.options.hnoflo),
+            float(flow.options.hdry),
         )
         heads_file = flopy.utils.HeadFile(str(folder / f"{sim_name}.hds"))
         try:
@@ -541,7 +520,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         holds_water = (ibound > 0).any(axis=0) & np.isfinite(watertable)
         mask = release_mask(model, options, call, watertable, holds_water)
         rows = starting_locations(model, options, mask, head)
-        rows = rows[select_rows(rows.size, options.sel_random, options.sel_slice)]
+        rows = rows[select_rows(rows.size, options.draw, options.every)]
         porosity = porosity.reshape(nlay, nrow, ncol)
         flopy.modpath.Modpath6Bas(
             mp,
@@ -559,7 +538,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         )
         track, stops = (1, 2) if forward else (2, 1)
         unit_s = dis_time_unit_s(folder / f"{sim_name}.dis")
-        ref_time = reference_time_s(model, options.track_dir) / unit_s
+        ref_time = reference_time_s(model, options.direction) / unit_s
         # pathline output, weak sinks and weak sources passed, a single reference time,
         # tracking extended past a steady first or last period, starting locations file,
         # one record per time step, no budget output, the zone array below or none, no retardation.
@@ -583,6 +562,8 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     native = {
         "name": name,
         "sim_name": sim_name,
+        "label": label or "particles",
+        "flow_options": upstream[0].options,
         "mp": mp,
         "exe": exe,
         "origin": grid_origin(model.grid),
@@ -605,22 +586,19 @@ def run(sim: Sim, on_step=None) -> Sim:
         [native["exe"], f"{native['sim_name']}.mpsim"],
         sim.folder,
         sim.call,
-        sim.call.bounds.seconds,
+        time_limit(native["flow_options"], sim.call),
         "MODPATH 6",
     )
     return sim
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Store the tracks of the pathline file: positions in the CRS of the mesh, time in days.
-
-    The endpoint fields are the last recorded position of each particle, where it stopped.
-    """
+    """Store the tracks of the pathline file in `tables/particle_tracks.parquet` (times in s)."""
     import flopy
 
     native = sim.native
     written = set(WRITES) if keep is None else keep
-    if "particle_x" not in written:
+    if "particle_tracks" not in written:
         return
     pathline = sim.folder / f"{native['sim_name']}.mppth"
     if not pathline.is_file():
@@ -632,7 +610,7 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
     if not particles:
         raise SolverError(f"the pathline file {pathline.name} holds no particle", code="E406")
     x0, y0 = native["origin"]
-    to_days = native["dis_unit_s"] / SECONDS_PER_DAY
+    to_seconds = native["dis_unit_s"]
     ids = np.concatenate(
         [np.full(len(part), part["particleid"][0], dtype=np.int64) for part in particles]
     )
@@ -640,6 +618,8 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
         "x": np.concatenate([part["x"] for part in particles]) + x0,
         "y": np.concatenate([part["y"] for part in particles]) + y0,
         "z": np.concatenate([part["z"] for part in particles]),
-        "time": np.concatenate([part["time"] for part in particles]) * to_days,
+        "time": np.concatenate([part["time"] for part in particles]) * to_seconds,
     }
-    write_tracks(store, tracks_of(ids, columns))
+    write_tracks(
+        store, tracks_of(ids, columns), transport_name=str(sim.native.get("label", TRANSPORT))
+    )

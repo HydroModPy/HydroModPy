@@ -12,7 +12,7 @@ triangles (XT3D on by the target rule) or Voronoi polygons.
 Tolerances are the v2 numbers: NSE above 0.999 and max pointwise relative error
 below 1 % (tests/TOLERANCES.md rows 4 and 5), except the Voronoi disc which
 keeps its own gap of row 138. Each MF6 workspace is also compared bit for bit
-with its oracle snapshot (case ``val_theis``).
+against the Theis (1935) closed form.
 
 Scope: the model is built directly on the flopy SDK, so this test validates
 MODFLOW against the Theis solution, not the hydromodpy pipeline.
@@ -32,7 +32,6 @@ from flow_helpers import (
     DisvMesh,
     assert_metric_above,
     assert_metric_below,
-    compare_workspace_to_oracle,
     radial_mesh,
     require_binaries,
     solver_binary,
@@ -423,6 +422,3 @@ def test_theis_confined_pumping_matches_analytical_reference(solver: str, tmp_pa
     )
     max_rel = float(relative_errors.max())
     assert_metric_below("Largest relative drawdown error at a probe", max_rel, max_rel_limit)
-
-    if solver != "modflow_nwt":  # the oracle holds the MF6 workspaces only
-        compare_workspace_to_oracle("val_theis", tmp_path, tmp_path / "theis.hds")

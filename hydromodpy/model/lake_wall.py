@@ -287,8 +287,7 @@ def resolve_wall(
             )
         if outlet_xy is None:
             raise ConfigError(
-                f"{where} auto needs the catchment outlet; only from_outlet_coord catchments "
-                "expose x_outlet/y_outlet. Give an explicit line instead.",
+                f"{where} auto = true needs [site] outlet; give an explicit line instead.",
                 code="E101",
             )
         trace = auto_dam_axis(polygon, outlet_xy)
@@ -323,17 +322,15 @@ def mesh_lines(
     walls: dict[str, WallLine] = {}
     polys: dict[str, BaseGeometry | None] = {}
     for lake_id, options in lakes.items():
-        if not options.enabled:
-            continue
         polygon = polygons.get(lake_id)
         wall_cfg = options.cutoff_wall
-        if wall_cfg is not None and wall_cfg.enabled:
+        if wall_cfg is not None:
             wall = resolve_wall(
                 wall_cfg,
                 folder,
                 polygon,
                 outlet_xy,
-                where=f"flow.sinks_sources.lakes.{lake_id}.cutoff_wall",
+                where=f"model.lakes.{lake_id}.cutoff_wall",
                 crs=crs,
             )
             walls[lake_id] = wall
@@ -527,14 +524,12 @@ def _wall_openings(
     inactive = np.asarray(column.idomain) <= 0
     options = wall.options
     stations = vertex_stations(wall.trace)
-    depths = None if options.depths is None else [float(d) for d in options.depths]
+    depths = options.depth
     unbarred = 0
     for face in faces:
         if (face.cell_a, face.cell_b) not in shore:
             continue
-        band = barrier_band(
-            face, top, depths, stations, options.crest_elevation, options.base_elevation
-        )
+        band = barrier_band(face, top, depths, stations, options.crest, options.base)
         layers = face_layers(face, band, top, botm, inactive, int(botm.shape[0]))[0]
         if any((lay, face.cell_a, face.cell_b) not in rows for lay in layers):
             unbarred += 1

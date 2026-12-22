@@ -10,96 +10,124 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, PositiveInt, model_validator
 
+from hydromodpy.options import Options
 from hydromodpy.units import Length
 
 DEM_NODATA = -9999.0
 """No-data value of a DEM raster that declares none, in m."""
 
 
-class SyntheticGrid(BaseModel):
-    """[geographic.synthetic.grid] the raster of a synthetic site."""
+SYNTHETIC_CRS = "EPSG:2154"
+"""CRS of a synthetic site when [site] gives none."""
 
-    model_config = ConfigDict(extra="forbid")
-    length_x: Length = Field(100.0, gt=0, description="Width of the domain, in m.")
-    length_y: Length = Field(1.0, gt=0, description="Height of the domain, in m.")
-    nx: int = Field(100, gt=0, description="Number of raster columns.")
-    ny: int = Field(1, gt=0, description="Number of raster rows, 1 makes a cross-section.")
-    xmin: float = Field(0.0, description="West edge, in m.")
-    ymin: float = Field(0.0, description="South edge, in m.")
-    crs: str = Field("EPSG:2154", description="Projected CRS of the site.")
-    nodata: float = Field(DEM_NODATA, description="No-data value of the raster.")
+SHAPE_KEYS = {
+    "flat": frozenset({"base_elevation"}),
+    "linear": frozenset({"base_elevation", "right_to_left_amplitude"}),
+    "radial_island": frozenset(
+        {"base_elevation", "island_radius", "crest_elevation", "center_x", "center_y"}
+    ),
+}
+"""The height keys each shape of a synthetic site reads."""
+
+
+Side = Annotated[Length, Field(gt=0)]
+"""A side of the domain, m."""
+
+
+class SyntheticDomain(Options):
+    """[site.synthetic] a rectangle whose elevation is an analytical shape.
+
+    `shape` picks the law; the heights of the shape sit beside it, and a height the shape
+    does not read is refused by name.
+    """
+
+    size: tuple[Side, Side] = Field((100.0, 1.0), description="Domain [length_x, length_y], in m.")
+    cells: tuple[PositiveInt, PositiveInt] = Field(
+        (100, 1), description="Raster [nx, ny]; ny = 1 makes a cross-section."
+    )
+    corner: tuple[float, float] = Field(
+        (0.0, 0.0), description="[xmin, ymin] of the south-west corner, in m."
+    )
+    shape: Literal["flat", "linear", "radial_island"] = Field(
+        "flat", description="The law of the elevation: a plane, or an island cone."
+    )
+    base_elevation: float | None = Field(
+        None,
+        description="Elevation of the flat ground or of the east edge of the plane, 20 m when unset, "
+        "or of the sea floor, -1 m when unset.",
+    )
+    right_to_left_amplitude: float = Field(
+        0.0, description="Rise from the east to the west edge, in m, shape 'linear' only."
+    )
+    island_radius: Length | None = Field(
+        None,
+        gt=0,
+        description="Shoreline radius in m, 35 % of the smallest side by default, shape 'radial_island' only.",
+    )
+    crest_elevation: float = Field(
+        10.0, description="Elevation at the island centre, in m, shape 'radial_island' only."
+    )
+    center_x: Length | None = Field(
+        None,
+        description="x of the island centre in m, the grid middle by default, shape 'radial_island' only.",
+    )
+    center_y: Length | None = Field(
+        None,
+        description="y of the island centre in m, the grid middle by default, shape 'radial_island' only.",
+    )
 
     @model_validator(mode="after")
-    def _square_cells(self) -> SyntheticGrid:
-        if abs(self.length_x / self.nx - self.length_y / self.ny) > 1e-12:
+    def _square_cells(self) -> SyntheticDomain:
+        if abs(self.size[0] / self.cells[0] - self.size[1] / self.cells[1]) > 1e-12:
             raise ValueError(
-                "a synthetic site needs square cells, so length_x / nx must equal "
-                "length_y / ny. Change nx or ny"
+                "a synthetic site needs square cells, so size[0] / cells[0] must equal "
+                "size[1] / cells[1]. Change cells"
             )
         return self
 
-
-class FlatTopography(BaseModel):
-    """One constant elevation."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["flat"] = "flat"
-    base_elevation: float = Field(20.0, description="Elevation of the ground, in m.")
-
-
-class LinearTopography(BaseModel):
-    """A plane that rises from right (east) to left (west)."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["linear"] = "linear"
-    base_elevation: float = Field(20.0, description="Elevation on the east edge, in m.")
-    right_to_left_amplitude: float = Field(
-        0.0, description="Rise from the east to the west edge, in m."
-    )
-
-
-class RadialIslandTopography(BaseModel):
-    """A circular island in a sea of constant depth."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["radial_island"] = "radial_island"
-    base_elevation: float = Field(-1.0, lt=0, description="Sea floor elevation, in m.")
-    island_radius: Length | None = Field(
-        None, gt=0, description="Shoreline radius in m, 35 % of the smallest length by default."
-    )
-    crest_elevation: float = Field(10.0, gt=0, description="Elevation at the centre, in m.")
-    center_x: Length | None = Field(
-        None, description="x of the centre in m, the grid middle by default."
-    )
-    center_y: Length | None = Field(
-        None, description="y of the centre in m, the grid middle by default."
-    )
-
-
-class SyntheticSite(BaseModel):
-    """[geographic.synthetic] a rectangle with an analytical topography."""
-
-    model_config = ConfigDict(extra="forbid")
-    case_id: str = Field("flat20", description="Name of the synthetic site.")
-    grid: SyntheticGrid = Field(default_factory=SyntheticGrid)
-    topography: FlatTopography | LinearTopography | RadialIslandTopography = Field(
-        default_factory=FlatTopography, discriminator="kind"
-    )
+    @model_validator(mode="after")
+    def _keys_of_the_shape(self) -> SyntheticDomain:
+        """Refuse a height the shape does not read, and the island bounds."""
+        written = self.model_fields_set - {"size", "cells", "corner", "shape"}
+        unknown = sorted(written - SHAPE_KEYS[self.shape])
+        if unknown:
+            raise ValueError(
+                f"site.synthetic.{unknown[0]} is read by another shape than {self.shape!r}, delete it"
+            )
+        if self.base_elevation is None:
+            self.__dict__["base_elevation"] = -1.0 if self.shape == "radial_island" else 20.0
+        if self.shape == "radial_island":
+            if not self.base_elevation < 0.0:
+                raise ValueError(
+                    "site.synthetic.base_elevation must be < 0 for shape 'radial_island', "
+                    "so the sea floor stays submerged"
+                )
+            if not self.crest_elevation > 0.0:
+                raise ValueError(
+                    "site.synthetic.crest_elevation must be > 0 for shape 'radial_island'"
+                )
+            if not self.crest_elevation > self.base_elevation:
+                raise ValueError(
+                    "site.synthetic.crest_elevation must be above base_elevation for shape 'radial_island'"
+                )
+        return self
 
 
 @dataclass(frozen=True)
 class Raster:
-    """One band of a raster in memory: values, affine transform, CRS and no-data."""
+    """One band of a raster in memory: values, affine transform, CRS, no-data, and the name its
+    source declared (a layer base, a property map), empty for the others."""
 
     values: np.ndarray
     transform: tuple[float, float, float, float, float, float]
     crs: str | None
     nodata: float | None
+    name: str = ""
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -166,47 +194,52 @@ def window_of(raster: Raster, site: Site) -> np.ndarray:
     return raster.values[row : row + rows, col : col + cols]
 
 
-def topography(options: SyntheticSite) -> np.ndarray:
+def topography(domain: SyntheticDomain) -> np.ndarray:
     """Elevation of each cell of a synthetic site, float64, row 0 at the north: the flat
     base, the plane rising to the west, or the cone of the island (crest at the centre,
     shoreline at `island_radius`, sea floor outside)."""
-    g, t = options.grid, options.topography
-    nrow, ncol = g.ny, g.nx
-    if t.kind == "flat":
-        return np.full((nrow, ncol), float(t.base_elevation), dtype=float)
-    if t.kind == "linear":
+    length_x, length_y = float(domain.size[0]), float(domain.size[1])
+    nx, ny = domain.cells
+    nrow, ncol = ny, nx
+    if domain.shape == "flat":
+        return np.full((nrow, ncol), float(domain.base_elevation), dtype=float)
+    if domain.shape == "linear":
         coord = np.zeros((1,)) if ncol == 1 else np.linspace(1.0, 0.0, ncol, dtype=float)
         coord = np.broadcast_to(coord, (nrow, ncol)).copy()
-        return float(t.base_elevation) + float(t.right_to_left_amplitude) * coord
-    dx, dy = g.length_x / g.nx, g.length_y / g.ny
-    x = g.xmin + (np.arange(ncol, dtype=float) + 0.5) * dx
-    y = g.ymin + (np.arange(nrow, dtype=float) + 0.5) * dy
+        return float(domain.base_elevation) + float(domain.right_to_left_amplitude) * coord
+    dx, dy = length_x / nx, length_y / ny
+    xmin, ymin = float(domain.corner[0]), float(domain.corner[1])
+    x = xmin + (np.arange(ncol, dtype=float) + 0.5) * dx
+    y = ymin + (np.arange(nrow, dtype=float) + 0.5) * dy
     xx, yy = np.meshgrid(x, y)
-    cx = t.center_x if t.center_x is not None else 0.5 * (g.xmin + (g.xmin + g.length_x))
-    cy = t.center_y if t.center_y is not None else 0.5 * (g.ymin + (g.ymin + g.length_y))
-    radius = t.island_radius if t.island_radius is not None else 0.35 * min(g.length_x, g.length_y)
+    cx = domain.center_x if domain.center_x is not None else xmin + 0.5 * length_x
+    cy = domain.center_y if domain.center_y is not None else ymin + 0.5 * length_y
+    radius = (
+        domain.island_radius if domain.island_radius is not None else 0.35 * min(length_x, length_y)
+    )
     rr = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    land = t.crest_elevation * np.sqrt(np.maximum(0.0, 1.0 - (rr / radius) ** 2))
-    return np.where(rr <= radius, land, t.base_elevation)
+    land = domain.crest_elevation * np.sqrt(np.maximum(0.0, 1.0 - (rr / radius) ** 2))
+    return np.where(rr <= radius, land, domain.base_elevation)
 
 
-def synthetic_site(options: SyntheticSite, crs: str | None = None) -> Site:
+def synthetic_site(domain: SyntheticDomain, crs: str | None = None) -> Site:
     """The site of a synthetic case: its formula DEM and the rectangle as outline."""
     from shapely.geometry import box
 
-    g = options.grid
-    dx, dy = float(g.length_x) / float(g.nx), float(g.length_y) / float(g.ny)
-    xmax, ymax = g.xmin + g.length_x, g.ymin + g.length_y
+    length_x, length_y = float(domain.size[0]), float(domain.size[1])
+    nx, ny = domain.cells
+    xmin, ymin = float(domain.corner[0]), float(domain.corner[1])
+    xmax, ymax = xmin + length_x, ymin + length_y
     return Site(
-        dem=topography(options),
-        xmin=float(g.xmin),
-        ymax=float(ymax),
-        dx=dx,
-        dy=dy,
-        crs=crs or g.crs,
-        nodata=float(g.nodata),
-        outline=box(g.xmin, g.ymin, xmax, ymax),
-        name=options.case_id,
+        dem=topography(domain),
+        xmin=xmin,
+        ymax=ymax,
+        dx=length_x / nx,
+        dy=length_y / ny,
+        crs=crs or SYNTHETIC_CRS,
+        nodata=DEM_NODATA,
+        outline=box(xmin, ymin, xmax, ymax),
+        name="site",
         synthetic=True,
     )
 

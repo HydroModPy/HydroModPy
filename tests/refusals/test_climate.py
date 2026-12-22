@@ -30,7 +30,7 @@ def req(root: Path, variable="recharge", start=None, end=None, bbox=None, crs="E
             "does not serve",
         ),
         (
-            climate.EtpData,
+            climate.PetData,
             {"sources": [{"source": "sim2", "components": ["total"]}]},
             "no components",
         ),
@@ -39,12 +39,12 @@ def req(root: Path, variable="recharge", start=None, end=None, bbox=None, crs="E
             {"sources": [{"source": "sim2", "components": ["rain"]}]},
             "unknown",
         ),
-        (climate.EtpData, {"sources": [{"source": "sim2"}], "formula": "oudin"}, "one of the two"),
+        (climate.PetData, {"sources": [{"source": "sim2"}], "formula": "oudin"}, "one of the two"),
         (climate.WindData, {"sources": [{"source": "file"}]}, "needs 'path'"),
         (climate.WindData, {"sources": [{"source": "sim2", "path": "a.nc"}]}, "reads no file"),
         (climate.WindData, {"sources": [{"source": "explore2"}]}, "needs 'path'"),
         (climate.WindData, {"sources": [{"source": "custom", "path": "a"}]}, "source"),
-        (climate.WindData, {"date_start": "2020-01-01"}, "date_end is missing"),
+        (climate.WindData, {"start": "2020-02-01", "end": "2020-01-01"}, "must be before end"),
         (
             recharge.RechargeData,
             {"sources": [{"source": "synthetic", "values": [1], "amplitude": 1}]},
@@ -68,37 +68,38 @@ def test_a_section_refuses(section, body, words):
         section.model_validate(body)
 
 
-def test_volume_closure_needs_its_factor_and_a_gauge_for_a_window():
-    with pytest.raises(ValidationError, match="turns on only with factor"):
-        climate.VolumeClosureOptions.model_validate({})
-    with pytest.raises(ValidationError, match="window is read only"):
-        climate.VolumeClosureOptions.model_validate(
-            {"factor": 1.1, "window": {"start": "2010-01-01", "end": "2011-01-01"}}
-        )
-    with pytest.raises(ValidationError, match="swap the two dates"):
-        climate.VolumeClosureOptions.model_validate(
-            {"factor": "gauge", "window": {"start": "2012-01-01", "end": "2011-01-01"}}
-        )
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ({"factor": 1.1, "start": "2010-01-01"}, "start goes with station, not with factor"),
+        ({"factor": 1.1, "station": "J001"}, "station"),
+        ({"factor": 0.0}, "greater than 0"),
+        ({"start": "2012-01-01", "end": "2011-01-01"}, "swap them"),
+    ],
+)
+def test_a_closure_refuses(body, words):
+    with pytest.raises(ValidationError, match=words):
+        climate.ClosureOptions.model_validate(body)
 
 
 def test_a_sim2_call_needs_a_period_and_a_box(scratch):
-    fn = climate.SOURCES["etp_sim2"]
+    fn = climate.SOURCES["pet_sim2"]
     spec = climate.Sim2Series(source="sim2")
     call = Call.bounded(scratch, hosts=())
     with pytest.raises(DataError) as caught:
-        fn(spec, req(scratch, "etp", bbox=(0, 0, 1, 1)), call)
+        fn(spec, req(scratch, "pet", bbox=(0, 0, 1, 1)), call)
     assert caught.value.code == "E207"
     with pytest.raises(DataError) as caught:
-        fn(spec, req(scratch, "etp", *RUN), call)
+        fn(spec, req(scratch, "pet", *RUN), call)
     assert caught.value.code == "E207"
 
 
 def test_a_sim2_miss_is_refused_at_the_host_in_an_offline_call(scratch):
-    fn = climate.SOURCES["etp_sim2"]
+    fn = climate.SOURCES["pet_sim2"]
     with pytest.raises(ConfigError) as caught:
         fn(
             climate.Sim2Series(source="sim2"),
-            req(scratch, "etp", *RUN, bbox=(1.0, 1.0, 2.0, 2.0)),
+            req(scratch, "pet", *RUN, bbox=(1.0, 1.0, 2.0, 2.0)),
             Call.bounded(scratch, hosts=()),
         )
     assert caught.value.code == "E107" and "api.geosas.fr" in str(caught.value)
@@ -106,10 +107,10 @@ def test_a_sim2_miss_is_refused_at_the_host_in_an_offline_call(scratch):
 
 def test_a_box_in_another_crs_is_refused(scratch):
     with pytest.raises(DataError) as caught:
-        fn = climate.SOURCES["etp_sim2"]
+        fn = climate.SOURCES["pet_sim2"]
         fn(
             climate.Sim2Series(source="sim2"),
-            req(scratch, "etp", *RUN, bbox=(1.0, 1.0, 2.0, 2.0), crs="EPSG:4326"),
+            req(scratch, "pet", *RUN, bbox=(1.0, 1.0, 2.0, 2.0), crs="EPSG:4326"),
             Call.local(scratch),
         )
     assert caught.value.code == "E207"
@@ -131,7 +132,7 @@ def test_a_station_absent_from_the_location_file_is_refused(scratch):
     )
     with pytest.raises(DataError, match="absent from") as caught:
         climate.SOURCES["recharge_file"](
-            climate.FileSeries(source="file", path=Path("."), station_ids=["NOPE"]),
+            climate.FileSeries(source="file", path=Path("."), stations=["NOPE"]),
             req(scratch, "recharge", *RUN),
             Call.local(scratch),
         )
@@ -146,7 +147,7 @@ def test_the_source_unit_of_a_climate_chronicle_is_left_to_the_grids(scratch):
         "datetime,value\n2020-01-01,1\n"
     )
     loaded = climate.SOURCES["recharge_file"](
-        climate.FileSeries(source="file", path=Path("."), source_unit="m/s"),
+        climate.FileSeries(source="file", path=Path("."), unit="m/s"),
         req(scratch),
         Call.local(scratch),
     )

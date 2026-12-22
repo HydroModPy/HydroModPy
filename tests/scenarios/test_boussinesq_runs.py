@@ -11,12 +11,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
-import zarr
 
 from hydromodpy.config.load import load
 from hydromodpy.pipeline.run import run
+from hydromodpy.runs.run import Run
 
 LENGTH_M = 400.0
 K_M_S = 1.0e-4
@@ -24,84 +23,47 @@ RECHARGE_M_S = 2.0e-8
 EAST_HEAD_M = 5.0
 
 PROJECT = f"""
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "boussinesq_strip"
-
-[geographic.synthetic.grid]
-length_x = {LENGTH_M}
-length_y = 40.0
-nx = NX
-ny = NY
-
-[geographic.synthetic.topography]
-kind = "flat"
+[run]
+name = "strip"
+regime = "REGIME"
+TIME
+[site.synthetic]
+size = [{LENGTH_M}, 40.0]
+cells = [NX, NY]
+corner = [0.0, 0.0]
+shape = "flat"
 base_elevation = 20.0
-
-[domain.depth_model]
-kind = "constant_thickness"
-thickness = 20.0
 
 [mesh]
 engine = "triangle"
 
-[flow]
-flow_regime = "REGIME"
-param_list = ["K", "Sy"]
+[model]
+thickness = 20.0
+K = {K_M_S}
+Sy = 0.1
+initial = {{ head = "6.0 m" }}
+recharge = {{ value = {RECHARGE_M_S}, unit = "m/s" }}
 
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = {K_M_S}
+[model.boundaries]
+east = {EAST_HEAD_M}
 
-[flow.param.Sy.field]
-id = "Sy"
-kind = "homogeneous"
-value = 0.1
-
-[flow.bc.east_side]
-enabled = true
-id = "east_side"
-kind = "dirichlet"
-application_domain = "east side"
-value = {EAST_HEAD_M}
-units = "m"
-
-[flow.ic.h]
-kind = "custom"
-value = "6.0 m"
-
-[flow.sinks_sources.recharge]
-enabled = true
-values = {RECHARGE_M_S}
-units = "m/s"
-
-[simulation]
-name = "strip"
-TIME
 [solver]
-backend = "boussinesq"
+name = "boussinesq"
 """
 
-TRANSIENT_TIME = """
-[simulation.time]
-start_datetime = 2000-01-01
-end_datetime = 2000-01-30
-step_value = 10
-step_unit = "day"
+TRANSIENT_TIME = """start = 2000-01-01
+end = 2000-01-30
+step = "10 day"
 """
 
 
-def _run_project(folder: Path, regime: str, time: str, nx: int = 40) -> Path:
-    """Run the strip with `nx` by `nx / 10` grid cells and return its run folder."""
+def _run_project(folder: Path, regime: str, time: str, nx: int = 40) -> Run:
+    """Run the strip with `nx` by `nx / 10` grid cells and return its run."""
     folder.mkdir(parents=True, exist_ok=True)
     text = PROJECT.replace("REGIME", regime).replace("TIME\n", time)
     file = folder / "project.toml"
     file.write_text(text.replace("NX", str(nx)).replace("NY", str(nx // 10)))
-    return run(load(file), folder).folder
+    return run(load(file))
 
 
 @pytest.mark.parametrize(
@@ -112,20 +74,18 @@ def _run_project(folder: Path, regime: str, time: str, nx: int = 40) -> Path:
 def test_a_strip_run_closes_its_water_balance(
     regime: str, time: str, periods: int, scratch: Path
 ) -> None:
-    tables = _run_project(scratch, regime, time) / "tables.parquet"
-    balance = pd.read_parquet(tables / "mass_balance.parquet")
+    done = _run_project(scratch, regime, time)
+    balance = done.table("mass_balance")
     assert len(balance) == periods
     assert float(balance["percent_error"].abs().max()) < 1.0e-3
-    budgets = pd.read_parquet(tables / "budgets.parquet")
-    exchanged = budgets.groupby("timestep")[["flux_in", "flux_out"]].sum()
+    exchanged = done.table("budgets").groupby("timestep")[["flux_in", "flux_out"]].sum()
     np.testing.assert_allclose(exchanged["flux_in"], exchanged["flux_out"], rtol=1.0e-5)
 
 
-def _dupuit_error(folder: Path) -> float:
+def _dupuit_error(done: Run) -> float:
     """Largest gap (m) between the run and the parabola that ends on its fixed-head cells."""
-    head = zarr.open(str(folder / "fields.zarr"), mode="r")["head"][-1, 0]
-    with np.load(folder / "mesh" / "mesh.npz") as mesh:
-        x = mesh["centers"][:, 0]
+    head = done.field("head").values[-1, 0]
+    x = done.grid().centres[:, 0]
     free = np.abs(head - EAST_HEAD_M) > 1.0e-6
     x_fixed = float(x[~free].mean())
     exact = np.sqrt(EAST_HEAD_M**2 + RECHARGE_M_S * (x_fixed**2 - x[free] ** 2) / K_M_S)

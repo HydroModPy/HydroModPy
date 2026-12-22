@@ -36,7 +36,7 @@ def test_the_water_budget_closes_step_by_step_and_its_recharge_term_is_the_appli
         applied.append(1.0e-8 * (len(applied) + 1))
         return {"recharge": applied[-1]}
 
-    sim = mf6.run(built(model, scratch, output_level="step"), forcing=stronger)
+    sim = mf6.run(built(model, scratch, every_step=True), forcing=stronger)
     means = sim.native["means"]
     assert means.seconds.size == 4  # two steps in each of the two periods
     for t in range(4):
@@ -48,7 +48,7 @@ def test_the_water_budget_closes_step_by_step_and_its_recharge_term_is_the_appli
         )
     # the recharge term of each solved step is the applied one, m3/s = m/s * the cell area
     # (cell 0 is the fixed head: MODFLOW 6 counts no recharge term on a constant-head cell)
-    recharge = _mf6_read.mean_of(sim, "recharge")
+    recharge = _mf6_read.mean_of(sim, "budget_recharge")
     for k in range(4):
         np.testing.assert_allclose(recharge[k, 0, 1:], applied[k] * SIDE**2, rtol=1e-9)
 
@@ -103,10 +103,10 @@ def test_a_well_by_name_and_a_lake_runoff_by_id(scratch):
         applied.append((-2.0e-5 * (1.0 + 0.2 * k), 1.0e-4 + 1.0e-5 * k))
         return {"wells": {"w1": applied[-1][0]}, "lake_runoff": {"l0": applied[-1][1]}}
 
-    sim = mf6.run(built(model, scratch, output_level="step"), forcing=change)
+    sim = mf6.run(built(model, scratch, every_step=True), forcing=change)
     steps = sim.native["means"].seconds.size
     assert steps == len(applied) == 15  # 3 periods of 5 steps
-    well = _mf6_read.mean_of(sim, "well")
+    well = _mf6_read.mean_of(sim, "budget_well")
     for k in range(steps):
         np.testing.assert_allclose(well[k, 1, 4], applied[k][0], rtol=1e-9)
     # the lake budget of each step closes with the runoff that was applied
@@ -139,10 +139,10 @@ def test_two_layers_with_an_inactive_cell_in_the_top_one(scratch):
         seen.append(step.head)
         return {"recharge": np.linspace(1e-8, 5e-8, 5)}
 
-    sim = mf6.run(built(model, scratch, output_level="step"), forcing=per_cell)
+    sim = mf6.run(built(model, scratch, every_step=True), forcing=per_cell)
     assert np.isnan(seen[0][0, 2]) and np.isfinite(seen[0][1, 2])  # NaN where inactive
     assert not seen[0].flags.writeable
-    recharge = _mf6_read.mean_of(sim, "recharge")
+    recharge = _mf6_read.mean_of(sim, "budget_recharge")
     values = np.linspace(1e-8, 5e-8, 5) * SIDE**2
     for k in range(3):
         np.testing.assert_allclose(recharge[k, 1, 2], values[2], rtol=1e-9)  # layer below
@@ -164,20 +164,20 @@ def test_an_adaptive_step_that_is_cut_keeps_the_applied_values(scratch):
         return {"recharge": marker}
 
     sim = mf6.run(
-        built(model, scratch, mf6_ats=True, mf6_outer_maximum=5, output_level="step"),
+        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
         forcing=constant,
     )
     means = sim.native["means"]
     solved = np.diff(np.concatenate(([0.0], means.step_ends)))
     assert len(solved) > 3  # the adaptive step cut some steps
     assert np.any(np.array(planned[: len(solved)]) > solved)  # a planned step was cut
-    recharge = _mf6_read.mean_of(sim, "recharge")
+    recharge = _mf6_read.mean_of(sim, "budget_recharge")
     for k in range(len(solved)):  # the value survives the retries of the adaptive step
         np.testing.assert_allclose(recharge[k, 0, 1:], marker * SIDE**2, rtol=1e-9)
     record = forcing.read_record(sim.applied_forcing)
     np.testing.assert_allclose([row[2] for row in record], solved)  # the real dt is recorded
     again = mf6.run(
-        built(model, scratch, mf6_ats=True, mf6_outer_maximum=5, output_level="step"),
+        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
         forcing=forcing.replay(sim.applied_forcing),
     )
     np.testing.assert_array_equal(again.native["heads"], sim.native["heads"])
@@ -277,7 +277,7 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
 
 
 @pytest.mark.parametrize("applied", [None, 4.44e-7], ids=["model_recharge", "forced"])
-@pytest.mark.parametrize("transport", ["modflow6", "modflow6_prt"])
+@pytest.mark.parametrize("transport", ["modflow6_gwt", "modflow6_prt"])
 def test_a_transport_replays_the_steps_the_adaptive_step_cut(applied, transport, scratch):
     """The flow is solved again with the transport: the same cuts, the same heads to the bit."""
     import flopy
@@ -286,7 +286,7 @@ def test_a_transport_replays_the_steps_the_adaptive_step_cut(applied, transport,
     model = small_model(time=time_axis((1.0,) * 3), boundaries=(drain(range(5), 9.0, 1e-2),))
     model = dataclasses.replace(model, recharge=recharge)
     flow = mf6.run(
-        built(model, scratch, mf6_ats=True, mf6_outer_maximum=5, output_level="step"),
+        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
         forcing=None if applied is None else lambda step: {"recharge": applied},
     )
     assert flow.native["means"].step_ends.size > 3  # some steps were cut

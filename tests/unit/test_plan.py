@@ -299,7 +299,7 @@ def test_a_triangulation_read_is_meshed_as_it_is():
     ip = inputs(
         grid(10, 10.0), domain=box(-5, -5, 5, 5), triangulation=Triangulation(vertices, triangles)
     )
-    mesh_plan = P.plan(MeshOptions(engine="triangle", triangle={"path": "x.msh"}), ip)
+    mesh_plan = P.plan(MeshOptions(engine="triangle", path="x.msh"), ip)
     assert mesh_plan.size_field is None and mesh_plan.triangulation is ip.triangulation
     assert mesh_plan.domain.equals(box(0, 0, 100, 100))
 
@@ -311,9 +311,11 @@ def test_a_graded_plan_carries_a_size_field_and_a_regular_one_does_not():
     assert regular.size_field is None and regular.nominal_size == 10.0
 
 
-def test_a_switched_off_lake_refinement_is_read_as_absent():
+def test_a_lake_refinement_present_meshes_finer_on_the_shore():
     g = grid(100, 10.0)
     ip = inputs(g, lakes=(("l", box(200, 200, 300, 300)),))
-    off = MeshOptions(engine="triangle", cell_size=60.0, lake_refinement={"enabled": False})
     bare = MeshOptions(engine="triangle", cell_size=60.0)
-    assert np.array_equal(P.plan(off, ip).size_field.values, P.plan(bare, ip).size_field.values)
+    with_lakes = MeshOptions(engine="triangle", cell_size=60.0, lakes={"cell_size": 20.0})
+    coarse = P.plan(bare, ip).size_field.values
+    fine = P.plan(with_lakes, ip).size_field.values
+    assert fine.min() == pytest.approx(20.0) and coarse.min() == pytest.approx(60.0)

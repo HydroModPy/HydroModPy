@@ -1,7 +1,7 @@
 """The five steady Dupuit cases run under MODFLOW 6 and meet their closed forms.
 
 Each case is a project file (tests/scenarios/projects/dupuit_*.toml), run end to end by
-`run_file`. The tolerances are the ones each analytical case declares.
+`run`. The tolerances are the ones each analytical case declares.
 """
 
 from __future__ import annotations
@@ -12,26 +12,25 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hydromodpy.pipeline.run import run_file
+from hydromodpy.config.load import load
+from hydromodpy.pipeline.run import run
 
 PROJECTS = Path(__file__).parent / "projects"
 DAY = 86400.0
 
 
-def watertable(folder: Path, shape: tuple[int, int]) -> np.ndarray:
+def watertable(done, shape: tuple[int, int]) -> np.ndarray:
     """The head of the last period, (rows, columns), row 0 north."""
-    import zarr
-
-    head = zarr.open_group(str(folder / "fields.zarr"), mode="r")["head"][-1, 0, :]
-    return np.asarray(head, dtype=float).reshape(shape)
+    head = done.field("head").isel(time=-1).values
+    return np.asarray(head[0], dtype=float).reshape(shape)
 
 
 def run_case(name: str, scratch: Path):
     project = scratch / "project.toml"
     shutil.copy(PROJECTS / f"dupuit_{name}.toml", project)
-    result = run_file(project)
-    assert (result.folder / "outcome.json").read_text().count('"completed"') == 1
-    return result
+    done = run(load(project))
+    assert done.status == "completed"
+    return done
 
 
 def rmse(a, b) -> float:
@@ -69,7 +68,7 @@ def divide_river(x):
     ],
 )
 def test_a_strip_meets_its_dupuit_profile(case, reference, rms_tol, max_tol, scratch):
-    heads = watertable(run_case(case, scratch).folder, (5, 40))
+    heads = watertable(run_case(case, scratch), (5, 40))
     expected = reference(np.clip(X, WEST, EAST))
     profile = heads.mean(axis=0)
     assert rmse(profile, expected) < rms_tol
@@ -79,8 +78,8 @@ def test_a_strip_meets_its_dupuit_profile(case, reference, rms_tol, max_tol, scr
 
 def test_the_seepage_face_starts_where_the_closed_form_puts_it(scratch):
     length, slope, k, r, dx = 400.0, 0.02, 2.5e-4, 8.64e-3 / DAY, 5.0
-    folder = run_case("seepage_limit_1d", scratch).folder
-    heads = watertable(folder, (5, 80))
+    done = run_case("seepage_limit_1d", scratch)
+    heads = watertable(done, (5, 80))
     x_m = length - (2.5 + dx * np.arange(80))
     ground = 0.05 + 7.9 * np.linspace(1.0, 0.0, 80)
     assert np.max(np.abs(ground - slope * x_m)) < 1e-9
@@ -95,7 +94,8 @@ def test_the_seepage_face_starts_where_the_closed_form_puts_it(scratch):
 
 def test_the_island_lens_meets_its_radial_profile(scratch):
     k, r, z_b, a = 5e-6, 1.0e-3 / DAY, -5.0, 200.0
-    heads = watertable(run_case("circular_island_ocean_2d", scratch).folder, (61, 61))
+    done = run_case("circular_island_ocean_2d", scratch)
+    heads = watertable(done, (61, 61))
     centres = 10.0 * np.arange(61) + 5.0
     xx, yy = np.meshgrid(centres, centres[::-1])
     radius = np.hypot(xx - 305.0, yy - 305.0)

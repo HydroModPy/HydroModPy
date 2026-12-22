@@ -19,6 +19,9 @@ from hydromodpy.grid import BOX_SIDES, FaceTable, Grid, box_side_of_edges, geome
 ROW_COLUMNS = ("cell_a", "cell_b", "node_a", "node_b", "zone_left", "zone_right")
 """The columns a family gives to the face table, one entry per row."""
 
+LAKE_FAMILY_NAME = "lakes"
+"""Name of the lake-shore family whose open gaps warn instead of refusing the build."""
+
 _DTYPES = {
     "family": np.int16,
     "cell_a": np.int64,

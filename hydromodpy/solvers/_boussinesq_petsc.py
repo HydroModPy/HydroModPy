@@ -217,9 +217,9 @@ def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Sol
             return _bounded_result(mesh, step, head, rt, True, 0, "the aquifer is dry")
         return _solve_bounded(mesh, step, head0, rt)
 
-    counts = [rt.options.vi_substeps_per_period]
-    if rt.options.vi_substep_on_failure:
-        most = rt.options.vi_max_adaptive_substeps or counts[0]
+    counts = [rt.options.vi_substeps]
+    if rt.options.vi_retry:
+        most = rt.options.vi_max_substeps or counts[0]
         while counts[-1] < most:
             counts.append(min(2 * counts[-1], most))
     for count in counts:
@@ -392,19 +392,19 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     ts = PETSc.TS().create(comm=PETSc.COMM_SELF)
     code, failure = -1, ""
     try:
-        ts.setType(rt.options.ts_vi_type)
+        ts.setType(rt.options.ts_type)
         ts.setProblemType(PETSc.TS.ProblemType.NONLINEAR)
         ts.setTime(0.0)
         ts.setMaxTime(step.dt)
-        ts.setTimeStep(step.dt / rt.options.ts_vi_steps_per_period)
-        ts.setMaxSteps(rt.options.ts_vi_steps_per_period)
+        ts.setTimeStep(step.dt / rt.options.ts_steps)
+        ts.setMaxSteps(rt.options.ts_steps)
         ts.setExactFinalTime(PETSc.TS.ExactFinalTime.MATCHSTEP)
         ts.setIFunction(ifunction, work)
         ts.setIJacobian(ijacobian, matrix, matrix)
         ts.setMonitor(monitor)
         snes = ts.getSNES()
         snes.setVariableBounds(low, high)
-        _configure(PETSc, snes, rt.options.ts_vi_snes_type, rt)
+        _configure(PETSc, snes, rt.options.snes_type, rt)
         try:
             ts.solve(solution)
             code = ts.getConvergedReason()

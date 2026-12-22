@@ -26,7 +26,7 @@ BUDGETS = pd.DataFrame(
     {
         "timestep": [0, 1],
         "zone_id": ["catchment", "catchment"],
-        "component": ["recharge", "drain"],
+        "term": ["budget_recharge", "budget_drain"],
         "flux_in": [2.0, 0.0],
         "flux_out": [0.0, 1.5],
         "unit": ["m3 s-1", "m3 s-1"],
@@ -48,8 +48,8 @@ def write(store) -> None:
     store.write_time(TIME)
     store.write_field("head", HEAD[:2], start=0)
     store.write_field("head", HEAD[2:], start=2)
-    store.write_field("drain", DRAIN)
-    store.write_array("mesh/interfaces", INTERFACES, ("level", "cell"), {"units": "m"})
+    store.write_field("budget_drain", DRAIN)
+    store.write_array("interfaces", INTERFACES, ("level", "cell"), {"units": "m"})
     store.write_state("head_last", STATE)
     store.write_table("budgets", BUDGETS)
 
@@ -58,10 +58,10 @@ def read_memory(store: MemoryStore) -> dict:
     return {
         "time": store.time,
         "head": store.fields["head"],
-        "drain": store.fields["drain"],
-        "interfaces": store.fields["mesh/interfaces"],
+        "budget_drain": store.fields["budget_drain"],
+        "interfaces": store.fields["interfaces"],
         "state": store.state["head_last"],
-        "budgets": store.tables["budgets"].drop(columns="sim_id"),
+        "budgets": store.tables["budgets"].drop(columns="run_id"),
     }
 
 
@@ -69,15 +69,15 @@ def read_folder(scratch) -> dict:
     import zarr
 
     fields = zarr.open_group(str(scratch / "fields.zarr"), mode="r")
-    state = zarr.open_group(str(scratch / "final_state"), mode="r")
-    frame = pd.read_parquet(scratch / "tables.parquet" / "budgets.parquet")
+    state = zarr.open_group(str(scratch / "final_state.zarr"), mode="r")
+    frame = pd.read_parquet(scratch / "tables" / "budgets.parquet")
     return {
         "time": fields["time"][...],
         "head": fields["head"][...],
-        "drain": fields["budget/drain"][...],
-        "interfaces": fields["mesh/interfaces"][...],
+        "budget_drain": fields["budget_drain"][...],
+        "interfaces": fields["interfaces"][...],
         "state": state["head_last"][...],
-        "budgets": frame.drop(columns="sim_id"),
+        "budgets": frame.drop(columns="run_id"),
     }
 
 
@@ -103,9 +103,9 @@ def test_a_head_field_is_float32_rounded_with_sentinels_masked(written):
 
 
 def test_a_budget_field_keeps_its_sign(written):
-    assert written["drain"].dtype == np.float32
-    np.testing.assert_array_equal(written["drain"], DRAIN.astype(np.float32))
-    assert (written["drain"] <= 0).all()
+    assert written["budget_drain"].dtype == np.float32
+    np.testing.assert_array_equal(written["budget_drain"], DRAIN.astype(np.float32))
+    assert (written["budget_drain"] <= 0).all()
 
 
 def test_a_static_array_comes_back_unchanged(written):
@@ -123,13 +123,13 @@ def test_a_budgets_table_comes_back_in_column_order(written):
     assert list(got.columns) == [
         "timestep",
         "zone_id",
-        "component",
+        "term",
         "flux_in",
         "flux_out",
         "unit",
     ]
     assert got["timestep"].tolist() == [0, 1]
-    assert got["component"].tolist() == ["recharge", "drain"]
+    assert got["term"].tolist() == ["budget_recharge", "budget_drain"]
     assert got["flux_out"].tolist() == [0.0, 1.5]
 
 
@@ -140,7 +140,7 @@ def test_the_two_stores_agree_number_for_number(scratch):
     write(folder)
     a, b = read_memory(memory), read_folder(scratch)
     assert a.keys() == b.keys()
-    for key in ("time", "head", "drain", "interfaces", "state"):
+    for key in ("time", "head", "budget_drain", "interfaces", "state"):
         np.testing.assert_array_equal(a[key], b[key], err_msg=key)
     pd.testing.assert_frame_equal(
         a["budgets"].reset_index(drop=True), b["budgets"].reset_index(drop=True), check_dtype=False
@@ -170,6 +170,6 @@ def test_a_table_written_twice_keeps_both_rows_in_memory_and_the_last_on_a_key(s
     folder.write_table("budgets", BUDGETS)
     changed = BUDGETS.assign(flux_in=[9.0, 9.0])
     folder.write_table("budgets", changed)
-    frame = pd.read_parquet(scratch / "tables.parquet" / "budgets.parquet")
+    frame = pd.read_parquet(scratch / "tables" / "budgets.parquet")
     assert len(frame) == 2
     assert frame["flux_in"].tolist() == [9.0, 9.0]

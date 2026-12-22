@@ -1,4 +1,16 @@
-"""The [geographic] section: where the site comes from and how the terrain is prepared."""
+"""The [site] section: where the catchment is and how its ground is prepared.
+
+The domain is one of four exclusive ways (`choices`): `outlet = [x, y]` delineates the
+watershed of the point, `bbox = [xmin, ymin, xmax, ymax]` cuts a rectangle from the DEM,
+`polygon = "file"` reads a watershed file, `synthetic = {...}` builds the site from a
+formula; none of them takes the whole DEM. The keys a way reads sit beside it
+(`snap_window`, `snap_to`, `buffer` for an outlet, `buffer` for a polygon).
+
+`buffer` is the margin around the catchment, in one of three forms: a length is a
+distance ("2 km", a bare number in m), "150 %" is a share of the square root of the
+catchment area in km2, and "20 % of area" is an area increase, solved on the real
+polygon because the distance it gives depends on the shape, not only on the area.
+"""
 
 from __future__ import annotations
 
@@ -6,148 +18,64 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
-from hydromodpy.terrain.bed import BedRegularization
-from hydromodpy.terrain.corrections import Crossings, EnforceLakes
-from hydromodpy.terrain.dem import SyntheticSite
-from hydromodpy.terrain.streams import RiverNetwork
-from hydromodpy.units import Length, parse, read_si
+from hydromodpy.options import FolderName, Options
+from hydromodpy.terrain.bed import Bed
+from hydromodpy.terrain.corrections import Crossings
+from hydromodpy.terrain.dem import SyntheticDomain
+from hydromodpy.terrain.streams import Streams
+from hydromodpy.units import Length, read_si
 
-SQRT_AREA_FORM = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*%\s*of\s*sqrt\(\s*area\s*\)\s*$", re.I)
-"""The written-out form of a share of sqrt(area): "10% of sqrt(area)"."""
+PERCENT_FORM = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*%\s*$")
+"""A percentage: "150 %"."""
 
-DEM_EXTENT_KINDS = frozenset({"dem", "bbox"})
-"""Kinds whose domain is a piece of the DEM, with no catchment delineated in it."""
+AREA_PERCENT_FORM = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*%\s*of\s*area\s*$", re.I)
+"""A percentage of the area: "20 % of area"."""
 
 REFUSED_KEYS = {
     "enforce_streams": "the base model puts drains on every cell top, delete the key",
-    "dam_carve": "the dam carve is removed, delete the [geographic.dam_carve] table",
+    "dam_carve": "the dam carve is removed, delete the key",
 }
 
-MISSING_CATCHMENT = (
-    "geographic.catchment.kind is required when source_mode = 'standard'. Add a "
-    "[geographic.catchment] table"
-)
 
-
-def normalize_buff_area(value: float | str) -> float | str:
-    """`buff_area` in the one form that says which rule it selects."""
+def as_buffer(value: float | str) -> float | str:
+    """`buffer` in one of its three written forms, kept in the form that says which rule
+    it selects: a float is a distance in m, "N %" a share of sqrt(area), "N % of area" an
+    area increase."""
     if isinstance(value, str):
         token = value.strip()
         if not token:
-            raise ValueError("geographic.catchment.buff_area cannot be empty")
-        written_out = SQRT_AREA_FORM.match(token)
-        if written_out:
-            percent = float(written_out.group(1))
+            raise ValueError('site.buffer cannot be empty, write "150 %" or "2 km"')
+        area_form = AREA_PERCENT_FORM.match(token)
+        if area_form:
+            percent = float(area_form.group(1))
             if percent <= 0.0:
-                raise ValueError("geographic.catchment.buff_area percent must be > 0")
-            return f"{percent:g}% of sqrt(area)"
-        if token.endswith("%"):
-            percent = float(token[:-1].strip())
+                raise ValueError('site.buffer percent must be > 0, or write a length like "2 km"')
+            return f"{percent!r}".removesuffix(".0") + " % of area"
+        percent_form = PERCENT_FORM.match(token)
+        if percent_form:
+            percent = float(percent_form.group(1))
             if percent <= 0.0:
-                raise ValueError("geographic.catchment.buff_area percent must be > 0")
-            return f"{int(percent)}%" if percent.is_integer() else f"{percent!r}%"
-        number, unit = parse(token)
-        metres = float(read_si(token, "length")) if unit else number
+                raise ValueError('site.buffer percent must be > 0, or write a length like "2 km"')
+            return f"{percent!r}".removesuffix(".0") + " %"
+        metres = read_si(token, "length")
         if metres <= 0.0:
-            raise ValueError("geographic.catchment.buff_area distance must be > 0")
-        return f"{metres!r} m"
-    percent = float(value)
-    if percent <= 0.0:
-        raise ValueError("geographic.catchment.buff_area percent must be > 0")
-    return percent
+            raise ValueError("site.buffer distance must be > 0")
+        return metres
+    metres = float(value)
+    if metres <= 0.0:
+        raise ValueError("site.buffer distance must be > 0")
+    return metres
 
 
-BUFF_AREA_DESCRIPTION = (
-    "Margin around the watershed: '10%' an area increase, a length a distance, "
-    "'10% of sqrt(area)' and a bare number a share of sqrt(area) in km2, in km, "
-    "snapped to the DEM grid."
-)
+Buffer = Annotated[float | str, BeforeValidator(as_buffer)]
+"""The `buffer` field: a length in m, or a percentage text."""
 
 
-class CatchmentBase(BaseModel):
-    """What every catchment definition shares."""
+class Breach(Options):
+    """[site.breach] the limits of the capped breach, read with conditioning = "capped_breach"."""
 
-    model_config = ConfigDict(extra="forbid")
-    dem_resolution: Length | None = Field(
-        None,
-        gt=0,
-        description="Cell size the DEM is aggregated to first, in m. Unset keeps the pixel.",
-    )
-
-
-class DemCatchment(CatchmentBase):
-    """[geographic.catchment] kind = "dem": the domain is the extent of the DEM."""
-
-    kind: Literal["dem"] = "dem"
-
-
-class BboxCatchment(CatchmentBase):
-    """[geographic.catchment] kind = "bbox": the domain is a rectangle cut from the DEM."""
-
-    kind: Literal["bbox"] = "bbox"
-    xmin: float = Field(description="West edge in m.")
-    ymin: float = Field(description="South edge in m.")
-    xmax: float = Field(description="East edge in m.")
-    ymax: float = Field(description="North edge in m.")
-
-    @model_validator(mode="after")
-    def _edges_in_order(self) -> BboxCatchment:
-        if not (self.xmin < self.xmax and self.ymin < self.ymax):
-            raise ValueError(
-                "geographic.catchment: the rectangle needs xmin < xmax and ymin < ymax"
-            )
-        return self
-
-
-class OutletCatchment(CatchmentBase):
-    """[geographic.catchment] kind = "from_outlet_coord": the watershed of an outlet."""
-
-    kind: Literal["from_outlet_coord"] = "from_outlet_coord"
-    x_outlet: float = Field(description="Easting of the outlet in m.")
-    y_outlet: float = Field(description="Northing of the outlet in m.")
-    snap_dist: Length = Field(
-        gt=0,
-        description="Side in m of the square window the outlet moves in, reaching "
-        "floor(snap_dist / (2 * cell)) cells on each side.",
-    )
-    snap_method: Literal["window", "jenson"] = Field(
-        "window",
-        description="'window' takes the cell of largest accumulation of the window, 'jenson' "
-        "the nearest cell of the stream network.",
-    )
-    buff_area: float | str = Field(description=BUFF_AREA_DESCRIPTION)
-
-    @field_validator("buff_area", mode="before")
-    @classmethod
-    def _normalize(cls, value: Any) -> Any:
-        return normalize_buff_area(value)
-
-
-class PolygonCatchment(CatchmentBase):
-    """[geographic.catchment] kind = "from_polyg_shp": the watershed is a polygon file."""
-
-    kind: Literal["from_polyg_shp"] = "from_polyg_shp"
-    polyg_shp_path: Path = Field(description="Watershed polygon file.")
-    buff_area: float | str = Field(description=BUFF_AREA_DESCRIPTION)
-
-    @field_validator("buff_area", mode="before")
-    @classmethod
-    def _normalize(cls, value: Any) -> Any:
-        return normalize_buff_area(value)
-
-
-Catchment = Annotated[
-    DemCatchment | BboxCatchment | OutletCatchment | PolygonCatchment,
-    Field(discriminator="kind"),
-]
-
-
-class CappedBreach(BaseModel):
-    """[geographic.capped_breach] the limits of dem_correc_type = "capped_breach"."""
-
-    model_config = ConfigDict(extra="forbid")
     max_depth: Length = Field(
         0.5,
         gt=0,
@@ -161,54 +89,108 @@ class CappedBreach(BaseModel):
     )
 
 
-def missing_threshold_refusal(river_network: RiverNetwork, needed_by: str) -> str | None:
-    """Why a network that `needed_by` switches on has no threshold, or None."""
-    if river_network.threshold_mode == "area_km2":
-        key, value = "threshold_area_km2", river_network.threshold_area_km2
-    else:
-        key, value = "threshold_cells", river_network.threshold_cells
-    if value is not None and float(value) > 0.0:
+class Lakes(Options):
+    """[site.lakes] lake polygons the ground corrections leave alone, read from
+    [data.lake_geometry] when no `path` is given."""
+
+    path: Path | None = Field(
+        None, description="Lake polygons file, read whole when given, else [data.lake_geometry]."
+    )
+
+
+def missing_streams_refusal(streams: Streams | None, needed_by: str) -> str | None:
+    """Why `needed_by` needs a stream network that `streams` does not give, or None."""
+    if streams is not None:
         return None
-    example = "threshold_area_km2 = 0.5" if key == "threshold_area_km2" else "threshold_cells = 500"
     return (
-        f"{needed_by} needs the river network drawn from the DEM, and [geographic.river_network] "
-        f"gives no {key} for threshold_mode = {river_network.threshold_mode!r}. Set {key}, "
-        f"for example {example}"
+        f"{needed_by} needs the river network drawn from the DEM, and [site] has no "
+        'streams table. Add one with its threshold, for example site.streams = { threshold = "0.5 km2" }'
     )
 
 
-class GeographicOptions(BaseModel):
-    """[geographic] the site of the model."""
+class SiteOptions(Options):
+    """[site] the catchment of the model and how its ground is prepared."""
 
-    model_config = ConfigDict(extra="forbid")
-    source_mode: Literal["standard", "synthetic"] = Field(
-        "standard", description="'standard' cuts the domain from a DEM, 'synthetic' builds one."
+    choices = (
+        {
+            "outlet": ("snap_window", "snap_to", "buffer"),
+            "bbox": (),
+            "polygon": ("buffer",),
+            "synthetic": (),
+        },
     )
-    catchment: Catchment | None = Field(None)
-    crs_project: str | None = Field(None, description="Projected CRS of every output.")
-    dem_correc_type: Literal["breach", "fill", "capped_breach"] = Field(
+
+    name: FolderName | None = Field(None, description="Name of the catchment.")
+    gauge: str | None = Field(
+        None,
+        description="Station that measures the discharge at the outlet. Compared with "
+        "[data.discharge] and with the published catchment area.",
+    )
+    crs: str | None = Field(
+        None, description="Projected CRS of every output. Unset keeps the CRS of the DEM."
+    )
+    resolution: Length | None = Field(
+        None,
+        gt=0,
+        description="Cell size the DEM is aggregated to first, in m. Unset keeps the pixel.",
+    )
+    conditioning: Literal["fill", "breach", "capped_breach"] = Field(
         "fill",
-        description="How the DEM is conditioned: 'fill' raises each closed depression to its "
-        "spill level, 'breach' carves through its barrier, 'capped_breach' within the limits of "
-        "[geographic.capped_breach].",
+        description="How the DEM is conditioned: 'fill' raises each closed depression to "
+        "its spill level, 'breach' carves through its barrier, 'capped_breach' breaches "
+        "within the limits of `breach` and fills the rest.",
     )
-    capped_breach: CappedBreach | None = Field(
-        None, description="Limits of 'capped_breach', used only with that dem_correc_type."
+    breach: Breach | None = Field(
+        None, description="Limits of 'capped_breach'. Unset keeps their defaults."
     )
-    terrain_engine: str = Field(
-        "whitebox_workflows", description="Terrain engine, a key of TERRAIN_ENGINES."
-    )
-    domain_extent: Literal["box", "watershed_buff", "watershed"] = Field(
+    extent: Literal["box", "buffered_catchment", "catchment"] = Field(
         "box",
         description="DEM surface the domain uses: the buffered rectangle, the buffered "
         "catchment, or the catchment only.",
     )
-    synthetic: SyntheticSite = Field(default_factory=SyntheticSite)
-    river_network: RiverNetwork = Field(default_factory=RiverNetwork)
-    enforce_lakes: EnforceLakes = Field(default_factory=EnforceLakes)
-    crossings: Crossings = Field(default_factory=Crossings)
-    bed_regularization: BedRegularization = Field(default_factory=BedRegularization)
-    write_intermediates: bool = Field(False)
+    terrain_engine: str = Field(
+        "whitebox_workflows", description="Terrain engine, a key of TERRAIN_ENGINES."
+    )
+    outlet: tuple[float, float] | None = Field(
+        None, description="Outlet [x, y] in m: the watershed of the point, snapped in its window."
+    )
+    snap_window: Length | None = Field(
+        None,
+        gt=0,
+        description="Full side of the square the outlet moves in, in m, reaching "
+        "floor(snap_window / (2 * cell)) cells on each side.",
+    )
+    snap_to: Literal["largest_accumulation", "nearest_stream"] = Field(
+        "largest_accumulation",
+        description="Where the outlet lands in its window: the cell of largest accumulation, "
+        "or the nearest stream cell, which needs site.streams.",
+    )
+    buffer: Buffer | None = Field(
+        None,
+        description='Margin around the catchment: "150 %" a share of sqrt(area) in km2, '
+        '"20 % of area" an area increase, "2 km" a distance.',
+    )
+    bbox: tuple[float, float, float, float] | None = Field(
+        None, description="Rectangle [xmin, ymin, xmax, ymax] cut from the DEM, in m."
+    )
+    polygon: Path | None = Field(None, description="Watershed polygon file.")
+    synthetic: SyntheticDomain | None = Field(
+        None, description="A synthetic site built from a formula, with no DEM read."
+    )
+    streams: Streams | None = Field(
+        None, description="The river network drawn from the DEM by flow accumulation."
+    )
+    lakes: bool | Lakes = Field(
+        False,
+        description="Read the lake polygons of [data.lake_geometry] (or of `path`) as lakes "
+        "the ground corrections leave alone.",
+    )
+    crossings: Crossings | None = Field(
+        None, description="Notch the ground at the crossings of the channel tree."
+    )
+    bed: Bed | None = Field(
+        None, description="Fit the channel bed of the model top so it never rises downstream."
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -220,50 +202,67 @@ class GeographicOptions(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _check_the_catchment(self) -> GeographicOptions:
-        if self.source_mode == "standard" and self.catchment is None:
-            raise ValueError(MISSING_CATCHMENT)
-        return self
-
-    @model_validator(mode="after")
-    def _check_capped_breach_section(self) -> GeographicOptions:
-        if self.capped_breach is not None and self.dem_correc_type != "capped_breach":
+    def _check_the_domain(self) -> SiteOptions:
+        if self.bbox is not None:
+            xmin, ymin, xmax, ymax = self.bbox
+            if not (xmin < xmax and ymin < ymax):
+                raise ValueError(
+                    "site.bbox needs xmin < xmax and ymin < ymax, "
+                    f"got [{xmin:g}, {ymin:g}, {xmax:g}, {ymax:g}]"
+                )
+        if self.outlet is not None:
+            if self.snap_window is None:
+                raise ValueError(
+                    "site.outlet needs site.snap_window, the side of the square the outlet "
+                    'moves in, for example snap_window = "300 m"'
+                )
+            if self.buffer is None:
+                raise ValueError(
+                    'site.outlet needs site.buffer, for example buffer = "150 %" or buffer = "2 km"'
+                )
+            if self.snap_to == "nearest_stream" and self.streams is None:
+                refusal = missing_streams_refusal(self.streams, "site.snap_to = 'nearest_stream'")
+                raise ValueError(refusal)
+        if self.polygon is not None and self.buffer is None:
             raise ValueError(
-                "[geographic.capped_breach] is for dem_correc_type = 'capped_breach', and "
-                f"dem_correc_type is {self.dem_correc_type!r}"
+                'site.polygon needs site.buffer, for example buffer = "150 %" or buffer = "2 km"'
             )
         return self
 
     @model_validator(mode="after")
-    def _check_jenson_snap_has_a_network(self) -> GeographicOptions:
-        if isinstance(self.catchment, OutletCatchment) and self.catchment.snap_method == "jenson":
-            refusal = missing_threshold_refusal(
-                self.river_network, "geographic.catchment.snap_method = 'jenson'"
+    def _check_the_corrections(self) -> SiteOptions:
+        """The notch and the bed fit follow the channel tree of a delineated catchment."""
+        if self.breach is not None and self.conditioning != "capped_breach":
+            raise ValueError(
+                'site.breach is read with conditioning = "capped_breach" only: write that '
+                "conditioning, or delete the breach table"
             )
+        if self.lakes and self.crossings is None and self.bed is None:
+            raise ValueError(
+                "site.lakes is read by site.crossings and site.bed only: add one of them, "
+                "or delete lakes"
+            )
+        for key, options in (("crossings", self.crossings), ("bed", self.bed)):
+            if options is None:
+                continue
+            refusal = missing_streams_refusal(self.streams, f"site.{key}")
             if refusal is not None:
                 raise ValueError(refusal)
+            if self.outlet is None and self.polygon is None:
+                raise ValueError(
+                    f"site.{key} fits a delineated catchment: it needs site.outlet or "
+                    "site.polygon, not bbox, synthetic or the whole DEM"
+                )
+        if self.streams is not None and self.synthetic is not None:
+            raise ValueError(
+                "site.streams draws the network from a DEM, and site.synthetic builds the "
+                "site without one: keep one of the two"
+            )
         return self
 
-    @model_validator(mode="after")
-    def _check_sections_on_the_channel_tree(self) -> GeographicOptions:
-        """Refuse a notch or a bed regularization with no channel tree or no catchment."""
-        support = None
-        if self.source_mode == "synthetic":
-            support = "a synthetic support"
-        elif self.catchment is not None and self.catchment.kind in DEM_EXTENT_KINDS:
-            support = f"kind = {self.catchment.kind}"
-        if self.crossings.enabled and not self.river_network.enabled:
-            raise ValueError(
-                "[geographic.crossings] enabled = true needs [geographic.river_network] enabled = true"
-            )
-        if self.crossings.enabled and support:
-            raise ValueError(f"[geographic.crossings] needs a delineated catchment, not {support}")
-        if self.bed_regularization.enabled and not self.river_network.enabled:
-            raise ValueError(
-                "[geographic.bed_regularization] enabled = true needs [geographic.river_network] enabled = true"
-            )
-        if self.bed_regularization.enabled and support:
-            raise ValueError(
-                f"[geographic.bed_regularization] needs a delineated catchment, not {support}"
-            )
-        return self
+    @property
+    def breach_limits(self) -> Breach | None:
+        """The limits of the capped breach, None for another conditioning."""
+        if self.conditioning != "capped_breach":
+            return None
+        return self.breach or Breach()

@@ -1,6 +1,6 @@
-"""The four transport chains of a small synthetic island, played through `run_file`.
+"""The four transport chains of a small synthetic island, played through `run`.
 
-Each chain is one TOML project: one flow process, then one transport process behind it
+Each chain is one TOML project: one flow solver, then one transport behind it
 (MODFLOW 6 with GWT, MODFLOW-NWT with MT3DMS, MODFLOW 6 with PRT, MODFLOW-NWT with
 MODPATH). The run must close, and its store must hold the results of the transport beside
 those of the flow. The other tests play one run with two transports behind one flow, a run
@@ -17,184 +17,103 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import zarr
 
 from hydromodpy.call import Bounds, Call, StopRequested, request_stop
 from hydromodpy.config.load import load
 from hydromodpy.errors import SolverError
-from hydromodpy.pipeline.run import run_file
+from hydromodpy.pipeline.prepare import prepare, solver_of
+from hydromodpy.pipeline.run import run
 from hydromodpy.pipeline.spinup import spinup
 from hydromodpy.solvers import TRANSPORTS, forcing, mt3dms, read, solve
 from hydromodpy.store import MemoryStore
 
-ISLAND = """export = []
-
-[workflow]
-mode = "simulation"
-
+ISLAND = """
+[run]
+name = "{name}"
+start = 2003-01-01
+end = 2003-03-31
+step = "1 month"
+regime = "transient"
+first_period = "transient"
+outside_record = "ignore"
+precision = "exact"
+keep_solver_files = {keep}
+{extra}
 [site]
 name = "island"
 
-[geographic]
-source_mode = "synthetic"
-
-[geographic.synthetic]
-case_id = "island"
-
-[geographic.synthetic.grid]
-length_x = 610.0
-length_y = 610.0
-nx = 31
-ny = 31
-
-[geographic.synthetic.topography]
-kind = "radial_island"
+[site.synthetic]
+size = [610.0, 610.0]
+cells = [31, 31]
+corner = [0.0, 0.0]
+shape = "radial_island"
 base_elevation = -1.0
 island_radius = 200.0
 crest_elevation = 12.0
 
-[domain.depth_model]
-kind = "flat_substratum"
-substratum_elevation = -5.0
-
-[domain.layers]
-nlay = 1
-
 [data]
-types = ["oceanic"]
+sea_level = { sources = [{ source = "constant", value = 0.0 }] }
 
-[data.oceanic]
-sources = [{ source = "constant", value = 0.0 }]
+[model]
+bottom = -5.0
+K = 5e-06
+Sy = 0.1
+Ss = 1e-05
+drain = {}
+recharge = { values = [1.0, 4.0, 2.0], unit = "mm/day" }
 
-[flow]
-flow_regime = "transient"
-first_period_steady = false
-param_list = ["K", "Sy", "Ss"]
-
-[flow.param.K.field]
-id = "K"
-kind = "homogeneous"
-unit = "m/s"
-value = 5e-06
-
-[flow.param.Sy.field]
-id = "Sy"
-kind = "homogeneous"
-unit = "-"
-value = 0.1
-
-[flow.param.Ss.field]
-id = "Ss"
-kind = "homogeneous"
-unit = "m-1"
-value = 1e-05
-
-[flow.bc.ocean]
-enabled = true
-id = "ocean"
-value = 0.0
-description = "ocean"
-units = "m"
-kind = "dirichlet"
-data_value = false
-application_domain = "top"
-
-[flow.bc.drainage]
-enabled = true
-id = "drainage"
-value = 0.0
-description = "drain"
-units = "m2/s"
-kind = "drain"
-data_value = false
-application_domain = "top"
-
-[flow.ic]
-
-[flow.sinks_sources.recharge]
-enabled = true
-values = [1.0, 4.0, 2.0]
-
-[transport]
-{transport_section}
-
-[simulation]
-name = "{name}"
-
-[simulation.time]
-start_datetime = 2003-01-01 00:00:00
-end_datetime = 2003-03-31 00:00:00
-step_value = 1
-step_unit = "month"
-coverage_policy = "ignore"
-
-{processes}
-[simulation.results]
-keep_solver_files = {keep}
-
-[simulation.results.persistence]
-field_precision = "exact"
+[model.boundaries]
+ocean = { level = "mean" }
 
 [solver]
+name = "{flow}"
 
-[display]
-enabled = false
-
-[observation]
-{extra}"""
+{transport_section}"""
 
 NPER = 3  # one monthly stress period from January to March 2003
 
 CHAINS = {
     "gwt": {
         "flow": "modflow6",
-        "transports": ["modflow6"],
-        "section": '[transport.modflow6]\nspc_name = "NO3"\nsconc_input = 0.05\nporosity = 0.2\ndisp_long = 2.0\n',
-        "arrays": ("concentration/NO3",),
-        "solute": True,
+        "section": '[transport.NO3]\nsolver = "modflow6_gwt"\nrecharge_concentration = 0.05\nporosity = 0.2\ndisp_long = 2.0\n',
+        "arrays": ("concentration_no3",),
+        "tracks": False,
+        "solute": "NO3",
     },
     "mt3dms": {
         "flow": "modflow_nwt",
-        "transports": ["mt3dms"],
-        "section": '[transport.mt3dms]\nspc_name = "NO3"\nsconc_input = 0.05\nporosity = 0.2\n',
-        "arrays": ("concentration/NO3",),
-        "solute": True,
+        "section": '[transport.NO3]\nsolver = "mt3dms"\nrecharge_concentration = 0.05\nporosity = 0.2\n',
+        "arrays": ("concentration_no3",),
+        "tracks": False,
+        "solute": "NO3",
     },
     "prt": {
         "flow": "modflow6",
-        "transports": ["modflow6_prt"],
-        "section": "[transport.modflow6_prt]\nporosity = 0.2\nmax_particles = 20\nstop_time = 30.0\n",
-        "arrays": ("particles/x", "particles/y", "particles/z", "particles/time"),
-        "solute": False,
+        "section": '[transport.particles]\nsolver = "modflow6_prt"\nporosity = 0.2\nmax_particles = 20\nstop_time = "30 days"\n',
+        "arrays": (),
+        "tracks": True,
+        "solute": None,
     },
     "modpath": {
         "flow": "modflow_nwt",
-        "transports": ["modpath"],
-        "section": "[transport.modpath]\nporosity = 0.2\nsel_random = 20\n",
-        "arrays": ("particles/x", "particles/y", "particles/z", "particles/time"),
-        "solute": False,
+        "section": '[transport.particles]\nsolver = "modpath"\nporosity = 0.2\ndraw = 20\n',
+        "arrays": (),
+        "tracks": True,
+        "solute": None,
     },
 }
-"""The four chains: the flow, the transports behind it, their [transport] section and store keys."""
+"""The four chains: the flow, the [transport] section behind it and the store keys."""
 
 
 def project_text(
-    name: str,
-    flow: str,
-    transports: list[str],
-    transport_section: str,
-    keep: bool = True,
-    extra: str = "",
+    name: str, flow: str, transport_section: str, keep: bool = True, extra: str = ""
 ) -> str:
-    """The TOML of one island chain: one flow process, one transport process."""
-    processes = f'[[simulation.process]]\nid = "flow_main"\nkind = "flow"\nsolvers = ["{flow}"]\n\n'
-    solvers = ", ".join(f'"{t}"' for t in transports)
-    processes += f'[[simulation.process]]\nid = "tr"\nkind = "transport"\nsolvers = [{solvers}]\n\n'
+    """The TOML of one island chain."""
     text = ISLAND
     for key, value in (
         ("transport_section", transport_section),
         ("name", name),
-        ("processes", processes),
+        ("flow", flow),
         ("keep", str(keep).lower()),
         ("extra", extra),
     ):
@@ -208,94 +127,93 @@ def write_project(scratch: Path, text: str) -> Path:
     return project
 
 
-def store_arrays(folder: Path) -> set[str]:
-    """Every array key of fields.zarr, nested ones included."""
-    group = zarr.open_group(str(folder / "fields.zarr"), mode="r")
-    keys = set(group.array_keys())
-    for name in list(group.group_keys()):
-        keys |= {f"{name}/{k}" for k in group[name].array_keys()}
-    return keys
+def chain_project(scratch: Path, chain: str, name: str, **kwargs):
+    spec = CHAINS[chain]
+    text = project_text(name, spec["flow"], spec["section"], **kwargs)
+    return load(write_project(scratch, text))
 
 
-def solute_rows(folder: Path):
+def solved(project, call: Call):
+    """The Model, the flow Sim and the transport Sims of a project, solved outside a run."""
+    prepared = prepare(project, call)
+    model, call = prepared.model, prepared.call
+    flow = solve(model, *solver_of(prepared.project), call)
+    transports = [
+        solve(model, options.solver, options, call, upstream=(flow,), label=label)
+        for label, options in prepared.project.transport.items()
+    ]
+    return model, flow, transports
+
+
+def solute_rows(done, solute: str = "NO3"):
     """The solute rows of mass_balance.parquet."""
-    import pandas as pd
-
-    balance = pd.read_parquet(folder / "tables.parquet" / "mass_balance.parquet")
-    return balance[balance["quantity"] == "solute"].reset_index(drop=True)
+    balance = done.table("mass_balance")
+    return balance[balance["quantity"] == solute].reset_index(drop=True)
 
 
 @pytest.mark.parametrize("chain", sorted(CHAINS))
 def test_a_transport_chain_runs_end_to_end_and_stores_beside_the_flow(chain, scratch):
     spec = CHAINS[chain]
-    project = write_project(
-        scratch, project_text(chain, spec["flow"], spec["transports"], spec["section"])
-    )
-    result = run_file(project)
-    outcome = json.loads((result.folder / "outcome.json").read_text())
-    assert outcome["status"] == "completed"
-    assert len(result.transports) == 1
+    project = chain_project(scratch, chain, chain)
+    done = run(project)
+    assert done.status == "completed"
+    assert len({p.name for p in (done.path / "solver").iterdir()} - {"model"}) == 1
 
-    arrays = store_arrays(result.folder)
-    assert "head" in arrays  # the results of the flow
+    stored = done.dataset()
+    assert "head" in stored  # the results of the flow
     for key in spec["arrays"]:
-        assert key in arrays, f"{sorted(arrays)} holds no {key}"
+        assert key in stored, f"{sorted(stored)} holds no {key}"
     if spec["solute"]:
-        solute = solute_rows(result.folder)
+        solute = solute_rows(done, spec["solute"])
         assert len(solute) == NPER  # one solute budget per stress period
         assert (solute["total_in"].to_numpy() > 0.0).all()
 
-    # the Sims of the result are read again from the run folder, where their files moved
+    # the same project solved outside a run gives the store what the run holds
     again = MemoryStore(precision="exact")
-    for sim in (result.sim, *result.transports):
+    _, flow, transports = solved(project, Call.local(scratch / "again"))
+    assert len(transports) == 1
+    for sim in (flow, *transports):
         read(sim, again)
-    stored = zarr.open_group(str(result.folder / "fields.zarr"), mode="r")
     for key in spec["arrays"]:
-        name = key.replace("particles/", "particle_")
-        np.testing.assert_array_equal(np.asarray(again.fields[name]), np.asarray(stored[key]))
+        np.testing.assert_array_equal(np.asarray(again.fields[key]), stored[key].values)
+    if spec["tracks"]:
+        tracks = done.table("particle_tracks")
+        assert len(tracks) == len(again.tables["particle_tracks"])
+        np.testing.assert_array_equal(
+            tracks["x"].to_numpy(), again.tables["particle_tracks"]["x"].to_numpy()
+        )
 
 
 def test_keep_solver_files_false_leaves_no_solver_folder(scratch):
-    spec = CHAINS["gwt"]
-    project = write_project(
-        scratch,
-        project_text("nokeep", spec["flow"], spec["transports"], spec["section"], keep=False),
-    )
-    result = run_file(project)
-    assert json.loads((result.folder / "outcome.json").read_text())["status"] == "completed"
-    assert not (result.folder / "solver").exists()
-    arrays = store_arrays(result.folder)
-    assert {"head", "concentration/NO3"} <= arrays  # the store keeps the results
+    done = run(chain_project(scratch, "gwt", "nokeep", keep=False))
+    assert done.status == "completed"
+    assert not (done.path / "solver").exists()
+    assert {"head", "concentration_no3"} <= set(done.dataset())  # the store keeps the results
 
 
 def test_one_run_carries_two_transports_behind_one_flow(scratch):
-    """The transport process names the GWT and the PRT solvers; both read the same flow."""
+    """The project names a GWT and a PRT transport; both read the same flow."""
     section = CHAINS["gwt"]["section"] + "\n" + CHAINS["prt"]["section"]
-    project = write_project(
-        scratch,
-        project_text("two", "modflow6", ["modflow6", "modflow6_prt"], section),
-    )
-    result = run_file(project)
-    assert json.loads((result.folder / "outcome.json").read_text())["status"] == "completed"
-    assert len(result.transports) == 2
-    arrays = store_arrays(result.folder)
-    assert {"concentration/NO3", "particles/x"} <= arrays
+    project = write_project(scratch, project_text("two", "modflow6", section))
+    done = run(load(project))
+    assert done.status == "completed"
+    assert len({p.name for p in (done.path / "solver").iterdir()} - {"model"}) == 2
+    assert "concentration_no3" in done.dataset()
+    assert (done.path / "tables" / "particle_tracks.parquet").is_file()
 
 
 def test_a_transport_that_fails_leaves_the_run_failed_with_its_listing(scratch, monkeypatch):
     """One transport step per period is not enough for MT3D-USGS, which stops early."""
     monkeypatch.setattr(mt3dms, "MAX_TRANSPORT_STEPS", 1)
-    spec = CHAINS["mt3dms"]
-    text = project_text("failing", spec["flow"], spec["transports"], spec["section"])
     with pytest.raises(SolverError) as caught:
-        run_file(write_project(scratch, text))
+        run(chain_project(scratch, "mt3dms", "failing"))
     assert caught.value.code == "E401"
-    run = next((scratch / "runs").iterdir())
-    outcome = json.loads((run / "outcome.json").read_text())
+    folder = next((scratch / "runs").iterdir())
+    outcome = json.loads((folder / "outcome.json").read_text())
     assert outcome["status"] == "failed"
-    assert "E401" in (outcome["error"] or "")
+    assert "E401" in str(outcome["error"] or "")
     # the failed run keeps its solver folders, the listing of the transport says why
-    assert any("MXSTRN" in path.read_text() for path in (run / "solver").rglob("*.list"))
+    assert any("MXSTRN" in path.read_text() for path in (folder / "solver").rglob("*.list"))
 
 
 def test_a_forced_run_gives_the_transport_the_same_water_as_the_flow(scratch):
@@ -305,19 +223,16 @@ def test_a_forced_run_gives_the_transport_the_same_water_as_the_flow(scratch):
     carries the solute. The drain outflow of the solve inside the transport folder must be
     the one of the flow run, step by step.
     """
-    spec = CHAINS["gwt"]
-    project = write_project(
-        scratch, project_text("forced", spec["flow"], spec["transports"], spec["section"])
-    )
+    project = chain_project(scratch, "gwt", "forced")
     steps_seen = []
 
     def stronger_recharge(step):
         steps_seen.append(step.time)
         return {"recharge": 2.0e-8}  # m/s, whatever the model says
 
-    result = run_file(project, forcing=stronger_recharge)
+    done = run(project, forcing=stronger_recharge)
     assert len(steps_seen) == NPER  # the function saw each stress period
-    assert (result.folder / "applied_forcing.npz").is_file()
+    assert (done.path / "applied_forcing.npz").is_file()
 
     import flopy
 
@@ -325,10 +240,10 @@ def test_a_forced_run_gives_the_transport_the_same_water_as_the_flow(scratch):
         steps = flopy.utils.Mf6ListBudget(str(listing)).get_budget()[0]
         return np.asarray(steps["DRN_OUT"], dtype=float)
 
-    solver = result.folder / "solver"
-    flow_listing = solver / "forced" / "forced.lst"
-    transport_folder = next(p for p in solver.iterdir() if p.name.endswith("_gwt"))
-    transport_listing = transport_folder / "forced.lst"
+    solver = done.path / "solver"
+    flow_listing = solver / "model" / "model.lst"
+    transport_folder = next(p for p in solver.iterdir() if p.name != "model")
+    transport_listing = transport_folder / "model.lst"
     flow_drain = drain_out_per_step(flow_listing)
     transport_drain = drain_out_per_step(transport_listing)
     assert flow_drain.shape == transport_drain.shape == (NPER,)
@@ -337,31 +252,27 @@ def test_a_forced_run_gives_the_transport_the_same_water_as_the_flow(scratch):
 
 
 def test_a_forced_run_that_fails_keeps_what_was_applied(scratch):
-    spec = CHAINS["gwt"]
-    text = project_text("broken", spec["flow"], spec["transports"], spec["section"])
-
     def fails_at_the_second_period(step):
         if step.period == 1:
             raise RuntimeError("no value for this period")
         return {"recharge": 2.0e-8}
 
     with pytest.raises(Exception, match="no value for this period"):
-        run_file(write_project(scratch, text), forcing=fails_at_the_second_period)
-    (run,) = (scratch / "runs").iterdir()
-    assert json.loads((run / "outcome.json").read_text())["status"] == "failed"
-    assert len(forcing.read_record(run / "applied_forcing.npz")) == 1
+        run(chain_project(scratch, "gwt", "broken"), forcing=fails_at_the_second_period)
+    (folder,) = (scratch / "runs").iterdir()
+    assert json.loads((folder / "outcome.json").read_text())["status"] == "failed"
+    assert len(forcing.read_record(folder / "applied_forcing.npz")) == 1
 
 
-@pytest.mark.parametrize("name", ["modflow6", "modflow6_prt"])
+@pytest.mark.parametrize("name", ["modflow6_gwt", "modflow6_prt"])
 def test_a_transport_obeys_its_own_call(name, scratch):
     """The time limit and the stop flag of the transport bound its solve, not those of the flow."""
-    spec = CHAINS["gwt"]
-    text = project_text("calls", spec["flow"], spec["transports"], spec["section"])
-    result = run_file(write_project(scratch, text))
+    project = chain_project(scratch, "gwt", "calls")
+    model, flow, _ = solved(project, Call.local(scratch))
     options = TRANSPORTS[name].Options(porosity=0.2)
 
     def follow(call):
-        return solve(result.model, name, options, call, upstream=(result.sim,))
+        return solve(model, name, options, call, upstream=(flow,))
 
     short = dataclasses.replace(Call.local(scratch), bounds=Bounds(seconds=1e-6))
     with pytest.raises(SolverError) as caught:
@@ -375,16 +286,11 @@ def test_a_transport_obeys_its_own_call(name, scratch):
 
 def test_a_spinup_with_a_transport_runs_the_flow_only_in_its_cycles(scratch):
     """Each spin-up cycle solves the flow alone; the transport waits for the real run."""
-    spec = CHAINS["gwt"]
-    extra = "\n[spinup]\nmax_cycles = 2\ntol_head = 0.5\ntol_stage = 0.5\n"
-    project = write_project(
-        scratch,
-        project_text("spin", spec["flow"], spec["transports"], spec["section"], extra=extra),
-    )
-    result = spinup(load(project), scratch)
+    extra = "spinup = { max_cycles = 2, tol_head = 0.5, tol_stage = 0.5 }\n"
+    result = spinup(chain_project(scratch, "gwt", "spin", extra=extra), Call.local(scratch))
     assert len(result.cycles) == 2  # max_cycles reached, each cycle a run of its own
     for cycle in result.cycles:
-        assert json.loads((cycle.folder / "outcome.json").read_text())["status"] == "completed"
-        arrays = store_arrays(cycle.folder)
-        assert "head" in arrays
-        assert "concentration/NO3" not in arrays  # no transport ran in a cycle
+        assert cycle.run.status == "completed"
+        data = cycle.run.dataset()
+        assert "head" in data
+        assert "concentration_no3" not in data  # no transport ran in a cycle

@@ -1,56 +1,58 @@
-"""Time-varying forcings resampled onto stress periods (wells, boundaries, lakes, reaches).
+"""A quantity along the periods of a run: a pumping rate, a tide, the rain on a lake.
 
-A forcing is one of four kinds tagged by ``kind``: ``constant``, ``csv``, ``piecewise``,
-or ``seasonal``. ``period_values`` returns one SI float64 value per stress period (m3/s
-for ``discharge``, m/s for ``velocity``, m for ``length``).
+A `Series` is written in one of six ways, and `period_values` gives one SI value per period
+(m3/s for `discharge`, m/s for `velocity`, m for `length`):
 
-For ``csv`` with ``aggregate="mean"``, the step-function record is averaged over each
-period ``[t_k, t_{k+1})`` via ``time.mean_on_periods``, conserving the time integral:
+    "0.8 mm/day"                                      one value for the whole run
+    [1, 2, 3]                                         one value per period
+    { path = "q.csv", unit = "m3/day" }               a dated record
+    { by_month = [12 values], unit = "mm/day" }       a year that repeats
+    { by_season = { winter = 1, spring = 2, summer = 0, autumn = 1 }, unit = "mm/day" }
+    { pieces = [{ start = 2000-01-01, end = 2001-01-01, value = 1 }, ...], unit = "m3/day" }
+
+A record read with `on_period = "mean"` is a step function averaged over each period
+`[t_k, t_{k+1})`, so the time integral is kept:
 
     sum_k r_k * dt_k = integral_{t_0}^{t_N} r(t) dt
 
-For ``aggregate="last"``, each period takes the latest sample at or before its start.
+With `on_period = "last"` a period takes the latest sample at or before its start.
 """
 
 from __future__ import annotations
 
 import warnings
+from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.options import Options
 from hydromodpy.time import TimeAxis, covers, mean_on_periods, starts
-from hydromodpy.units import read_si, to_si
-
-_SEASONS = ("DJF", "DJF", "MAM", "MAM", "MAM", "JJA", "JJA", "JJA", "SON", "SON", "SON", "DJF")
-_UNITS_DOC = "Unit of values (e.g. 'm3/day', 'mm/day', 'm'); unset inherits the mount unit."
-
+from hydromodpy.units import parse, read_si, to_si
 
 # -- period resampling ----------------------------------------------------------------------
 
 
 def period_values(
-    forcing: DatedForcing,
+    series: Series,
     time: TimeAxis,
     kind: str,
     folder: Path,
     *,
-    units: str | None = None,
-    coverage_policy: str = "error",
-    label: str = "forcing",
+    coverage_policy: str = "refuse",
+    label: str = "series",
 ) -> np.ndarray:
-    """Resample ``forcing`` onto ``time`` stress periods in SI units, float64 shape ``(nper,)``."""
-    unit = forcing.units if forcing.units is not None else units
+    """One SI value of ``series`` per period, float64 ``(nper,)``.
+
+    ``kind`` is the quantity (`discharge`, `velocity`, `length`), ``label`` the key a refusal names.
+    """
     try:
-        if isinstance(forcing, ConstantForcing) and isinstance(forcing.value, str):
-            return np.full(time.ends.size, read_si(forcing.value, kind))
-        if isinstance(forcing, PiecewiseForcing) and unit is None:
-            unit = next((s.forcing.units for s in forcing.segments if s.forcing.units), units)
-        raw = _raw_values(forcing, time, Path(folder), coverage_policy, label)
-        return np.asarray(to_si(raw, unit, kind), dtype=float)
+        raw = _raw_values(series, time, Path(folder), coverage_policy, label, kind)
+        return np.asarray(to_si(raw, series.unit, kind), dtype=float)
     except ValueError as exc:
         raise ConfigError(f"{label}: {exc}", code="E101") from exc
 
@@ -66,30 +68,34 @@ def _slice_axis(time: TimeAxis, first: int, stop: int) -> TimeAxis:
     )
 
 
-def _read_csv(forcing: CsvForcing, folder: Path, label: str):
-    """Read the CSV chronicle of ``forcing`` as a sorted pandas Series of floats."""
+def _read_csv(series: _Values, folder: Path, label: str):
+    """The CSV record of ``series`` as a sorted pandas Series of floats."""
     import pandas as pd
 
-    path = forcing.path_file if forcing.path_file.is_absolute() else folder / forcing.path_file
+    path = folder / series.path
     if not path.is_file():
-        raise ConfigError(f"{label}: csv file {path} does not exist, check path_file", code="E101")
-    frame = pd.read_csv(path, sep=forcing.sep)
-    for col in (forcing.date_column, forcing.value_column):
-        if col not in frame.columns:
-            raise ConfigError(f"{label}: CSV column '{col}' missing in {path}", code="E101")
-    dates = pd.to_datetime(frame[forcing.date_column], format=forcing.date_format)
-    values = pd.to_numeric(frame[forcing.value_column], errors="coerce")
+        raise ConfigError(f"{label}: no file {path}, check path", code="E101")
+    frame = pd.read_csv(path, sep=series.separator)
+    for column in (series.date_column, series.value_column):
+        if column not in frame.columns:
+            raise ConfigError(
+                f"{label}: {path} has no column {column!r}, it has {list(frame.columns)}",
+                code="E101",
+            )
+    dates = pd.to_datetime(frame[series.date_column], format=series.date_format)
+    values = pd.to_numeric(frame[series.value_column], errors="coerce")
     if values.isna().any():
+        row = int(np.argmax(values.isna())) + 2
         raise ConfigError(
-            f"{label}: non-numeric values in column '{forcing.value_column}', fix the csv",
+            f"{label}: line {row} of {path} has no number in {series.value_column!r}, fix it",
             code="E101",
         )
-    series = pd.Series(values.to_numpy(dtype=float), index=dates, dtype=float)
-    series = series[~series.index.isna()]
-    if series.empty:
-        raise ConfigError(f"{label}: CSV chronicle is empty after datetime parsing", code="E101")
-    series = series.sort_index()
-    return series.groupby(level=0).mean() if series.index.has_duplicates else series
+    record = pd.Series(values.to_numpy(dtype=float), index=dates, dtype=float)
+    record = record[~record.index.isna()]
+    if record.empty:
+        raise ConfigError(f"{label}: {path} holds no dated value, check date_format", code="E101")
+    record = record.sort_index()
+    return record.groupby(level=0).mean() if record.index.has_duplicates else record
 
 
 def _check_coverage(time: TimeAxis, stamps, policy: str, label: str) -> None:
@@ -102,241 +108,193 @@ def _check_coverage(time: TimeAxis, stamps, policy: str, label: str) -> None:
     if len(bad) > 5:
         shown += f" and {len(bad) - 5} more"
     msg = f"{label} does not cover stress period(s) {shown}"
-    if policy in ("error", "fail"):
+    if policy == "refuse":
         raise ConfigError(
-            f"{msg}; extend the record, narrow [simulation.time] or set coverage_policy",
+            f"{msg}; extend the record, narrow the window of [run] or set outside_record",
             code="E101",
         )
     warnings.warn(f"{msg}; taking nearest sample.", UserWarning, stacklevel=2)
 
 
-def _csv_values(forcing: CsvForcing, time: TimeAxis, folder: Path, policy: str, label: str):
-    """CSV chronicle resampled on ``time``: volume-preserving mean, or last sample per period."""
-    series = _read_csv(forcing, folder, label)
-    stamps, record = series.index, series.to_numpy(dtype=float)
-    if forcing.aggregate == "mean":
+def _record_values(series: _Values, time: TimeAxis, folder: Path, policy: str, label: str):
+    """A record on the periods: its mean, which keeps the volume, or its last sample."""
+    record = _read_csv(series, folder, label)
+    stamps, values = record.index, record.to_numpy(dtype=float)
+    if series.on_period == "mean":
         _check_coverage(time, stamps, policy, label)
-        return mean_on_periods(time, stamps, record)
+        return mean_on_periods(time, stamps, values)
     if stamps.tz is not None:
         stamps = stamps.tz_convert("UTC").tz_localize(None)
     at = np.searchsorted(stamps.to_numpy("datetime64[ns]"), starts(time), side="right") - 1
     if (at < 0).any():
         first = starts(time)[int(np.argmax(at < 0))]
         raise ConfigError(
-            f"{label}: no value available at period starting {first}, start the record earlier",
-            code="E101",
+            f"{label}: no value at or before {first}, start the record earlier", code="E101"
         )
-    return record[at]
+    return values[at]
 
 
-def _seasonal_values(forcing: SeasonalForcing, time: TimeAxis) -> np.ndarray:
-    """Per-period mean of the monthly or seasonal values spanned by each period."""
+def _yearly_values(series: _Values, time: TimeAxis) -> np.ndarray:
+    """The mean, for each period, of the months it touches."""
     import pandas as pd
 
+    if series.by_month is not None:
+        months = list(series.by_month)
+    else:
+        months = [series.by_season[SEASONS[(m % 12) // 3]] for m in range(1, 13)]
     out = []
     for left, right in zip(starts(time), time.ends, strict=True):
         left, right = pd.Timestamp(left), pd.Timestamp(right)
-        first_month = pd.Timestamp(year=left.year, month=left.month, day=1)
-        spanned = pd.date_range(first_month, right, freq="MS", inclusive="left")
-        months = spanned if len(spanned) > 0 else pd.DatetimeIndex([first_month])
-        if forcing.by_month is not None:
-            samples = [forcing.by_month[int(m.month)] for m in months]
-        else:
-            samples = [forcing.by_season[_SEASONS[int(m.month) - 1]] for m in months]
+        first = pd.Timestamp(year=left.year, month=left.month, day=1)
+        touched = pd.date_range(first, right, freq="MS", inclusive="left")
+        samples = [months[m.month - 1] for m in (touched if len(touched) else [first])]
         out.append(sum(samples) / len(samples))
     return np.asarray(out, dtype=float)
 
 
-def _piecewise_values(
-    forcing: PiecewiseForcing, time: TimeAxis, folder: Path, policy: str, label: str
-) -> np.ndarray:
-    """Per-period values of each segment applied to the periods its window covers."""
-    import pandas as pd
-
+def _piece_values(series: Series, time: TimeAxis, folder: Path, policy: str, label: str, kind: str):
+    """Each piece on the periods that start in it."""
     begins = starts(time)
     values = np.full(time.ends.size, np.nan)
-    covered = np.zeros(time.ends.size, dtype=bool)
-    for seg in forcing.segments:
-        lo = np.datetime64(pd.Timestamp(seg.start).to_datetime64(), "s")
-        hi = (
-            time.ends[-1]
-            if seg.end is None
-            else np.datetime64(pd.Timestamp(seg.end).to_datetime64(), "s")
-        )
-        kept = np.flatnonzero((begins >= lo) & (begins < hi))
-        if kept.size == 0:
-            continue
-        sub = _slice_axis(time, int(kept[0]), int(kept[-1]) + 1)
-        values[kept] = _raw_values(seg.forcing, sub, folder, policy, f"{label}.segments[{lo}]")
-        covered[kept] = True
-    if not covered.all():
-        raise ConfigError(
-            f"{label}: piecewise segments do not cover every stress period, add an earlier segment",
-            code="E101",
-        )
+    for i, piece in enumerate(series.pieces):
+        first = np.datetime64(piece.start, "s")
+        last = time.ends[-1] if piece.end is None else np.datetime64(piece.end, "s")
+        kept = np.flatnonzero((begins >= first) & (begins < last))
+        if kept.size:
+            part = _slice_axis(time, int(kept[0]), int(kept[-1]) + 1)
+            values[kept] = _raw_values(piece, part, folder, policy, f"{label}.pieces[{i}]", kind)
+    if np.isnan(values).any():
+        first = begins[int(np.argmax(np.isnan(values)))]
+        raise ConfigError(f"{label}: no piece holds {first}, add one", code="E101")
     return values
 
 
-def _raw_values(forcing, time: TimeAxis, folder: Path, policy: str, label: str) -> np.ndarray:
-    """Per-period values of one forcing kind, in the forcing's own unit (SI conversion outside)."""
-    if isinstance(forcing, ConstantForcing):
-        return np.full(time.ends.size, float(forcing.value))
+def _raw_values(
+    series: _Values, time: TimeAxis, folder: Path, policy: str, label: str, kind: str
+) -> np.ndarray:
+    """One value per period in the unit of the series, SI when the text carries its own."""
+    n = time.ends.size
+    if series.value is not None:
+        value = series.value
+        return np.full(n, read_si(value, kind) if isinstance(value, str) else float(value))
+    if series.values is not None:
+        if len(series.values) != n:
+            raise ConfigError(
+                f"{label}: {len(series.values)} values for {n} periods, give one per period",
+                code="E101",
+            )
+        return np.asarray(series.values, dtype=float)
     if not time.dated:
-        raise ConfigError(
-            f"{label}: a {forcing.kind} forcing requires [simulation.time] or a constant value",
-            code="E101",
-        )
-    if isinstance(forcing, CsvForcing):
-        return np.asarray(_csv_values(forcing, time, folder, policy, label), dtype=float)
-    if isinstance(forcing, PiecewiseForcing):
-        return _piecewise_values(forcing, time, folder, policy, label)
-    return _seasonal_values(forcing, time)
+        raise ConfigError(f"{label}: a dated series needs start and end in [run]", code="E101")
+    if series.path is not None:
+        return np.asarray(_record_values(series, time, folder, policy, label), dtype=float)
+    if series.by_month is not None or series.by_season is not None:
+        return _yearly_values(series, time)
+    return _piece_values(series, time, folder, policy, label, kind)
 
 
 # -- options --------------------------------------------------------------------------------
 
+SEASONS = ("winter", "spring", "summer", "autumn")
+"""December to February is the winter, and so on: the meteorological seasons."""
 
-class ConstantForcing(BaseModel):
-    """Constant value held across every stress period."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["constant"] = "constant"
-    value: float | str = Field(description="Numeric value in `units`, or string with unit.")
-    units: str | None = Field(None, description=_UNITS_DOC)
-
-    @model_validator(mode="after")
-    def _one_unit(self) -> ConstantForcing:
-        if not isinstance(self.value, str):
-            return self
-        try:
-            float(self.value)
-        except ValueError:
-            if self.units is not None:
-                raise ValueError(
-                    f"value = {self.value!r} already carries a unit; remove units = {self.units!r}."
-                ) from None
-            return self
-        raise ValueError(
-            f"value = {self.value!r} is a bare number as text; write a number or add its unit."
-        )
+RECORD_KEYS = ("date_column", "value_column", "date_format", "separator", "on_period")
 
 
-class CsvForcing(BaseModel):
-    """Dated CSV chronicle resampled onto stress periods."""
+class _Values(Options):
+    """The ways of a series, for a whole run or for one piece of it."""
 
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["csv"] = "csv"
-    path_file: Path = Field(description="CSV file path (absolute or relative to project folder).")
-    sep: str = Field(",", description="Column delimiter.")
-    date_column: str = Field("date", description="Timestamp column name.")
-    date_format: str | None = Field(None, description="Optional datetime format string.")
-    value_column: str = Field("value", description="Numeric value column name.")
-    aggregate: Literal["mean", "last"] = Field(
-        "mean", description="Period aggregation: mean or last."
+    value: float | str | None = Field(None, description="One value, or a text with its unit.")
+    values: list[float] | None = Field(None, min_length=1, description="One value per period.")
+    path: Path | None = Field(None, description="CSV file with a date and a value column.")
+    date_column: str = Field("date", description="Column of the dates.")
+    value_column: str = Field("value", description="Column of the values.")
+    date_format: str | None = Field(None, description="Format of the dates, found when unset.")
+    separator: str = Field(",", description="Separator of the columns.")
+    on_period: Literal["mean", "last"] = Field(
+        "mean", description="Mean of the record on the period, or its last sample before it."
     )
-    units: str | None = Field(None, description=_UNITS_DOC)
+    by_month: list[float] | None = Field(
+        None, min_length=12, max_length=12, description="Twelve values, January first."
+    )
+    by_season: dict[Literal["winter", "spring", "summer", "autumn"], float] | None = Field(
+        None, min_length=4, description="A value for each of the four seasons."
+    )
 
-    @model_validator(mode="before")
     @classmethod
-    def _no_fill_method(cls, data: object) -> object:
-        if isinstance(data, dict) and "fill_method" in data:
-            raise ValueError(
-                "fill_method is unsupported; use simulation.time.coverage_policy for uncovered periods."
-            )
-        return data
+    def expand(cls, value: Any) -> Any:
+        """A bare number or text is the value, a bare list is one value per period."""
+        if isinstance(value, dict | Options):
+            return value
+        return {"values": value} if isinstance(value, list | tuple) else {"value": value}
 
 
-def _valid_timestamp(text: str | None) -> str | None:
-    import pandas as pd
+class Piece(_Values):
+    """One entry of `pieces`: the series from a date to another."""
 
-    if text is not None:
-        try:
-            pd.Timestamp(text)
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"piecewise segment date '{text}' is not a valid timestamp") from exc
-    return text
+    choices = ({"value": (), "path": RECORD_KEYS, "by_month": (), "by_season": ()},)
 
-
-class ForcingSegment(BaseModel):
-    """One dated segment of a piecewise forcing."""
-
-    model_config = ConfigDict(extra="forbid")
-    start: str = Field(description="Inclusive start timestamp.")
-    end: str | None = Field(None, description="Exclusive end timestamp; unset runs to the end.")
-    forcing: Annotated[ConstantForcing | CsvForcing, Field(discriminator="kind")]
-
-    _dates = field_validator("start", "end")(_valid_timestamp)
-
-
-class PiecewiseForcing(BaseModel):
-    """Chronologically ordered segments, each constant or CSV."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["piecewise"] = "piecewise"
-    segments: list[ForcingSegment] = Field(min_length=1, description="Ordered segments by date.")
-    units: str | None = Field(None, description=_UNITS_DOC)
+    start: datetime = Field(description="First instant of the piece.")
+    end: datetime | None = Field(None, description="Instant the next piece takes over, or never.")
 
     @model_validator(mode="after")
-    def _ordered_and_one_unit(self) -> PiecewiseForcing:
-        import pandas as pd
-
-        prev_start = prev_end = None
-        for i, seg in enumerate(self.segments):
-            start = pd.Timestamp(seg.start)
-            end = None if seg.end is None else pd.Timestamp(seg.end)
-            if end is not None and end <= start:
-                raise ValueError(f"piecewise segment[{i}] end must be strictly after its start")
-            if prev_start is not None and start <= prev_start:
-                raise ValueError(f"piecewise segment[{i}] start must be after the previous start")
-            if prev_end is not None and start < prev_end:
-                raise ValueError(f"piecewise segment[{i}] start must not precede the previous end")
-            prev_start, prev_end = start, end
-        named = {
-            to_si(1.0, s.forcing.units): s.forcing.units
-            for s in self.segments
-            if s.forcing.units is not None
-        }
-        if self.units is not None:
-            named.pop(to_si(1.0, self.units), None)
-        if named or any(
-            isinstance(s.forcing, ConstantForcing) and isinstance(s.forcing.value, str)
-            for s in self.segments
-        ):
-            raise ValueError(
-                "write units once on the piecewise forcing, not on individual segments"
-            )
+    def _is_written(self) -> Piece:
+        if self.values is not None:
+            raise ValueError("a piece takes a value or a record, not a value per period")
+        if not any(getattr(self, way) is not None for way in self.choices[0]):
+            raise ValueError("give the piece a value, a path, by_month or by_season")
+        if self.end is not None and self.end <= self.start:
+            raise ValueError("a piece ends after it starts")
         return self
 
 
-class SeasonalForcing(BaseModel):
-    """Cyclic forcing defined by calendar month (1-12) or meteorological season (DJF..SON)."""
+class Series(_Values):
+    """A quantity along the periods of a run."""
 
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["seasonal"] = "seasonal"
-    by_month: dict[int, float] | None = Field(None, description="Month 1-12 -> value.")
-    by_season: dict[str, float] | None = Field(None, description="DJF, MAM, JJA, SON -> value.")
-    units: str | None = Field(None, description=_UNITS_DOC)
+    choices = (
+        {
+            "value": (),
+            "values": (),
+            "path": RECORD_KEYS,
+            "by_month": (),
+            "by_season": (),
+            "pieces": (),
+        },
+    )
+
+    pieces: list[Piece] | None = Field(None, min_length=1, description="Series one after another.")
+    unit: str | None = Field(None, description="Unit of the numbers, SI when unset.")
+
+    @property
+    def constant(self) -> bool:
+        """Whether one value holds for the whole run. A solver writes it once."""
+        return self.value is not None
 
     @model_validator(mode="after")
-    def _one_complete_mapping(self) -> SeasonalForcing:
-        if (self.by_month is None) == (self.by_season is None):
-            raise ValueError("seasonal forcing requires exactly one of by_month or by_season")
-        table, expected, name = (
-            (self.by_month, set(range(1, 13)), "months")
-            if self.by_month is not None
-            else (self.by_season, {"DJF", "MAM", "JJA", "SON"}, "seasons")
-        )
-        if expected - set(table):
-            raise ValueError(
-                f"seasonal by_{name[:-1]} is missing {name} {sorted(expected - set(table))}"
-            )
-        if set(table) - expected:
-            raise ValueError(
-                f"seasonal by_{name[:-1]} has invalid {name} {sorted(set(table) - expected)}"
-            )
+    def _is_written_once(self) -> Series:
+        if not any(getattr(self, way) is not None for way in self.choices[0]):
+            raise ValueError("give a value, values, a path, by_month, by_season or pieces")
+        texts = [self.value, *(piece.value for piece in self.pieces or ())]
+        if self.unit is not None and any(isinstance(text, str) for text in texts):
+            raise ValueError("a value with its unit in the text takes no unit beside it")
+        for before, after in pairwise(self.pieces or ()):
+            if after.start <= before.start or (before.end or after.start) > after.start:
+                raise ValueError("write the pieces in the order of their dates, without overlap")
         return self
 
 
-DatedForcing = Annotated[
-    ConstantForcing | CsvForcing | PiecewiseForcing | SeasonalForcing, Field(discriminator="kind")
-]
+def _unit_is_written(series: Series) -> Series:
+    """Refuse bare numbers for a rate: nobody thinks of rain in m/s."""
+    given = [series.value, *(piece.value for piece in series.pieces or ())]
+    given += [v for v in (series.values, series.by_month) if v]
+    given += [list(series.by_season.values())] if series.by_season else []
+    # "0.8" in quotes has no unit either, only its zero is clear
+    read = [(v, "") if not isinstance(v, str) else parse(v) for v in given if v is not None]
+    bare = any(np.any(number) and not unit for number, unit in read)
+    if series.unit is None and (bare or series.path is not None):
+        raise ValueError('write the unit of the numbers, for example unit = "mm/day"')
+    return series
+
+
+RateSeries = Annotated[Series, AfterValidator(_unit_is_written)]
+"""A series of rain, recharge or evaporation: its unit is written."""

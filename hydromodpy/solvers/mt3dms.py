@@ -25,7 +25,7 @@ Only the recharge brings the solute. The water of a constant head or of a well t
 enters at zero concentration, which is what MT3D-USGS takes without a word on them. The water
 that evaporates leaves its solute in the cell, as in GWT.
 
-A zero-order decay does not empty a cell: about `rate_decay` times one step of the flow stays
+A zero-order decay does not empty a cell: about `decay_rate` times one step of the flow stays
 where the exact answer is zero, 1.3e-3 kg/m3 for 2e-9 kg/m3/s and steps of 7.5 days. Raise `nstp`
 to lower it in proportion, or use GWT, which goes down to the closure of its solver.
 """
@@ -44,8 +44,8 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import Sim, bring, execute, nwt, transport, work_folder
-from hydromodpy.solvers.transport import SoluteOptions
+from hydromodpy.solvers import Sim, bring, execute, nwt, time_limit, transport, work_folder
+from hydromodpy.solvers.transport import SoluteOptions, decay_per_s
 from hydromodpy.time import lengths
 
 KIND = "transport"
@@ -55,6 +55,7 @@ MESHES = frozenset({"regular"})
 COLUMN = None
 MUTABLE = frozenset()
 WRITES = ("concentration", "mass_balance")
+BINARIES = ("mt3dusgs",)
 
 COURANT_NUMBER = 0.75
 """PERCEL of the ADV package: MT3D-USGS cuts a flow step so the solute crosses at most
@@ -109,7 +110,12 @@ SOLUTE_UNIT = "kg s-1"
 
 
 class Options(SoluteOptions):
-    """[transport.mt3dms]"""
+    """[transport.<label>] with solver = "mt3dms": one solute behind a MODFLOW-NWT flow.
+
+    The label of the table names the solute in the store.
+    """
+
+    solver: Literal["mt3dms"] = "mt3dms"
 
     # TVD by default: the ULTIMATE scheme keeps a solute front sharp, the upstream one
     # smears it over a cell at every step.
@@ -120,13 +126,17 @@ class Options(SoluteOptions):
 
 def flow_options(options: nwt.Options) -> nwt.Options:
     """The options of the NWT flow this transport needs: the LMT link file on, nothing else."""
-    lmt = options.runtime.lmt.model_copy(update={"write": True})
-    runtime = options.runtime.model_copy(update={"lmt": lmt})
-    return options.model_copy(update={"runtime": runtime})
+    return options.model_copy(update={"link": "mt3d_link.ftl"})
 
 
 def _flopy_transport(
-    model: Model, options: Options, flow: Sim, porosity: np.ndarray, folder: Path, sim_name: str
+    model: Model,
+    options: Options,
+    flow: Sim,
+    porosity: np.ndarray,
+    folder: Path,
+    sim_name: str,
+    label: str,
 ) -> object:
     """Build the flopy MT3D-USGS model of one solute in `folder`, beside the link file."""
     import flopy
@@ -137,7 +147,7 @@ def _flopy_transport(
     t = model.time
     perlen = lengths(t)
     nper = int(perlen.size)
-    link = flow.options.runtime.lmt.output_file_name
+    link = flow.options.link or "mt3d_link.ftl"
     mt = flopy.mt3d.Mt3dms(
         modflowmodel=mf,
         modelname=sim_name,
@@ -161,7 +171,7 @@ def _flopy_transport(
         nstp=np.asarray(t.nstp, dtype=np.int64),
         perlen=perlen,
         prsity=np.asarray(porosity, dtype=float).reshape(nlay, nrow, ncol),
-        sconc=options.sconc_init,
+        sconc=options.initial_concentration,
         laycon=np.ones(nlay, dtype=int),
         ncomp=1,
         mcomp=1,
@@ -171,7 +181,7 @@ def _flopy_transport(
         icbund=1,
         timprs=None,  # `write_times` adds them with all their digits
         ssflag=["True" if steady else " " for steady in t.steady],
-        species_names=options.spc_name,
+        species_names=label,
         cinact=INACTIVE_CONCENTRATION,
         Legacy99Stor=True,
         NoWetDryPrint=True,
@@ -192,7 +202,7 @@ def _flopy_transport(
         al=options.disp_long,
         trpt=options.disp_transh,
         trpv=options.disp_transv,
-        dmcoef=options.diffu_coeff,
+        dmcoef=options.diffusion,
     )
     flopy.mt3d.Mt3dRct(
         mt,
@@ -200,7 +210,7 @@ def _flopy_transport(
         ireact=REACTION_ORDERS[options.react_order],
         igetsc=0,
         rhob=None,
-        rc1=options.rate_decay,
+        rc1=decay_per_s(options),
     )
     crch = None
     conc = transport.recharge_concentration(options, model)
@@ -214,13 +224,13 @@ def _flopy_transport(
     return mt
 
 
-def foresee(model: Model, options: Options) -> None:
+def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a porosity or a concentration MT3DMS cannot take."""
-    transport.require_porosity(options.porosity, model, TRANSPORT)
+    transport.require_porosity(options.porosity, model, label)
     transport.recharge_concentration(options, model)
 
 
-def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
+def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
     """Build the MT3D-USGS deck of the solved NWT flow in `upstream`, in memory."""
     if model.grid.engine != "regular" or model.grid.shape is None:
         raise SolverError(
@@ -235,17 +245,20 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
             code="E407",
         )
     flow = upstream[0]
+    solute = label or "solute"
     name = f"{flow.native['name']}_mt"
     sim_name = nwt.safe_name(name)
-    porosity = transport.porosity_of(options.porosity, model, TRANSPORT)
+    porosity = transport.porosity_of(options.porosity, model, solute)
     transport.warn_if_all_decays(options, model)
     with work_folder(call, name) as folder:
-        link = Path(flow.folder) / flow.options.runtime.lmt.output_file_name
+        link = Path(flow.folder) / (flow.options.link or "mt3d_link.ftl")
         bring([link], folder)
-        mt = _flopy_transport(model, options, flow, porosity, folder, sim_name)
+        mt = _flopy_transport(model, options, flow, porosity, folder, sim_name, solute)
     native = {
         "name": name,
         "sim_name": sim_name,
+        "label": solute,
+        "flow_options": upstream[0].options,
         "flopy": mt,
         "porosity": porosity,
         "exe": bin_dir() / binary_name("mt3dusgs"),
@@ -302,7 +315,7 @@ def run(sim: Sim, on_step=None) -> Sim:
         native["flopy"].write_input()
         write_times(folder / f"{native['sim_name']}.btn", sim.model)
         native["written"] = True
-    limit = sim.call.bounds.seconds
+    limit = time_limit(sim.native["flow_options"], sim.call)
     args = [native["exe"], f"{native['sim_name']}.mtnam"]
     try:
         native["stdout"] = execute(args, folder, sim.call, limit, "MT3D-USGS", "program completed")
@@ -371,11 +384,13 @@ def largest_mass(model: Model, options: Options, porosity: np.ndarray) -> float:
     interfaces = np.vstack([model.column.top[None, :], model.column.botm])
     volume = -np.diff(interfaces, axis=0) * np.asarray(model.grid.area)
     active = np.asarray(model.column.idomain) > 0
-    concentration = max(options.sconc_init, *transport.recharge_concentration(options, model))
+    concentration = max(
+        options.initial_concentration, *transport.recharge_concentration(options, model)
+    )
     return concentration * float((porosity * volume)[active].sum())
 
 
-def mass_balance(listing: str, perlen: np.ndarray, largest: float):
+def mass_balance(listing: str, perlen: np.ndarray, largest: float, solute: str = "solute"):
     """The solute rows of the `mass_balance` table, kg/s, one per stress period.
 
     Under `NOISE_SHARE` of the `largest` mass (kg) the totals are round-off and the error is 0.
@@ -387,7 +402,7 @@ def mass_balance(listing: str, perlen: np.ndarray, largest: float):
     return pd.DataFrame(
         {
             "timestep": np.arange(perlen.size),
-            "quantity": "solute",
+            "quantity": str(solute),
             "total_in": total_in,
             "total_out": total_out,
             "storage_in": storage_in,
@@ -415,11 +430,15 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
         times, read_slice = _concentration_reader(sim, ucn)
         written = set(WRITES) if keep is None else keep
         if "concentration" in written:
-            transport.write_concentration(store, sim.options, len(times), read_slice)
+            transport.write_concentration(
+                store, sim.native["label"], len(times), read_slice, transport_name=TRANSPORT
+            )
         if "mass_balance" in written:
             listing = _listing(sim.folder, native["sim_name"])
             largest = largest_mass(model, sim.options, native["porosity"])
-            store.write_table("mass_balance", mass_balance(listing, perlen, largest))
+            store.write_table(
+                "mass_balance", mass_balance(listing, perlen, largest, solute=sim.native["label"])
+            )
     finally:
         ucn.close()
 

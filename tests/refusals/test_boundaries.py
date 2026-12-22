@@ -1,4 +1,4 @@
-"""Refusals of [flow.bc] and [flow.sinks_sources.wells]: one input per row.
+"""Refusals of [model.boundaries], [model] drain and [model.wells]: one input per row.
 
 Each row gives the exception class, the code when the build raises it itself, and one word
 naming the option at fault, so two refusals that share a code stay told apart. The options
@@ -16,200 +16,125 @@ import pytest
 from pydantic import ValidationError
 
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.model.boundaries import BoundaryOptions, DrainRule, build_boundaries, drain_rows
+from hydromodpy.model.boundaries import BoundaryOptions, DrainOptions, build_boundaries
+from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.wells import WellOptions, well_cell, well_rates
-from hydromodpy.time import TimeOptions, axis_of
+from hydromodpy.time import axis
 from tests.unit.test_boundaries import column, k, quads, with_sides
 
 
-def bc(**over) -> BoundaryOptions:
-    payload = {"enabled": True, "id": "ocean", "value": 0.0}
-    payload.update(over)
-    return BoundaryOptions.model_validate(payload)
+def bc(**table) -> BoundaryOptions:
+    return BoundaryOptions.model_validate(table)
 
 
-def well(**over) -> WellOptions:
-    payload = {"enabled": True, "location": {"kind": "cell", "cell": [0, 0, 1]}, "flux": -1.0}
-    payload.update(over)
-    return WellOptions.model_validate(payload)
+def places(**boundaries) -> ModelOptions:
+    return ModelOptions.model_validate({"boundaries": boundaries})
+
+
+def drain(**table) -> DrainOptions:
+    return DrainOptions.model_validate(table)
+
+
+def well(**table) -> WellOptions:
+    return WellOptions.model_validate({"cell": [0, 1], "rate": -1.0} | table)
+
+
+def placed(**table) -> WellOptions:
+    return WellOptions.model_validate({"rate": -1.0} | table)
 
 
 OPTIONS = [
-    pytest.param(lambda: bc(id="lake"), ValidationError, None, "lake", id="unknown_id"),
+    pytest.param(lambda: bc(), ValidationError, None, "give a value", id="no_head"),
     pytest.param(
-        lambda: bc(id="dirichlet"), ValidationError, None, "dirichlet", id="legacy_family_key"
+        lambda: bc(value=1.0, values=[1.0]), ValidationError, None, "keep one", id="two_ways"
     ),
-    pytest.param(lambda: bc(kind="ghb"), ValidationError, None, "kind", id="unknown_kind"),
     pytest.param(
-        lambda: bc(id="drainage", kind="dirichlet", value=1.0),
+        lambda: bc(level="mean", value=1.0), ValidationError, None, "keep one", id="level_and_value"
+    ),
+    pytest.param(lambda: bc(values=[]), ValidationError, None, "values", id="empty_list"),
+    pytest.param(lambda: bc(values=[1.0, "a"]), ValidationError, None, "values", id="not_a_number"),
+    pytest.param(lambda: bc(value=float("nan")), ValidationError, None, "finite", id="nan_head"),
+    pytest.param(
+        lambda: bc(value=1.0, unit="furlong"), ValidationError, None, "furlong", id="bad_unit"
+    ),
+    pytest.param(
+        lambda: bc(value=1.0, unit="m3/s"), ValidationError, None, "m3/s", id="head_not_a_length"
+    ),
+    pytest.param(
+        lambda: bc(value="2 m", unit="cm"), ValidationError, None, "takes no unit", id="two_units"
+    ),
+    pytest.param(
+        lambda: bc(kind="ghb", value=1.0), ValidationError, None, "kind", id="unknown_key"
+    ),
+    pytest.param(
+        lambda: places(lake={"value": 1.0}), ValidationError, None, "cells", id="unknown_place"
+    ),
+    pytest.param(
+        lambda: places(ocean={"level": "mean", "cells": "west"}),
         ValidationError,
         None,
-        "kind",
-        id="kind_crossing_families",
+        "remove cells",
+        id="cells_on_the_sea",
     ),
-    pytest.param(lambda: bc(value=True), TypeError, None, "value", id="value_bool"),
-    pytest.param(lambda: bc(value=[]), ValidationError, None, "value", id="value_empty_list"),
     pytest.param(
-        lambda: bc(value=[1.0, "2"]), TypeError, None, "value", id="value_item_not_numeric"
-    ),
-    pytest.param(lambda: bc(units="furlong"), ValidationError, None, "unit", id="bad_unit"),
-    pytest.param(
-        lambda: bc(id="drainage", units="m"),
+        lambda: places(west={"level": "mean"}),
         ValidationError,
         None,
-        "unit",
+        "is for ocean",
+        id="level_on_a_side",
+    ),
+    pytest.param(
+        lambda: drain(conductance=-1.0), ValidationError, None, ">= 0", id="negative_conductance"
+    ),
+    pytest.param(
+        lambda: drain(conductance={"value": 1.0, "unit": "m"}),
+        ValidationError,
+        None,
+        "conductance",
         id="drain_unit_not_a_conductance",
     ),
     pytest.param(
-        lambda: bc(value="2 m", units="cm"),
-        ValidationError,
-        None,
-        "units",
-        id="value_unit_conflicts_with_units",
+        lambda: drain(bed_thickness=0.0), ValidationError, None, "bed_thickness", id="no_bed"
     ),
     pytest.param(
-        lambda: bc(application_domain=""),
-        ValidationError,
-        None,
-        "application_domain",
-        id="empty_domain",
-    ),
-    pytest.param(
-        lambda: bc(application_domain="bottom"),
-        ValidationError,
-        None,
-        "application_domain",
-        id="invalid_domain",
-    ),
-    pytest.param(
-        lambda: bc(id="west_side", application_domain="top"),
-        ValidationError,
-        None,
-        "application_domain",
-        id="dirichlet_domain_mismatch",
-    ),
-    pytest.param(
-        lambda: bc(id="drainage", application_domain="west side", value=1.0),
-        ValidationError,
-        None,
-        "application_domain",
-        id="drain_domain_mismatch",
-    ),
-    pytest.param(
-        lambda: bc(value=1.0, forcing={"kind": "constant", "value": 2.0}),
-        ValidationError,
-        None,
-        "forcing",
-        id="value_and_forcing",
-    ),
-    pytest.param(
-        lambda: bc(value=None, forcing={"kind": "constant", "value": 2.0}, data_value=True),
-        ValidationError,
-        None,
-        "data_value",
-        id="forcing_with_data_value",
-    ),
-    pytest.param(
-        lambda: bc(id="drainage", value=None, forcing={"kind": "constant", "value": 2.0}),
-        ValidationError,
-        None,
-        "forcing",
-        id="forcing_on_a_drain",
-    ),
-    pytest.param(
-        lambda: bc(
-            value=None, units="cm", forcing={"kind": "constant", "value": 2.0, "units": "mm"}
-        ),
-        ValidationError,
-        None,
-        "units",
-        id="units_conflict_with_forcing_units",
-    ),
-    pytest.param(
-        lambda: bc(
-            value=None, units="m", forcing={"kind": "constant", "value": 2.0, "units": "m3/s"}
-        ),
-        ValidationError,
-        None,
-        "units",
-        id="forcing_unit_not_a_length",
+        lambda: drain(band_depth=-1.0), ValidationError, None, "band_depth", id="negative_band"
     ),
     # wells
     pytest.param(
-        lambda: well(flux=None, forcing=None), ValidationError, None, "flux", id="well_without_rate"
+        lambda: placed(), ValidationError, None, "place the well", id="well_without_place"
     ),
     pytest.param(
-        lambda: well(flux=-1.0, forcing={"kind": "constant", "value": -2.0}),
+        lambda: placed(cell=[0, 1], at=[1.0, 1.0]),
         ValidationError,
         None,
-        "flux",
-        id="well_flux_and_forcing",
+        "keep one",
+        id="well_two_places",
     ),
     pytest.param(
-        lambda: well(flux=float("nan")), ValidationError, None, "flux", id="well_flux_nan"
-    ),
-    pytest.param(lambda: well(flux=[]), ValidationError, None, "flux", id="well_flux_empty"),
-    pytest.param(lambda: well(flux=[1.0, True]), TypeError, None, "flux", id="well_flux_item_bool"),
-    pytest.param(
-        lambda: well(units="m"), ValidationError, None, "units", id="well_unit_not_a_discharge"
-    ),
-    pytest.param(
-        lambda: well(
-            flux=None, units="m3/day", forcing={"kind": "constant", "value": 1.0, "units": "l/s"}
-        ),
+        lambda: WellOptions.model_validate({"cell": [0, 1]}),
         ValidationError,
         None,
-        "units",
-        id="well_units_conflict_with_forcing",
+        "rate",
+        id="well_without_rate",
     ),
+    pytest.param(lambda: well(rate=float("nan")), ValidationError, None, "finite", id="rate_nan"),
     pytest.param(
-        lambda: well(location={"kind": "cell", "cell": [0, 0]}),
+        lambda: well(rate={"value": 1.0, "unit": "m"}),
         ValidationError,
         None,
-        "cell",
-        id="well_cell_two_values",
+        "rate",
+        id="rate_unit",
+    ),
+    pytest.param(lambda: placed(cell=[0, 0, 0]), ValidationError, None, "cell", id="cell_of_three"),
+    pytest.param(lambda: placed(cell=[-1, 0]), ValidationError, None, "cell", id="cell_negative"),
+    pytest.param(
+        lambda: placed(cell=[0.5, 0]), ValidationError, None, "cell", id="cell_not_integer"
     ),
     pytest.param(
-        lambda: well(location={"kind": "cell", "cell": [0, -1, 0]}),
-        ValidationError,
-        None,
-        "cell",
-        id="well_cell_negative",
+        lambda: placed(share=[1.5, 0.5]), ValidationError, None, "share", id="share_outside"
     ),
     pytest.param(
-        lambda: well(location={"kind": "cell", "cell": [0.5, 0, 0]}),
-        TypeError,
-        None,
-        "cell",
-        id="well_cell_not_an_integer",
-    ),
-    pytest.param(
-        lambda: well(location={"kind": "cell", "cell": {"lay": 0, "row": 0}}),
-        ValidationError,
-        None,
-        "cell",
-        id="well_cell_mapping_incomplete",
-    ),
-    pytest.param(
-        lambda: well(location={"kind": "relative_xy", "x_rel": 1.5, "y_rel": 0.5}),
-        ValidationError,
-        None,
-        "x_rel",
-        id="well_relative_out_of_range",
-    ),
-    pytest.param(
-        lambda: well(location={"kind": "absolute_xy", "x": float("nan"), "y": 0.0}),
-        ValidationError,
-        None,
-        "coordinates",
-        id="well_xy_nan",
-    ),
-    pytest.param(
-        lambda: well(location={"kind": "absolute_xy", "x": 1.0, "y": 0.0, "cell": [0, 0, 0]}),
-        ValidationError,
-        None,
-        "location",
-        id="well_location_mixed_fields",
+        lambda: placed(at=[float("nan"), 0.0]), ValidationError, None, "finite", id="point_nan"
     ),
 ]
 
@@ -222,31 +147,11 @@ def test_an_options_refusal(build, error, code, word):
 
 
 def _axis() -> object:
-    return axis_of(
-        TimeOptions.model_validate(
-            {
-                "start_datetime": "2003-01-01",
-                "end_datetime": "2003-03-31",
-                "step_value": 30,
-                "step_unit": "day",
-            }
-        ),
-        steady=False,
-    )
+    return axis("2003-01-01", "2003-03-31", 30, "day")
 
 
 def _one_period_axis() -> object:
-    return axis_of(
-        TimeOptions.model_validate(
-            {
-                "start_datetime": "2003-01-01",
-                "end_datetime": "2003-01-30",
-                "step_value": 30,
-                "step_unit": "day",
-            }
-        ),
-        steady=False,
-    )
+    return axis("2003-01-01", "2003-01-30", 30, "day")
 
 
 def _unstructured():
@@ -255,32 +160,29 @@ def _unstructured():
     return replace(with_sides(quads()), shape=None)
 
 
+def _build(boundaries, **more):
+    return build_boundaries(
+        boundaries, with_sides(quads()), np.arange(6.0), k(), column=column(), **more
+    )
+
+
 DIRECT = [
     pytest.param(
-        lambda: well_cell(
-            with_sides(quads()),
-            column(),
-            "W1",
-            well(location={"kind": "absolute_xy", "x": 500.0, "y": 5.0}),
-        ),
+        lambda: well_cell(with_sides(quads()), column(), "W1", placed(at=[500.0, 5.0])),
         ConfigError,
         "E101",
-        "coordinates",
+        "outside the mesh domain",
         id="well_outside_the_mesh",
     ),
     pytest.param(
-        lambda: well_cell(
-            with_sides(quads()), column(), "W1", well(location={"kind": "cell", "cell": [7, 0, 0]})
-        ),
+        lambda: well_cell(with_sides(quads()), column(), "W1", well(layer=7)),
         ConfigError,
         "E101",
         "layer",
         id="well_layer_outside",
     ),
     pytest.param(
-        lambda: well_cell(
-            with_sides(quads()), column(), "W1", well(location={"kind": "cell", "cell": [0, 1, 1]})
-        ),
+        lambda: well_cell(with_sides(quads()), column(), "W1", well(cell=[1, 1], layer=0)),
         ConfigError,
         "E101",
         "inactive",
@@ -294,106 +196,39 @@ DIRECT = [
         id="well_cell_on_an_unstructured_mesh",
     ),
     pytest.param(
-        lambda: well_rates("W1", well(flux=[-1.0, -2.0]), _axis(), Path(".")),
+        lambda: well_rates("W1", well(rate=[-1.0, -2.0]), _axis(), Path(".")),
         ConfigError,
         "E101",
-        "flux",
-        id="well_flux_length",
+        "model.wells.W1.rate",
+        id="rate_length",
     ),
     pytest.param(
-        lambda: well_rates("W1", well(flux=[-1.0, -2.0, -3.0]), _one_period_axis(), Path(".")),
+        lambda: _build({"ocean": bc(values=[1.0, 2.0])}, time=_one_period_axis()),
         ConfigError,
         "E101",
-        "flux",
-        id="well_flux_list_with_one_period",
+        "model.boundaries.ocean",
+        id="heads_length",
     ),
     pytest.param(
-        lambda: build_boundaries(
-            {
-                "ocean": BoundaryOptions.model_validate(
-                    {"enabled": True, "id": "ocean", "value": [1.0, 2.0]}
-                )
-            },
-            with_sides(quads()),
-            np.arange(6.0),
-            k(),
-            column=column(),
-            time=_one_period_axis(),
-        ),
-        ValueError,
-        None,
-        "value",
-        id="value_list_with_one_period",
-    ),
-    pytest.param(
-        lambda: build_boundaries(
-            {
-                "stream": BoundaryOptions.model_validate(
-                    {"enabled": True, "id": "stream", "value": 1.0, "support_label": "nowhere"}
-                )
-            },
-            with_sides(quads()),
-            np.arange(6.0),
-            k(),
-            column=column(),
-        ),
+        lambda: _build({"ocean": bc(level="mean")}),
         ConfigError,
         "E101",
-        "support_label",
-        id="support_label_matches_nothing",
+        "sea_level",
+        id="mean_level_without_a_record",
     ),
     pytest.param(
-        lambda: build_boundaries(
-            {
-                "stream": BoundaryOptions.model_validate(
-                    {"enabled": True, "id": "stream", "value": 1.0}
-                )
-            },
-            with_sides(quads()),
-            np.arange(6.0),
-            k(),
-            column=column(),
-        ),
+        lambda: _build({"channel": bc(value=1.0, cells="nowhere")}),
+        ConfigError,
+        "E101",
+        "nowhere",
+        id="cells_match_nothing",
+    ),
+    pytest.param(
+        lambda: _build({"channel": bc(value=1.0, cells="stream")}),
         ConfigError,
         "E101",
         "stream",
-        id="stream_support_empty",
-    ),
-    pytest.param(
-        lambda: drain_rows(
-            with_sides(quads()),
-            column(),
-            k(),
-            np.array([0.0]),
-            DrainRule(sink_fill=True),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            None,
-        ),
-        ConfigError,
-        "E101",
-        "sink_fill",
-        id="sink_fill_without_a_mask",
-    ),
-    pytest.param(
-        lambda: drain_rows(
-            with_sides(quads()),
-            column(),
-            k(),
-            np.array([0.0]),
-            DrainRule(sink_fill=True),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(6, bool),
-            np.zeros(3, bool),
-        ),
-        ConfigError,
-        "E101",
-        "sink",
-        id="sink_mask_size",
+        id="no_river_on_the_mesh",
     ),
 ]
 
@@ -410,7 +245,7 @@ def test_a_direct_refusal(build, error, code, word):
 def test_heads_below_the_bottom_refusal():
     from hydromodpy.model.boundaries import FixedHead, check_heads_above_bottom
 
-    heads = (FixedHead("west_side", "west", np.array([0]), np.array([0]), np.array([[1.0]])),)
+    heads = (FixedHead("west", "west", np.array([0]), np.array([0]), np.array([[1.0]])),)
     with pytest.raises(SolverError) as raised:
         check_heads_above_bottom(with_sides(quads()), column(), heads)
     assert raised.value.code == "E405"

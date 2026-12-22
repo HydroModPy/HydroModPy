@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import dataclasses
+import time
+
 import pytest
 from pydantic import BaseModel
 
+from hydromodpy.call import Call
+from hydromodpy.errors import SolverError
 from hydromodpy.fields import FIELDS, SERIES
-from hydromodpy.solvers import SOLVERS, check, solver_section
+from hydromodpy.pipeline.run import binaries_of, run
+from hydromodpy.platform import bin_dir, binary_version
+from hydromodpy.solvers import SOLVERS, TRANSPORTS, check, options_class, time_limit
 from hydromodpy.store import TABLES
+from tests.small_project import TEXT, small, small_file
 
 NAMES = sorted(SOLVERS)
 
@@ -47,8 +55,14 @@ def test_kind_and_sets(name):
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_the_solver_section_has_one_key_per_solver(name):
-    assert name in solver_section().model_fields
+def test_every_solver_is_a_tag_of_the_flat_solver_options(name):
+    """[solver] name = "<name>" validates: one discriminated union, one flat class per name."""
+    from pydantic import TypeAdapter
+
+    options = TypeAdapter(options_class("flow")).validate_python(
+        {"name": name} | ({"time_constant": "30 days"} if name == "linear_reservoir" else {})
+    )
+    assert options.name == name
 
 
 def test_check_names_the_gaps_of_a_toy_module():
@@ -96,9 +110,9 @@ def test_a_solver_entry_point_is_served_by_name(monkeypatch):
         name="modflow6", value="hydromodpy.solvers.reservoir", group="hydromodpy.solver"
     )
     monkeypatch.setattr(
-        registry.metadata,
+        registry,
         "entry_points",
-        lambda *, group: [p for p in (point, shadow) if p.group == group],
+        lambda group: [p for p in (point, shadow) if p.group == registry.PREFIX + group],
     )
     with pytest.warns(UserWarning, match="plugin 'modflow6'"):
         known = known_solvers()
@@ -106,5 +120,43 @@ def test_a_solver_entry_point_is_served_by_name(monkeypatch):
     assert known["modflow6"] is SOLVERS["modflow6"]
     with pytest.warns(UserWarning):
         assert module_of("toy_reservoir") is reservoir
-    with pytest.warns(UserWarning):
-        assert "toy_reservoir" in solver_section().model_fields
+
+
+@pytest.mark.parametrize("name", sorted({**SOLVERS, **TRANSPORTS}))
+def test_every_solver_declares_the_binaries_it_runs(name):
+    """A shipped module says what it runs, so the solution key holds its digest."""
+    module = {**SOLVERS, **TRANSPORTS}[name]
+    assert isinstance(module.BINARIES, tuple)
+    for file in binaries_of(module):
+        assert (bin_dir() / file).is_file(), file
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_solver_stops_at_its_time_limit(name, scratch):
+    if name == "linear_reservoir":
+        aquifer = '[model]\nrecharge = "1 mm/day"\n'
+        small_file(scratch, TEXT.partition("[model]")[0] + aquifer)
+    sets = [f'solver.name="{name}"', 'solver.time_limit="1e-9 s"']
+    if name == "linear_reservoir":
+        sets += ['solver.time_constant="30 days"', 'mesh.engine="catchment"']
+    if name == "boussinesq":
+        sets += ['mesh.engine="triangle"', 'mesh.cell_size="200 m"']
+    with pytest.raises(SolverError, match="E402"):
+        run(small(scratch, *sets))
+
+
+def test_a_time_limit_is_never_above_what_the_call_allows(scratch):
+    options = SOLVERS["modflow6"].Options(time_limit="2 h")
+    call = Call.local(scratch)
+    bounded = dataclasses.replace(call, bounds=dataclasses.replace(call.bounds, seconds=60.0))
+    assert time_limit(options, call) == 7200.0
+    assert time_limit(options, bounded) == 60.0
+    assert time_limit(options, dataclasses.replace(call, deadline=time.monotonic() - 1.0)) == 0.0
+
+
+def test_a_version_probe_writes_nothing_in_the_current_folder(tmp_path, monkeypatch):
+    """MODPATH writes a log where it starts, so the probe has a folder of its own."""
+    monkeypatch.chdir(tmp_path)
+    for stem in ("mp6", "mp7"):
+        binary_version(bin_dir() / stem)
+    assert not list(tmp_path.iterdir())

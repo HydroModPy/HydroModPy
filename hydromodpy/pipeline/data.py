@@ -1,43 +1,32 @@
-"""The data step of a run: load every variable the model will read, once, before the mesh.
+"""The data step of a run: load every kind of data written in [data], once, before the mesh.
 
-A run needs the variables `data.types` declares, plus the ones the rest of the project
-reads: a boundary, a lake, the soil balance or a recharge estimate. The planner
-(`hydromodpy.data.plan.plan`) lists those with the section that needs each one.
+Each kind gets one `Request`: the cache folder `data/<kind>` under the data root of the
+call, the box and the CRS of the site, the watershed polygon as a clipping mask where the
+kind is spatial, the period (`start` and `end` of its section, else those of [run] for the
+dated series), and the DEM grid the sources rasterise on. Every source of a section runs
+through its key `SOURCES["<kind>_<source>"]` and the answers merge by appending records,
+rasters, gridded fields, features, files and provenance: several sources of one kind add up.
 
-Each variable gets one `Request`: the cache folder `data/<variable>` under the data
-root of the call, the box and the CRS of the site, the watershed polygon as a clipping
-mask where the variable is spatial, the period (the `date_start`/`date_end` of its
-section, else the window of `[simulation.time]` for the dated series), and the DEM
-grid the sources rasterise on. Every entry of `[[data.<variable>.sources]]` runs through
-its key `SOURCES["<variable>_<source>"]` and the answers merge by appending records,
-rasters, gridded fields, features, files and provenance: several sources of one
-variable add up.
-
-The DEM is not asked again, the site step already holds it: its raster is recorded under
-"dem" as is. A section that sets a `formula` is not fetched: `[data.etp] formula` is
-computed from the loaded temperature once every family is in (`computed_etp`), and
-`[data.recharge] formula` gives one steady rate from the yearly weather. Then
-`[data.volume_closure]` multiplies recharge and runoff by one factor, and
-`[recharge_estimates] compare_loaded` sets them aside so the model never reads them. A
-planned variable without its section stops the run when it was declared or
-`data.inference_mode = "strict"`, and is dropped with a warning when it was inferred
-under "warn"; a source that brings back nothing over the domain also gives a warning.
-When the call may reach the Hub'Eau host, the delineated catchment area is compared to
-the area the gauge publishes (`check_gauge_area`), a warning that never stops the run.
+The DEM is not asked again, the site step already holds it. A `formula` is not fetched:
+`[data.pet] formula` is computed from the loaded temperature once every kind is in, and
+`[data.recharge] formula` gives one steady rate from the yearly weather. Then the closure
+multiplies recharge and runoff by one factor, the scenario and the factor of the recharge
+apply, and `[model.recharge_estimates] compare_loaded` sets recharge and runoff aside. A
+source that brings back nothing over the domain gives a warning. When the call may reach the
+Hub'Eau host, the catchment area is compared with the one its gauge publishes.
 """
 
 from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, date, datetime
 
 from hydromodpy.call import Call, permits_host
-from hydromodpy.data import SECTIONS, SOURCES
-from hydromodpy.data.climate import EtpData
-from hydromodpy.data.plan import Plan, plan
-from hydromodpy.data.rasters import RasterLoaded
+from hydromodpy.data import SOURCES
+from hydromodpy.data.climate import PetData
+from hydromodpy.data.geology import GeologyLoaded
+from hydromodpy.data.rasters import MapEntry
 from hydromodpy.data.recharge import RechargeData
 from hydromodpy.data.source import Loaded, Request, Window, over_mask
 from hydromodpy.data.stations import check_gauge_area
@@ -51,10 +40,8 @@ from hydromodpy.model.climate import (
     scenario_of,
     volume_closure,
 )
-from hydromodpy.model.column import DomainOptions
-from hydromodpy.model.estimates import ESTIMATORS, RechargeEstimatesOptions, computed_recharge
+from hydromodpy.model.estimates import RechargeEstimatesOptions, computed_recharge
 from hydromodpy.model.etp import etp_on_grid
-from hydromodpy.model.flow import FlowOptions, requested_supports
 from hydromodpy.registry import with_plugins
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.time import undated
@@ -67,9 +54,6 @@ STATIC = frozenset(
         "lake_geometry",
         "lake_bathymetry",
         "lake_abacus",
-        "substratum",
-        "layer_base",
-        "property_map",
         "soil_capacity",
         "impervious",
         "infiltration_ratio",
@@ -84,13 +68,10 @@ UNMASKED = frozenset(
         "lake_geometry",
         "lake_bathymetry",
         "lake_abacus",
-        "lake_levels",
+        "lake_level",
         "lake_inflow",
         "lake_outflow",
         "lake_withdrawal",
-        "substratum",
-        "layer_base",
-        "property_map",
         "soil_capacity",
     }
 )
@@ -102,23 +83,22 @@ HUBEAU_HOST = "hubeau.eaufrance.fr"
 
 @dataclass(frozen=True)
 class DataStep:
-    """What the data step of a run loaded, and the plan it followed."""
+    """What the data step of a run loaded, and the kinds [data] wrote."""
 
     loaded: dict[str, Loaded]
-    plan: Plan
-    closure: VolumeClosure | None = None  # [data.volume_closure], when on
+    kinds: tuple[str, ...]
+    closure: VolumeClosure | None = None  # [data] closure, when written
     compared: dict[str, Loaded] | None = None  # set aside by compare_loaded
 
 
 def data_of(config, site: Site, call: Call) -> DataStep:
-    """Load every planned variable of the run, one request each, and return them with the plan.
+    """Load every kind written in [data], one request each.
 
     `config` is the project, `site` the site the site step built, `call` what the run
     may touch.
     """
     data = config.data
-    sections = _sections_of(data)
-    the_plan = _plan_of(config, sections)
+    kinds = data.declared_kinds()
     window = _window_of(config)
     # An undated run gives its recharge the window of its one sample at the start of
     # the run, so the data step loads it once for a dated and an undated run alike.
@@ -126,29 +106,17 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     grid = _grid_of(site)
     sources = with_plugins("data.source", SOURCES)
     loaded: dict[str, Loaded] = {}
-    strict = data.inference_mode == "strict"
-    order = [v for v in the_plan.types if v in TERRAIN_DATA] + [
-        v for v in the_plan.types if v not in TERRAIN_DATA
-    ]
-    for variable in order:
+    # the maps of the domain first, then the dated series
+    for variable in sorted(kinds, key=lambda kind: kind not in TERRAIN_DATA):
+        section = getattr(data, variable)
         if variable == "dem":
             # the site step already loaded the DEM: its raster is recorded as is
             loaded["dem"] = Loaded(
                 "dem", rasters=(Raster(site.dem, site.transform, site.crs, site.nodata),)
             )
             continue
-        if variable not in SECTIONS:
-            _warn(f"no [data] section is named '{variable}', the plan entry is ignored")
-            continue
-        section = sections.get(variable)
-        if section is None:
-            message = f"the run reads '{variable}' and the project has no [data.{variable}] section"
-            if variable in the_plan.inferred and not strict:
-                _warn(f"{message}. It goes on without '{variable}'")
-                continue
-            raise ConfigError(f"{message}, write it", code="E102")
-        if isinstance(section, EtpData | RechargeData) and section.formula is not None:
-            continue  # a formula is computed from the other families after the load
+        if isinstance(section, PetData | RechargeData) and not section.sources:
+            continue  # nothing to fetch: a formula is computed after the load
         request = _request_of(
             variable,
             section,
@@ -158,6 +126,8 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             grid,
         )
         answer = _load_variable(variable, section, request, call, sources)
+        if isinstance(answer, GeologyLoaded):
+            answer = replace(answer, samples=section.samples)
         empty = not (
             answer.records
             or answer.rasters
@@ -168,38 +138,44 @@ def data_of(config, site: Site, call: Call) -> DataStep:
         if empty:
             _warn(
                 f"[data.{variable}] loaded nothing over this domain: no station, grid or "
-                "table came back. Check the station codes, the extent and the window, or "
-                "remove the section."
+                "table came back. Check the stations, the mask and the period, or remove "
+                "the section."
             )
         loaded[variable] = answer
+    if data.maps:
+        loaded["maps"] = _named_maps(data.maps, site, call, sources)
     outline = site.polygons.get("watershed")
-    if data.etp is not None and data.etp.formula is not None:
-        loaded["etp"] = computed_etp(loaded.get("temperature"), data.etp.formula)
+    if data.pet is not None and data.pet.formula is not None:
+        loaded["pet"] = computed_pet(loaded.get("temperature"), data.pet.formula)
     if data.recharge is not None and data.recharge.formula is not None:
         loaded["recharge"] = _formula_recharge(loaded, data.recharge.formula, window, outline)
     closure = None
-    if data.volume_closure is not None:
+    if data.closure is not None:
         days = None if window is None else (window[0].date(), window[1].date())
-        closure = volume_closure(data.volume_closure, loaded, area_of(site), days, outline)
+        closure = volume_closure(
+            data.closure, loaded, area_of(site), days, outline, config.site.gauge
+        )
         for variable in ("recharge", "runoff"):
             if variable in loaded:
                 loaded[variable] = scaled(loaded[variable], closure.factor)
         _warn(closure.warning())
-    scenario = config.flow.sinks_sources.recharge.scenario
-    if scenario is not None and "recharge" in loaded:
-        loaded["recharge"] = scenario_of(loaded["recharge"], scenario)
-    _check_the_gauge(site, loaded, call)
+    record = data.recharge
+    if record is not None and "recharge" in loaded:
+        if record.scenario is not None:
+            loaded["recharge"] = scenario_of(loaded["recharge"], record.scenario)
+        if record.factor != 1.0:
+            loaded["recharge"] = scaled(loaded["recharge"], record.factor, "[data.recharge] factor")
+    _check_the_gauge(config.site, site, loaded, call)
     estimates = estimates_of(config)
     compared = None
     if estimates is not None and estimates.compare_loaded:
         compared = {v: loaded.pop(v) for v in ("recharge", "runoff") if v in loaded}
-    return DataStep(loaded, the_plan, closure, compared)
+    return DataStep(loaded, kinds, closure, compared)
 
 
 def estimates_of(config) -> RechargeEstimatesOptions | None:
-    """The `[recharge_estimates]` section, None when absent or `enabled = false`."""
-    section = config.recharge_estimates
-    return section if section is not None and section.enabled else None
+    """The `[model.recharge_estimates]` section, None when absent."""
+    return config.model.recharge_estimates
 
 
 def area_of(site: Site) -> float | None:
@@ -231,125 +207,52 @@ def _formula_recharge(
     return Loaded("recharge", records=(steady.record,))
 
 
-def computed_etp(temperature: Loaded | None, formula: str) -> Loaded:
-    """The daily ETP a `[data.etp] formula` asks for, on the grid and days of the loaded temperature.
+def computed_pet(temperature: Loaded | None, formula: str) -> Loaded:
+    """The daily potential evapotranspiration of a `[data.pet] formula`, mm/day.
 
-    Oudin et al. (2005) or Hamon (1963) from daily mean air temperature, in mm/day on
-    the (time, y, x) grid of `[data.temperature]`. The result sits where a loaded ETP
-    would, so the soil balance and the evaporation of the model read it like any ETP
-    product.
+    Oudin et al. (2005) or Hamon (1963) from the daily mean air temperature, on the
+    (time, y, x) grid of `[data.temperature]`. The result sits where a loaded pet would,
+    so the soil balance and the evaporation of the model read it like any product.
     """
     if temperature is None or not temperature.fields:
         raise DataError(
-            f'[data.etp] formula = "{formula}" computes the ETP from [data.temperature], '
-            'which loaded no grid: declare it, for instance with source = "sim2"',
+            f'[data.pet] formula = "{formula}" computes the pet from [data.temperature], '
+            'which loaded no grid: write temperature = "sim2" or a NetCDF',
             code="E206",
         )
-    fields = tuple(_etp_grid(grid, formula) for grid in grids_of(temperature))
-    return Loaded("etp", fields=fields)
+    fields = tuple(_pet_grid(grid, formula) for grid in grids_of(temperature))
+    return Loaded("pet", fields=fields)
 
 
-def _etp_grid(temperature: Gridded, formula: str):
-    """The daily ETP dataset of one daily temperature grid, mm/day."""
+def _pet_grid(temperature: Gridded, formula: str):
+    """The daily pet dataset of one daily temperature grid, mm/day."""
     import xarray as xr
 
     grid = temperature
     if grid.stamps is None:
         raise DataError(
-            f'[data.etp] formula = "{formula}" needs daily temperature: the grid of '
+            f'[data.pet] formula = "{formula}" needs daily temperature: the grid of '
             "[data.temperature] carries no time axis",
             code="E206",
         )
-    etp = etp_on_grid(grid.values, grid.x, grid.y, grid.crs or "", grid.stamps, formula)
+    pet = etp_on_grid(grid.values, grid.x, grid.y, grid.crs or "", grid.stamps, formula)
     dataset = xr.Dataset(
-        {"etp": (("time", "y", "x"), etp)},
+        {"pet": (("time", "y", "x"), pet)},
         coords={"time": grid.stamps, "y": grid.y, "x": grid.x},
         attrs={"crs": grid.crs, "source": f"formula {formula} on [data.temperature]"},
     )
-    dataset["etp"].attrs["units"] = "mm/day"
+    dataset["pet"].attrs["units"] = "mm/day"
     return dataset
-
-
-# -- the plan: which variables the run needs ----------------------------------------------
-
-
-def _sections_of(data) -> dict[str, Any]:
-    """The `[data.<variable>]` sections by variable name; None where the project declares none."""
-    return {name: vars(data)[name] for name in SECTIONS}
-
-
-def _plan_of(config, sections: dict[str, Any]) -> Plan:
-    """The variables of the run: the declared `data.types`, then the inferred ones."""
-    return plan(
-        config.data.types,
-        written=(name for name, section in sections.items() if section is not None),
-        zone_ids=config.domain.zone_ids,
-        providers=_sources_of(config.domain),
-        requested_supports=requested_supports(config.flow),
-        active_bc=_active_bc(config.flow),
-        families_read_by=_families_read_by(config.data, config.flow, estimates_of(config)),
-        strict=config.data.inference_mode == "strict",
-    )
-
-
-def _active_bc(flow: FlowOptions) -> tuple[str, ...]:
-    """The boundaries the run builds: the enabled `[flow.bc]` entries, plus the lakes and the stream networks."""
-    active = [name for name, bc in flow.bc.items() if bc.enabled]
-    sinks = flow.sinks_sources
-    if any(lake.enabled for lake in sinks.lakes.values()):
-        active.append("lake")
-    if any(network.enabled for network in sinks.sfr.values()):
-        active.append("sfr")
-    return tuple(active)
-
-
-def _sources_of(domain: DomainOptions) -> tuple[str, ...]:
-    """The kinds of support `[domain.supports]` declares, in order, without duplicates."""
-    kinds: list[str] = []
-    for support in domain.supports.values():
-        if support.kind not in kinds:
-            kinds.append(support.kind)
-    return tuple(kinds)
-
-
-def _families_read_by(data, flow: FlowOptions, estimates) -> dict[str, tuple[str, ...]]:
-    """The data families each part of the project reads, keyed by the section that reads them."""
-    reads: dict[str, tuple[str, ...]] = {}
-    soil = flow.sinks_sources.recharge.soil
-    if soil is not None:
-        families = ["precipitation", "etp"]
-        if soil.snow is not None:
-            families.append("temperature")
-        reads["[flow.sinks_sources.recharge.soil]"] = tuple(families)
-    if data.etp is not None and data.etp.formula is not None:
-        reads["[data.etp] formula"] = ("temperature",)
-    if data.recharge is not None and data.recharge.formula is not None:
-        name = data.recharge.formula
-        if name not in ESTIMATORS:
-            raise ConfigError(
-                f"[data.recharge] formula {name!r} is not one of {', '.join(ESTIMATORS)}",
-                code="E101",
-            )
-        reads["[data.recharge] formula"] = ("recharge", *ESTIMATORS[name][0])
-    if estimates is not None:
-        families = [family for name in estimates.selected() for family in ESTIMATORS[name][0]]
-        if estimates.soil is not None:
-            families += ["precipitation", "etp"]
-            if estimates.soil.snow is not None:
-                families.append("temperature")
-        reads["[recharge_estimates]"] = tuple(dict.fromkeys(families))
-    return reads
 
 
 # -- one request per variable -------------------------------------------------------------
 
 
 def _window_of(config) -> tuple[datetime, datetime] | None:
-    """The window `[simulation.time]` gives to a section without its own dates."""
-    simulation = config.simulation
-    if simulation is None or simulation.time is None:
+    """The window `[run]` gives to a section without its own dates."""
+    if config.run.start is None:
         return None
-    return _day_start(simulation.time.start_datetime), _day_start(simulation.time.end_datetime)
+    return _day_start(config.run.start), _day_start(config.run.end)
 
 
 def _undated_window() -> tuple[datetime, datetime]:
@@ -358,24 +261,26 @@ def _undated_window() -> tuple[datetime, datetime]:
     return start, start
 
 
-def _day_start(moment: str | datetime) -> datetime:
+def _day_start(moment: str | date) -> datetime:
     """The day a moment falls on, at midnight, naive UTC: the bounds of a request are days."""
     if isinstance(moment, str):
         moment = datetime.fromisoformat(moment)
+    if not isinstance(moment, datetime):
+        return datetime(moment.year, moment.month, moment.day)
     if moment.tzinfo is not None:
         moment = moment.astimezone(UTC).replace(tzinfo=None)
     return moment.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _period_of(variable: str, section, window: tuple[datetime, datetime] | None):
-    """The period of one request: the section dates, else the run window for the dated variables."""
+    """The period of one request: each bound of the section, else the one of the run."""
     if variable in TERRAIN_DATA:
         return None
-    if isinstance(section, Window) and section.date_start and section.date_end:
-        return _day_start(section.date_start), _day_start(section.date_end)
-    if variable in STATIC or window is None:
-        return None
-    return window
+    first, last = (None, None) if window is None or variable in STATIC else window
+    if isinstance(section, Window):
+        first = first if section.start is None else _day_start(section.start)
+        last = last if section.end is None else _day_start(section.end)
+    return None if first is None or last is None else (first, last)
 
 
 def _mask_of(variable: str, site: Site):
@@ -409,8 +314,8 @@ def _request_of(variable: str, section, site: Site, call: Call, window, grid: Ra
         end=end,
         grid=grid,
     )
-    mask_path = getattr(section, "mask_path", None)
-    return request if mask_path is None else over_mask(request, mask_path, call)
+    mask = getattr(section, "mask", None)
+    return request if mask is None else over_mask(request, mask, call)
 
 
 def _load_variable(variable: str, section, request: Request, call: Call, sources) -> Loaded:
@@ -427,7 +332,7 @@ def _load_variable(variable: str, section, request: Request, call: Call, sources
                 code="E101",
             )
         # a station named by its id is read wherever it lies, so no box goes with it
-        named = getattr(entry, "station_ids", None)
+        named = getattr(entry, "stations", None)
         asked = replace(request, bbox=None, mask=None) if named else request
         parts.append(sources[key](entry, asked, call))
     return _merge(variable, parts)
@@ -436,18 +341,16 @@ def _load_variable(variable: str, section, request: Request, call: Call, sources
 # -- the merge of the sources of one variable ---------------------------------------------
 
 
-@dataclass(frozen=True)
-class NamedRaster(Raster):
-    """A raster that keeps the `name` its source entry declared (a layer base, a property map)."""
-
-    name: str = ""
-
-
-def _with_name(raster: Raster, name: str | None) -> Raster:
-    """The raster carrying the name of its part, when the part declares one."""
-    if name is None or (isinstance(raster, NamedRaster) and raster.name == name):
-        return raster
-    return NamedRaster(raster.values, raster.transform, raster.crs, raster.nodata, name)
+def _named_maps(maps: dict[str, MapEntry], site: Site, call: Call, sources) -> Loaded:
+    """The rasters of [data.maps], each under the name the project gives it."""
+    request = Request("maps", call.data_root / "data" / "maps", site.bounds, site.crs)
+    parts = {
+        name: sources[f"maps_{spec.source}"](spec, request, call) for name, spec in maps.items()
+    }
+    return replace(
+        _merge("maps", list(parts.values())),
+        rasters=tuple(replace(p.rasters[0], name=name) for name, p in parts.items()),
+    )
 
 
 def _concat_features(first, second):
@@ -464,17 +367,9 @@ def _concat_features(first, second):
 
 
 def _merge(variable: str, parts: list[Loaded]) -> Loaded:
-    """The answers of every source of one variable, appended.
-
-    A raster of a named part (a `RasterLoaded` of [data.layer_base]) keeps its `name` on
-    the raster itself, so the merge of several sources does not lose it.
-    """
+    """The answers of every source of one variable, appended."""
     if len(parts) == 1:
-        part = parts[0]
-        name = part.name if isinstance(part, RasterLoaded) else None
-        if name is not None and part.rasters:
-            return replace(part, rasters=tuple(_with_name(r, name) for r in part.rasters))
-        return part
+        return parts[0]
     records: list = []
     rasters: list = []
     fields: list = []
@@ -485,8 +380,7 @@ def _merge(variable: str, parts: list[Loaded]) -> Loaded:
     features = None
     for part in parts:
         records.extend(part.records)
-        name = part.name if isinstance(part, RasterLoaded) else None
-        rasters.extend(_with_name(r, name) for r in part.rasters)
+        rasters.extend(part.rasters)
         fields.extend(part.fields)
         files.extend(part.files)
         dropped.extend(part.dropped)
@@ -512,17 +406,37 @@ def _merge(variable: str, parts: list[Loaded]) -> Loaded:
 # -- the gauge-area cross-check -----------------------------------------------------------
 
 
-def _check_the_gauge(site: Site, loaded: dict[str, Loaded], call: Call) -> None:
-    """Warn when the catchment area is far from the one its gauge publishes.
+def _check_the_gauge(options, site: Site, loaded: dict[str, Loaded], call: Call) -> None:
+    """Compare [site] gauge with the discharge stations of the run, and check the area.
 
-    The gauge is the one hydrometry station of the run. A gauge that is no Hub'Eau code, a
-    run without a delineated area or an offline call is not checked.
+    The gauge is the station the catchment area is checked against (`check_gauge_area`).
+    A gauge that names no station of [data.discharge] is refused, and so is a gauge of a
+    run that loads no discharge record at all. A gauge that is no Hub'Eau code, a run
+    without a delineated area or an offline call is not checked.
     """
-    records = loaded.get("hydrometry", Loaded("hydrometry")).records
-    if len(records) != 1 or not permits_host(call.bounds, HUBEAU_HOST):
+    records = loaded.get("discharge", Loaded("discharge")).records
+    gauge = options.gauge
+    if gauge is not None:
+        if not records:
+            raise ConfigError(
+                f"site.gauge = {gauge!r} names a station, but the run loads no discharge "
+                "record: add [data.discharge] sources, or drop gauge",
+                code="E102",
+            )
+        stations = {str(record.station_id).strip().upper() for record in records}
+        if stations != {gauge.strip().upper()}:
+            raise ConfigError(
+                f"site.gauge = {gauge!r} names no station of [data.discharge] "
+                f"(loaded: {', '.join(sorted(stations))}), fix one of the two",
+                code="E101",
+            )
+    station = (
+        gauge if gauge is not None else str(records[0].station_id) if len(records) == 1 else None
+    )
+    if station is None or not permits_host(call.bounds, HUBEAU_HOST):
         return
     try:
-        check_gauge_area(call, str(records[0].station_id), area_of(site))
+        check_gauge_area(call, station, area_of(site))
     except HmpError as error:  # a cross-check over the network never stops the run
         _warn(f"the area of the gauge could not be checked: {error}")
 

@@ -1,9 +1,15 @@
 """HydroModPy: catchment-scale shallow groundwater models, as functions a script calls.
 
     import hydromodpy as hmp
-    result = hmp.run_file("project.toml")          # what `hmp run project.toml` does
-    config = hmp.load("project.toml")              # the options of every section
-    sim = hmp.solve(model, "modflow6", options, hmp.Call.local("."))
+    run = hmp.run(hmp.config.load("project.toml"))      # what `hmp run project.toml` does
+    run.field("water_table_depth").isel(time=-1)
+    hmp.runs.open("runs/demo").table("budgets")         # an older run
+
+One step at a time, with your own hands on the Model between two:
+
+    prepared = hmp.prepare(project)                     # site, data, mesh and Model
+    model = dataclasses.replace(prepared.model, K=2 * prepared.model.K)
+    run = hmp.run(project, model=model)
 
 The names below are loaded on first use, so `import hydromodpy` stays fast.
 """
@@ -13,10 +19,11 @@ from __future__ import annotations
 from importlib import import_module
 
 FACADE = {
-    "load": "hydromodpy.config.load",
     "run": "hydromodpy.pipeline.run",
-    "run_file": "hydromodpy.pipeline.run",
-    "Result": "hydromodpy.pipeline.run",
+    "prepare": "hydromodpy.pipeline.prepare",
+    "spinup": "hydromodpy.pipeline.spinup",
+    "replay": "hydromodpy.pipeline.replay",
+    "Run": "hydromodpy.runs.run",
     "Call": "hydromodpy.call",
     "Clock": "hydromodpy.call",
     "Grid": "hydromodpy.grid",
@@ -25,13 +32,12 @@ FACADE = {
     "changed": "hydromodpy.model",
     "Sim": "hydromodpy.solvers",
     "StepView": "hydromodpy.solvers",
+    "StepStart": "hydromodpy.solvers.forcing",
     "SOLVERS": "hydromodpy.solvers",
     "TRANSPORTS": "hydromodpy.solvers",
     "solve": "hydromodpy.solvers",
     "read": "hydromodpy.solvers",
     "check": "hydromodpy.solvers",
-    "StepStart": "hydromodpy.solvers.forcing",
-    "replay": "hydromodpy.solvers.forcing",
     "MemoryStore": "hydromodpy.store",
     "TABLES": "hydromodpy.store",
     "FIELDS": "hydromodpy.fields",
@@ -42,14 +48,28 @@ FACADE = {
 }
 """Public name -> the module that defines it."""
 
-__all__ = sorted(FACADE)
+FOLDERS = {
+    "config": "hydromodpy.config",
+    "runs": "hydromodpy.runs",
+    "sites": "hydromodpy.campaign.sites",
+    "campaign": "hydromodpy.campaign",
+}
+"""Public name -> the module it is: `hmp.runs.find`, `hmp.sites.read`."""
+
+__all__ = sorted([*FACADE, *FOLDERS, "__version__"])
 
 
 def __getattr__(name: str):
+    if name == "__version__":
+        from importlib.metadata import version
+
+        return version("hydromodpy")
+    if name in FOLDERS:
+        return import_module(FOLDERS[name])
     if name not in FACADE:
         raise AttributeError(f"module 'hydromodpy' has no attribute {name!r}")
     return getattr(import_module(FACADE[name]), name)
 
 
 def __dir__() -> list[str]:
-    return sorted([*globals(), *FACADE])
+    return sorted([*globals(), *FACADE, *FOLDERS, "__version__"])

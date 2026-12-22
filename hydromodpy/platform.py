@@ -16,8 +16,10 @@ import os
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -330,18 +332,6 @@ def env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
 
 
-def env_flag(name: str) -> bool:
-    """A switch: set to anything but empty, 0, false or no."""
-    return (env(name, "") or "").strip().lower() not in {"", "0", "false", "no"}
-
-
-def env_prefixed(prefix: str) -> dict[str, str]:
-    """Every variable that starts with a prefix of `ENVIRONMENT`, by the rest of its name."""
-    if prefix not in ENVIRONMENT or not prefix.endswith("_"):
-        raise ValueError(f"HMPY.E000: {prefix} is not a prefix of platform.ENVIRONMENT")
-    return {k[len(prefix) :]: v for k, v in os.environ.items() if k.startswith(prefix)}
-
-
 def cache_dir() -> Path:
     """The cache of the library: downloads and the data cache."""
     return Path(env("HMP_CACHE_DIR") or Path.home() / ".cache" / "hydromodpy-cible").expanduser()
@@ -359,6 +349,62 @@ def binary_name(stem: str, *, library: bool = False, system: str | None = None) 
     if library:
         return f"{stem}.{LIBRARY_SUFFIX[system]}"
     return f"{stem}.exe" if system == "win" else stem
+
+
+BINARY_VERSION_TIMEOUT_S = 10.0
+"""Seconds a `-v` of an installed executable may take."""
+
+_VERSION_LINE = re.compile(r"\d+(\.\d+)+")
+"""What a version looks like in the first lines of a program run with `-v`."""
+
+
+def make_executable(path: Path | str, *, windows: bool | None = None) -> Path:
+    """Give an installed executable its execute bits on POSIX, from its read bits. Windows: nothing."""
+    exe = Path(path)
+    if _is_windows(windows) or not exe.is_file():
+        return exe
+    mode = exe.stat().st_mode
+    bits = 0
+    for read, execute in (
+        (stat.S_IRUSR, stat.S_IXUSR),
+        (stat.S_IRGRP, stat.S_IXGRP),
+        (stat.S_IROTH, stat.S_IXOTH),
+    ):
+        if mode & read:
+            bits |= execute
+    if not bits or mode & bits == bits:
+        return exe
+    exe.chmod(mode | bits)
+    return exe
+
+
+def binary_version(exe: Path | str, *, timeout_s: float = BINARY_VERSION_TIMEOUT_S) -> str | None:
+    """The version an installed executable prints with `-v`, None when it prints none.
+
+    One short subprocess, no input file, in a folder of its own: MODPATH writes a log
+    where it starts. A program that hangs or crashes answers None.
+    """
+    exe = Path(exe).resolve()
+    if not exe.is_file():
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="hmp-version-") as folder:
+            done = subprocess.run(
+                [str(exe), "-v"],
+                cwd=folder,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in (done.stdout + done.stderr).splitlines():
+        found = _VERSION_LINE.search(line)
+        if found:
+            return found.group(0)
+    return None
 
 
 # -- PROJ ------------------------------------------------------------------------
@@ -476,13 +522,8 @@ LIBRARY_SUFFIX = {"win": "dll", "linux": "so", "darwin": "dylib"}
 ENVIRONMENT: dict[str, str] = {
     "HMP_CACHE_DIR": "Cache of the target, default ~/.cache/hydromodpy-cible",
     "HMP_BIN": "Folder of the solver binaries, default ~/.cache/hydromodpy/bin",
-    "HMP_SCRATCH_ROOT": "Machine scratch that replaces the scratch inside the project",
-    "HMP_USER": "Name of the person who acts, written in the record of a run",
-    "HMP_VERBOSITY": "Console verbosity: quiet, normal, verbose or debug",
-    "HMP_NO_PROGRESS": "Any non-empty value turns off the live progress display",
-    "HMP_PROGRESS_FILE": "File that receives each progress event as one JSON line",
-    "HMP_SET_": "Prefix: HMP_SET_<key> overrides a TOML key, __ stands for a dot",
-    "HMP_SILENCE_SOLVER_VERSION_MISMATCH": "Silence the warning when a solver program and its library differ",
+    "HMP_EXAMPLES_SOURCE": "Where the examples come from: a checkout folder, a file:// or https:// archive, "
+    "default the archive of this release",
     "HMP_TEST_SCRATCH_ROOT": "Scratch root of the tests, a folder on disk",
     "HMP_REQUIRE_BINARIES": "A test whose solver binary is absent fails instead of skipping",
     "HMP_REQUIRE_WINDOWS": "A test marked windows fails instead of skipping on another system",

@@ -73,7 +73,7 @@ COLUMN = valley(GRID)
 
 
 def resolved(**kw):
-    options = ReachNetworkOptions.model_validate({"enabled": True, **kw})
+    options = ReachNetworkOptions.model_validate(kw)
     return resolve_network(
         GRID,
         COLUMN,
@@ -137,7 +137,7 @@ def quad_channel(
     traced_cells = [{"cellid": (0, cell), "area_km2": 1.0} for cell in starts]
     reaches, _ = rectify_reaches(
         traced_cells,
-        ReachNetworkOptions(enabled=True, **kw),
+        ReachNetworkOptions(**kw),
         grid,
         column,
         SimpleNamespace(stopping_receiver=receiver),
@@ -178,7 +178,7 @@ def test_the_channel_reaches_the_dam_toe_and_does_not_flow_back(toes, lakes, sta
 
 def test_a_lake_on_the_way_takes_the_channel_on_its_shore():
     descent = descent_of(GRID, COLUMN)
-    options = ReachNetworkOptions(enabled=True)
+    options = ReachNetworkOptions()
     open_channel = resolved(rectify_on_mesh=True)
     lake = int(open_channel.cell[-1])
     starts = [
@@ -208,7 +208,7 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
     from hydromodpy.solvers.mf6 import Options
     from hydromodpy.time import TimeAxis
 
-    net = resolved(rectify_on_mesh=True, streambed_k=1e-5)
+    net = resolved(rectify_on_mesh=True, bed_K=1e-5)
     inflow = np.where(net.headwater, 0.01, 0.0)
     n = GRID.n_cells
     start = np.datetime64("2003-01-01T00:00:00", "s")
@@ -241,8 +241,8 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
         initial=SolvedState(head=(COLUMN.top - 1.0)[None, :], solver="modflow6"),
         rivers=(replace(net, inflow=np.tile(inflow, (2, 1))),),
     )
-    sim = solve(model, "modflow6", Options(name="m"), Call.local(scratch))
-    header, obs = _mf6_read.read_obs(sim.folder / "m.sfr.obs.bin")
+    sim = solve(model, "modflow6", Options(), Call.local(scratch))
+    header, obs = _mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
     for row in obs:
         total = {
             kind: sum(float(v) for name, v in zip(header, row) if name.endswith(kind))
@@ -252,7 +252,7 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
         left = -total["_EXT_OUTFLOW"] + total["_GW_EXCHANGE"]
         assert entered == pytest.approx(inflow.sum())
         assert left == pytest.approx(entered, rel=1e-4)
-    listing = (sim.folder / "m.lst").read_text()
+    listing = (sim.folder / "model.lst").read_text()
     assert "PERCENT DISCREPANCY" in listing
     discrepancies = [
         float(line.split()[-1]) for line in listing.splitlines() if "PERCENT DISCREPANCY" in line

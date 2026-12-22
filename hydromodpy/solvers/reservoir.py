@@ -24,18 +24,20 @@ Reference: Maillet, E. (1905), Essais d'hydraulique souterraine et fluviale, Her
 from __future__ import annotations
 
 import time
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import ConfigError, DataError, SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.recharge import native_pieces
-from hydromodpy.solvers import Sim, StepView
+from hydromodpy.options import Options as OptionsBase
+from hydromodpy.solvers import Sim, StepView, time_limit
+from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s
 from hydromodpy.time import lengths as period_lengths
-from hydromodpy.units import read_si
 
 KIND = "flow"
 REQUIRES = ()
@@ -43,13 +45,11 @@ SUPPORTS = frozenset({"recharge", "steady_start", "head_rule"})
 MESHES = frozenset({"catchment"})
 COLUMN = None
 MUTABLE = frozenset()
-WRITES = ("discharge", "reservoir_storage", "budgets")
+WRITES = ("discharge", "reservoir_storage", "budgets", "checks")
+BINARIES = ()
 
 STATION = "catchment"
 """Station of the simulated series."""
-
-SECONDS_PER_DAY = 86400.0
-"""Unit of a bare `time_constant`."""
 
 
 def advance(depth: float, rate: float, dt: float, tau: float) -> float:
@@ -58,14 +58,14 @@ def advance(depth: float, rate: float, dt: float, tau: float) -> float:
 
 
 def tau_seconds(options: Options) -> float:
-    """Time constant (s): a bare number is in days, a string carries its unit."""
-    value = options.time_constant
-    tau = read_si(value, "time") if isinstance(value, str) else value * SECONDS_PER_DAY
+    """Time constant (s), from the text of [solver] time_constant, e.g. "30 days"."""
+    tau = float(options.time_constant)
     if tau <= 0.0:
         raise ConfigError(
-            f"[solver.linear_reservoir] time_constant = {value!r} must be positive", code="E101"
+            f'[solver] time_constant must be positive, got {tau:g} s, write one such as "30 days"',
+            code="E101",
         )
-    return float(tau)
+    return tau
 
 
 def cut_on_periods(
@@ -101,11 +101,14 @@ def integrate(
     *,
     call: Call | None = None,
     on_step=None,
+    limit: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Stored and released depth (m) at the end of each interval of constant recharge."""
+    """Stored and released depth (m) at the end of each interval of constant recharge.
+
+    `limit` bounds the wall clock of the loop, in s; the stop flag of the call is checked too.
+    """
     stored = np.empty(rate.size)
     released = np.empty(rate.size)
-    limit = None if call is None else call.bounds.seconds
     started = time.monotonic()
     depth, elapsed = float(s0), 0.0
     for i, (recharge, dt) in enumerate(zip(rate, durations, strict=True)):
@@ -113,7 +116,8 @@ def integrate(
             check_stop(call)
         if limit is not None and time.monotonic() - started > limit:
             raise SolverError(
-                f"linear_reservoir ran past its {limit} s budget; raise call.bounds.seconds",
+                f"linear_reservoir ran past its {limit:g} s limit; raise [solver] time_limit "
+                "or the seconds of the call",
                 code="E402",
             )
         after = advance(depth, float(recharge), float(dt), tau)
@@ -149,7 +153,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         if record.rates.size == 0 or record.edges[0] > start:
             raise DataError(
                 f"the recharge record does not cover the run start {start}; "
-                "extend the record or move [simulation.time] start_datetime",
+                "extend the record or move [run] start",
                 code="E206",
             )
         rate, dur, per = cut_on_periods(record.edges, record.rates, lengths, model.time.start)
@@ -181,7 +185,10 @@ def run(sim: Sim, on_step=None) -> Sim:
     if np.all(nat["steady"]):
         stored, released = tau * rate, rate * dur
     else:
-        stored, released = integrate(rate, dur, tau, nat["s0"], call=sim.call, on_step=on_step)
+        limit = time_limit(sim.options, sim.call)
+        stored, released = integrate(
+            rate, dur, tau, nat["s0"], call=sim.call, on_step=on_step, limit=limit
+        )
     nper = nat["lengths"].size
     received = np.bincount(per, weights=rate * dur, minlength=nper)
     lost = np.bincount(per, weights=released, minlength=nper)
@@ -207,13 +214,25 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Write the discharge and storage series, the period budgets and the closure."""
+    """Write the discharge and storage series, the period budgets and the closure checks."""
     del keep
     import pandas as pd
 
     nat, frame, area = sim.native, sim.native["frame"], sim.native["area"]
     stamps_epoch = ends_epoch_s(sim.model.time)
-    store.write_time(stamps_epoch)
+    start_s = int(sim.model.time.start.astype("datetime64[s]").astype(np.int64))
+    starts_s = (
+        np.concatenate([[start_s], stamps_epoch[:-1]])
+        if stamps_epoch.size
+        else np.zeros(0, dtype=np.int64)
+    )
+    bounds_s = (
+        np.column_stack([starts_s, stamps_epoch])
+        if stamps_epoch.size
+        else np.zeros((0, 2), dtype=np.int64)
+    )
+    steady = np.asarray(sim.model.time.steady, dtype=np.int8)[: stamps_epoch.size]
+    store.write_time(stamps_epoch, bounds_s, steady, dated=sim.model.time.dated)
     stamps = pd.to_datetime(stamps_epoch, unit="s", utc=True)
     steps = np.arange(len(frame), dtype=np.int64)
     series = pd.concat(
@@ -243,22 +262,33 @@ def read(sim: Sim, store, keep=None) -> None:
     storage_rate = (storage - prev) * area / nat["lengths"]
     rows = []
     for t in range(len(frame)):
-        rows.append((t, "recharge", float(frame["recharge_m_s"].iloc[t]) * area, 0.0))
-        rows.append((t, "drain", 0.0, float(frame["discharge_m3_s"].iloc[t])))
+        rows.append((t, "budget_recharge", float(frame["recharge_m_s"].iloc[t]) * area, 0.0))
+        rows.append((t, "budget_drain", 0.0, float(frame["discharge_m3_s"].iloc[t])))
         rows.append(
-            (t, "storage", max(-float(storage_rate[t]), 0.0), max(float(storage_rate[t]), 0.0))
+            (
+                t,
+                "budget_storage",
+                max(-float(storage_rate[t]), 0.0),
+                max(float(storage_rate[t]), 0.0),
+            )
         )
-    budgets = pd.DataFrame(rows, columns=["timestep", "component", "flux_in", "flux_out"])
+    budgets = pd.DataFrame(rows, columns=["timestep", "term", "flux_in", "flux_out"])
     store.write_table("budgets", budgets.assign(zone_id="domain", unit="m3 s-1"))
 
-    names = list(nat["metrics"])
-    metrics = pd.DataFrame({"metric": names, "value": [float(nat["metrics"][k]) for k in names]})
-    store.write_table("metrics", metrics.assign(station_id=None, variable="runtime"))
+    units = {"water_budget_percent_discrepancy": "%", "reservoir_mass_closed_m3": "m3"}
+    checks = pd.DataFrame(
+        [("linear_reservoir", k, float(v), units.get(k, "1")) for k, v in nat["metrics"].items()],
+        columns=["solver", "name", "value", "unit"],
+    )
+    store.write_table("checks", checks)
 
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
     """Discharge (m3/s) or storage depth (m) of the catchment, per period."""
-    columns = {"discharge": "discharge_m3_s", "reservoir_storage": "reservoir_storage_m"}
+    columns = {
+        "discharge": "discharge_m3_s",
+        "reservoir_storage": "reservoir_storage_m",
+    }
     out: dict[str, np.ndarray] = {}
     for q in requests:
         if q.support not in ("domain", "cell") or (
@@ -280,12 +310,11 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
     return out
 
 
-class Options(BaseModel):
-    """[solver.linear_reservoir] the time constant of the recession."""
+class Options(OptionsBase):
+    """[solver] with name = "linear_reservoir": the time constant of the recession."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    time_constant: float | str = Field(
-        description="Days when a bare number.",
-        json_schema_extra={"unit": "day", "calibrable": "log"},
+    name: Literal["linear_reservoir"] = "linear_reservoir"
+    time_constant: Duration = Field(description='Recession time constant, e.g. "30 days".')
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
     )

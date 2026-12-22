@@ -1,12 +1,12 @@
 """Vertical column of every mesh cell: ground, top, layer bottoms (m) and idomain.
 
-The aquifer base is built on the DEM raster from `[domain.depth_model]` (constant thickness,
-flat substratum, raster substratum, or scaled thickness raster). Regular meshes matching the
+The aquifer base is built on the DEM raster from `[model] thickness` (one value or a scaled map)
+or `[model] bottom` (a flat altitude or a map). Regular meshes matching the
 DEM use or resample those surfaces directly; unstructured meshes sample bilinearly at cell
 centres, lowering river-crossing cells to their minimum DEM pixel so the thalweg is not
 perched on a bank and letting the bottom track downward when the remaining column thins.
 
-The top of a cell may instead reduce every DEM pixel it covers (`TopSampling` mode zonal),
+The top of a cell may instead reduce every DEM pixel it covers (`[model.top]`),
 with one statistic on the channel pixels and one on the hillslope pixels.
 
 Solvers pick `modflow_column` (multi-layer, any mesh) or `centre_column` (one-layer
@@ -16,26 +16,29 @@ depth-averaged formulation).
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-from hydromodpy.errors import ConfigError, MeshError
+from hydromodpy.errors import MeshError
 from hydromodpy.grid import Grid
 from hydromodpy.model import surface
 from hydromodpy.model.layers import (
+    NODATA_M,
     Layers,
     assert_bottom_below_top,
     check_interfaces,
     layer_stack,
 )
-from hydromodpy.model.supports import SupportOptions
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.streams import active_channel
 from hydromodpy.units import Length
 
+DEFAULT_THICKNESS_M = 50.0  # aquifer thickness of a model that gives none, weathered bedrock
 FLAT_MIN_GAP = 1.0  # min aquifer thickness (m) where terrain approaches a flat substratum
 MIN_PIXELS_PER_CELL = 2.0  # under it a zonal top on a regular grid is a checkerboard of pixels
 COLUMN_SHARE = 0.1  # min fraction of centre column kept before bottom tracks a lowered top
@@ -63,34 +66,23 @@ def top_active_layer(idomain: np.ndarray) -> np.ndarray:
     return np.where(active.any(axis=0), np.argmax(active, axis=0), -1).astype(np.int64)
 
 
-def substratum_of(
-    top: np.ndarray, domain: DomainOptions, nodata: float, raster: np.ndarray | None = None
+def bottom_of(
+    top: np.ndarray, options: ColumnOptions, nodata: float, maps: Mapping[str, np.ndarray]
 ) -> np.ndarray:
-    """Aquifer base elevation (m) on the DEM grid; nodata cells keep the sentinel."""
-    d = domain.depth_model
-    reads_raster = d.kind in ("raster_substratum", "raster_thickness")
-    if raster is not None and not reads_raster:
-        raise ConfigError(
-            f"Substratum raster provided, but depth_model kind={d.kind!r} does not use one.",
-            code="E101",
-        )
-    if raster is None and reads_raster:
-        raise ConfigError(
-            f"depth_model kind={d.kind!r} requires a raster under [data.substratum].", code="E101"
-        )
-    if d.kind == "constant_thickness":
-        return surface.shifted_down(top, d.thickness, nodata)
-    if d.kind == "flat_substratum":
-        return surface.flat_like(top, d.substratum_elevation, FLAT_MIN_GAP, nodata)
-    hint = ": the catchment for domain_extent='watershed', the buffered box for 'box'"
+    """Aquifer base altitude (m) on the DEM grid; nodata cells keep the sentinel."""
+    rule = options.bottom or options.thickness or Thickness(value=DEFAULT_THICKNESS_M)
+    if rule.map is None:
+        if isinstance(rule, Thickness):
+            return surface.shifted_down(top, rule.value, nodata)
+        return surface.flat_like(top, rule.value, FLAT_MIN_GAP, nodata)
     return surface.raster_bottom(
         top,
-        raster,
+        maps[rule.map],
         nodata=nodata,
-        offset=d.offset,
-        min_thickness=d.min_thickness,
-        scale=d.scale if d.kind == "raster_thickness" else None,
-        hint=hint,
+        offset=rule.offset,
+        min_thickness=rule.min_thickness,
+        scale=rule.scale if isinstance(rule, Thickness) else None,
+        hint=": the catchment for extent = 'catchment', the buffered box for 'box'",
     )
 
 
@@ -148,7 +140,7 @@ def _zonal_top(
     grid: Grid,
     site: Site,
     centroid_top: np.ndarray,
-    sampling: TopSampling,
+    sampling: TopOptions,
     *,
     labels: np.ndarray | None = None,
     active: np.ndarray | None = None,
@@ -161,12 +153,12 @@ def _zonal_top(
     from hydromodpy.mesh.cells import zonal_top
 
     channels = None
-    if sampling.channel_source == "streams_raster":
-        channels = channel_pixels(site, sampling.channel_buffer_px)
+    if sampling.channel != "none":
+        channels = channel_pixels(site, sampling.channel_buffer)
         if channels is None:
             warnings.warn(
-                "top_sampling: no stream network was drawn from the DEM, every pixel is "
-                "hillslope; set [geographic.river_network] enabled = true",
+                "[model.top]: no stream network was drawn from the DEM, every pixel is "
+                "hillslope; write [site] streams",
                 stacklevel=2,
             )
     dem = np.asarray(site.dem, dtype=float)
@@ -180,12 +172,12 @@ def _zonal_top(
         centroid_top=centroid_top,
         nodata=site.nodata,
         channel_mask=channels,
-        hillslope_stat=sampling.hillslope_stat,
-        channel_stat=sampling.channel_stat,
+        hillslope_stat=sampling.statistic,
+        channel_stat="min" if sampling.channel == "none" else sampling.channel,
         min_pixels=sampling.min_pixels,
-        spike_guard_tol_m=sampling.spike_guard_tol_m,
+        spike_guard_tol_m=sampling.spike_guard,
         bottom=bottom,
-        min_thickness_m=sampling.min_thickness_m,
+        min_thickness_m=sampling.min_thickness,
     ).top
 
 
@@ -206,7 +198,7 @@ def _zonal_regular_top(
     site: Site,
     top: np.ndarray,
     bottom: np.ndarray,
-    sampling: TopSampling,
+    sampling: TopOptions,
     nodata: float,
 ) -> np.ndarray:
     """Zonal top (m) of a regular grid coarser than the DEM, `top` being its bilinear resample.
@@ -216,7 +208,7 @@ def _zonal_regular_top(
     """
     if site.dem.size < MIN_PIXELS_PER_CELL * grid.n_cells * (1.0 - GRID_MATCH_RTOL):
         warnings.warn(
-            f"top_sampling: a grid cell covers fewer than {MIN_PIXELS_PER_CELL:g} DEM pixels, "
+            f"[model.top]: a grid cell covers fewer than {MIN_PIXELS_PER_CELL:g} DEM pixels, "
             "the resampled top is kept; coarsen [mesh] cell_size",
             stacklevel=2,
         )
@@ -290,24 +282,16 @@ def check_grid_matches_dem(grid: Grid, frame: surface.Frame) -> None:
 def _surfaces_on_cells(
     grid: Grid,
     site: Site,
-    domain: DomainOptions,
-    substratum: np.ndarray | None,
-    layer_bases: dict[str, np.ndarray] | None,
-    top_sampling: TopSampling,
+    options: ColumnOptions,
+    maps: Mapping[str, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    nodata = float(domain.layers.nodata)
+    nodata, sampling = NODATA_M, options.top
     frame = surface.frame_of(site)
     dem = np.asarray(site.dem, dtype=float)
-    bottom = substratum_of(dem, domain, frame.nodata, substratum)
-    read, given = set(domain.layers.base_names), set(layer_bases or {})
-    if read != given:
-        raise ConfigError(
-            f"[domain.layers] expects base rasters {sorted(read)}, got {sorted(given)}.",
-            code="E101",
-        )
+    bottom = bottom_of(dem, options, frame.nodata, maps)
     bases = {
-        name: surface.layer_base_on_top(dem, raster, name, frame.nodata)
-        for name, raster in (layer_bases or {}).items()
+        name: surface.layer_base_on_top(dem, maps[name], name, frame.nodata)
+        for name in options.layers.map_names
     }
     if grid.shape is not None:
         check_grid_matches_dem(grid, frame)
@@ -321,57 +305,43 @@ def _surfaces_on_cells(
             }
         top, bottom = dem.reshape(-1), bottom.reshape(-1)
         # cells that are the DEM pixels already hold the pixel values
-        if top_sampling.mode == "zonal" and tuple(grid.shape) != site.dem.shape:
-            top = _zonal_regular_top(grid, site, top, bottom, top_sampling, nodata)
+        if sampling.zonal and tuple(grid.shape) != site.dem.shape:
+            top = _zonal_regular_top(grid, site, top, bottom, sampling, nodata)
         return top, bottom, {k: v.reshape(-1) for k, v in bases.items()}
     x, y = grid.centres[:, 0], grid.centres[:, 1]
     centroid_top = surface.sample_bilinear(dem, frame, x, y)
     bottom = surface.sample_bilinear(bottom, frame, x, y)
-    if top_sampling.mode == "zonal":
-        top = _zonal_top(grid, site, centroid_top, top_sampling)
+    if sampling.zonal:
+        top = _zonal_top(grid, site, centroid_top, sampling)
     else:
         top = _lower_crossing_cells(grid, site, centroid_top, bottom, nodata)
-    bottom = bottom_under_lowered_top(
-        top, centroid_top, bottom, top_sampling.min_thickness_m, nodata
-    )
+    bottom = bottom_under_lowered_top(top, centroid_top, bottom, sampling.min_thickness, nodata)
     return top, bottom, {name: surface.sample_bilinear(v, frame, x, y) for name, v in bases.items()}
 
 
 def modflow_column(
-    grid: Grid,
-    site: Site,
-    domain: DomainOptions,
-    *,
-    substratum: np.ndarray | None = None,
-    layer_bases: dict[str, np.ndarray] | None = None,
-    top_sampling: TopSampling | None = None,
+    grid: Grid, site: Site, options: ColumnOptions, maps: Mapping[str, np.ndarray] | None = None
 ) -> Column:
-    """Build the layered `Column` (m) on any mesh; inactive cells get nodata and `idomain = 0`."""
-    nodata = float(domain.layers.nodata)
-    top, bottom, bases = _surfaces_on_cells(
-        grid, site, domain, substratum, layer_bases, top_sampling or TopSampling()
-    )
-    invalid = ~np.isfinite(top) | ~np.isfinite(bottom) | (top <= nodata) | (bottom <= nodata)
-    top, bottom = np.where(invalid, nodata, top), np.where(invalid, nodata, bottom)
-    assert_bottom_below_top(top, bottom, nodata)
-    stack = layer_stack(top, bottom, invalid, domain.layers, bases)
+    """Build the layered `Column` (m) on any mesh; inactive cells get nodata and `idomain = 0`.
+
+    `maps` holds the maps of `[data.maps]` the options name, on the DEM grid of the site.
+    """
+    top, bottom, bases = _surfaces_on_cells(grid, site, options, maps or {})
+    invalid = ~np.isfinite(top) | ~np.isfinite(bottom) | (top <= NODATA_M) | (bottom <= NODATA_M)
+    top, bottom = np.where(invalid, NODATA_M, top), np.where(invalid, NODATA_M, bottom)
+    assert_bottom_below_top(top, bottom)
+    stack = layer_stack(top, bottom, invalid, options.layers, bases)
     check_interfaces(top, stack.botm, stack.idomain)
     return Column(ground=top, top=top, botm=stack.botm, idomain=stack.idomain.astype(np.int32))
 
 
 def centre_column(
-    grid: Grid,
-    site: Site,
-    domain: DomainOptions,
-    *,
-    substratum: np.ndarray | None = None,
-    layer_bases: dict[str, np.ndarray] | None = None,
+    grid: Grid, site: Site, options: ColumnOptions, maps: Mapping[str, np.ndarray] | None = None
 ) -> Column:
     """Build a one-layer `Column` (m) sampled at cell centres, falling back to finite corners."""
-    del layer_bases
     frame = surface.frame_of(site)
     dem = np.asarray(site.dem, dtype=float)
-    bottom = substratum_of(dem, domain, frame.nodata, substratum)
+    bottom = bottom_of(dem, options, frame.nodata, maps or {})
     x, y = grid.centres[:, 0], grid.centres[:, 1]
     sampled = []
     for raster in (dem, bottom):
@@ -397,107 +367,85 @@ def centre_column(
 # -- options, registries and rules -------------------------------------------------------
 
 
-class ConstantThickness(BaseModel):
-    """Aquifer bottom at a uniform depth below terrain."""
+class Thickness(Options):
+    """[model.thickness] the aquifer thickness under the ground: one value, or a map."""
 
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["constant_thickness"] = "constant_thickness"
-    thickness: Length = Field(50.0, gt=0, description="Uniform aquifer thickness, m.")
+    shorthand = "value"
+    choices = ({"value": (), "map": ("scale", "offset", "min_thickness")},)
 
-
-class FlatSubstratum(BaseModel):
-    """Horizontal aquifer bottom, clamped at least 1 m below low terrain."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["flat_substratum"] = "flat_substratum"
-    substratum_elevation: Length = Field(0.0, description="Flat bottom elevation, m.")
-
-
-class RasterSubstratum(BaseModel):
-    """Aquifer bottom from `[data.substratum]` elevation raster plus `offset`."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["raster_substratum"] = "raster_substratum"
-    offset: Length = Field(0.0, description="Vertical shift, m.")
-    min_thickness: Length = Field(1.0, gt=0, description="Minimum column thickness, m.")
-
-
-class RasterThickness(BaseModel):
-    """Aquifer thickness from `[data.substratum]` raster, scaled and shifted."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["raster_thickness"] = "raster_thickness"
-    offset: Length = Field(0.0, description="Vertical shift, m.")
-    min_thickness: Length = Field(1.0, gt=0, description="Minimum column thickness, m.")
-    scale: float = Field(1.0, gt=0, description="Thickness multiplier, -.")
-
-
-DepthModel = Annotated[
-    ConstantThickness | FlatSubstratum | RasterSubstratum | RasterThickness,
-    Field(discriminator="kind"),
-]
-
-
-class TopSampling(BaseModel):
-    """[solver.<name>.sgrid.top_sampling] how the top of a cell is read from the DEM."""
-
-    model_config = ConfigDict(extra="forbid")
-    mode: Literal["centroid", "zonal"] = Field(
-        "centroid",
-        description="Sample the DEM at the cell centre, or reduce every pixel of the cell.",
-    )
-    hillslope_stat: Literal["mean", "median", "min", "max", "p10", "p25"] = Field(
-        "median", description="Zonal statistic of a cell without channel pixel."
-    )
-    channel_stat: Literal["min", "p10", "p25", "median", "mean"] = Field(
-        "min", description="Zonal statistic over the channel pixels of a cell."
-    )
-    channel_source: Literal["none", "streams_raster"] = Field(
-        "streams_raster",
-        description="Channel pixels: the stream network drawn from the DEM, or none.",
-    )
-    channel_buffer_px: int = Field(
-        0, ge=0, description="Dilation of the channel pixels, in DEM pixels."
-    )
-    spike_guard_tol_m: Length = Field(
-        2.0, ge=0, description="Hillslope gap to the centre sample that reverts to it, m; 0 is off."
-    )
-    min_pixels: int = Field(3, ge=1, description="DEM pixels a hillslope statistic needs, -.")
-    min_thickness_m: Length = Field(0.1, ge=0, description="Thickness kept under a lowered top, m.")
-
-
-class SgridOptions(BaseModel):
-    """[solver.<name>.sgrid] the solver grid, read from the DEM."""
-
-    model_config = ConfigDict(extra="forbid")
-    top_sampling: TopSampling = Field(
-        default_factory=TopSampling, description="How the top of a cell is read from the DEM."
+    value: Length | None = Field(None, gt=0, description="Uniform thickness, m.")
+    map: str | None = Field(None, description="Name of a map of [data.maps], thickness in m.")
+    scale: float = Field(1.0, gt=0, description="Factor on the map.")
+    offset: Length = Field(0.0, description="Added to the scaled map, m.")
+    min_thickness: Length = Field(
+        1.0, gt=0, description="Least thickness kept under the ground, m."
     )
 
 
-class DomainOptions(BaseModel):
-    """[domain] vertical geometry and named spatial supports."""
+class Bottom(Options):
+    """[model.bottom] the altitude of the aquifer bottom: one value, or a map."""
 
-    model_config = ConfigDict(extra="forbid")
-    zone_ids: list[str] = Field(default_factory=list)
-    supports: dict[str, SupportOptions] = Field(default_factory=dict)
-    depth_model: DepthModel = Field(default_factory=ConstantThickness)
-    layers: Layers = Field(default_factory=Layers)
+    shorthand = "value"
+    choices = ({"value": (), "map": ("offset", "min_thickness")},)
+
+    value: Length | None = Field(None, description="Flat bottom, m, kept 1 m under low ground.")
+    map: str | None = Field(None, description="Name of a map of [data.maps], altitude in m.")
+    offset: Length = Field(0.0, description="Added to the map, m.")
+    min_thickness: Length = Field(
+        1.0, gt=0, description="Least thickness kept under the ground, m."
+    )
 
 
-def raster_depth_has_its_raster(domain, data) -> str | None:
-    """Require `[data.substratum]` when `depth_model` reads a raster."""
-    kind = domain.depth_model.kind
-    if kind in ("raster_substratum", "raster_thickness") and data.substratum is None:
-        return f"domain.depth_model kind={kind!r} requires [data.substratum] with a raster source."
-    return None
+class TopOptions(Options):
+    """[model.top] how the top of a cell is read from the DEM.
+
+    `"cell_centre"` samples the DEM at the centre. A `statistic` reduces every pixel of the
+    cell instead, and `channel` the stream pixels of a cell that holds some.
+    """
+
+    statistic: Literal["mean", "median", "min", "max", "p10", "p25"] | None = Field(
+        None, description="Statistic of the pixels of a cell without stream. Unset: the centre."
+    )
+    channel: Literal["min", "p10", "p25", "median", "mean", "none"] = Field(
+        "min", description="Statistic of the stream pixels of a cell, or none to ignore them."
+    )
+    channel_buffer: int = Field(0, ge=0, description="Dilation of the stream pixels, in pixels.")
+    spike_guard: Length = Field(
+        2.0, ge=0, description="Gap to the centre that reverts a cell to it, m; 0 is off."
+    )
+    min_pixels: int = Field(3, ge=1, description="Pixels a statistic needs.")
+    min_thickness: Length = Field(0.1, ge=0, description="Thickness kept under a lowered top, m.")
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """`"cell_centre"` is the table without a statistic."""
+        return {} if value == "cell_centre" else value
+
+    @property
+    def zonal(self) -> bool:
+        """Whether the pixels of the cell are reduced by a statistic."""
+        return self.statistic is not None
+
+
+class ColumnOptions(Options):
+    """The keys of [model] that place the column of a cell: its top, its bottom, its layers."""
+
+    choices = ({"thickness": (), "bottom": ()},)
+
+    thickness: Thickness | None = Field(
+        None, description="Aquifer thickness, 50 m when neither it nor a bottom is written."
+    )
+    bottom: Bottom | None = Field(None, description="Altitude of the aquifer bottom.")
+    layers: Layers = Field(default_factory=Layers, description="Layers of the column.")
+    top: TopOptions = Field(default_factory=TopOptions, description="Top of a cell.")
+
+    @property
+    def map_names(self) -> tuple[str, ...]:
+        """The maps of [data.maps] the column reads."""
+        depth = [
+            rule.map for rule in (self.thickness, self.bottom) if rule is not None and rule.map
+        ]
+        return (*depth, *self.layers.map_names)
 
 
 COLUMNS = {"modflow_column": modflow_column, "centre_column": centre_column}
-
-RULES = {
-    "refuse_a_raster_depth_without_its_substratum": (
-        ("domain", "data"),
-        raster_depth_has_its_raster,
-    ),
-}

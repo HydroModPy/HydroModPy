@@ -24,50 +24,47 @@ from hydromodpy.terrain.dem import Raster, Site
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "cell", "expected"),
+    ("threshold", "cell", "expected"),
     [
         # 0.1 km2 over 25 m cells: 1e5 m2 / 625 m2 = 160 cells
-        ({"threshold_area_km2": 0.1}, 25.0, 160.0),
+        ("0.1 km2", 25.0, 160.0),
         # 1 km2 over 10 m cells: 1e6 / 100
-        ({"threshold_area_km2": 1.0}, 10.0, 10000.0),
-        ({"threshold_mode": "cells", "threshold_cells": 37.5}, 25.0, 37.5),
+        ("1 km2", 10.0, 10000.0),
+        ("500000 m2", 10.0, 5000.0),
+        ("37.5 cells", 25.0, 37.5),
     ],
 )
-def test_threshold_cells(kwargs, cell, expected):
-    assert st.threshold_cells(st.RiverNetwork(enabled=True, **kwargs), cell) == expected
+def test_threshold_cells(threshold, cell, expected):
+    assert st.threshold_cells(st.Streams(threshold=threshold), cell) == expected
 
 
 @pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"threshold_mode": "area_km2"},
-        {"threshold_mode": "cells"},
-        {"threshold_area_km2": 1.0, "threshold_cells": 5.0},
-        {"threshold_mode": "cells", "threshold_cells": 5.0, "threshold_area_km2": 1.0},
+    "threshold",
+    [500, 0, -1.0, "0 km2", "-5 cells", "0.5 ha!", "ten cells"],
+    ids=[
+        "bare number",
+        "zero",
+        "negative",
+        "zero area",
+        "negative cells",
+        "bad unit",
+        "not a number",
     ],
 )
-def test_threshold_validator_refusals(kwargs):
-    with pytest.raises(ValidationError, match=r"HMPY\.E102: "):
-        st.RiverNetwork(enabled=True, **kwargs)
-
-
-def test_threshold_negative_refusal():
+def test_threshold_validator_refusals(threshold):
     with pytest.raises(ValidationError):
-        st.RiverNetwork(enabled=True, threshold_area_km2=-1.0)
+        st.Streams(threshold=threshold)
 
 
-def test_threshold_cells_refusals():
+def test_threshold_cells_refusal_on_a_bad_cell():
     with pytest.raises(TerrainError) as err:
-        st.threshold_cells(st.RiverNetwork(enabled=True, threshold_area_km2=1.0), 0.0)
+        st.threshold_cells(st.Streams(threshold="1 km2"), 0.0)
     assert err.value.code == "E1003"
-    with pytest.raises(ConfigError) as cfg_err:
-        st.threshold_cells(st.RiverNetwork(enabled=False), 10.0)
-    assert cfg_err.value.code == "E102"
 
 
 def test_table_name():
-    assert st.table_name("generated") == "geographic_hydrographic_network_generated"
-    assert st.table_name("reference") == "geographic_hydrographic_network_reference"
+    assert st.table_name("generated") == "stream_network"
+    assert st.table_name("reference") == "stream_network_observed"
     with pytest.raises(ConfigError) as err:
         st.table_name("nope")
     assert err.value.code == "E101"
@@ -157,10 +154,9 @@ def test_network_table_of_a_site_without_network():
     assert st.network_table(_site()) is None
 
 
-def test_disabled_network_is_empty(tmp_path):
-    assert st.network(_site(), st.RiverNetwork(), tmp_path) == ({}, None, {"enabled": False})
+def test_a_network_without_a_delineated_site_is_refused(tmp_path):
     with pytest.raises(TerrainError) as err:
-        st.network(_site(), st.RiverNetwork(enabled=True, threshold_area_km2=1.0), tmp_path)
+        st.network(_site(), st.Streams(threshold="1 km2"), tmp_path)
     assert err.value.code == "E1002"
 
 

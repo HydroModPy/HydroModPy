@@ -249,16 +249,16 @@ def test_wtf_datum_invariant_and_ignores_accelerating_declines():
 @pytest.mark.parametrize(
     "table",
     [
-        {},
-        {"enabled": True, "methods": ["espere"]},
-        {"enabled": True, "methods": []},
-        {"enabled": True, "methods": ["wtf"]},
-        {"enabled": True, "soil_methods": ["bucket"]},
-        {"enabled": True, "soil": {"ru": 100}},
-        {"enabled": True, "soil_methods": "all", "soil": {"ru": 100, "method": "dingman"}},
-        {"enabled": True, "eckhardt": {"k": 1.0}},
-        {"enabled": True, "wtf": {"specific_yield": 0.9}},
-        {"enabled": True, "extra": 1},
+        {"enabled": True},
+        {"methods": ["espere"]},
+        {"methods": []},
+        {"methods": ["wtf"]},
+        {"soil_methods": ["bucket"]},
+        {"soil": {"capacity": "100 mm"}},
+        {"soil_methods": "all", "soil": {"capacity": "100 mm", "method": "dingman"}},
+        {"eckhardt": {"k": 1.0}},
+        {"wtf": {"specific_yield": 0.9}},
+        {"extra": 1},
     ],
 )
 def test_invalid_estimate_options_are_refused(table):
@@ -277,5 +277,5 @@ def test_estimators_registry_and_deduplication():
         "wtf",
         "closing_factor",
     ]
-    options = RechargeEstimatesOptions(enabled=True, methods=["eckhardt", "turc", "turc"])
+    options = RechargeEstimatesOptions(methods=["eckhardt", "turc", "turc"])
     assert options.methods == ["eckhardt", "turc"]

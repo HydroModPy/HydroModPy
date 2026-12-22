@@ -18,7 +18,7 @@ def three_years():
     return compute_soil(
         rain[:, None, None],
         etp[:, None, None],
-        SoilOptions(method="fao56", ru=125.0, kc=1.0),
+        SoilOptions(method="fao56", capacity="125 mm", kc=1.0),
         days,
         np.array([0.0]),
         np.array([0.0]),

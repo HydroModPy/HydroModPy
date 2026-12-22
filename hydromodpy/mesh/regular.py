@@ -59,10 +59,10 @@ def quad_grid(
 
 def _plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float, float, bool]:
     """(nrow, ncol, dx, dy, native): the shape and pitch, and whether the grid is the DEM
-    grid. `[mesh.regular] shape` fixes the shape; without it the grid is the DEM grid when
+    grid. `mesh.shape` fixes the shape; without it the grid is the DEM grid when
     the nominal size equals its pitch, and a coarser one over the DEM bounds otherwise."""
     g = plan.grid
-    shape = None if options.regular is None else options.regular.shape
+    shape = options.shape
     if shape is None:
         h = float(plan.nominal_size)
         if abs(h - g.dx) <= PITCH_RTOL * g.dx and abs(h - g.dy) <= PITCH_RTOL * g.dy:
@@ -87,7 +87,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
     if plan.triangulation is not None:
         raise MeshError(
             "the regular engine cannot use an input triangulation, "
-            "remove [mesh.triangle] path or pick another engine",
+            "remove mesh.path or pick another engine",
             code="E303",
         )
     nrow, ncol, dx, dy, native = _plan_layout(options, plan)

@@ -5,15 +5,13 @@ active layer, at `local_z` of the water column. The zones name which cells: `dom
 every active cell, the `nonriver` ones take them minus the river cells, `upstream` takes the
 cells whose ground is in the top quantile of the active cells, `outlet` the lowest quantile
 of the river cells (or of all the cells without rivers), `river` the river cells, and `custom`
-the cells `particle_cell_ids` lists.
+the cells `cells` lists.
 
 `max_particles` keeps a spread of the zone, not the first cells: the kept cells are the ones
 that are the farthest apart, picked one per round (a farthest-point walk on the cell centres).
 """
 
 from __future__ import annotations
-
-from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -22,17 +20,13 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import top_active_layer
 from hydromodpy.model.streams import drain_cells_of
-from hydromodpy.solvers.transport import SECONDS_PER_DAY
 from hydromodpy.time import lengths
-
-if TYPE_CHECKING:
-    from hydromodpy.solvers.mf6_prt import Options
 
 RELEASE_DELAY_S = 1.0e-3
 """Delay of a release after the start of the run, s: far under the time a particle needs to move."""
 
-TRACK_TIME_TOLERANCE_D = 1.0e-9
-"""Days of rounding allowed when the last regular track time is clipped to stop_time."""
+TRACK_TIME_TOLERANCE_S = 1.0e-9 * 86400.0
+"""Seconds of rounding allowed when the last regular track time is clipped to stop_time."""
 
 
 def river_mask(model: Model) -> np.ndarray:
@@ -72,21 +66,21 @@ def _upstream_mask(model: Model, active: np.ndarray, quantile: float) -> np.ndar
     return active & (ground >= cutoff)
 
 
-def _custom_cells(model: Model, options: Options, active: np.ndarray) -> np.ndarray:
-    """The cells `particle_cell_ids` lists, refused when they are not active cells."""
-    ids = np.asarray(options.particle_cell_ids, dtype=np.int64)
+def _custom_cells(model: Model, cells: list[int], active: np.ndarray) -> np.ndarray:
+    """The cells `cells` lists, refused when they are not active cells."""
+    ids = np.asarray(cells, dtype=np.int64)
     n = model.grid.n_cells
     outside = (ids < 0) | (ids >= n)
     if outside.any():
         raise SolverError(
-            f"particle_cell_ids holds cell ids outside the mesh (0 to {n - 1}): "
+            f"cells holds cell ids outside the mesh (0 to {n - 1}): "
             f"{sorted(set(ids[outside].tolist()))}",
             code="E405",
         )
     inactive = ids[~active[ids]]
     if inactive.size:
         raise SolverError(
-            f"particle_cell_ids holds cells with no active layer: {inactive.tolist()}",
+            f"cells holds cells with no active layer: {inactive.tolist()}",
             code="E405",
         )
     return np.unique(ids)
@@ -111,14 +105,25 @@ def spread_over(cells: np.ndarray, centres: np.ndarray, count: int) -> np.ndarra
     return cells[chosen]
 
 
-def release_cells(model: Model, options: Options) -> np.ndarray:
-    """The cells the particles are released from, one particle per cell, in cell order."""
-    zone = options.release_zone
+def release_cells(
+    model: Model,
+    zone: str,
+    *,
+    cells: list[int] | None = None,
+    upstream_top_quantile: float = 0.9,
+    outlet_bottom_quantile: float = 0.1,
+    every: int | None = None,
+    max_particles: int | None = None,
+) -> np.ndarray:
+    """The cells the particles are released from, one particle per cell, in cell order.
+
+    `zone` is the `release` of the section; the other arguments are its keys of the same name.
+    """
     active = active_planar(model)
     rivers = river_mask(model)
     ground = np.asarray(model.ground, dtype=float)
     if zone == "custom":
-        selected = _custom_cells(model, options, active)
+        selected = _custom_cells(model, cells or [], active)
     elif zone == "river":
         selected = np.flatnonzero(rivers & active)
     elif zone == "domain":
@@ -126,26 +131,22 @@ def release_cells(model: Model, options: Options) -> np.ndarray:
     elif zone == "domain_nonriver":
         selected = np.flatnonzero(active & ~rivers)
     elif zone == "upstream":
-        selected = np.flatnonzero(_upstream_mask(model, active, options.upstream_top_quantile))
+        selected = np.flatnonzero(_upstream_mask(model, active, upstream_top_quantile))
     elif zone == "upstream_nonriver":
-        selected = np.flatnonzero(
-            _upstream_mask(model, active, options.upstream_top_quantile) & ~rivers
-        )
+        selected = np.flatnonzero(_upstream_mask(model, active, upstream_top_quantile) & ~rivers)
     else:  # outlet: the lowest cells of the rivers, or of the domain without rivers
         candidate = active & rivers
         if not candidate.any():
             candidate = active
         with_ground = candidate & np.isfinite(ground)
-        cutoff = float(
-            np.nanpercentile(ground[with_ground], 100.0 * float(options.outlet_bottom_quantile))
-        )
+        cutoff = float(np.nanpercentile(ground[with_ground], 100.0 * float(outlet_bottom_quantile)))
         selected = np.flatnonzero(candidate & (ground <= cutoff))
-    if options.sel_slice is not None:
-        selected = selected[:: int(options.sel_slice)]
-    if options.max_particles is not None and selected.size > int(options.max_particles):
-        selected = spread_over(selected, model.grid.centres, int(options.max_particles))
+    if every is not None:
+        selected = selected[:: int(every)]
+    if max_particles is not None and selected.size > int(max_particles):
+        selected = spread_over(selected, model.grid.centres, int(max_particles))
     if selected.size == 0:
-        raise SolverError(f"release_zone {options.release_zone!r} selected no cell", code="E405")
+        raise SolverError(f"release {zone!r} selected no cell", code="E405")
     return np.asarray(selected, dtype=np.int64)
 
 
@@ -182,40 +183,41 @@ def packagedata(model: Model, cells: np.ndarray, local_z: float) -> list[tuple]:
     return rows
 
 
-def release_times_s(model: Model, options: Options) -> list[float]:
+def release_times_s(model: Model, release_times: list[float] | None) -> list[float]:
     """The times the particles are released at, in s from the start of the run, sorted.
 
     Unset, one release at the start of the run. MODFLOW 6 takes a time that falls between two
     steps in both of them and releases the particle twice under one number, so a release after
     the start is moved by `RELEASE_DELAY_S`, inside the step that begins there.
     """
-    if options.release_times is None:
+    if release_times is None:
         return [0.0]
-    end = float(lengths(model.time).sum()) / SECONDS_PER_DAY
-    times = np.unique(np.asarray(options.release_times, dtype=float))
-    if times[-1] + RELEASE_DELAY_S / SECONDS_PER_DAY >= end:
+    end = float(lengths(model.time).sum())
+    times = np.unique(np.asarray(release_times, dtype=float))
+    if times[-1] + RELEASE_DELAY_S >= end:
         raise SolverError(
-            f"release_times holds {times[-1]:g} d and the run ends at {end:g} d, no water moves "
-            "after it; release before the end",
+            f"release_times holds {times[-1] / 86400.0:g} d and the run ends at "
+            f"{end / 86400.0:g} d, no water moves after it; release before the end",
             code="E405",
         )
-    return [0.0 if t == 0.0 else float(t) * SECONDS_PER_DAY + RELEASE_DELAY_S for t in times]
+    return [0.0 if t == 0.0 else float(t) + RELEASE_DELAY_S for t in times]
 
 
-def track_times_s(options: Options) -> list[float] | None:
+def track_times_s(
+    track_times: list[float] | None, track_time_step: float | None, stop_time: float | None
+) -> list[float] | None:
     """The times the positions are written at, in s and sorted, None for the solver's own.
 
     `track_times` wins over `track_time_step`, which spaces regular times from 0 to
     `stop_time`.
     """
-    if options.track_times is not None:
-        return [float(t) * SECONDS_PER_DAY for t in np.unique(options.track_times)]
-    if options.track_time_step is None:
+    if track_times is not None:
+        return [float(t) for t in np.unique(track_times)]
+    if track_time_step is None:
         return None
-    step = float(options.track_time_step)
-    stop = float(options.stop_time)
+    step, stop = float(track_time_step), float(stop_time)
     values = np.arange(0.0, stop + 0.5 * step, step, dtype=float)
-    values = values[values <= stop + TRACK_TIME_TOLERANCE_D]
+    values = values[values <= stop + TRACK_TIME_TOLERANCE_S]
     if not np.isclose(values[-1], stop):
         values = np.append(values, stop)
-    return [float(value) * SECONDS_PER_DAY for value in values]
+    return [float(value) for value in values]

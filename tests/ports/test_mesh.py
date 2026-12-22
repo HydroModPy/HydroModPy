@@ -61,9 +61,11 @@ def test_an_external_engine_is_served(monkeypatch):
 def test_an_unknown_engine_is_refused(scratch):
     from hydromodpy.pipeline.mesh import mesh_of
     from hydromodpy.terrain.delineate import synthetic_domain
-    from hydromodpy.terrain.site import GeographicOptions
+    from hydromodpy.terrain.site import SiteOptions
 
-    geographic = GeographicOptions(source_mode="synthetic")
+    geographic = SiteOptions.model_validate(
+        {"synthetic": {"size": [600.0, 600.0], "cells": [60, 60], "shape": "flat"}}
+    )
     with pytest.raises(ConfigError) as caught:
         mesh_of(
             MeshOptions(engine="hexagon"),

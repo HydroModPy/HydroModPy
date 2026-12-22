@@ -192,22 +192,21 @@ def test_write_parquet_with_metadata(scratch):
     path = scratch / "t" / "table.parquet"
     io.write_parquet(path, frame, {"hmp.schema": "hydromodpy.budget.v1", "hmp.units": "m3/s"})
     pd.testing.assert_frame_equal(pd.read_parquet(path), frame)
-    assert io.read_parquet_metadata(path) == {
-        "hmp.schema": "hydromodpy.budget.v1",
-        "hmp.units": "m3/s",
-    }
+    written = pq.read_schema(path).metadata
+    assert written[b"hmp.schema"] == b"hydromodpy.budget.v1" and written[b"hmp.units"] == b"m3/s"
     assert pq.ParquetFile(path).metadata.row_group(0).column(0).compression == "ZSTD"
     assert [p.name for p in path.parent.iterdir()] == ["table.parquet"]
 
 
 def test_write_parquet_replaces_the_table_whole(scratch):
     import pandas as pd
+    import pyarrow.parquet as pq
 
     path = scratch / "t.parquet"
     io.write_parquet(path, pd.DataFrame({"a": [1]}), {"k": "old"})
     io.write_parquet(path, pd.DataFrame({"a": [1, 2]}), {"k": "new"})
     assert len(pd.read_parquet(path)) == 2
-    assert io.read_parquet_metadata(path) == {"k": "new"}
+    assert pq.read_schema(path).metadata[b"k"] == b"new"
 
 
 # -- File lock -------------------------------------------------------------------
@@ -292,19 +291,6 @@ def test_a_lock_taken_back_is_left_to_its_new_holder(scratch):
         write_lock(path, pid=os.getpid(), host=host_name(), created=time.time())
         assert not io.lock_is_mine(path, info)
     assert path.exists()  # the other holder's file is not removed by our release
-
-
-def test_renew_dates_the_lock_again_and_leaves_a_taken_lock_alone(scratch):
-    path = scratch / "x.lock"
-    with io.file_lock(path) as info:
-        time.sleep(0.05)
-        fresh = io.renew_lock(path, info)
-        assert fresh.created > info.created
-        assert fresh.token == info.token
-        assert io.lock_is_mine(path, fresh)
-        write_lock(path, pid=1, host="x", created=1.0)
-        assert io.renew_lock(path, fresh) == fresh
-        assert json.loads(path.read_text())["pid"] == 1
 
 
 def test_a_lock_serialises_a_read_modify_write_of_a_file(scratch):

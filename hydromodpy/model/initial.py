@@ -17,16 +17,17 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.model.boundaries import Drain
+from hydromodpy.model.periods import over_periods
+from hydromodpy.options import Options
 from hydromodpy.time import TimeAxis, lengths
-from hydromodpy.units import Length, read_si
+from hydromodpy.units import Length, Rate
 
 if TYPE_CHECKING:
     from hydromodpy.model.model import Model
@@ -72,9 +73,9 @@ class HeadRule:
                 f"HeadRule kind must be one of {', '.join(HEAD_RULE_KINDS)}; got {self.kind!r}."
             )
         if self.kind in _VALUE_KINDS and self.value_m is None:
-            raise ValueError(f"flow.ic.value is required when kind={self.kind!r}.")
+            raise ValueError(f"the start {self.kind!r} needs a value.")
         if self.kind not in _VALUE_KINDS and self.value_m is not None:
-            raise ValueError("flow.ic.value is only allowed when kind is 'custom' or 'top_offset'.")
+            raise ValueError(f"the start {self.kind!r} takes no value")
 
 
 @dataclass(frozen=True)
@@ -98,8 +99,7 @@ class PriorState:
     head: np.ndarray
     lake_stages: dict[str, float] = field(default_factory=dict)
     path: str = ""
-    sim_id: str | None = None
-    sfr_stages: dict[int, float] = field(default_factory=dict)
+    run_id: str | None = None
 
     def __post_init__(self) -> None:
         head = np.array(self.head, dtype=np.float64, copy=True)
@@ -146,7 +146,7 @@ def start_heads(
         return np.broadcast_to(base, shape).astype(float, copy=True)
     except ValueError as exc:
         raise ValueError(
-            f"flow.ic surface shape {np.shape(base)} cannot broadcast to {shape}."
+            f"model.initial surface shape {np.shape(base)} cannot broadcast to {shape}."
         ) from exc
 
 
@@ -155,8 +155,8 @@ def restart_heads(head: np.ndarray, *, top: np.ndarray, shape: tuple[int, int]) 
     start = np.array(head, dtype=float, copy=True)
     if start.shape != tuple(shape):
         raise ConfigError(
-            f"restart_from: prior head shape {start.shape} does not match mesh shape "
-            f"{tuple(shape)}, restart from a run on the same mesh",
+            f"the head of the run to start from has the shape {start.shape} and the "
+            f"mesh {tuple(shape)}, start from a run on the same mesh",
             code="E101",
         )
     top_flat = np.asarray(top, dtype=float).reshape(-1)
@@ -268,223 +268,126 @@ def steady_forcing(model: Model) -> Model:
         recharge_deficit = (
             None if model.recharge_deficit is None else _weighted_mean(model.recharge_deficit, w)
         )
-    evaporation = (
-        None
-        if model.evaporation is None
-        else dataclasses.replace(model.evaporation, rate=_weighted_mean(model.evaporation.rate, w))
-    )
-    etp = None if model.etp is None else _weighted_mean(model.etp, w)
-    wells = tuple(
-        dataclasses.replace(well, rate=_weighted_mean(well.rate, w)) for well in model.wells
-    )
     held = w.copy()  # the weight of each period in the mean of the boundaries
     if strategy.boundary_condition_policy == "first_period":
         held[1:] = 0.0
-    boundaries = tuple(
-        dataclasses.replace(b, head=_weighted_mean(b.head, held))
-        if isinstance(b, FixedHead)
-        else dataclasses.replace(b, conductance=_drain_mean_conductance(b, held), periods=None)
-        if isinstance(b, Drain)
-        else b
-        for b in model.boundaries
-    )
-    lakes = tuple(
-        dataclasses.replace(
-            lake,
-            forcings={k: _weighted_mean(v, w) for k, v in lake.forcings.items()},
-            band_runoff_rate=None
-            if lake.band_runoff_rate is None
-            else _weighted_mean(lake.band_runoff_rate, w),
-        )
-        for lake in model.lakes
-    )
-    rivers = tuple(
-        dataclasses.replace(
-            net,
-            inflow=None if net.inflow is None else _weighted_mean(net.inflow, w),
-            runoff=None if net.runoff is None else _weighted_mean(net.runoff, w),
-            rainfall=None if net.rainfall is None else _weighted_mean(net.rainfall, w),
-            evaporation=None if net.evaporation is None else _weighted_mean(net.evaporation, w),
-            diversion_flow=None
-            if net.diversion_flow is None
-            else _weighted_mean(net.diversion_flow, w),
-        )
-        for net in model.rivers
+    mean = over_periods(
+        model,
+        axis,
+        rates=lambda values: _weighted_mean(values, w),
+        heads=lambda values: _weighted_mean(values, held),
+        drain=lambda one: dataclasses.replace(
+            one, conductance=_drain_mean_conductance(one, held), periods=None
+        ),
     )
     return dataclasses.replace(
-        model,
-        time=axis,
+        mean,
         recharge=recharge,
         recharge_deficit=recharge_deficit,
-        evaporation=evaporation,
         recharge_native=None,
-        etp=etp,
         initial=HeadRule("top"),
-        boundaries=boundaries,
-        wells=wells,
-        lakes=lakes,
-        rivers=rivers,
     )
 
 
-# -- options, builders, traits and rules -------------------------------------------------
+# -- options, builders and traits --------------------------------------------------------
 
 
-class InitialOptions(BaseModel):
-    """[flow.ic.<name>] initial hydraulic head configuration."""
+class SteadyOptions(Options):
+    """`initial.steady`: the steady solve a run starts from."""
 
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["top", "top_offset", "bottom", "custom", "steady_state", "spinup_cyclic"] = "top"
-    value: float | str | None = Field(None, description="Head or depth below top, m.")
-    units: str = ""
-    description: str = ""
-    source: Literal["recharge", "mean_recharge", "prescribed"] | None = None
-    recharge_statistic: Literal["time_mean"] | None = None
-    boundary_condition_policy: Literal["time_mean", "first_period"] | None = Field(
+    rate: Rate | None = Field(
+        None, description="Recharge of the steady solve. Unset: its mean over the run."
+    )
+    boundaries: Literal["mean", "first_period"] = Field(
+        "mean",
+        description="Fixed heads and drains: their mean over the run, or their first period.",
+    )
+
+
+class CyclesOptions(Options):
+    """`initial.cycles`: the periods of the run played again until the head stops moving."""
+
+    max: int = Field(4, ge=1, le=50, description="Most cycles played.")
+    tol_head: Length = Field(0.01, gt=0, description="Head change that ends the cycles, m.")
+    start: Literal["top", "steady"] = Field("top", description="Head the first cycle starts from.")
+
+
+class InitialOptions(Options):
+    """[model.initial] the head a run starts from.
+
+    `"top"`, `"bottom"`, `"steady"` and `"cycles"` are the short forms.
+    """
+
+    choices = ({"at": (), "head": (), "depth": (), "steady": (), "cycles": (), "run": ()},)
+
+    at: Literal["top", "bottom"] | None = Field(None, description="Top of the cell, or its bottom.")
+    head: Length | None = Field(None, description="One head everywhere, m.")
+    depth: Length | None = Field(None, description="Depth under the top of the cell, m.")
+    steady: SteadyOptions | None = Field(None, description="The head of a steady solve.")
+    cycles: CyclesOptions | None = Field(None, description="The head cycles of the run settle on.")
+    run: str | None = Field(
         None,
-        description="Fixed heads and drains of the steady start: their mean over the run "
-        "(default) or their first period.",
+        min_length=1,
+        description="The last head of a sealed run, by its name, its id or its folder.",
     )
-    rate: float | str | None = Field(None, description="Prescribed equilibrium rate, m/s.")
-    max_cycles: int = Field(4, ge=1, le=50)
-    tol_head: Length = Field(0.01, gt=0, description="Head convergence tolerance, m.")
-    first_cycle_from: Literal["top", "steady_state"] = "top"
 
-    @model_validator(mode="after")
-    def _kind_and_keys_agree(self) -> InitialOptions:
-        if self.kind in _VALUE_KINDS and self.value is None:
-            raise ValueError(f"flow.ic.value is required when kind={self.kind!r}.")
-        if self.kind not in _VALUE_KINDS and self.value is not None:
-            raise ValueError(f"flow.ic.value is not supported when kind={self.kind!r}.")
-        if self.kind != "steady_state":
-            for key, val in (
-                ("source", self.source),
-                ("recharge_statistic", self.recharge_statistic),
-                ("boundary_condition_policy", self.boundary_condition_policy),
-                ("rate", self.rate),
-            ):
-                if val is not None:
-                    raise ValueError(f"flow.ic.{key} is only supported when kind='steady_state'.")
-            return self
-        source = self.source or "mean_recharge"
-        if source == "prescribed" and self.rate is None:
-            raise ValueError("flow.ic.rate is required when source='prescribed'.")
-        if self.rate is not None and self.source != "prescribed":
-            raise ValueError(f"flow.ic.rate requires source='prescribed', got {self.source!r}.")
-        if source == "prescribed" and self.recharge_statistic is not None:
-            raise ValueError("flow.ic.recharge_statistic cannot be set with source='prescribed'.")
-        return self
-
-
-class RestartOptions(BaseModel):
-    """[flow.restart_from] prior run id or field-store path seeding initial heads."""
-
-    model_config = ConfigDict(extra="forbid")
-    sim_id: str | None = None
-    path: str | None = None
-
-    @model_validator(mode="before")
     @classmethod
-    def _a_bare_text_names_a_run(cls, value):
-        if isinstance(value, str):
-            text = value.strip()
-            if not text:
-                raise ValueError("flow.restart_from is empty; name a run id or field store path.")
-            return {"path": text} if (Path(text).is_absolute() or "/" in text) else {"sim_id": text}
-        return value
+    def expand(cls, value: Any) -> Any:
+        """A word is a rule of its own, with its default options."""
+        if value in ("top", "bottom"):
+            return {"at": value}
+        return {value: {}} if value in ("steady", "cycles") else value
 
     @model_validator(mode="after")
-    def _names_something(self) -> RestartOptions:
-        if not self.sim_id and not self.path:
-            raise ValueError("flow.restart_from must set sim_id, path, or both.")
+    def _names_a_start(self) -> InitialOptions:
+        if all(getattr(self, way) is None for way in self.choices[0]):
+            raise ValueError('write "top", "bottom", "steady", "cycles", a head, a depth or a run')
         return self
 
 
-class SpinupOptions(BaseModel):
-    """[spinup] cyclic spin-up loop settings."""
+class SpinupOptions(Options):
+    """[run.spinup] the run played again from its own end until head and lake stage stop moving."""
 
-    model_config = ConfigDict(extra="forbid")
-    max_cycles: int = Field(10, ge=1)
-    tol_head: Length = Field(0.01, gt=0, description="Head tolerance, m.")
-    tol_stage: Length = Field(0.01, gt=0, description="Lake stage tolerance, m.")
-    window_start: str | None = None
-    window_end: str | None = None
-
-
-def _contamination(kind: str) -> str:
-    return (
-        f"flow.restart_from conflicts with flow.ic.kind={kind!r}, which overwrites initial heads; "
-        "use a head rule (e.g. kind='top') or drop flow.restart_from."
-    )
+    max_cycles: int = Field(10, ge=1, description="Most runs played.")
+    tol_head: Length = Field(0.01, gt=0, description="Head change that ends the loop, m.")
+    tol_stage: Length = Field(0.01, gt=0, description="Lake stage change that ends the loop, m.")
+    start: str | None = Field(None, description="First day of the window played again.")
+    end: str | None = Field(None, description="Last day of the window played again.")
 
 
 def initial_of(
-    ic: dict[str, InitialOptions], restart: PriorState | None = None
+    options: InitialOptions, restart: PriorState | None = None
 ) -> HeadRule | SteadyStart | CyclicStart | PriorState:
-    """Resolve `[flow.ic]` and optional `restart` into an initial state object."""
-    if not ic:
-        state: HeadRule | SteadyStart | CyclicStart = HeadRule("top")
-        kind = "top"
-    else:
-        if len(ic) > 1:
-            raise ConfigError(
-                f"[flow.ic] defines {len(ic)} entries; keep only one initial condition.",
-                code="E101",
-            )
-        o = next(iter(ic.values()))
-        kind = o.kind
-        if kind == "steady_state":
-            rate = read_si(o.rate, "velocity") if o.source == "prescribed" else None
-            policy = o.boundary_condition_policy or "time_mean"
-            state = SteadyStart(SteadyStateStrategy(rate, policy))
-        elif kind == "spinup_cyclic":
-            state = CyclicStart(
-                CyclicSpinupStrategy(o.max_cycles, float(o.tol_head), o.first_cycle_from)
-            )
-        elif kind in _VALUE_KINDS:
-            val = (
-                read_si(o.value, "length")
-                if isinstance(o.value, str) or not o.units
-                else read_si(f"{o.value} {o.units}", "length")
-            )
-            state = HeadRule(kind, val)
-        else:
-            state = HeadRule(kind)
-    if restart is None:
-        return state
-    if isinstance(state, SteadyStart | CyclicStart):
-        raise ConfigError(_contamination(kind), code="E101")
-    return restart
-
-
-def _kind_of(ic: dict[str, InitialOptions]) -> str:
-    return next(iter(ic.values())).kind if ic else "top"
-
-
-def refuse_the_contaminations(flow) -> str | None:
-    """Refuse `flow.restart_from` combined with `steady_state` or `spinup_cyclic`."""
-    if flow.restart_from is None:
-        return None
-    kind = _kind_of(flow.ic)
-    return _contamination(kind) if kind in ("steady_state", "spinup_cyclic") else None
+    """The start the options ask for. `restart` is the state read from the run they name."""
+    if options.run is not None:
+        return restart
+    if options.steady is not None:
+        steady = options.steady
+        policy = "time_mean" if steady.boundaries == "mean" else "first_period"
+        return SteadyStart(SteadyStateStrategy(steady.rate, policy))
+    if options.cycles is not None:
+        cycles = options.cycles
+        first = "steady_state" if cycles.start == "steady" else "top"
+        return CyclicStart(CyclicSpinupStrategy(cycles.max, cycles.tol_head, first))
+    if options.head is not None:
+        return HeadRule("custom", options.head)
+    if options.depth is not None:
+        return HeadRule("top_offset", options.depth)
+    return HeadRule(options.at)
 
 
 INITIALS = {
-    "top": HeadRule,
-    "top_offset": HeadRule,
-    "bottom": HeadRule,
-    "custom": HeadRule,
-    "steady_state": SteadyStart,
-    "spinup_cyclic": CyclicStart,
+    "at": HeadRule,
+    "head": HeadRule,
+    "depth": HeadRule,
+    "steady": SteadyStart,
+    "cycles": CyclicStart,
+    "run": PriorState,
 }
 
 TRAITS = {
-    "head_rule": ("flow.ic", lambda ic: _kind_of(ic) in HEAD_RULE_KINDS),
-    "steady_start": ("flow.ic", lambda ic: _kind_of(ic) == "steady_state"),
-    "cyclic_start": ("flow.ic", lambda ic: _kind_of(ic) == "spinup_cyclic"),
-    "prior_state": ("flow.restart_from", lambda restart: restart is not None),
-}
-
-RULES = {
-    "refuse_the_contaminations": (("flow",), refuse_the_contaminations),
+    "head_rule": ("model.initial", lambda o: any(v is not None for v in (o.at, o.head, o.depth))),
+    "steady_start": ("model.initial", lambda o: o.steady is not None),
+    "cyclic_start": ("model.initial", lambda o: o.cycles is not None),
+    "prior_state": ("model.initial", lambda o: o.run is not None),
 }

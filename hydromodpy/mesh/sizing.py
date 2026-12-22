@@ -29,7 +29,7 @@ from hydromodpy.mesh.inputs import (
     grid_transform,
 )
 from hydromodpy.mesh.linework import CLEANUP_PIXEL_SHARE, kink_pieces
-from hydromodpy.mesh.options import LakeRefinement, MeshOptions, RefinementZone
+from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
 from hydromodpy.terrain.engine import D8_WBT
 
 
@@ -162,13 +162,15 @@ def _distance_to(region: object, grid: RasterGrid) -> np.ndarray | None:
 
 
 def river_size_m(options: MeshOptions, pixel: float) -> float:
-    """Cell size along the rivers: `river_cell_size`, else the pixel, never finer."""
-    return max(options.river_cell_size or pixel, pixel)
+    """Cell size along the rivers: `rivers.cell_size`, else the pixel, never finer."""
+    size = options.rivers.cell_size if options.rivers is not None else None
+    return max(size or pixel, pixel)
 
 
 def river_band_m(options: MeshOptions, h0: float) -> float:
-    """Distance over which the size grows back from a river: `river_band`, else `2 * h0`."""
-    return options.river_band if options.river_band is not None else 2.0 * h0
+    """Distance over which the size grows back from a river: `rivers.band`, else `2 * h0`."""
+    band = options.rivers.band if options.rivers is not None else None
+    return band if band is not None else 2.0 * h0
 
 
 def river_terms(
@@ -202,8 +204,8 @@ def refinement_terms(
 
     terms = barrier_corner_terms(families, h0, pixel)
     terms += river_terms(options, families, h0, pixel)
-    lake = options.lake_refinement
-    if lake is not None and lake.enabled:
+    lake = options.lakes
+    if lake is not None:
         band = lake.shoreline_band if lake.shoreline_band is not None else 2.0 * lake.cell_size
         if inputs.lakes:
             lakes = shapely.union_all([polygon for _, polygon in inputs.lakes])
@@ -517,7 +519,7 @@ class ZoneRegion:
 class RunField:
     """The extremes over time of one field of an earlier run, per cell of its mesh."""
 
-    sim_id: str
+    run: str
     vertices: np.ndarray
     cells: np.ndarray
     minimum: np.ndarray
@@ -533,21 +535,33 @@ class RunField:
             return np.isfinite(maximum) & (maximum > above)
 
 
-def _zone_label(zone: RefinementZone) -> str:
-    unit = "mm/d" if zone.where == "seepage" else "m"
+# A seepage rate of one m/s reads better in mm/d, the unit of the field it comes from.
+MM_PER_DAY_PER_M_PER_S = 1000.0 * 86400.0
+
+
+def _zone_label(zone: ZoneOptions) -> str:
+    """The zone in a few words, for a note of the plan."""
+    if zone.above_stream is not None:
+        return f"height above the stream below {zone.above_stream:g} m"
     side, value = ("below", zone.below) if zone.below is not None else ("above", zone.above)
-    text = f"{zone.where} {side} {value:g} {unit}"
-    return text if zone.run is None else f"{text} in run {zone.run}"
+    unit = "m" if zone.field == "water_table_depth" else "mm/d"
+    shown = value if unit == "m" else value * MM_PER_DAY_PER_M_PER_S
+    return f"{zone.field} {side} {shown:g} {unit} in run {zone.run}"
 
 
 def refinement_regions(
-    zones: Sequence[RefinementZone],
+    zones: Sequence[ZoneOptions],
     grid: RasterGrid,
     dem: np.ndarray | None = None,
     streams: Sequence | None = None,
     run_fields: Mapping[tuple[str, str], RunField] | None = None,
 ) -> tuple[tuple[ZoneRegion, ...], tuple[str, ...]]:
-    """Each zone as a region with a cell size, in the order of `zones`, and the notes."""
+    """Each zone as a region with a cell size, in the order of `zones`, and the notes.
+
+    A `polygon` zone reads its vector layer, an `above_stream` zone the pixels of the DEM
+    low above the traced rivers, a `run` zone the cells of the run where its field passes
+    the threshold, outlined in polygons.
+    """
     import geopandas as gpd
     import shapely
 
@@ -556,23 +570,32 @@ def refinement_regions(
     height: np.ndarray | None = None
     for zone in zones:
         width = float(zone.buffer if zone.buffer is not None else 2.0 * zone.cell_size)
-        if zone.where is not None:
+        if zone.above_stream is not None:
             if dem is None:
                 continue
-            if zone.where == "height_above_stream" and height is None:
+            if height is None:
                 height = _height_from_streams(dem, streams, grid)
-            region, note = _threshold_zone(zone, grid, height, run_fields or {}, width)
+            with np.errstate(invalid="ignore"):
+                mask = np.isfinite(height) & (height < zone.above_stream)
+            label = _zone_label(zone)
+            if not mask.any():
+                notes.append(f"zone {label} selects no pixel: it refines nothing")
+            regions.append(ZoneRegion(PixelRegion(mask, grid), float(zone.cell_size), width, label))
+            continue
+        if zone.run is not None:
+            region, note = _run_zone(zone, run_fields or {}, width)
             regions.append(region)
             notes.extend(note)
             continue
-        frame = gpd.read_file(zone.path)
+        frame = gpd.read_file(zone.polygon)
         frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
         if frame.empty:
             raise MeshError(
-                f"refinement zone {zone.path} has no usable geometry: fix the layer", code="E303"
+                f"[[mesh.zones]] polygon = {zone.polygon} has no usable geometry: fix the layer",
+                code="E303",
             )
         if frame.crs is None:
-            notes.append(f"refinement zone {zone.path} has no CRS, read in the project CRS")
+            notes.append(f"zone {zone.polygon} has no CRS, read in the project CRS")
         elif grid.crs is not None:
             frame = frame.to_crs(grid.crs)
         parts = [
@@ -584,84 +607,54 @@ def refinement_regions(
         region = shapely.union_all(parts)
         if region.is_empty:
             raise MeshError(
-                f"refinement zone {zone.path} gives an empty region: fix the layer", code="E303"
+                f"[[mesh.zones]] polygon = {zone.polygon} gives an empty region: fix the layer",
+                code="E303",
             )
-        label = f"layer {zone.path}" if zone.path is not None else _zone_label(zone)
-        regions.append(ZoneRegion(region, float(zone.cell_size), width, label))
+        regions.append(ZoneRegion(region, float(zone.cell_size), width, f"layer {zone.polygon}"))
     return tuple(regions), tuple(notes)
 
 
-def cells_on_grid(
-    vertices: np.ndarray, cells: np.ndarray, selected: np.ndarray, grid: RasterGrid
-) -> np.ndarray:
-    """The pixels of `grid` inside the `selected` cells, row 0 at the north."""
-    import shapely
-    from rasterio.features import rasterize
+def _run_zone(
+    zone: ZoneOptions,
+    run_fields: Mapping[tuple[str, str], RunField],
+    ramp: float,
+) -> tuple[ZoneRegion, tuple[str, ...]]:
+    """The cells of the run where its field passes the threshold, outlined in polygons.
 
-    polygons = cell_polygons(vertices, cells)
+    The minimum over time says whether the field ever went below `below`, the maximum
+    whether it ever went above `above`, so the seepage front of a wet winter counts even
+    when the run ends in a dry summer.
+    """
+    import shapely
+
+    field = run_fields.get((zone.run, zone.field))
+    if field is None:
+        raise MeshError(
+            f"[[mesh.zones]] run = {zone.run!r} field = {zone.field!r}: the mesh step read no "
+            "such field of that run: name a sealed run that holds it",
+            code="E303",
+        )
+    selected = field.passing(zone.below, zone.above)
+    polygons = cell_polygons(field.vertices, field.cells)
     chosen = [
         polygon
         for polygon, keep in zip(polygons, np.asarray(selected, dtype=bool), strict=True)
         if keep and polygon is not None
     ]
-    mask = np.zeros((grid.nrow, grid.ncol), dtype=bool)
-    if not chosen:
-        return mask
-    mask |= rasterize(
-        [(polygon, 1) for polygon in chosen],
-        out_shape=(grid.nrow, grid.ncol),
-        transform=grid_transform(grid),
-        fill=0,
-        all_touched=False,
-        dtype="uint8",
-    ).astype(bool)
-    centres = shapely.get_coordinates(shapely.centroid(np.asarray(chosen, dtype=object)))
-    cols = np.floor((centres[:, 0] - grid.xmin) / grid.dx).astype(np.int64)
-    rows = np.floor((grid.ymax - centres[:, 1]) / grid.dy).astype(np.int64)
-    inside = (rows >= 0) & (rows < grid.nrow) & (cols >= 0) & (cols < grid.ncol)
-    mask[rows[inside], cols[inside]] = True
-    return mask
+    region = shapely.union_all(chosen) if chosen else shapely.Polygon()
+    label = _zone_label(zone)
+    notes = () if chosen else (f"zone {label} selects no cell: it refines nothing",)
+    return ZoneRegion(region, float(zone.cell_size), ramp, label, field.run), notes
 
 
 def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: RasterGrid) -> np.ndarray:
     if not streams:
         raise MeshError(
-            "[[mesh.refinement_zone]] where = 'height_above_stream' measures the ground "
-            "against the river network traced from the DEM, and none was traced: enable "
-            "the river network with a threshold",
+            "[[mesh.zones]] above_stream measures the ground against the river network "
+            "traced from the DEM, and none was traced: enable the river network with a threshold",
             code="E303",
         )
     return height_above_stream(dem, stream_pixels(streams, grid), grid.dx, grid.dy)
-
-
-def _threshold_zone(
-    zone: RefinementZone,
-    grid: RasterGrid,
-    height: np.ndarray | None,
-    run_fields: Mapping[tuple[str, str], RunField],
-    ramp: float,
-) -> tuple[ZoneRegion, tuple[str, ...]]:
-    source_run = None
-    if zone.where == "height_above_stream":
-        with np.errstate(invalid="ignore"):
-            mask = np.isfinite(height) & (height < zone.below)
-    else:
-        field = run_fields.get((zone.run, zone.where))
-        if field is None:
-            raise MeshError(
-                f"[[mesh.refinement_zone]] where = {zone.where!r} names run {zone.run!r}, "
-                "and the mesh step read no such field: name a sealed run of the project",
-                code="E303",
-            )
-        mask = cells_on_grid(
-            field.vertices, field.cells, field.passing(zone.below, zone.above), grid
-        )
-        source_run = field.sim_id
-    label = _zone_label(zone)
-    notes = () if mask.any() else (f"refinement zone {label} selects no pixel: it refines nothing",)
-    return ZoneRegion(
-        PixelRegion(mask, grid), float(zone.cell_size), ramp, label, source_run
-    ), notes
 
 
 # The eight D8 offsets in row-major order, the order in which a tie goes to the first.
@@ -822,10 +815,10 @@ def lake_structures(
     walls: Mapping[str, object],
     footprints: Mapping[str, object],
     outlet,
-    lake: LakeRefinement | None,
+    lake: LakesOptions | None,
 ) -> tuple[LakeStructure, ...]:
-    """The structures to refine, none without an enabled `[mesh.lake_refinement]`."""
-    if lake is None or not lake.enabled:
+    """The structures to refine, none without a `[mesh.lakes]` table."""
+    if lake is None:
         return ()
     dam_cell_size = float(lake.dam_cell_size)
     dam_buffer = float(lake.dam_buffer)

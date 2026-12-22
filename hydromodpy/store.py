@@ -1,13 +1,14 @@
 """The port a solver writes its results through, and the in-memory store.
 
 A solver never reads `runs/`. Its `read(sim, store, keep)` writes fields by their name in
-`FIELDS`, the time axis, the final state and the tables of `TABLES`. Two stores meet the
-port: the folder of a run (`runs/zarr_store.py`, Zarr and Parquet) and `MemoryStore`, for
-tests and scripts.
+`FIELDS`, the time axis with interval bounds and steady flags, the float64 final state,
+and the Parquet tables of `TABLES`. Two stores meet the port: the run folder
+(`runs/zarr_store.py`, Zarr 3 and Parquet) and `MemoryStore`, for tests and scripts.
 
-A time-varying float field is kept in the compact precision: float32 whose mantissa is
-rounded to nearest, ties to even, at 16 explicit bits (CF-1.11 bitround). The rounding is
-done once, from float64, so the float32 cast that follows is exact.
+A time-varying float field is kept in compact precision: float32 whose mantissa is rounded
+to nearest, ties to even, at 16 explicit bits (CF-1.11 bitround). Rounding is performed
+once from float64 so the float32 cast is exact. `FORMAT = 1` is the single format integer
+shared by the run folder, Zarr roots, and Parquet footers.
 """
 
 from __future__ import annotations
@@ -18,16 +19,16 @@ from typing import Literal, Protocol
 import numpy as np
 
 from hydromodpy.errors import ResultsError, UnknownFieldError
-from hydromodpy.fields import FIELDS
+from hydromodpy.fields import FIELDS, solute_slug
+
+FORMAT = 1
+"""Single format version integer written in the outcome, Zarr roots, and Parquet footers."""
 
 KEPT_MANTISSA_BITS = 16
 """Explicit mantissa bits a compact value keeps, out of the 23 of a float32."""
 
 SENTINEL = 1e20
 """A value beyond this magnitude is a solver no-data (HDRY, HNOFLO) and becomes NaN."""
-
-SCHEMA_VERSION = "v3"
-"""Version of the Parquet table schemas, in the `hmp.schema_version` footer."""
 
 Precision = Literal["compact", "exact"]
 
@@ -61,7 +62,7 @@ def round_mantissa(values, kept_bits: int = KEPT_MANTISSA_BITS) -> np.ndarray:
 
 
 def mask_sentinels(values) -> np.ndarray:
-    """Solver no-data values (|v| > 1e20) become NaN. Integer arrays come back as given."""
+    """Solver no-data values (|v| > 1e20) become NaN. Non-float arrays come back as given."""
     a = np.asarray(values)
     if a.dtype.kind != "f":
         return a
@@ -80,15 +81,20 @@ def stored(values, precision: Precision = "compact") -> np.ndarray:
 
 @dataclass(frozen=True)
 class Table:
-    """One Parquet table of the run: its columns in order with their Arrow type, and its key."""
+    """One Parquet table of the run: columns `(name, arrow_type, unit)` in order, and primary key."""
 
-    columns: tuple[tuple[str, str], ...]
+    columns: tuple[tuple[str, str, str], ...]
     pk: tuple[str, ...]
 
 
 def table_columns(name: str) -> list[str]:
     """Column names of a table of `TABLES`, in their stored order."""
-    return [c for c, _ in TABLES[name].columns]
+    return [c for c, _, _ in TABLES[name].columns]
+
+
+def table_units(name: str) -> dict[str, str]:
+    """Column name -> unit string of a table of `TABLES`."""
+    return {c: u for c, _, u in TABLES[name].columns}
 
 
 def check_field(name: str) -> None:
@@ -98,7 +104,7 @@ def check_field(name: str) -> None:
 
 
 def check_table(name: str, frame) -> None:
-    """Refuse a table that TABLES does not hold, or a frame with a column it does not know (E901)."""
+    """Refuse a table that TABLES does not hold, or a frame with an unknown column (E901)."""
     if name not in TABLES:
         raise ResultsError(f"the table {name!r} is not in TABLES of store.py", code="E901")
     unknown = [c for c in frame.columns if c not in table_columns(name)]
@@ -108,8 +114,8 @@ def check_table(name: str, frame) -> None:
         )
 
 
-def conform(name: str, frame, sim_id: str | None = None):
-    """The rows in the column order of the table, absent columns null, sim_id set."""
+def conform(name: str, frame, run_id: str | None = None):
+    """The rows in the column order of the table, absent columns null, `run_id` set."""
     import pandas as pd
 
     check_table(name, frame)
@@ -117,16 +123,16 @@ def conform(name: str, frame, sim_id: str | None = None):
     for column in table_columns(name):
         if column not in out.columns:
             out[column] = None
-    if "sim_id" in out.columns and sim_id is not None:
-        out["sim_id"] = sim_id
-    for column, kind in TABLES[name].columns:
+    if "run_id" in out.columns and run_id is not None:
+        out["run_id"] = run_id
+    for column, kind, _ in TABLES[name].columns:
         if kind.startswith("timestamp") and out[column].notna().any():
             out[column] = pd.to_datetime(out[column], utc=True).dt.floor("ms")
     return out[table_columns(name)].reset_index(drop=True)
 
 
 def arrow_schema(name: str):
-    """The pyarrow schema of a table of TABLES."""
+    """The pyarrow schema of a table of TABLES, with each column's unit in its metadata."""
     import pyarrow as pa
 
     def arrow(kind: str):
@@ -142,21 +148,34 @@ def arrow_schema(name: str):
             "list<int32>": pa.list_(pa.int32()),
         }[kind]
 
-    return pa.schema([(c, arrow(k)) for c, k in TABLES[name].columns])
+    return pa.schema(
+        [pa.field(c, arrow(k), metadata={"unit": u}) for c, k, u in TABLES[name].columns]
+    )
 
 
 class Store(Protocol):
     """What a solver writes its results through. Two implementations: folder and memory."""
 
-    def write_time(self, ends_epoch_s: np.ndarray) -> None:
-        """The exclusive end of each saved period, int64 seconds since 1970-01-01 UTC."""
+    def write_time(
+        self,
+        ends_epoch_s: np.ndarray,
+        bounds_epoch_s: np.ndarray | None = None,
+        steady: np.ndarray | None = None,
+        dated: bool = True,
+    ) -> None:
+        """The exclusive end of each saved interval, int64 seconds since 1970-01-01 UTC."""
 
     def write_field(
-        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+        self,
+        name: str,
+        values: np.ndarray,
+        start: int = 0,
+        species: str | None = None,
+        transport: str | None = None,
     ) -> None:
         """A field of FIELDS. A time-varying one is written from time index `start`.
 
-        `species` names the solute of a concentration, stored under `concentration/<species>`.
+        `species` names the solute of a concentration, stored as `concentration_<slug>`.
         """
 
     def write_array(
@@ -166,13 +185,19 @@ class Store(Protocol):
         dimension_names: tuple[str, ...] = (),
         attrs: dict[str, object] | None = None,
     ) -> None:
-        """A static array that is not in FIELDS, such as the layer interfaces of the mesh."""
+        """A static array outside FIELDS, such as UGRID topology or terrain rasters."""
 
-    def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
-        """An array of the final state, kept in float64 to restart a run."""
+    def write_state(
+        self,
+        name: str,
+        values: np.ndarray,
+        attrs: dict[str, object] | None = None,
+        dimension_names: tuple[str, ...] = (),
+    ) -> None:
+        """An array of `final_state.zarr`, kept in float64 (or string ids) to restart a run."""
 
     def write_table(self, name: str, frame) -> None:
-        """Rows of a table of TABLES, without the sim_id column (the store adds it)."""
+        """Rows of a table of TABLES, without the `run_id` column (the store adds it)."""
 
 
 @dataclass
@@ -181,31 +206,57 @@ class MemoryStore:
 
     precision: Precision = "compact"
     time: np.ndarray | None = None
+    time_bounds: np.ndarray | None = None
+    period_steady: np.ndarray | None = None
+    dated: bool = True
     fields: dict[str, np.ndarray] = field(default_factory=dict)
+    attrs: dict[str, dict[str, object]] = field(default_factory=dict)
     state: dict[str, np.ndarray] = field(default_factory=dict)
     tables: dict[str, object] = field(default_factory=dict)
 
-    def write_time(self, ends_epoch_s: np.ndarray) -> None:
+    def write_time(
+        self,
+        ends_epoch_s: np.ndarray,
+        bounds_epoch_s: np.ndarray | None = None,
+        steady: np.ndarray | None = None,
+        dated: bool = True,
+    ) -> None:
         self.time = np.asarray(ends_epoch_s, dtype=np.int64)
+        self.time_bounds = (
+            None if bounds_epoch_s is None else np.asarray(bounds_epoch_s, dtype=np.int64)
+        )
+        self.period_steady = None if steady is None else np.asarray(steady, dtype=np.int8)
+        self.dated = bool(dated)
 
     def write_field(
-        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+        self,
+        name: str,
+        values: np.ndarray,
+        start: int = 0,
+        species: str | None = None,
+        transport: str | None = None,
     ) -> None:
         check_field(name)
         values = np.asarray(values)
         timed = FIELDS[name].shape.startswith("time")
+        key = name if species is None else f"{name}_{solute_slug(species)}"
+        meta: dict[str, object] = {}
         if species is not None:
-            name = f"{name}/{species}"
+            meta["solute"] = str(species)
+        if transport is not None:
+            meta["transport"] = str(transport)
+        if meta:
+            self.attrs[key] = meta
         if not timed:
-            self.fields[name] = mask_sentinels(values)
+            self.fields[key] = mask_sentinels(values)
             return
         values = stored(values, self.precision)
         if self.time is None:
             raise ValueError(f"write_time before the time-varying field {name}")
-        full = self.fields.get(name)
+        full = self.fields.get(key)
         if full is None:
             full = np.full((self.time.size, *values.shape[1:]), np.nan, dtype=values.dtype)
-            self.fields[name] = full
+            self.fields[key] = full
         full[start : start + values.shape[0]] = values
 
     def write_array(
@@ -215,10 +266,24 @@ class MemoryStore:
         dimension_names: tuple[str, ...] = (),
         attrs: dict[str, object] | None = None,
     ) -> None:
+        del dimension_names
         self.fields[path] = np.array(values)
+        if attrs:
+            self.attrs[path] = dict(attrs)
 
-    def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
-        self.state[name] = mask_sentinels(np.asarray(values, dtype=np.float64))
+    def write_state(
+        self,
+        name: str,
+        values: np.ndarray,
+        attrs: dict[str, object] | None = None,
+        dimension_names: tuple[str, ...] = (),
+    ) -> None:
+        del attrs, dimension_names
+        arr = np.asarray(values)
+        if arr.dtype.kind in "UST":
+            self.state[name] = arr.astype(str)
+        else:
+            self.state[name] = mask_sentinels(np.asarray(arr, dtype=np.float64))
 
     def write_table(self, name: str, frame) -> None:
         import pandas as pd
@@ -229,125 +294,177 @@ class MemoryStore:
 
 
 TABLES = {
-    "sfr_reaches": Table(
+    "stream_reaches": Table(
         columns=(
-            ("sim_id", "string"),
-            ("reach_id", "string"),
-            ("network_id", "string"),
-            ("reach", "int32"),
-            ("cell2d", "int32"),
-            ("layer", "int32"),
-            ("rtp", "double"),
-            ("rbth", "double"),
-            ("rlen", "double"),
-            ("rwid", "double"),
-            ("rgrd", "double"),
-            ("rhk", "double"),
-            ("manning", "double"),
-            ("ustrf", "double"),
-            ("strahler", "int32"),
-            ("downstream", "list<int32>"),
+            ("run_id", "string", "none"),
+            ("reach_id", "string", "none"),
+            ("network_id", "string", "none"),
+            ("reach", "int32", "1"),
+            ("face", "int32", "1"),
+            ("layer", "int32", "1"),
+            ("bed_top", "double", "m"),
+            ("bed_thickness", "double", "m"),
+            ("length", "double", "m"),
+            ("width", "double", "m"),
+            ("slope", "double", "1"),
+            ("bed_conductivity", "double", "m s-1"),
+            ("manning", "double", "s m-1/3"),
+            ("upstream_fraction", "double", "1"),
+            ("strahler", "int32", "1"),
+            ("downstream", "list<int32>", "1"),
         ),
-        pk=("sim_id", "reach_id"),
+        pk=("run_id", "reach_id"),
     ),
     "budgets": Table(
         columns=(
-            ("sim_id", "string"),
-            ("timestep", "int64"),
-            ("zone_id", "string"),
-            ("component", "string"),
-            ("flux_in", "double"),
-            ("flux_out", "double"),
-            ("unit", "string"),
+            ("run_id", "string", "none"),
+            ("timestep", "int64", "1"),
+            ("zone_id", "string", "none"),
+            ("term", "string", "none"),
+            ("flux_in", "double", "m3 s-1"),
+            ("flux_out", "double", "m3 s-1"),
+            ("unit", "string", "none"),
         ),
-        pk=("sim_id", "timestep", "zone_id", "component"),
+        pk=("run_id", "timestep", "zone_id", "term"),
     ),
     "mass_balance": Table(
         columns=(
-            ("sim_id", "string"),
-            ("timestep", "int64"),
-            ("quantity", "string"),
-            ("total_in", "double"),
-            ("total_out", "double"),
-            ("storage_in", "double"),
-            ("storage_out", "double"),
-            ("percent_error", "double"),
-            ("unit", "string"),
+            ("run_id", "string", "none"),
+            ("timestep", "int64", "1"),
+            ("quantity", "string", "none"),
+            ("total_in", "double", "see column unit"),
+            ("total_out", "double", "see column unit"),
+            ("storage_in", "double", "see column unit"),
+            ("storage_out", "double", "see column unit"),
+            ("percent_error", "double", "%"),
+            ("unit", "string", "none"),
         ),
-        pk=("sim_id", "timestep", "quantity"),
+        pk=("run_id", "timestep", "quantity"),
     ),
     "timeseries": Table(
         columns=(
-            ("sim_id", "string"),
-            ("station_id", "string"),
-            ("variable", "string"),
-            ("source", "string"),
-            ("component", "string"),
-            ("timestep", "int64"),
-            ("time", "timestamp[ms, tz=UTC]"),
-            ("value", "double"),
-            ("unit", "string"),
+            ("run_id", "string", "none"),
+            ("station_id", "string", "none"),
+            ("variable", "string", "none"),
+            ("source", "string", "none"),
+            ("component", "string", "none"),
+            ("timestep", "int64", "1"),
+            ("time", "timestamp[ms, tz=UTC]", "ms since 1970-01-01T00:00:00Z"),
+            ("value", "double", "see column unit"),
+            ("unit", "string", "none"),
         ),
-        pk=("sim_id", "station_id", "variable", "source", "timestep"),
+        pk=("run_id", "station_id", "variable", "source", "timestep"),
     ),
     "metrics": Table(
         columns=(
-            ("sim_id", "string"),
-            ("station_id", "string"),
-            ("variable", "string"),
-            ("metric", "string"),
-            ("value", "double"),
-            ("window_name", "string"),
-            ("window_role", "string"),
-            ("window_start", "date32"),
-            ("window_end", "date32"),
-            ("n_samples", "int64"),
-            ("n_clipped", "int64"),
-            ("n_sim_nan", "int64"),
-            ("metric_rule_version", "string"),
-            ("valid_from", "timestamp[ms, tz=UTC]"),
+            ("run_id", "string", "none"),
+            ("station_id", "string", "none"),
+            ("variable", "string", "none"),
+            ("metric", "string", "none"),
+            ("value", "double", "1"),
+            ("window_name", "string", "none"),
+            ("window_role", "string", "none"),
+            ("window_start", "date32", "days since 1970-01-01"),
+            ("window_end", "date32", "days since 1970-01-01"),
+            ("n_samples", "int64", "1"),
+            ("n_clipped", "int64", "1"),
+            ("n_sim_nan", "int64", "1"),
+            ("metric_rule_version", "string", "none"),
+            ("valid_from", "timestamp[ms, tz=UTC]", "ms since 1970-01-01T00:00:00Z"),
         ),
-        pk=("sim_id", "station_id", "variable", "metric", "window_name"),
+        pk=("run_id", "station_id", "variable", "metric", "window_name"),
+    ),
+    "checks": Table(
+        columns=(
+            ("run_id", "string", "none"),
+            ("solver", "string", "none"),
+            ("name", "string", "none"),
+            ("value", "double", "see column unit"),
+            ("unit", "string", "none"),
+        ),
+        pk=("run_id", "solver", "name"),
     ),
     "parameters": Table(
         columns=(
-            ("sim_id", "string"),
-            ("param_name", "string"),
-            ("zone_id", "string"),
-            ("value", "double"),
-            ("unit", "string"),
-            ("parameterization", "string"),
-            ("valid_from", "timestamp[ms, tz=UTC]"),
-            ("origin", "string"),
-            ("calibrated", "bool"),
+            ("run_id", "string", "none"),
+            ("param_name", "string", "none"),
+            ("zone_id", "string", "none"),
+            ("value", "double", "see column unit"),
+            ("unit", "string", "none"),
+            ("parameterization", "string", "none"),
+            ("valid_from", "timestamp[ms, tz=UTC]", "ms since 1970-01-01T00:00:00Z"),
+            ("origin", "string", "none"),
+            ("calibrated", "bool", "1"),
         ),
-        pk=("sim_id", "param_name", "zone_id"),
+        pk=("run_id", "param_name", "zone_id"),
     ),
-    "mesh_face_families": Table(
+    "line_edges": Table(
         columns=(
-            ("sim_id", "string"),
-            ("face_row", "int32"),
-            ("family", "string"),
-            ("edge_id", "int32"),
-            ("node_a", "int32"),
-            ("node_b", "int32"),
-            ("cell_a", "int32"),
-            ("cell_b", "int32"),
-            ("zone_left", "string"),
-            ("zone_right", "string"),
+            ("run_id", "string", "none"),
+            ("face_row", "int32", "1"),
+            ("family", "string", "none"),
+            ("edge_id", "int32", "1"),
+            ("node_a", "int32", "1"),
+            ("node_b", "int32", "1"),
+            ("cell_a", "int32", "1"),
+            ("cell_b", "int32", "1"),
+            ("zone_left", "string", "none"),
+            ("zone_right", "string", "none"),
         ),
-        pk=("sim_id", "face_row"),
+        pk=("run_id", "face_row"),
     ),
-    "mesh_cell_families": Table(
+    "line_cells": Table(
         columns=(
-            ("sim_id", "string"),
-            ("family", "string"),
-            ("chain_id", "int32"),
-            ("position", "int32"),
-            ("cell_id", "int32"),
-            ("offset_m", "double"),
+            ("run_id", "string", "none"),
+            ("family", "string", "none"),
+            ("chain_id", "int32", "1"),
+            ("position", "int32", "1"),
+            ("cell_id", "int32", "1"),
+            ("offset_m", "double", "m"),
         ),
-        pk=("sim_id", "family", "chain_id", "position"),
+        pk=("run_id", "family", "chain_id", "position"),
+    ),
+    "particle_tracks": Table(
+        columns=(
+            ("run_id", "string", "none"),
+            ("transport", "string", "none"),
+            ("particle", "int64", "1"),
+            ("step", "int32", "1"),
+            ("time", "double", "s"),
+            ("x", "double", "m"),
+            ("y", "double", "m"),
+            ("z", "double", "m"),
+            ("status", "int32", "1"),
+            ("reason", "int32", "1"),
+        ),
+        pk=("run_id", "transport", "particle", "step"),
+    ),
+    "stations": Table(
+        columns=(
+            ("run_id", "string", "none"),
+            ("station_id", "string", "none"),
+            ("kind", "string", "none"),
+            ("name", "string", "none"),
+            ("x", "double", "m"),
+            ("y", "double", "m"),
+            ("layer", "int32", "1"),
+            ("face", "int32", "1"),
+        ),
+        pk=("run_id", "station_id"),
+    ),
+    "records": Table(
+        columns=(
+            ("run_id", "string", "none"),
+            ("variable", "string", "none"),
+            ("station_id", "string", "none"),
+            ("time", "timestamp[ms, tz=UTC]", "ms since 1970-01-01T00:00:00Z"),
+            ("value", "double", "see column unit"),
+            ("unit", "string", "none"),
+            ("source", "string", "none"),
+            ("x", "double", "m"),
+            ("y", "double", "m"),
+        ),
+        pk=("run_id", "variable", "station_id", "time"),
     ),
 }
-"""The Parquet tables of a run, schema version v3. A table name is written here only."""
+"""The Parquet tables of a run, format 1. Every table name and column unit is written here only."""

@@ -180,24 +180,24 @@ def time_axis(
 
 def solve_case(model: Model, name: str, root: Path, **runtime_kw) -> object:
     """Solve the model with the modflow6 solver in `root`."""
-    options = mf6.Options(name=name, runtime=mf6.Runtime(**runtime_kw))
+    del name  # the solver names its own files
+    options = mf6.Options(**runtime_kw)
     call = Call.local(root)
     return solve(model, "modflow6", options, call)
 
 
 def base_runtime(**kw) -> dict:
-    """The IMS settings of the hand-built sims, as modflow6 Runtime keywords."""
+    """The IMS settings of the hand-built sims, as flat [solver] keys."""
     base = dict(
-        ims_print_option="SUMMARY",
-        mf6_ims_complexity="MODERATE",
-        mf6_linear_acceleration="BICGSTAB",
-        mf6_outer_maximum=500,
-        mf6_inner_maximum=200,
-        mf6_outer_dvclose=1.0e-7,
-        mf6_inner_dvclose=1.0e-8,
-        mf6_inner_rclose=1.0e-4,
-        mf6_newton=True,
-        mf6_newton_under_relaxation=False,
+        complexity="moderate",
+        linear_acceleration="bicgstab",
+        outer_maximum=500,
+        inner_maximum=200,
+        outer_dvclose=1.0e-7,
+        inner_dvclose=1.0e-8,
+        inner_rclose=1.0e-4,
+        newton=True,
+        newton_under_relaxation=False,
     )
     base.update(kw)
     return base
@@ -1218,8 +1218,8 @@ def p02_runtime() -> dict:
     at 1e-9 m, as the published example does, fails at time step 54 on this DISV model, also
     with COMPLEX, backtracking or under-relaxation."""
     return base_runtime(
-        mf6_outer_dvclose=1.0e-8,
-        mf6_inner_dvclose=1.0e-8,
-        mf6_inner_rclose=1.0e-6,
-        mf6_inner_maximum=100,
+        outer_dvclose=1.0e-8,
+        inner_dvclose=1.0e-8,
+        inner_rclose=1.0e-6,
+        inner_maximum=100,
     )

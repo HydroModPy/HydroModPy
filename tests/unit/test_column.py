@@ -9,22 +9,18 @@ from hypothesis import strategies as st
 
 from hydromodpy.errors import ConfigError, DataError, MeshError
 from hydromodpy.grid import Chain, Grid
-from hydromodpy.model import surface
+from hydromodpy.model import ModelOptions, surface
 from hydromodpy.model.column import (
     COLUMNS,
     FLAT_MIN_GAP,
-    RULES,
-    ConstantThickness,
-    DomainOptions,
-    FlatSubstratum,
-    RasterSubstratum,
-    RasterThickness,
+    ColumnOptions,
+    bottom_of,
     bottom_under_lowered_top,
     check_grid_matches_dem,
     modflow_column,
-    substratum_of,
     top_active_layer,
 )
+from hydromodpy.model.properties import RULES
 from hydromodpy.terrain.dem import Site
 
 NODATA = -99999.0
@@ -56,15 +52,17 @@ def test_bilinear_sample_reproduces_linear_plane_and_nodata():
     assert np.all(np.isnan(got[3:]))
 
 
+def _bottom(table: dict, raster: np.ndarray | None = None) -> np.ndarray:
+    return bottom_of(DEM, ColumnOptions(**table), NODATA, {} if raster is None else {"m": raster})
+
+
 def test_depth_models_follow_their_equations():
     valid = DEM != NODATA
-    c_bot = substratum_of(DEM, DomainOptions(depth_model=ConstantThickness(thickness=12.5)), NODATA)
+    c_bot = _bottom({"thickness": 12.5})
     np.testing.assert_allclose(DEM[valid] - c_bot[valid], 12.5)
     assert np.all(c_bot[~valid] == NODATA)
 
-    f_bot = substratum_of(
-        DEM, DomainOptions(depth_model=FlatSubstratum(substratum_elevation=55.0)), NODATA
-    )
+    f_bot = _bottom({"bottom": 55.0})
     expected_flat = np.minimum(55.0, DEM - FLAT_MIN_GAP)
     np.testing.assert_allclose(f_bot[valid], expected_flat[valid])
     assert np.all(f_bot[~valid] == NODATA)
@@ -72,57 +70,46 @@ def test_depth_models_follow_their_equations():
     sub = DEM - 10.0
     sub[2, 2] = DEM[2, 2] + 1.0  # capped to top - min_thickness
     with pytest.warns(UserWarning):
-        r_bot = substratum_of(
-            DEM,
-            DomainOptions(depth_model=RasterSubstratum(offset=-2.0, min_thickness=1.5)),
-            NODATA,
-            sub,
-        )
+        r_bot = _bottom({"bottom": {"map": "m", "offset": -2.0, "min_thickness": 1.5}}, sub)
     np.testing.assert_allclose(r_bot[valid], np.minimum(sub[valid] - 2.0, DEM[valid] - 1.5))
 
-    thick = np.full_like(DEM, 8.0)
-    t_bot = substratum_of(
-        DEM,
-        DomainOptions(depth_model=RasterThickness(offset=0.5, scale=1.5, min_thickness=1.0)),
-        NODATA,
-        thick,
-    )
+    thickness = {"map": "m", "offset": 0.5, "scale": 1.5, "min_thickness": 1.0}
+    t_bot = _bottom({"thickness": thickness}, np.full_like(DEM, 8.0))
     np.testing.assert_allclose(t_bot[valid], DEM[valid] - 1.5 * 8.0 + 0.5)
 
 
 def test_substratum_raster_refusals():
-    sub = DEM - 10.0
-    with pytest.raises(ConfigError) as exc:
-        substratum_of(DEM, DomainOptions(), NODATA, sub)
-    assert exc.value.code == "E101"
-    with pytest.raises(ConfigError) as exc:
-        substratum_of(DEM, DomainOptions(depth_model=RasterSubstratum()), NODATA, None)
-    assert exc.value.code == "E101"
-    hole = np.where(np.arange(30).reshape(5, 6) == 7, np.nan, sub)
+    raster = {"bottom": {"map": "m"}}
+    hole = np.where(np.arange(30).reshape(5, 6) == 7, np.nan, DEM - 10.0)
     with pytest.raises(DataError) as exc:
-        substratum_of(DEM, DomainOptions(depth_model=RasterSubstratum()), NODATA, hole)
+        _bottom(raster, hole)
     assert exc.value.code == "E201"
     with pytest.raises(ConfigError) as exc:
-        substratum_of(DEM, DomainOptions(depth_model=RasterSubstratum()), NODATA, DEM + 5.0)
+        _bottom(raster, DEM + 5.0)
     assert exc.value.code == "E101"
     with pytest.raises(ConfigError) as exc:
-        substratum_of(
-            DEM, DomainOptions(depth_model=FlatSubstratum(substratum_elevation=70.0)), NODATA
-        )
+        _bottom({"bottom": 70.0})
     assert exc.value.code == "E101"
 
 
-def test_raster_depth_rule():
-    rule = RULES["refuse_a_raster_depth_without_its_substratum"][1]
+@pytest.mark.parametrize(
+    "table",
+    [
+        {"thickness": {"map": "s"}},
+        {"layers": {"surfaces": [{"name": "a", "map": "s"}, {"name": "b"}]}},
+    ],
+)
+def test_a_map_the_column_reads_must_be_in_the_data(table):
+    rule = RULES["refuse_a_map_the_data_do_not_hold"][1]
 
     class Data:
-        def __init__(self, substratum):
-            self.substratum = substratum
+        def __init__(self, *names):
+            self.maps = dict.fromkeys(names)
 
-    raster = DomainOptions(depth_model=RasterThickness())
-    assert rule(raster, Data(None)) is not None
-    assert rule(raster, Data(object())) is None
-    assert rule(DomainOptions(), Data(None)) is None
+    model = ModelOptions(**table)
+    assert rule(model, Data()) is not None
+    assert rule(model, Data("s")) is None
+    assert rule(ModelOptions(), Data()) is None
 
 
 def test_bottom_tracks_lowered_top_when_column_thins():
@@ -156,7 +143,7 @@ def _three_cells(offset: float) -> Grid:
 
 
 def test_unstructured_column_lowers_crossing_cells():
-    domain = DomainOptions(depth_model=ConstantThickness(thickness=2.0))
+    domain = ColumnOptions(thickness=2.0)
     column = modflow_column(_three_cells(3.0), SITE, domain)
     # Cell 0 is crossed by the river: takes min DEM pixel (50.015) and keeps 2 m column.
     np.testing.assert_allclose(column.top, [50.015, 52.842, -9999.0], atol=1e-12)
@@ -167,7 +154,7 @@ def test_unstructured_column_lowers_crossing_cells():
 
 
 def test_centre_column_is_one_layer_with_corner_fallback():
-    domain = DomainOptions(depth_model=ConstantThickness(thickness=2.0))
+    domain = ColumnOptions(thickness=2.0)
     column = COLUMNS["centre_column"](_three_cells(0.0), SITE, domain)
     assert column.botm.shape == (1, 3)
     assert np.isfinite(column.top[2])  # mean of finite corners
@@ -198,10 +185,7 @@ def test_top_active_layer():
 def test_property_modflow_column_thicknesses_sum_to_ground_minus_bottom(thickness, nlay, decay):
     """On every active cell, layer thicknesses are positive and sum to ground - botm[-1]."""
     grid = _three_cells(0.0)
-    domain = DomainOptions(
-        depth_model=ConstantThickness(thickness=thickness),
-        layers={"genmtd_lay": "decay", "nlay": nlay, "lay_decay": decay},
-    )
+    domain = ColumnOptions(thickness=thickness, layers={"n": nlay, "growth": decay})
     col = modflow_column(grid, SITE, domain)
     active_cols = (col.idomain > 0).all(axis=0)
     assert active_cols.any()

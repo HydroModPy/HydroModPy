@@ -4,35 +4,20 @@ from __future__ import annotations
 
 import dataclasses
 import pickle
-import shutil
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from hydromodpy.call import Call
-from hydromodpy.config.load import load
 from hydromodpy.data.source import Loaded, Record
-from hydromodpy.model import changed
-from hydromodpy.model.flow import FlowOptions
+from hydromodpy.model import ModelOptions, changed
 from hydromodpy.model.model import with_sea_level
-from hydromodpy.pipeline.data import data_of
-from hydromodpy.pipeline.mesh import mesh_of
-from hydromodpy.pipeline.run import model_of, solver_of
-from hydromodpy.pipeline.site import site_of
-
-PROJECTS = Path(__file__).parents[1] / "scenarios" / "projects"
+from hydromodpy.pipeline.prepare import prepare
+from tests.small_project import small
 
 
 @pytest.fixture
 def model(scratch):
-    shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
-    config = load(scratch / "project.toml")
-    call = Call.local(scratch)
-    site = site_of(config.geographic, config.data, call)
-    name, options = solver_of(config)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    return model_of(config, call, site, grid, name, options, data_of(config, site, call))
+    return prepare(small(scratch)).model
 
 
 def test_model_is_frozen(model):
@@ -74,10 +59,10 @@ def test_model_survives_pickle(model):
     [("mean_sea_level", [3.0, 3.0], 3.0), ("sea_level", [1.0, 2.0, float("nan")], 1.5)],
 )
 def test_loaded_sea_level_updates_ocean_boundary(variable, values, level):
-    bc = FlowOptions.model_validate({"bc": {"ocean": {"enabled": True, "value": 0.0}}}).bc
+    bc = ModelOptions(boundaries={"ocean": {"level": "mean"}}).boundaries
     stamps = np.arange(len(values)).astype("datetime64[D]").astype("datetime64[s]")
     record = Record(stamps, np.array(values), "m", "test", variable=variable)
-    out = with_sea_level(bc, Loaded("oceanic", records=(record,)))
+    out = with_sea_level(bc, Loaded("sea_level", records=(record,)))
     assert out["ocean"].value == level
-    assert bc["ocean"].value == 0.0
+    assert bc["ocean"].value is None and bc["ocean"].level == "mean"
     assert with_sea_level(bc, None) is bc

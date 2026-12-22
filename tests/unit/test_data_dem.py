@@ -162,8 +162,8 @@ def test_an_rge_alti_box_too_large_or_outside_france_is_refused(scratch):
     big = Request(
         variable="dem", folder=scratch / "d", bbox=(0.0, 6_000_000.0, 30_000.0, 6_030_000.0)
     )
-    with pytest.raises(DataError, match="use resolution_m = 5") as error:
-        dem.dem_rgealti(dem.DemRgeAlti(resolution_m=1), big, call)
+    with pytest.raises(DataError, match='use resolution = "5 m"') as error:
+        dem.dem_rgealti(dem.DemRgeAlti(resolution=1), big, call)
     assert error.value.code == "E207"
     sea = Request(variable="dem", folder=scratch / "d", bbox=(-1e6, 5e6, -999_000.0, 5_001_000.0))
     with pytest.raises(DataError, match="no French department") as error:
@@ -173,8 +173,8 @@ def test_an_rge_alti_box_too_large_or_outside_france_is_refused(scratch):
 
 OPTION_ROWS = [
     ({"source": "rgealti"}, True),
-    ({"source": "rgealti", "resolution_m": 1}, True),
-    ({"source": "rgealti", "resolution_m": 2}, False),
+    ({"source": "rgealti", "resolution": 1}, True),
+    ({"source": "rgealti", "resolution": 2}, False),
     ({"source": "bdalti", "regions": ["bretagne", "53"]}, True),
     ({"source": "bdalti", "regions": ["Atlantide"]}, False),
     ({"source": "bdalti", "dataset": "x"}, False),

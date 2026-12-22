@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field
 
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import SolverError
@@ -54,7 +54,8 @@ from hydromodpy.mesh.quality import NONORTHOGONALITY_LIMIT_DEG, nonorthogonality
 from hydromodpy.model import Model, changed
 from hydromodpy.model import column as columns
 from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads
-from hydromodpy.model.column import SgridOptions, modflow_column
+from hydromodpy.model.column import modflow_column
+from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import (
     CyclicStart,
     HeadRule,
@@ -67,19 +68,20 @@ from hydromodpy.model.initial import (
     steady_forcing,
 )
 from hydromodpy.model.properties import k33_of
+from hydromodpy.options import Options as OptionsBase
 from hydromodpy.platform import WINDOWS_PATH_LIMIT, bin_dir, binary_name
 from hydromodpy.solvers import (
-    DEPTH_REFUSAL,
-    EXTINCTION_DEPTH_M,
     Sim,
     StepView,
     execute,
+    time_limit,
     work_folder,
 )
 from hydromodpy.solvers import _mf6_lak_sfr as lak_sfr
 from hydromodpy.solvers import _mf6_read as out
 from hydromodpy.solvers import _mf6_run as runner
 from hydromodpy.solvers import forcing as forcing_mod
+from hydromodpy.solvers.transport import Duration
 from hydromodpy.store import mask_sentinels
 from hydromodpy.time import lengths
 
@@ -87,19 +89,18 @@ KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset(
     {
-        "west_side",
-        "east_side",
-        "north_side",
-        "south_side",
+        "west",
+        "east",
+        "north",
+        "south",
         "ocean",
-        "drainage",
-        "stream",
+        "drain",
         "lake",
         "sfr",
-        "sink_fill",
-        "drain_band_depth_m",
-        "drain_bed_thickness_m",
-        "drain_conductance_floor_m2_s",
+        "skip_depressions",
+        "drain_band_depth",
+        "drain_bed_thickness",
+        "drain_floor",
         "head_rule",
         "steady_start",
         "cyclic_start",
@@ -118,22 +119,26 @@ SUPPORTS = frozenset(
 )
 MESHES = frozenset({"regular", "triangle", "voronoi"})
 COLUMN = modflow_column
+MODEL_NAME = "model"
+"""Name of the flow model in the files of MODFLOW 6, 16 letters at most."""
 MUTABLE = frozenset({"K", "K33", "K22", "angles", "Sy", "Ss"})
 """Model fields that `rerun` can update in place on NPF and STO without rebuilding."""
 WRITES = (
     "head",
-    "face_flow",
-    "recharge",
-    "evapotranspiration",
-    "drain",
-    "drain_to_mover",
-    "well",
-    "lake",
-    "stream",
-    "constant_head",
+    "water_table_altitude",
+    "connection_flow",
+    "connection_cells",
+    "budget_recharge",
+    "budget_evapotranspiration",
+    "budget_drain",
+    "budget_drain_to_mover",
+    "budget_well",
+    "budget_lake",
+    "budget_stream",
+    "budget_constant_head",
     "constant_head_stream",
-    "storage_ss",
-    "storage_sy",
+    "budget_storage_elastic",
+    "budget_storage_yield",
     "hydraulic_conductivity",
     "hydraulic_conductivity_k22",
     "hydraulic_conductivity_k33",
@@ -141,10 +146,11 @@ WRITES = (
     "specific_storage",
     "budgets",
     "mass_balance",
-    "metrics",
+    "checks",
     "timeseries",
-    "sfr_reaches",
+    "stream_reaches",
 )
+BINARIES = ("mf6", "libmf6")
 FORCINGS = forcing_mod.FORCING_NAMES
 """What a function may change at each step of a run, see `solvers/forcing.py`."""
 
@@ -218,14 +224,14 @@ def tensor_needs_xt3d(model: Model) -> bool:
     return False
 
 
-def xt3d_enabled(model: Model, runtime: Runtime) -> bool:
+def xt3d_enabled(model: Model, options: Options) -> bool:
     """Whether the flow between two cells takes the full gradient (XT3D).
 
     The option of the user wins. Else it is on for a K tensor that needs it, for triangles,
     and for a mesh whose lines between centres cross the faces far from the right angle.
     """
-    if runtime.mf6_enable_xt3d is not None:
-        return runtime.mf6_enable_xt3d
+    if options.xt3d is not None:
+        return options.xt3d
     if tensor_needs_xt3d(model):
         return True
     if model.grid.shape is not None:
@@ -236,28 +242,32 @@ def xt3d_enabled(model: Model, runtime: Runtime) -> bool:
     return skew["frac_gt_30"] > SKEW_SHARE or skew["p95"] > NONORTHOGONALITY_LIMIT_DEG
 
 
-def ims_complexity(runtime: Runtime, xt3d: bool) -> str:
-    """The preset of the linear solver. SIMPLE is raised for the matrices it cannot solve."""
-    if runtime.mf6_ims_complexity != "SIMPLE":
-        return runtime.mf6_ims_complexity
+def ims_complexity(options: Options, xt3d: bool) -> str:
+    """The preset of the linear solver, in the case MODFLOW 6 writes. SIMPLE is raised for the
+    matrices it cannot solve."""
+    if options.complexity != "simple":
+        return options.complexity.upper()
     if xt3d:
         return "COMPLEX"
-    return "MODERATE" if runtime.mf6_newton else "SIMPLE"
+    return "MODERATE" if options.newton else "SIMPLE"
 
 
-def ims_options(runtime: Runtime) -> dict:
-    """The settings of the linear solver the user wrote; the preset gives the others."""
+def ims_options(options: Options) -> dict:
+    """The settings of the linear solver the user wrote, in the case MODFLOW 6 writes; the
+    preset gives the others."""
     chosen = {
-        "backtracking_number": runtime.mf6_backtracking_number,
-        "linear_acceleration": runtime.mf6_linear_acceleration,
-        "preconditioner_levels": runtime.mf6_preconditioner_levels,
-        "preconditioner_drop_tolerance": runtime.mf6_preconditioner_drop_tolerance,
-        "under_relaxation": runtime.mf6_under_relaxation,
+        "backtracking_number": options.backtracking_number,
+        "linear_acceleration": options.linear_acceleration.upper()
+        if options.linear_acceleration
+        else None,
+        "preconditioner_levels": options.preconditioner_levels,
+        "preconditioner_drop_tolerance": options.preconditioner_drop_tolerance,
+        "under_relaxation": options.under_relaxation.upper() if options.under_relaxation else None,
     }
-    if runtime.mf6_inner_rclose is not None:
-        chosen["rcloserecord"] = [(runtime.mf6_inner_rclose, "")]
-    if runtime.mf6_reordering_method != "none":
-        chosen["reordering_method"] = runtime.mf6_reordering_method
+    if options.inner_rclose is not None:
+        chosen["rcloserecord"] = [(options.inner_rclose, "")]
+    if options.reordering_method != "none":
+        chosen["reordering_method"] = options.reordering_method
     return {name: value for name, value in chosen.items() if value is not None}
 
 
@@ -275,19 +285,19 @@ def ats_perioddata(
     ]
 
 
-def rewet_kwargs(model: Model, runtime: Runtime) -> dict:
+def rewet_kwargs(model: Model, options: Options) -> dict:
     """The rewetting of dry cells, for the scheme without Newton."""
-    if not runtime.mf6_enable_rewet:
+    if not options.rewet:
         return {}
-    if runtime.mf6_newton:
+    if options.newton:
         raise SolverError(
-            "Newton already lets a dry cell rewet, set mf6_newton = false to use mf6_enable_rewet",
+            "Newton already lets a dry cell rewet, set newton = false to use rewet",
             code="E405",
         )
-    record = ["WETFCT", runtime.mf6_rewet_wetfct, "IWETIT", runtime.mf6_rewet_iwetit]
-    record += ["IHDWET", runtime.mf6_rewet_ihdwet]
+    record = ["WETFCT", options.rewet_wetfct, "IWETIT", options.rewet_iwetit]
+    record += ["IHDWET", options.rewet_ihdwet]
     active = np.asarray(model.column.idomain) > 0
-    return {"rewet_record": record, "wetdry": np.where(active, runtime.mf6_rewet_wetdry, 0.0)}
+    return {"rewet_record": record, "wetdry": np.where(active, options.rewet_wetdry, 0.0)}
 
 
 def k_tensor_kwargs(model: Model) -> dict[str, np.ndarray]:
@@ -487,7 +497,7 @@ def well_flow_reduce_fraction(
     return WELL_FLOW_REDUCE * float(np.min(real, initial=1.0))
 
 
-def write_wells(gwf, model: Model, runtime: Runtime, top: np.ndarray) -> None:
+def write_wells(gwf, model: Model, options: Options, top: np.ndarray) -> None:
     """WEL: a rate per well and period, m3/s, negative when it pumps."""
     import flopy
 
@@ -505,7 +515,7 @@ def write_wells(gwf, model: Model, runtime: Runtime, top: np.ndarray) -> None:
         },
         auto_flow_reduce=(
             well_flow_reduce_fraction(wells, column.top, top, column.botm[0])
-            if runtime.mf6_newton
+            if options.newton
             else None
         ),
     )
@@ -553,17 +563,17 @@ def assemble(
     from flopy.mf6.data.mfstructure import MFStructure
 
     if model.K is None or not np.all(np.isfinite(model.K)):
-        raise SolverError("modflow6 reads K on every cell, set [flow.param.K]", code="E405")
+        raise SolverError("modflow6 reads K on every cell, set [model.K]", code="E405")
     if model.grid.engine == "catchment":
         raise SolverError(
             "modflow6 needs a mesh of several cells, not catchment; use linear_reservoir",
             code="E407",
         )
-    rt, sim_name = options.runtime, safe_name(name)
-    if rt.mf6_runner == "subprocess" and lak_sfr.lake_bands(model):
+    sim_name = safe_name(name)
+    if options.runner == "subprocess" and lak_sfr.lake_bands(model):
         raise SolverError(
             "exposed_band_runoff sets the lake runoff at each step, which the mf6 program cannot "
-            'do; use mf6_runner = "api" or set exposed_band_runoff = false',
+            'do; use runner = "api" or set exposed_band_runoff = false',
             code="E407",
         )
     folder.mkdir(parents=True, exist_ok=True)
@@ -572,8 +582,8 @@ def assemble(
     sim = flopy.mf6.MFSimulation(
         sim_name=sim_name,
         sim_ws=str(folder),
-        exe_name=str(bin_dir() / binary_name(rt.mf6_executable_name)),
-        profile_option="DETAIL" if rt.mf6_profile else None,
+        exe_name=str(bin_dir() / binary_name("mf6")),
+        profile_option="DETAIL" if options.profile else None,
     )
     write_all_digits(sim)
 
@@ -587,12 +597,12 @@ def assemble(
         time_units="seconds",
         start_date_time=str(time.start.astype("datetime64[s]")) if time.dated else None,
     )
-    if rt.mf6_ats and (rows := ats_perioddata(seconds, time.nstp, time.steady, rt.mf6_ats_dtmin_s)):
+    if options.ats and (rows := ats_perioddata(seconds, time.nstp, time.steady, options.ats_dtmin)):
         flopy.mf6.ModflowUtlats(tdis, maxats=len(rows), perioddata=rows)
-    xt3d = xt3d_enabled(model, rt)
+    xt3d = xt3d_enabled(model, options)
     if not xt3d and tensor_needs_xt3d(model):
         warnings.warn(
-            "mf6_enable_xt3d = false with a K tensor that is tilted or off the cell faces: the "
+            "xt3d = false with a K tensor that is tilted or off the cell faces: the "
             "heads are off by a share of the drawdown that refinement does not reduce, remove "
             "the option",
             UserWarning,
@@ -600,25 +610,25 @@ def assemble(
         )
     ims = flopy.mf6.ModflowIms(
         sim,
-        print_option=rt.ims_print_option,
-        complexity=ims_complexity(rt, xt3d),
-        outer_dvclose=rt.mf6_outer_dvclose,
-        inner_dvclose=rt.mf6_inner_dvclose,
-        outer_maximum=rt.mf6_outer_maximum,
-        inner_maximum=rt.mf6_inner_maximum,
+        print_option="NONE",
+        complexity=ims_complexity(options, xt3d),
+        outer_dvclose=options.outer_dvclose,
+        inner_dvclose=options.inner_dvclose,
+        outer_maximum=options.outer_maximum,
+        inner_maximum=options.inner_maximum,
         filename=f"{sim_name}_gwf.ims",
         pname="IMS_GWF",
         csv_outer_output_filerecord=[f"{sim_name}_gwf.ims.outer.csv"],
-        **ims_options(rt),
+        **ims_options(options),
     )
-    newton = ["NEWTON", "UNDER_RELAXATION"] if rt.mf6_newton_under_relaxation else ["NEWTON"]
+    newton = ["NEWTON", "UNDER_RELAXATION"] if options.newton_under_relaxation else ["NEWTON"]
     gwf = flopy.mf6.ModflowGwf(
         sim,
         modelname=sim_name,
         save_flows=True,
-        print_input=rt.mf_verbose,
-        print_flows=rt.mf_verbose,
-        newtonoptions=newton if rt.mf6_newton else None,
+        print_input=False,
+        print_flows=False,
+        newtonoptions=newton if options.newton else None,
     )
     sim.register_ims_package(ims, [gwf.name])
 
@@ -631,12 +641,12 @@ def assemble(
         gwf,
         icelltype=[1] * nlay,  # every layer can drain
         k=k,
-        k33=k33_of(k, model.K33, options.process_specific.vka),
+        k33=k33_of(k, model.K33, model.K_over_Kv),
         **k_tensor_kwargs(model),
-        **rewet_kwargs(model, rt),
+        **rewet_kwargs(model, options),
         xt3doptions=["XT3D"] if xt3d else None,
-        save_specific_discharge=rt.save_specific_discharge,
-        save_saturation=rt.save_saturation,
+        save_specific_discharge=options.save_specific_discharge,
+        save_saturation=options.save_saturation,
     )
     steady = np.asarray(time.steady, dtype=bool)
     changes = changing_periods(steady[:, None])
@@ -653,19 +663,19 @@ def assemble(
     for boundary, writer in BOUNDARY_PACKAGES.items():
         if rows := [b for b in model.boundaries if isinstance(b, boundary)]:
             writer(gwf, model, rows)
-    write_wells(gwf, model, rt, mesh["top"])
+    write_wells(gwf, model, options, mesh["top"])
     write_barriers(gwf, model)
     lakes_and_reaches = lak_sfr.add_packages(gwf, model, name, options)
 
-    save = [("HEAD", "ALL" if rt.output_level == "step" and not heads_only else "LAST")]
-    if rt.mf6_runner == "subprocess" and not heads_only:
+    save = [("HEAD", "ALL" if options.every_step and not heads_only else "LAST")]
+    if options.runner == "subprocess" and not heads_only:
         save.append(("BUDGET", "ALL"))
     flopy.mf6.ModflowGwfoc(
         gwf,
         head_filerecord=f"{name}.hds",
         budget_filerecord=f"{name}.cbc" if len(save) > 1 else None,
         saverecord=save,
-        printrecord=[("HEAD", "LAST")] * rt.print_head + [("BUDGET", "ALL")],
+        printrecord=[("BUDGET", "ALL")],
     )
     native = {
         "name": name,
@@ -726,21 +736,20 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
     options of the run say, and it runs the mf6 program, which writes nothing but the heads.
     A lake with exposed-band runoff needs libmf6, which sets its runoff at each step.
     """
-    rt = options.runtime
-    start = rt.model_copy(
+    start = options.model_copy(
         update={
-            "mf6_outer_dvclose": max(rt.mf6_outer_dvclose, START_CLOSURE_M),
-            "mf6_inner_dvclose": max(rt.mf6_inner_dvclose, START_CLOSURE_M),
-            "mf6_outer_maximum": max(rt.mf6_outer_maximum, START_MAX_ITERATIONS),
-            "mf6_inner_maximum": max(rt.mf6_inner_maximum, START_MAX_ITERATIONS),
-            "mf6_newton": True,
-            "mf6_newton_under_relaxation": True,
-            "mf6_enable_rewet": False,
-            "mf6_ats": False,
-            "mf6_linear_acceleration": "BICGSTAB",
+            "outer_dvclose": max(options.outer_dvclose, START_CLOSURE_M),
+            "inner_dvclose": max(options.inner_dvclose, START_CLOSURE_M),
+            "outer_maximum": max(options.outer_maximum, START_MAX_ITERATIONS),
+            "inner_maximum": max(options.inner_maximum, START_MAX_ITERATIONS),
+            "newton": True,
+            "newton_under_relaxation": True,
+            "rewet": False,
+            "ats": False,
+            "linear_acceleration": "bicgstab",
         }
     )
-    options = options.model_copy(update={"runtime": start})
+    options = start
     sim = assemble(model, options, call, folder, folder.name, heads_only=True)
     write(sim)
     if bands := lak_sfr.lake_bands(model):
@@ -749,14 +758,14 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
             sim.native["sim_name"],
             model.column.botm.shape,
             call,
-            time_limit(sim),
+            time_limit(options, call),
             keep=frozenset(),
             bands=bands,
         ):
             pass
     else:
-        exe = bin_dir() / binary_name(start.mf6_executable_name)
-        execute([exe], folder, call, time_limit(sim), "MODFLOW 6")
+        exe = bin_dir() / binary_name("mf6")
+        execute([exe], folder, call, time_limit(options, call), "MODFLOW 6")
     read_heads(sim)
     return sim
 
@@ -799,7 +808,7 @@ def cyclic_start(sim: Sim) -> tuple[np.ndarray, dict[str, float]]:
     else:
         warnings.warn(
             f"the cyclic start did not settle: the head still moves by {change:.3g} m after "
-            f"{cycle} cycles, for a tolerance of {strategy.tol_head_m} m; raise flow.ic.max_cycles",
+            f"{cycle} cycles, for a tolerance of {strategy.tol_head_m} m; raise model.initial.cycles.max",
             stacklevel=2,
         )
     sim.native["cyclic_spinup"] = {"settled": settled, "cycles": cycle, "max_head_diff_m": change}
@@ -825,8 +834,8 @@ def set_start_state(sim: Sim) -> None:
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     """Write the simulation of a Model, after the runs its start state needs."""
-    with work_folder(call, options.name) as folder:
-        sim = assemble(model, options, call, folder, options.name)
+    with work_folder(call, MODEL_NAME) as folder:
+        sim = assemble(model, options, call, folder, MODEL_NAME)
         set_start_state(sim)
         write(sim)
     return sim
@@ -847,7 +856,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
         and moved <= MUTABLE
         and isinstance(model.initial, HeadRule | PriorState)
         and k_tensor_kwargs(model).keys() == k_tensor_kwargs(sim.model).keys()
-        and xt3d_enabled(model, options.runtime) == xt3d_enabled(sim.model, options.runtime)
+        and xt3d_enabled(model, options) == xt3d_enabled(sim.model, options)
     ):
         return None
     with work_folder(call, native["name"]) as folder:
@@ -859,7 +868,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
         write_all_digits(loaded)
         gwf = loaded.get_model(native["sim_name"])
         k = np.asarray(model.K, dtype=float)
-        npf = {"k": k, "k33": k33_of(k, model.K33, options.process_specific.vka)}
+        npf = {"k": k, "k33": k33_of(k, model.K33, model.K_over_Kv)}
         storage = {"sy": np.asarray(model.Sy, dtype=float), "ss": np.asarray(model.Ss, dtype=float)}
         for package, arrays in (("NPF", npf | k_tensor_kwargs(model)), ("STO", storage)):
             changed_package = gwf.get_package(package)
@@ -890,7 +899,7 @@ def steps(
         sim.native["sim_name"],
         sim.model.column.botm.shape,
         sim.call,
-        time_limit(sim),
+        time_limit(sim.options, sim.call),
         keep=keep,
         with_head=with_head,
         bands=lak_sfr.lake_bands(sim.model),
@@ -909,22 +918,22 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
     folder and `sim.applied_forcing` gives its path. The runs that find a steady or a cyclic
     start state are played without the function.
     """
-    native, rt, folder = sim.native, sim.options.runtime, sim.folder
+    native, options, folder = sim.native, sim.options, sim.folder
     if not native["written"]:
         write(sim)
     sim.applied_forcing = None  # the record of an earlier run is not the water of this one
     session = forcing_mod.begin(sim, forcing, folder) if forcing is not None else None
-    if rt.mf6_runner == "api":
+    if options.runner == "api":
         played = steps(sim, folder, keep, with_head=on_step is not None, session=session)
     else:
-        exe = bin_dir() / binary_name(rt.mf6_executable_name)
+        exe = bin_dir() / binary_name("mf6")
         played = runner.binary_steps(
             folder,
             native["name"],
             exe,
             sim.model.column.botm.shape,
             sim.call,
-            time_limit(sim),
+            time_limit(sim.options, sim.call),
             keep=keep,
             with_head=on_step is not None,
         )
@@ -934,12 +943,12 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
                 played if on_step is None else shown(played, on_step),
                 folder,
                 grb=folder / f"{native['sim_name']}.disv.grb",
-                catchment=catchment_cells(sim.model),
-                every_step=rt.output_level == "step",
+                catchment=catchment_cells(sim.model.descent),
+                every_step=options.every_step,
             )
         refuse_a_short_run(sim)
         read_heads(sim)
-        if rt.mf6_profile:
+        if options.profile:
             runner.add_profile(sim.call.clock, runner.profile_tree(folder / "mfsim.lst"))
     finally:
         if session is not None:
@@ -959,7 +968,7 @@ def refuse_a_short_run(sim: Sim) -> None:
     if reached < asked * (1.0 - out.SAME_TIME):
         raise SolverError(
             f"MODFLOW 6 stopped at {reached:g} s of {asked:g} s, because it cut a step of the "
-            'last period; use mf6_runner = "api"',
+            'last period; use runner = "api"',
             code="E401",
         )
 
@@ -990,23 +999,6 @@ def read_heads(sim: Sim) -> None:
     native["heads"], native["times"], native["stamps"] = heads
 
 
-def time_limit(sim: Sim) -> float | None:
-    """The seconds the solver may take: its option, else the bound of the call."""
-    rt = sim.options.runtime
-    of_library = rt.mf6_api_timeout_s if rt.mf6_runner == "api" else None
-    limits = (of_library, rt.solve_time_limit_s, sim.call.bounds.seconds)
-    return next((float(limit) for limit in limits if limit is not None), None)
-
-
-def catchment_cells(model: Model) -> np.ndarray | None:
-    """The cells of the catchment (n,) bool, None when the user gave no outlet to find it."""
-    descent = model.descent
-    if descent is None or descent.basin is None or descent.basin_rule == "largest_basin":
-        return None
-    basin = np.asarray(descent.basin, dtype=bool)
-    return basin if basin.any() else None
-
-
 read = out.write
 observe = out.observe
 locate = out.locate
@@ -1016,75 +1008,59 @@ top_active_layer = out.top_active_layer
 # --- the options ----------------------------------------------------------------------------
 
 
-class Runtime(BaseModel):
-    """[solver.modflow6.runtime] execution backend, output cadence and IMS settings."""
+class Options(OptionsBase):
+    """[solver] with name = "modflow6": the MODFLOW 6 flow solver, flat.
 
-    model_config = ConfigDict(extra="forbid")
-    mf6_executable_name: str = "mf6"
-    ims_print_option: Literal["NONE", "SUMMARY", "ALL"] = "NONE"
-    print_head: bool = False
-    save_specific_discharge: bool = True
-    save_saturation: bool = True
-    mf6_runner: Literal["api", "subprocess"] = "api"
-    output_level: Literal["period", "step"] = Field(
-        "period", description="Store delt-weighted period means or every time step."
+    The words are the ones of the MODFLOW 6 input files, lower case: the IMS package reads
+    `outer_dvclose`, `inner_maximum`, `linear_acceleration`, ..., the GWF one `newton`, the
+    NPF one `xt3d`, `rewet`, the ATS utility `ats`, the OC one saves every step or the last
+    one. `time_limit` bounds one solve; the clock of the call bounds the whole run.
+    """
+
+    name: Literal["modflow6"] = "modflow6"
+    runner: Literal["api", "subprocess"] = Field(
+        "api", description='Run libmf6 in a process of its own ("api") or the mf6 program.'
     )
-    mf6_profile: bool = False
-    mf6_api_timeout_s: float | None = Field(None, gt=0, description="API time limit, s.")
-    solve_time_limit_s: float | None = Field(None, gt=0, description="Solve time limit, s.")
-    mf6_ims_complexity: Literal["SIMPLE", "MODERATE", "COMPLEX"] = "COMPLEX"
-    mf_verbose: bool = False
-    mf6_outer_dvclose: float = Field(1e-4, gt=0, description="Outer head closure, m.")
-    mf6_inner_dvclose: float = Field(1e-4, gt=0, description="Inner head closure, m.")
-    mf6_outer_maximum: int = Field(500, gt=0)
-    mf6_inner_maximum: int = Field(500, gt=0)
-    mf6_inner_rclose: float | None = Field(None, gt=0, description="Inner flow closure, m3/s.")
-    mf6_backtracking_number: int | None = Field(None, ge=0)
-    mf6_linear_acceleration: Literal["CG", "BICGSTAB"] | None = None
-    mf6_preconditioner_levels: int | None = Field(None, gt=0)
-    mf6_preconditioner_drop_tolerance: float | None = Field(None, ge=0)
-    mf6_reordering_method: Literal["none", "rcm", "md"] = "none"
-    mf6_under_relaxation: Literal["NONE", "SIMPLE", "COOLEY", "DBD"] | None = None
-    mf6_enable_rewet: bool | None = None
-    mf6_newton: bool = True
-    mf6_newton_under_relaxation: bool = True
-    mf6_ats: bool = False
-    mf6_ats_dtmin_s: float = Field(60.0, gt=0, description="Minimum ATS step length, s.")
-    mf6_enable_xt3d: bool | None = None
-    mf6_rewet_wetfct: float = Field(0.1, gt=0)
-    mf6_rewet_iwetit: int = Field(1, gt=0)
-    mf6_rewet_ihdwet: int = 0
-    mf6_rewet_wetdry: float = Field(0.1, gt=0)
-
-
-class ProcessSpecific(BaseModel):
-    """[solver.modflow6.process_specific] physical package constants."""
-
-    model_config = ConfigDict(extra="forbid")
-    vka: float = Field(1.0, gt=0, description="Vertical anisotropy ratio K / K33.")
-    evt_extinction_depth: float = Field(
-        1.0, description="Kept at 1 m, see [flow.sinks_sources.etp]."
+    every_step: bool = Field(False, description="Save every time step, not one value per period.")
+    profile: bool = Field(False, description="Write the timing profile in the listing.")
+    save_specific_discharge: bool = Field(True, description="NPF saves the specific discharge.")
+    save_saturation: bool = Field(True, description="NPF saves the saturated fraction.")
+    complexity: Literal["simple", "moderate", "complex"] = Field(
+        "complex", description="Preset of the linear solver (IMS)."
     )
-    lak_forcing_mode: Literal["auto", "inline", "ts6"] = "auto"
-    ts6_min_periods: int = Field(120, gt=0)
-
-    @field_validator("evt_extinction_depth")
-    @classmethod
-    def _depth_belongs_to_the_model(cls, value: float) -> float:
-        if value != EXTINCTION_DEPTH_M:
-            raise ValueError(DEPTH_REFUSAL)
-        return value
-
-
-class Options(BaseModel):
-    """[solver.modflow6] MODFLOW 6 flow solver configuration."""
-
-    model_config = ConfigDict(extra="forbid")
-    name: str = "model"
-    runtime: Runtime = Field(default_factory=Runtime)
-    process_specific: ProcessSpecific = Field(default_factory=ProcessSpecific)
-    sgrid: SgridOptions = Field(
-        default_factory=SgridOptions, description="How the solver grid is read from the DEM."
+    outer_dvclose: float = Field(1e-4, gt=0, description="Outer head closure, m.")
+    inner_dvclose: float = Field(1e-4, gt=0, description="Inner head closure, m.")
+    outer_maximum: int = Field(500, gt=0, description="Outer iterations of one step.")
+    inner_maximum: int = Field(500, gt=0, description="Inner iterations of one outer one.")
+    inner_rclose: float | None = Field(None, gt=0, description="Inner flow closure, m3/s.")
+    backtracking_number: int | None = Field(None, ge=0, description="IMS backtracking steps.")
+    linear_acceleration: Literal["cg", "bicgstab"] | None = Field(
+        None, description="IMS linear acceleration."
+    )
+    preconditioner_levels: int | None = Field(None, gt=0, description="IMS preconditioner levels.")
+    preconditioner_drop_tolerance: float | None = Field(
+        None, ge=0, description="IMS drop tolerance."
+    )
+    reordering_method: Literal["none", "rcm", "md"] = Field("none", description="IMS reordering.")
+    under_relaxation: Literal["none", "simple", "cooley", "dbd"] | None = Field(
+        None, description="IMS under-relaxation."
+    )
+    newton: bool = Field(True, description="Newton-Raphson, so a cell can dry and rewet.")
+    newton_under_relaxation: bool = Field(True, description="Under-relax the Newton update.")
+    rewet: bool | None = Field(None, description="NPF rewetting of dry cells, without Newton.")
+    rewet_wetfct: float = Field(0.1, gt=0, description="NPF WETFCT.")
+    rewet_iwetit: int = Field(1, gt=0, description="NPF IWETIT.")
+    rewet_ihdwet: int = Field(0, description="NPF IHDWET.")
+    rewet_wetdry: float = Field(0.1, gt=0, description="NPF WETDRY.")
+    xt3d: bool | None = Field(None, description="Full gradient at each face (NPF XT3D).")
+    ats: bool = Field(False, description="Adaptive time step (ATS).")
+    ats_dtmin: float = Field(60.0, gt=0, description="Least adaptive step, s.")
+    lak_forcing_mode: Literal["auto", "inline", "ts6"] = Field(
+        "auto", description="LAK and SFR forcings: inline rows or TS6 files."
+    )
+    ts6_min_periods: int = Field(120, gt=0, description="Periods above which auto writes TS6.")
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
     )
 
 

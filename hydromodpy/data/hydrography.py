@@ -12,20 +12,30 @@ import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.streams import cut_network, network_in_crs
 
 from . import cache, http
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import cached_row, declared_crs
-from .source import Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    DataSection,
+    Loaded,
+    RefreshOptions,
+    Request,
+    UrlOptions,
+    WfsPaging,
+    source,
+    url_source,
+)
 
 VARIABLE: Final = "hydrography"
 
@@ -33,6 +43,8 @@ LICENCE = {
     "bdtopage": "etalab-2.0",
     "euhydro": "LicenseRef-Copernicus-1159-2013",
     "osm": "ODbL-1.0",
+    "bdtopo": "etalab-2.0",
+    "roe": "etalab-2.0",
 }
 """The SPDX licence each hydrography provider states, declared at its source."""
 
@@ -70,32 +82,21 @@ _RASTERS: Final = ("*.tif", "*.tiff")
 _NODATA: Final = -32768
 
 
-class _Network(BaseModel):
+class _Network(Options):
     """What every hydrography source reads: the column burned into the stream raster."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    rasterize_field: str = Field(
+    burn_column: str = Field(
         "FID",
         description="Column burned into the stream raster. A missing or text column becomes a "
         "number per feature.",
     )
 
 
-class _Online(_Network):
-    """What every online hydrography source reads: the cache refresh."""
-
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
-
-
 class HydrographyFile(_Network):
     """A network of the user: a vector file of lines, or a pre-rasterized tif."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(
-        description="File or folder. Relative: project folder, workspace:<name> reads "
-        "data/hydrography/<name>."
-    )
+    path: Path = Field(description="File or folder. Relative to the project file, or data:<path>.")
 
 
 class HydrographyUrl(UrlOptions, _Network):
@@ -104,14 +105,14 @@ class HydrographyUrl(UrlOptions, _Network):
     source: Literal["url"] = "url"
 
 
-class HydrographyBdtopage(_Online):
+class HydrographyBdtopage(WfsPaging, _Network):
     """Every reach of the French BD Topage, from the Sandre WFS, with its permanence."""
 
     source: Literal["bdtopage"] = "bdtopage"
     page_size: int = Field(50_000, ge=1, description="Features of one WFS page.")
 
 
-class HydrographyEuhydro(_Online):
+class HydrographyEuhydro(WfsPaging, _Network):
     """The EU-Hydro river network, from the EEA ArcGIS REST service."""
 
     source: Literal["euhydro"] = "euhydro"
@@ -121,10 +122,9 @@ class HydrographyEuhydro(_Online):
         description="MapServer group whose feature layers are read. Else any layer named "
         "after Strahler.",
     )
-    euhydro_page_size: int = Field(1000, ge=1, description="Features of one REST page.")
 
 
-class HydrographyOsm(_Online):
+class HydrographyOsm(RefreshOptions, _Network):
     """The OSM waterways of the box, from the Overpass service."""
 
     source: Literal["osm"] = "osm"
@@ -148,13 +148,12 @@ HydrographySource = Annotated[
 ]
 
 
-class HydrographyData(BaseModel):
+class HydrographyData(DataSection):
     """[data.hydrography]. The sources are concatenated, then cut to the mask once."""
 
-    model_config = ConfigDict(extra="forbid")
-
+    variable: ClassVar[str] = "hydrography"
     sources: list[HydrographySource] = Field(min_length=1, description="At least one source.")
-    mask_path: Path | None = Field(
+    mask: Path | None = Field(
         None,
         description="SHP, GPKG or GeoJSON the network is cut to and the services asked over. "
         "A project run fills it from the watershed.",
@@ -269,7 +268,7 @@ def _loaded(
     network = merge_networks(frames, shape, crs)
     rasters = ()
     if request.grid is not None:
-        rasters = (rasterize_network(network, request.grid, spec.rasterize_field),)
+        rasters = (rasterize_network(network, request.grid, spec.burn_column),)
     return Loaded(
         variable=VARIABLE, rasters=rasters, features=network, files=files, warnings=warnings
     )
@@ -277,7 +276,7 @@ def _loaded(
 
 def _read(spec: Any, request: Request, call: Call) -> Loaded:
     """The network of a file: a vector read as lines, a raster cut to the mask as it is."""
-    path = _file_of(call.data_root / spec.path)
+    path = _file_of(spec.path if spec.path.is_absolute() else call.root / spec.path)
     if path.suffix.lower() in (".tif", ".tiff"):
         return _read_network_raster(path, request)
     import geopandas as gpd
@@ -333,7 +332,7 @@ def answer(
 
     box = box_in(request, crs)
     locked = locked_of(call)
-    row = cached_row(call, variable, name, box, refresh=spec.force_refresh)
+    row = cached_row(call, variable, name, box, refresh=spec.refresh)
     if row is not None and (not row.fetch_metadata or row.fetch_metadata == question):
         return gpd.read_file(row.path), row.path
     reject_frozen(
@@ -669,7 +668,7 @@ def hydrography_euhydro(spec: HydrographyEuhydro, request: Request, call: Call) 
         call,
         WGS84,
         {"group_name": spec.group_name},
-        lambda box: _euhydro_features(call, box, spec.group_name, spec.euhydro_page_size),
+        lambda box: _euhydro_features(call, box, spec.group_name, spec.page_size),
     )
     return _loaded([frame], request, spec, (path,))
 

@@ -100,7 +100,7 @@ def test_calendar_and_hourly_windows_cut_on_the_calendar(start, end, value, unit
     [
         (("2001-01-31", "2001-06-30", 1, "month"), "whole number of month steps"),
         (("2003-01-01", "2003-01-20", 3, "day"), "whole number of day steps"),
-        (("2003-01-05", "2003-01-01", 1, "day"), "greater than or equal"),
+        (("2003-01-05", "2003-01-01", 1, "day"), "end is before start"),
         (("2003-01-01", "2003-01-20", 1, None), "no unit"),
         (("2003-01-01", "2003-01-20", 0, "day"), "positive integer"),
         (("2003-01-01", "2003-01-20", 1.5, "day"), "positive integer"),

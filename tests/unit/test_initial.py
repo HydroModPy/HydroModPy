@@ -2,27 +2,22 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import (
     INITIALS,
-    RULES,
     TRAITS,
     CyclicSpinupStrategy,
     CyclicStart,
     HeadRule,
     InitialOptions,
     PriorState,
-    RestartOptions,
     SolvedState,
     SpinupOptions,
     SteadyStart,
@@ -35,6 +30,7 @@ from hydromodpy.model.initial import (
 )
 from hydromodpy.model.lakes import Lake
 from hydromodpy.model.model import Model, frozen
+from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.recharge import Evaporation, Native
 from hydromodpy.model.streams import ReachNetwork
 from hydromodpy.model.wells import Well
@@ -225,37 +221,26 @@ def test_cycles_settled_lake_stages(previous, current, expected):
 
 
 STATE_CASES = (
-    ({}, HeadRule("top")),
-    ({"h": {"kind": "top"}}, HeadRule("top")),
-    ({"h": {"kind": "bottom"}}, HeadRule("bottom")),
-    ({"h": {"kind": "custom", "value": "10.0 m"}}, HeadRule("custom", 10.0)),
-    ({"h": {"kind": "custom", "value": 1.25, "units": "m"}}, HeadRule("custom", 1.25)),
-    ({"h": {"kind": "top_offset", "value": 0.5}}, HeadRule("top_offset", 0.5)),
+    ("top", HeadRule("top")),
+    ("bottom", HeadRule("bottom")),
+    ({"head": "10.0 m"}, HeadRule("custom", 10.0)),
+    ({"head": 1.25}, HeadRule("custom", 1.25)),
+    ({"depth": 0.5}, HeadRule("top_offset", 0.5)),
+    ("steady", SteadyStart(SteadyStateStrategy())),
     (
-        {"h": {"kind": "steady_state"}},
-        SteadyStart(SteadyStateStrategy()),
-    ),
-    (
-        {"h": {"kind": "steady_state", "source": "prescribed", "rate": "500 mm/yr"}},
+        {"steady": {"rate": "500 mm/yr"}},
         SteadyStart(SteadyStateStrategy(0.5 / (365.25 * 86400.0))),
     ),
     (
-        {
-            "h": {
-                "kind": "spinup_cyclic",
-                "max_cycles": 3,
-                "tol_head": "5 cm",
-                "first_cycle_from": "steady_state",
-            }
-        },
+        {"cycles": {"max": 3, "tol_head": "5 cm", "start": "steady"}},
         CyclicStart(CyclicSpinupStrategy(3, 0.05, "steady_state")),
     ),
 )
 
 
-@pytest.mark.parametrize(("ic", "expected"), STATE_CASES)
-def test_initial_of_builds_state(ic, expected):
-    state = initial_of({k: InitialOptions.model_validate(v) for k, v in ic.items()})
+@pytest.mark.parametrize(("initial", "expected"), STATE_CASES)
+def test_initial_of_builds_state(initial, expected):
+    state = initial_of(InitialOptions.model_validate(initial))
     assert type(state) is type(expected)
     if isinstance(expected, SteadyStart) and expected.strategy.rate_m_s is not None:
         assert state.strategy.rate_m_s == pytest.approx(expected.strategy.rate_m_s, rel=1e-6)
@@ -263,12 +248,13 @@ def test_initial_of_builds_state(ic, expected):
         assert state == expected
 
 
-def test_initial_of_restart_precedence_and_refusal():
+def test_initial_of_nothing_written_starts_at_the_top():
+    assert initial_of(ModelOptions().initial) == HeadRule("top")
+
+
+def test_initial_of_a_named_run_gives_its_state():
     prior = PriorState(np.full((1, 3), 4.0), {}, "runs/prior/fields.zarr", "sim-1")
-    assert initial_of({"h": InitialOptions()}, prior) is prior
-    with pytest.raises(ConfigError) as exc:
-        initial_of({"h": InitialOptions(kind="steady_state")}, prior)
-    assert exc.value.code == "E101"
+    assert initial_of(InitialOptions(run="sim-1"), prior) is prior
 
 
 def test_steady_forcing_averages_every_forcing_and_handles_sparse_drains():
@@ -371,7 +357,7 @@ def test_steady_forcing_averages_every_forcing_and_handles_sparse_drains():
 
 
 def test_the_first_period_policy_keeps_the_first_heads_and_drains():
-    options = InitialOptions(kind="steady_state", boundary_condition_policy="first_period")
+    options = InitialOptions(steady={"boundaries": "first_period"})
     model = _synthetic_model(
         MONTHS,
         recharge=np.ones((3, 3)) * MM,
@@ -384,7 +370,7 @@ def test_the_first_period_policy_keeps_the_first_heads_and_drains():
         drain_periods=np.array([0, 1]),
         lake_inflow=np.zeros(3),
         river_inflow=np.zeros((3, 1)),
-        initial=initial_of({"h": options}),
+        initial=initial_of(options),
     )
     sea, drain = steady_forcing(model).boundaries
     assert sea.head.tolist() == [[0.5]] and drain.conductance.tolist() == [1.0, 2.0]
@@ -480,33 +466,18 @@ def test_property_steady_forcing_conserves_volume_of_every_forcing(
     )
 
 
-def test_states_options_traits_rules_and_registry():
+def test_states_options_traits_and_registry():
     prior = PriorState(np.full((1, 3), 4.0), {"lake": 10.0}, "store", "sim")
     solved = SolvedState(np.full((2, 3), 4.0), "backend", {"lake": 10.0})
     assert not prior.head.flags.writeable and not solved.head.flags.writeable
-    assert RestartOptions.model_validate("prior").sim_id == "prior"
-    assert RestartOptions.model_validate("runs/prior/fields.zarr").path == "runs/prior/fields.zarr"
     s = SpinupOptions.model_validate({"max_cycles": 4, "tol_head": 0.05, "tol_stage": 0.05})
     assert (s.max_cycles, s.tol_head, s.tol_stage) == (4, 0.05, 0.05)
 
-    assert TRAITS["head_rule"][1]({}) is True
-    assert TRAITS["steady_start"][1]({"h": InitialOptions(kind="steady_state")}) is True
-    assert TRAITS["cyclic_start"][1]({"h": InitialOptions(kind="spinup_cyclic")}) is True
-    assert TRAITS["prior_state"][1](RestartOptions(sim_id="s")) is True
-
-    rule = RULES["refuse_the_contaminations"][1]
-    assert rule(SimpleNamespace(ic={}, restart_from=None)) is None
-    assert (
-        rule(SimpleNamespace(ic={"h": InitialOptions()}, restart_from=RestartOptions(sim_id="s")))
-        is None
-    )
-    assert (
-        rule(
-            SimpleNamespace(
-                ic={"h": InitialOptions(kind="steady_state")},
-                restart_from=RestartOptions(sim_id="s"),
-            )
-        )
-        is not None
-    )
-    assert INITIALS["steady_state"] is SteadyStart and INITIALS["spinup_cyclic"] is CyclicStart
+    for trait, initial in (
+        ("head_rule", "top"),
+        ("steady_start", "steady"),
+        ("cyclic_start", "cycles"),
+        ("prior_state", {"run": "s"}),
+    ):
+        assert TRAITS[trait][1](InitialOptions.model_validate(initial)) is True
+    assert INITIALS["steady"] is SteadyStart and INITIALS["cycles"] is CyclicStart

@@ -195,8 +195,8 @@ def _generated_note() -> str:
 
 
 def algorithm_of(options: MeshOptions) -> str:
-    """The `[mesh.triangle] algorithm`, `delaunay` when the section is absent."""
-    return "delaunay" if options.triangle is None else options.triangle.algorithm
+    """The `mesh.algorithm` of the triangle engine."""
+    return options.algorithm
 
 
 def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ...]:
@@ -427,7 +427,7 @@ def _generate(options: MeshOptions, plan: MeshPlan):
     except ModuleNotFoundError as exc:
         raise MeshError(
             "the triangle engine needs gmsh to generate a mesh: install the 'mesh' extra "
-            "(pip install 'hydromodpy[mesh]'), or give [mesh.triangle] path",
+            "(pip install 'hydromodpy[mesh]'), or give mesh.path",
             code="E300",
         ) from exc
     lines = embedded_lines(options, plan)

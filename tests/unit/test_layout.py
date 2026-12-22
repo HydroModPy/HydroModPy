@@ -302,7 +302,7 @@ def test_quality_needs_declarations_for_an_unknown_engine():
     grid = dataclasses.replace(triangle_pair(), engine="custom")
     with pytest.raises(MeshError, match="HMPY.E303: no declarations for engine 'custom'"):
         quality(grid)
-    states = {"graded": False, "exact_faces": False, "deterministic": True, "needs_cache": False}
+    states = {"graded": False, "exact_faces": False, "deterministic": True}
     assert quality(grid, declarations=states).n_cells == 2
     assert set(DECLARATIONS) == {"regular", "triangle", "voronoi", "catchment"}
 

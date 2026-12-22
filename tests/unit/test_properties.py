@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,30 +10,23 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from hydromodpy.grid import Grid
-from hydromodpy.model.column import (
-    Column,
-    ConstantThickness,
-    FlatSubstratum,
-    RasterSubstratum,
-)
-from hydromodpy.model.layers import Layers
+from hydromodpy.model.column import Column
+from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.profile import VerticalProfile, layer_depths, vertical_factor
 from hydromodpy.model.properties import (
     RULES,
-    Heterogeneous,
-    ParamOptions,
-    check_params,
+    PropertyOptions,
+    PropertyValue,
     declared_values,
     k33_of,
     map_properties,
+    properties_of,
     si_value,
-    with_transient_storage,
     zone_values,
 )
 from hydromodpy.model.raster import raster_cells
 from hydromodpy.model.supports import (
-    BandsOptions,
-    RingsOptions,
+    ZoneOptions,
     build_support,
     support_contacts,
     vector_contacts,
@@ -65,16 +57,16 @@ def quad_grid() -> Grid:
 
 def test_vertical_profile_laws():
     depths = np.array([0.0, 5.0, 15.0, 60.0, 1000.0])
-    exp_floor = VerticalProfile(kind="exponential", characteristic_depth=15.0, min_factor=2e-4)
+    exp_floor = VerticalProfile(depth=15.0, min_factor=2e-4)
     np.testing.assert_allclose(
         vertical_factor(exp_floor, depths), np.maximum(np.exp(-depths / 15.0), 2e-4)
     )
-    tab_lin = VerticalProfile(kind="tabulated", depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1])
+    tab_lin = VerticalProfile(depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1])
     np.testing.assert_allclose(
         vertical_factor(tab_lin, depths), [1.0, 0.75, 0.5 - 0.4 * (5.0 / 30.0), 0.1, 0.1]
     )
     tab_step = VerticalProfile(
-        kind="tabulated", depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1], interpolation="step"
+        depths=[0.0, 10.0, 40.0], factors=[1.0, 0.5, 0.1], interpolation="step"
     )
     np.testing.assert_array_equal(vertical_factor(tab_step, depths), [1.0, 1.0, 0.5, 0.1, 0.1])
 
@@ -82,22 +74,17 @@ def test_vertical_profile_laws():
 def test_layer_depths_and_graded_decay():
     interfaces = np.array([[150.0, 100.0, 250.0], [140.0, 90.0, 240.0], [130.0, 80.0, 230.0]])
     np.testing.assert_allclose(
-        layer_depths(VerticalProfile(), interfaces), [[5, 5, 5], [15, 15, 15]]
+        layer_depths(VerticalProfile(depth=1.0), interfaces), [[5, 5, 5], [15, 15, 15]]
     )
     np.testing.assert_allclose(
-        layer_depths(VerticalProfile(depth_at="top"), interfaces), [[0, 0, 0], [10, 10, 10]]
+        layer_depths(VerticalProfile(depth=1.0, read_at="top"), interfaces),
+        [[0, 0, 0], [10, 10, 10]],
     )
     np.testing.assert_allclose(
-        layer_depths(VerticalProfile(depth_at="surface_then_base"), interfaces),
+        layer_depths(VerticalProfile(depth=1.0, read_at="surface_then_base"), interfaces),
         [[0, 0, 0], [20, 20, 20]],
     )
-    graded = VerticalProfile(
-        kind="exponential",
-        characteristic_depth=5.0,
-        characteristic_depth_high=50.0,
-        ground_low=100.0,
-        ground_high=200.0,
-    )
+    graded = VerticalProfile(depth=5.0, depth_high=50.0, ground_low=100.0, ground_high=200.0)
     # At ground 100 -> L=5 m; at 150 -> L=27.5 m; at 250 (>= 200) -> L=50 m.
     expected_lengths = np.array([27.5, 5.0, 50.0])
     mid_depths = np.array([[5.0], [15.0]])
@@ -121,16 +108,12 @@ def test_property_exponential_k_decay_is_positive_and_monotone(k0, dc, min_facto
     ground = np.full(grid.n_cells, 100.0)
     botm = ground[None, :] - np.linspace(thickness / nlay, thickness, nlay)[:, None]
     col = Column(ground=ground, top=ground, botm=botm, idomain=np.ones((nlay, grid.n_cells), int))
-    profile = VerticalProfile(kind="exponential", characteristic_depth=dc, min_factor=min_factor)
-    params = {
-        "K": ParamOptions(
-            field={"kind": "homogeneous", "value": k0}, field_vertical_profile=profile
-        )
-    }
+    profile = VerticalProfile(depth=dc, min_factor=min_factor)
+    properties = {"K": PropertyValue(value=k0, profile=profile)}
     # Guard against physical lower bound 1e-14 m/s when deep decay is extreme.
     if k0 * max(float(np.exp(-thickness / dc)), min_factor or 0.0) < 1e-13:
         return
-    out = map_properties(params, ["K"], grid, col)["K"]
+    out = map_properties(properties, grid, col)["K"]
     assert np.all(out > 0.0)
     assert np.all(np.diff(out, axis=0) <= 1e-15)
 
@@ -168,13 +151,7 @@ def test_si_value(pid, raw, unit, expected):
 
 def test_zone_fractions_bands_and_rings():
     grid = quad_grid()
-    bands = BandsOptions(
-        kind="generated_bands",
-        axis="x",
-        coordinate_mode="absolute",
-        breaks=[X0 + 12.0],
-        labels=["west", "east"],
-    )
+    bands = ZoneOptions(x=[X0 + 12.0], names=["west", "east"])
     frac = zone_fractions(grid, build_support("k_bands", bands, BOUNDS))
     assert frac.keys == ("west", "east")
     np.testing.assert_allclose(frac.values.sum(axis=1), 1.0)
@@ -182,14 +159,7 @@ def test_zone_fractions_bands_and_rings():
     np.testing.assert_array_equal(frac.values[[0, 2]], [[1.0, 0.0], [1.0, 0.0]])
     assert 0.15 < frac.values[1, 0] < 0.30 and frac.values[1, 0] == frac.values[3, 0]
 
-    rings = RingsOptions(
-        kind="generated_rings",
-        coordinate_mode="absolute",
-        radii=[6.0],
-        labels=["in", "out"],
-        center_x=X0 + 10.0,
-        center_y=Y0 + 10.0,
-    )
+    rings = ZoneOptions(radii=[6.0], names=["in", "out"], centre=(X0 + 10.0, Y0 + 10.0))
     rfrac = zone_fractions(grid, build_support("k_rings", rings, BOUNDS))
     # All four cells are symmetric around the centre (X0 + 10, Y0 + 10); analytical area share is pi*6^2 / 400.
     np.testing.assert_allclose(rfrac.values.sum(axis=1), 1.0)
@@ -217,25 +187,17 @@ def test_raster_cells_mean_ordering_and_exact_cell_values():
 
 
 def test_support_contacts_bands_and_rings():
-    bands = BandsOptions(
-        kind="generated_bands",
-        coordinate_mode="absolute",
-        breaks=[50.0, 120.0],
-        labels=["a", "b", "c"],
-    )
-    blines = support_contacts(bands, (0.0, 0.0, 200.0, 100.0))
+    bounds = (0.0, 0.0, 200.0, 100.0)
+    bands = ZoneOptions(x=[50.0, 120.0], names=["a", "b", "c"])
+    blines = support_contacts(build_support("b", bands, bounds), bounds)
     assert list(zip(blines.zone_left, blines.zone_right)) == [("a", "b"), ("b", "c")]
     assert [list(line.coords) for line in blines.lines] == [
         [(50.0, 0.0), (50.0, 100.0)],
         [(120.0, 0.0), (120.0, 100.0)],
     ]
-    rings = RingsOptions(
-        kind="generated_rings",
-        coordinate_mode="absolute",
-        radii=[20.0, 40.0],
-        labels=["in", "mid", "out"],
-    )
-    rlines = support_contacts(rings, (0.0, 0.0, 100.0, 100.0))
+    bounds = (0.0, 0.0, 100.0, 100.0)
+    rings = ZoneOptions(radii=[20.0, 40.0], names=["in", "mid", "out"])
+    rlines = support_contacts(build_support("r", rings, bounds), bounds)
     assert len(rlines.lines) == 2 and rlines.lines[0].is_closed
     assert rlines.lines[0].length == pytest.approx(2.0 * np.pi * 20.0, rel=1e-3)
 
@@ -254,82 +216,51 @@ def test_vector_contacts_of_two_polygons_sharing_an_edge():
     assert {tuple(c) for c in lines.lines[0].coords} == {(50.0, 0.0), (50.0, 100.0)}
 
 
+def k_model(profile=None, **column) -> ModelOptions:
+    return ModelOptions(K={"value": 1e-4, "profile": profile}, **column)
+
+
 def test_k_profile_on_few_layers_warns_with_the_transmissivity_error():
     """A K profile on fewer than 5 layers warns with the layered-transmissivity error in per cent."""
-    profile = VerticalProfile(kind="exponential", characteristic_depth=10.0)
-    flow = SimpleNamespace(
-        param={
-            "K": ParamOptions(
-                field={"kind": "homogeneous", "value": 1e-4}, field_vertical_profile=profile
-            )
-        }
-    )
     rule = RULES["warn_a_k_profile_on_few_layers"][1]
     # 3 layers over 50 m with a 10 m decay length: hand value -10.7 %.
-    domain = SimpleNamespace(layers=Layers(nlay=3), depth_model=ConstantThickness(thickness=50.0))
     with pytest.warns(UserWarning, match=r"off by -10\.7 %"):
-        assert rule(flow, domain) is None
+        assert rule(k_model({"depth": 10.0}, layers=3, thickness=50.0)) is None
     # One layer at water-table depth H/d = 2.5: hand value -22.0 %.
-    domain = SimpleNamespace(layers=Layers(nlay=1), depth_model=ConstantThickness(thickness=25.0))
     with pytest.warns(UserWarning, match=r"off by -22\.0 %"):
-        assert rule(flow, domain) is None
+        assert rule(k_model({"depth": 10.0}, layers=1, thickness=25.0)) is None
     # A floor at 0.5: one layer reads 0.5 on 50 m (25), the integral is
     # 10 * 0.5 + 0.5 * (50 - 10 ln 2) = 26.534, so -5.8 %.
-    floored = VerticalProfile(kind="exponential", characteristic_depth=10.0, min_factor=0.5)
-    floored_flow = SimpleNamespace(
-        param={
-            "K": ParamOptions(
-                field={"kind": "homogeneous", "value": 1e-4}, field_vertical_profile=floored
-            )
-        }
-    )
-    domain = SimpleNamespace(layers=Layers(nlay=1), depth_model=ConstantThickness(thickness=50.0))
     with pytest.warns(UserWarning, match=r"off by -5\.8 %"):
-        rule(floored_flow, domain)
+        rule(k_model({"depth": 10.0, "min_factor": 0.5}, layers=1, thickness=50.0))
     # Five layers, or no profile: no warning, and the rule never refuses.
-    domain = SimpleNamespace(layers=Layers(nlay=5), depth_model=ConstantThickness(thickness=50.0))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        assert rule(flow, domain) is None
-    assert caught == []
-    no_profile = SimpleNamespace(
-        param={"K": ParamOptions(field={"kind": "homogeneous", "value": 1e-4})}
-    )
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        assert rule(no_profile, domain) is None
+        assert rule(k_model({"depth": 10.0}, layers=5, thickness=50.0)) is None
+        assert rule(k_model(layers=1, thickness=50.0)) is None
     assert caught == []
 
 
-EXPONENTIAL = {"kind": "exponential", "characteristic_depth": 10.0}
-CONSTANT = ConstantThickness(thickness=50.0)
-SURFACES = Layers(genmtd_lay="surfaces", layer=[{"name": "a", "depth": 5.0}, {"name": "b"}])
+EXPONENTIAL = {"depth": 10.0}
+GRADED = {**EXPONENTIAL, "depth_high": 40.0, "ground_low": 0.0, "ground_high": 30.0}
+TABULATED = {"depths": [0.0, 10.0], "factors": [1.0, 1.0]}
+SURFACES = {"surfaces": [{"name": "a", "depth": 5.0}, {"name": "b"}]}
 
 
 @pytest.mark.parametrize(
-    ("profile", "layers", "depth_model"),
+    ("profile", "column"),
     [
-        ({**EXPONENTIAL, "characteristic_depth_high": 40.0, "ground_low": 0.0, "ground_high": 30.0},
-         Layers(nlay=3), CONSTANT),
-        ({"kind": "tabulated", "depths": [0.0, 10.0], "factors": [1.0, 1.0]}, Layers(nlay=2), CONSTANT),
-        (EXPONENTIAL, Layers(nlay=2), FlatSubstratum(substratum_elevation=0.0)),
-        (EXPONENTIAL, Layers(nlay=1), RasterSubstratum()),
-        (EXPONENTIAL, SURFACES, CONSTANT),
+        (GRADED, {"layers": 3, "thickness": 50.0}),
+        (TABULATED, {"layers": 2, "thickness": 50.0}),
+        (EXPONENTIAL, {"layers": 2, "bottom": 0.0}),
+        (EXPONENTIAL, {"layers": 1, "bottom": {"map": "substratum"}}),
+        (EXPONENTIAL, {"layers": SURFACES, "thickness": 50.0}),
     ],
     ids=["graded", "tabulated", "flat_depth", "raster_depth", "surfaces"],
-)  # fmt: skip
-def test_no_number_when_the_configuration_does_not_fix_the_error(profile, layers, depth_model):
-    flow = SimpleNamespace(
-        param={
-            "K": ParamOptions(
-                field={"kind": "homogeneous", "value": 1e-4},
-                field_vertical_profile=VerticalProfile(**profile),
-            )
-        }
-    )
-    domain = SimpleNamespace(layers=layers, depth_model=depth_model)
+)
+def test_no_number_when_the_configuration_does_not_fix_the_error(profile, column):
     with pytest.warns(UserWarning, match="Use at least 5 layers") as caught:
-        RULES["warn_a_k_profile_on_few_layers"][1](flow, domain)
+        RULES["warn_a_k_profile_on_few_layers"][1](k_model(profile, **column))
     assert "%" not in str(caught[0].message)
 
 
@@ -341,33 +272,24 @@ def test_k33_of(k, kv, vka, expected):
     np.testing.assert_array_equal(k33_of(np.asarray(k), kv, vka), np.asarray(expected))
 
 
-def test_csv_zones_check_params_and_transient_storage(scratch):
+def test_csv_zones_and_transient_storage(scratch):
     path = scratch / "k.csv"
-    path.write_text("zone_key,value\na,1e-5 m/s\nb,2e-5\n", encoding="utf-8")
-    field = Heterogeneous(
-        kind="heterogeneous", values_source="csv", values_csv_file=path, field_spatial_id="s"
-    )
-    assert zone_values("K", field) == {"a": 1e-5, "b": 2e-5}
+    path.write_text("zone,value\na,1e-5 m/s\nb,2e-5\n", encoding="utf-8")
+    assert zone_values("K", PropertyValue(zones="s", path=path)) == {"a": 1e-5, "b": 2e-5}
 
-    param = {"K": ParamOptions.model_validate({"field": {"kind": "homogeneous", "value": 1e-5}})}
-    assert check_params([], param) == ["K"]
-    param_list, params = with_transient_storage(["K"], param)
-    assert param_list == ["K", "Sy", "Ss"]
-    assert params["Sy"].field.value == 0.05 and params["Ss"].field.value == 1e-5
+    options = PropertyOptions(K=1e-5)
+    assert list(properties_of(options, transient=False)) == ["K"]
+    found = properties_of(options, transient=True)
+    assert list(found) == ["K", "Sy", "Ss"]
+    assert found["Sy"].value == 0.05 and found["Ss"].value == 1e-5
 
 
 def test_declared_values_are_those_before_the_vertical_profile():
-    decay = {"kind": "exponential", "characteristic_depth": 15.0}
-    zones = {"kind": "heterogeneous", "field_spatial_id": "geology", "unit": "m/s"}
     declared = declared_values(
         {
-            "K": ParamOptions.model_validate(
-                {"field": {"value": "4.32 m/d"}, "field_vertical_profile": decay}
-            ),
-            "Kv": ParamOptions.model_validate(
-                {"field": {**zones, "values": {"a": 1e-6, "b": 2e-6}}}
-            ),
-            "Sy": ParamOptions.model_validate({"field": {"kind": "raster", "map": "porosity"}}),
+            "K": PropertyValue(value="4.32 m/d", profile=15.0),
+            "Kv": PropertyValue(zones="geology", values={"a": 1e-6, "b": 2e-6}, unit="m/s"),
+            "Sy": PropertyValue(map="porosity"),
         }
     )
     assert declared["K"] == {"catchment": pytest.approx(5e-5, rel=1e-15)}

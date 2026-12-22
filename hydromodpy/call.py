@@ -15,10 +15,13 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+LOCKFILE_NAME = "hydromodpy.lock"
+"""The file of a project that pins its input data, see `Call.lock`."""
 
 STOP_SCHEMA = "hydromodpy.stop.v1"
 """Schema of a stop flag `<run>/.hmp/stop.json`: `{"schema", "at", "host"}`."""
@@ -270,7 +273,8 @@ class Call:
 
     `root` holds `runs/` and `.hmp/` (the project folder). `data_root` holds the input
     data. `lock` is the lockfile of a frozen run, where a cache miss is refused.
-    `stop_flag` is read at every step: its presence stops the run.
+    `stop_flag` is read at every step: its presence stops the run. `pulse` is called at the
+    same places, so a run says it is alive.
     """
 
     root: Path
@@ -279,6 +283,8 @@ class Call:
     lock: Path | None = None
     stop_flag: Path | None = None
     clock: Clock = field(default_factory=off)
+    pulse: Callable[[], None] | None = field(default=None, repr=False)
+    deadline: float | None = None  # time.monotonic() at which `bounds.seconds` is used up
 
     @classmethod
     def local(
@@ -320,10 +326,14 @@ def stop_flag_of(folder: Path) -> Path:
 
 
 def check_stop(call: Call) -> None:
-    """Raise StopRequested when the stop flag is on disk. One stat, about 2 microseconds.
+    """Beat the pulse, then raise StopRequested when the stop flag is on disk.
+
+    One stat, about 2 microseconds.
 
     A flag that cannot be read still stops: the file is there, so someone asked.
     """
+    if call.pulse is not None:
+        call.pulse()
     flag = call.stop_flag
     if flag is None or not os.path.exists(flag):
         return

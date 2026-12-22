@@ -20,10 +20,10 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.call import Call, OutOfBounds, require_path
 from hydromodpy.errors import ConfigError, DataError
@@ -32,7 +32,17 @@ from hydromodpy.terrain.dem import read_raster
 from . import cache, france, http
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import RasterLoaded, read_user_raster
-from .source import Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    CrsOptions,
+    DataSection,
+    Loaded,
+    MaskedOptions,
+    RefreshOptions,
+    Request,
+    UrlOptions,
+    source,
+    url_source,
+)
 
 SOIL_GROUPS = ("A", "B", "C", "D")
 LEFT_OUT = 0
@@ -340,37 +350,26 @@ def worldcover_classes(call: Call, bbox, year: int):
     return classes[0], transform
 
 
-_CRS_DOC = "CRS of a raster that declares none. Only a value written here is used."
-_MASK = Field(None, description="Polygon file the map is built over. Default: watershed.")
-_REFRESH = Field(False, description="Build the map again instead of reading the cache.")
 _CC_YEAR = Field(2021, description="Map read, 2020 (v100) or 2021 (v200).")
 
 
-class _Entry(BaseModel):
-    """The base of every land cover source entry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class MapFile(_Entry):
+class MapFile(CrsOptions):
     """A raster of the user, read as it is."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(
-        description="Raster file. Relative: project folder, workspace:<name> reads data/<variable>/<name>."
-    )
-    default_crs: str = Field("EPSG:2154", description=_CRS_DOC)
+    path: Path = Field(description="Raster file. Relative to the project file, or data:<path>.")
 
 
-class MapUrl(UrlOptions):
+class MapUrl(UrlOptions, CrsOptions):
     """A raster at a URL, downloaded once into the data cache."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
 
 
-class _FromCover(_Entry):
+class _FromCover(MaskedOptions, RefreshOptions):
     """What every source that builds the curve number from a land cover reads."""
+
+    choices = ({"hsg": (), "hsg_path": ()},)
 
     hsg: Literal["A", "B", "C", "D"] | None = Field(
         None, description="Soil group of the whole area, A to D."
@@ -383,8 +382,6 @@ class _FromCover(_Entry):
         default_factory=dict,
         description='Classes sent to another CCI class than the crosswalk, as { "30" = 11 }. 0 leaves a class out.',
     )
-    mask_path: Path | None = _MASK
-    force_refresh: bool = _REFRESH
 
     @field_validator("classes")
     @classmethod
@@ -398,14 +395,14 @@ class _FromCover(_Entry):
 
     @model_validator(mode="after")
     def _one_soil_group(self) -> _FromCover:
-        if (self.hsg is None) == (self.hsg_path is None):
+        if self.hsg is None and self.hsg_path is None:
             raise ValueError(
                 f"the curve number needs a soil group: write hsg ({chr(44).join(SOIL_GROUPS)}) or hsg_path"
             )
         return self
 
 
-class CurveNumberLandCover(_FromCover):
+class CurveNumberLandCover(_FromCover, CrsOptions):
     """A land cover raster of the user, read through its legend `nomenclature`."""
 
     source: Literal["land_cover"] = "land_cover"
@@ -413,7 +410,6 @@ class CurveNumberLandCover(_FromCover):
     nomenclature: Literal["cci", "worldcover", "clc", "custom"] = Field(
         description="Legend of the raster. custom: classes maps every class."
     )
-    default_crs: str = Field("EPSG:2154", description=_CRS_DOC)
 
 
 class CurveNumberWorldcover(_FromCover):
@@ -430,9 +426,10 @@ class CurveNumberOcsge(_FromCover):
     year: int = Field(ge=2000, le=2100, description="Latest edition read, up to this year.")
 
 
-class CurveNumberData(_Entry):
+class CurveNumberData(DataSection):
     """[data.curve_number]: exactly one source of the curve number."""
 
+    variable: ClassVar[str] = "curve_number"
     sources: list[
         Annotated[
             MapFile | MapUrl | CurveNumberLandCover | CurveNumberWorldcover | CurveNumberOcsge,
@@ -441,27 +438,24 @@ class CurveNumberData(_Entry):
     ] = Field(min_length=1, max_length=1, description="Exactly one curve number source.")
 
 
-class ImperviousOcsge(_Entry):
+class ImperviousOcsge(MaskedOptions, RefreshOptions):
     """OCS GE of the IGN, its sealed covers rasterized at 10 m."""
 
     source: Literal["ocsge"] = "ocsge"
     year: int = Field(ge=2000, le=2100, description="Latest edition read, up to this year.")
-    mask_path: Path | None = _MASK
-    force_refresh: bool = _REFRESH
 
 
-class ImperviousWorldcover(_Entry):
+class ImperviousWorldcover(MaskedOptions, RefreshOptions):
     """ESA WorldCover, its built-up class read as sealed, 10 m."""
 
     source: Literal["worldcover"] = "worldcover"
     year: Literal[2020, 2021] = _CC_YEAR
-    mask_path: Path | None = _MASK
-    force_refresh: bool = _REFRESH
 
 
-class ImperviousData(_Entry):
+class ImperviousData(DataSection):
     """[data.impervious]: exactly one source of the sealed share, 0 to 1 per pixel."""
 
+    variable: ClassVar[str] = "impervious"
     sources: list[
         Annotated[
             MapFile | MapUrl | ImperviousOcsge | ImperviousWorldcover, Field(discriminator="source")
@@ -472,7 +466,7 @@ class ImperviousData(_Entry):
 COVER_KEY = re.compile(r"^CS(\d+(\.\d+)*)?$")
 
 
-class InfiltrationRatioOcsge(_Entry):
+class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions):
     """OCS GE of the IGN, each cover given the ratio the section writes for it, 10 m."""
 
     source: Literal["ocsge"] = "ocsge"
@@ -482,8 +476,6 @@ class InfiltrationRatioOcsge(_Entry):
         description="Ratio, 0 to 1, of each OCS GE cover by its code or the start of one. The "
         'longest key that starts a code wins, "CS" gives every cover left.',
     )
-    mask_path: Path | None = _MASK
-    force_refresh: bool = _REFRESH
 
     @field_validator("ratios")
     @classmethod
@@ -504,9 +496,10 @@ class InfiltrationRatioOcsge(_Entry):
         return ratios
 
 
-class InfiltrationRatioData(_Entry):
+class InfiltrationRatioData(DataSection):
     """[data.infiltration_ratio]: exactly one source of the ratio, 0 to 1 per pixel."""
 
+    variable: ClassVar[str] = "infiltration_ratio"
     sources: list[
         Annotated[MapFile | MapUrl | InfiltrationRatioOcsge, Field(discriminator="source")]
     ] = Field(min_length=1, max_length=1, description="Exactly one source of the ratio.")
@@ -517,7 +510,7 @@ def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
     if request.bbox is None:
         raise DataError(
             f"{request.variable} builds a map over the box of the watershed, and the request "
-            "carries none. Run it from a project, or set mask_path",
+            "carries none. Run it from a project, or set mask",
             code="E207",
         )
     box = tuple(float(v) for v in request.bbox)
@@ -535,7 +528,7 @@ def _hsg_path(spec: Any, call: Call) -> Path | None:
     """The absolute, bounds-checked path of the HYSOGs raster of the entry, or None."""
     if spec.hsg_path is None:
         return None
-    path = spec.hsg_path if spec.hsg_path.is_absolute() else call.data_root / spec.hsg_path
+    path = spec.hsg_path if spec.hsg_path.is_absolute() else call.root / spec.hsg_path
     try:
         require_path(call.bounds, path, "curve_number hsg_path")
     except OutOfBounds as error:
@@ -649,7 +642,7 @@ def _curve_map(
         )
         write_grid(path, grid, transform, crs, {**(tags or {}), **extra})
 
-    return _answer("curve_number", name, target, call, build, spec.force_refresh)
+    return _answer("curve_number", name, target, call, build, spec.refresh)
 
 
 @_land_source("curve_number", "land_cover")
@@ -660,7 +653,7 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
     from rasterio.windows import from_bounds
 
     bbox = _box(request, "EPSG:4326")
-    path = (spec.path if spec.path.is_absolute() else call.data_root / spec.path).resolve()
+    path = (spec.path if spec.path.is_absolute() else call.root / spec.path).resolve()
     digest = _digest(
         bbox, str(path), spec.nomenclature, spec.hsg, spec.classes, hsg_path=_hsg_path(spec, call)
     )
@@ -668,7 +661,7 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
 
     def covers():
         with rasterio.open(str(path)) as src:
-            crs = str(src.crs) if src.crs else spec.default_crs
+            crs = str(src.crs) if src.crs else (spec.crs or "EPSG:2154")
             window = from_bounds(*transform_bounds("EPSG:4326", crs, *bbox), src.transform)
             window = window.round_offsets().round_lengths()
             values = src.read(1, window=window, boundless=True, fill_value=src.nodata or 0)
@@ -736,7 +729,7 @@ def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loa
         sealed = pd.concat([cover_polygons(a, bbox, SEALED_COVERS) for a in archives])
         burn_map(path, bbox, ((g, 1.0) for g in sealed.geometry), fill=0.0, editions=editions)
 
-    return _answer("impervious", "ocsge", target, call, build, spec.force_refresh)
+    return _answer("impervious", "ocsge", target, call, build, spec.refresh)
 
 
 @_land_source("impervious", "worldcover")
@@ -750,7 +743,7 @@ def impervious_worldcover(spec: ImperviousWorldcover, request: Request, call: Ca
         sealed = np.where(classes == 0, -1.0, (classes == BUILT_UP_CLASS).astype("float32"))
         write_grid(path, sealed, transform, "EPSG:4326")
 
-    return _answer("impervious", "worldcover", target, call, build, spec.force_refresh)
+    return _answer("impervious", "worldcover", target, call, build, spec.refresh)
 
 
 @_land_source("infiltration_ratio", "ocsge")
@@ -786,7 +779,7 @@ def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, cal
             editions=editions,
         )
 
-    return _answer("infiltration_ratio", "ocsge", target, call, build, spec.force_refresh)
+    return _answer("infiltration_ratio", "ocsge", target, call, build, spec.refresh)
 
 
 SOURCES = {

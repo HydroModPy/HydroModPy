@@ -9,6 +9,8 @@ to the target, and the routed release at the outlet is the sum over its basin.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from hypothesis import given
@@ -21,7 +23,6 @@ from hydromodpy.terrain.descent import (
     channel_exits,
     dam_foot_cells,
     descent_basin,
-    descent_from_stored_mesh,
     descent_graph,
     drains_to,
     fill_depressions_on_graph,
@@ -29,7 +30,6 @@ from hydromodpy.terrain.descent import (
     priority_flood,
     read_channel_tree,
     stopping_receiver,
-    without_adjacency,
 )
 from hydromodpy.terrain.routing import (
     accumulate_on_downhill_graph,
@@ -472,15 +472,6 @@ def test_the_rule_says_how_the_outlet_was_found() -> None:
     assert largest.area_m2 == pytest.approx(areas[largest.mask].sum())
 
 
-def test_without_adjacency_keeps_the_rest() -> None:
-    descent = descend("pit_plane")
-
-    light = without_adjacency(descent)
-
-    assert light.adjacency is None
-    assert np.array_equal(light.receiver, descent.receiver)
-
-
 def test_the_stored_arrays_give_the_graph_back() -> None:
     descent = descend("pit_plane")
 
@@ -493,23 +484,6 @@ def test_the_stored_arrays_give_the_graph_back() -> None:
         accumulate_on_downhill_graph(graph, ones),
         accumulate_on_downhill_graph(descent.metric.graph, ones),
     )
-
-
-def test_a_stored_mesh_rebuilds_the_plain_flood() -> None:
-    case = pit_plane()
-    vertices, connectivity = case["mesh"]
-
-    rebuilt = descent_from_stored_mesh(case["top"], connectivity, vertices)
-    direct = build_descent(
-        case["top"],
-        connectivity,
-        centroids=centres(6, 6),
-        routable=np.ones(36, dtype=bool),
-    )
-
-    assert np.array_equal(rebuilt.receiver, direct.receiver)
-    assert np.array_equal(rebuilt.surface, direct.surface)
-    assert not rebuilt.constant_head.any() and not rebuilt.channel.any()
 
 
 # The kernels.
@@ -753,7 +727,7 @@ def test_the_basin_and_the_kernels_refuse_what_does_not_match() -> None:
     )
 
     with pytest.raises(TerrainError, match="adjacency of D"):
-        descent_basin(without_adjacency(descent), cell_area_m2=np.ones(36), near=(0.5, 0.5))
+        descent_basin(replace(descent, adjacency=None), cell_area_m2=np.ones(36), near=(0.5, 0.5))
     with pytest.raises(TerrainError, match="cell_area_m2 holds 3 cells"):
         descent_basin(descent, cell_area_m2=np.ones(3))
     with pytest.raises(TerrainError, match="receivers and 5 surface values"):

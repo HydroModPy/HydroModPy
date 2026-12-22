@@ -14,7 +14,7 @@ A. `outlet` replaces the rim by one cell, for a domain that is its catchment.
 from __future__ import annotations
 
 import heapq
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -26,7 +26,6 @@ from hydromodpy.terrain.routing import (
     DownslopeMetric,
     build_downslope_metric,
     cell_adjacency_from_face_connectivity,
-    cell_centroids_from_mesh,
     descent_tolerance,
     domain_edge_cells,
     resolve_diagonal_neighbors,
@@ -291,11 +290,6 @@ class Descent:
         return self.metric.graph.downstream
 
 
-def without_adjacency(descent: Descent) -> Descent:
-    """`descent` without its neighbour sets, for a model to keep."""
-    return replace(descent, adjacency=None)
-
-
 def stopping_receiver(descent: Descent) -> np.ndarray:
     """Receiver of a walk that ends where water leaves the model: -1 on constant head."""
     return np.where(descent.constant_head, -1, descent.receiver)
@@ -556,20 +550,6 @@ def descent_graph(receiver: np.ndarray, surface: np.ndarray) -> DownhillGraph:
     active = np.isfinite(values)
     order_all = np.argsort(np.where(active, values, -np.inf), kind="stable")[::-1]
     return DownhillGraph(downstream=downstream, order=order_all[active[order_all]], active=active)
-
-
-def descent_from_stored_mesh(
-    top: np.ndarray, face_node_connectivity: np.ndarray, vertices: np.ndarray
-) -> Descent:
-    """Rebuild D from a stored mesh, which carries no channel, constant head or lake: the
-    plain flood of the model top, seeded on the domain rim."""
-    surface = np.asarray(top, dtype=float).reshape(-1)
-    return build_descent(
-        surface,
-        face_node_connectivity,
-        centroids=cell_centroids_from_mesh(vertices, face_node_connectivity),
-        routable=active_surface_mask(surface),
-    )
 
 
 def dam_foot_cells(descent: Descent, spillway_seed_by_lake: dict[str, int]) -> np.ndarray:

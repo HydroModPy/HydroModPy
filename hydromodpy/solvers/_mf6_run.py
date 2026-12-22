@@ -55,7 +55,9 @@ def _labels(keep: frozenset[str] | None) -> list[str] | None:
     if keep is None:
         return None
     labels = [label for label, name in COMPONENTS.items() if name in keep]
-    labels += [FACE_FLOW] * ("face_flow" in keep) + [SATURATION] * ("saturation" in keep)
+    labels += [FACE_FLOW] * ("connection_flow" in keep) + [SATURATION] * (
+        "saturated_fraction" in keep
+    )
     return labels + [SPECIFIC_DISCHARGE] * bool(keep & set(SPECIFIC_DISCHARGE_FIELDS))
 
 
@@ -63,9 +65,9 @@ def _step(shape, kstp, kper, dt, time, head, flows: dict[str, np.ndarray]) -> St
     """A `Step` from the flat arrays of MODFLOW 6, under the names of `FIELDS`."""
     others = {}
     if FACE_FLOW in flows:
-        others["face_flow"] = flows[FACE_FLOW]
+        others["connection_flow"] = flows[FACE_FLOW]
     if SATURATION in flows:
-        others["saturation"] = flows[SATURATION].reshape(shape)
+        others["saturated_fraction"] = flows[SATURATION].reshape(shape)
     if SPECIFIC_DISCHARGE in flows:
         axes = flows[SPECIFIC_DISCHARGE].reshape(3, *shape)
         others |= dict(zip(SPECIFIC_DISCHARGE_FIELDS, axes, strict=True))
@@ -198,7 +200,7 @@ def library_steps(
                 pass
     if limit.passed.is_set():
         raise SolverError(
-            f"MODFLOW 6 ran over {limit_s} s, raise solve_time_limit_s or the seconds of the call",
+            f"MODFLOW 6 ran over {limit_s} s, raise [solver] time_limit or the seconds of the call",
             code="E402",
         )
     if code == _mf6_library.DIVERGED:

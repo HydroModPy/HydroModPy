@@ -14,7 +14,7 @@ from hydromodpy.errors import StoreError
 from hydromodpy.terrain import TERRAIN_ENGINES
 from hydromodpy.terrain.delineate import build_site
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.terrain.site import GeographicOptions
+from hydromodpy.terrain.site import SiteOptions
 
 
 def valley() -> Raster:
@@ -44,7 +44,7 @@ def same(a, b) -> bool:
 
 @pytest.mark.parametrize("engine", ["whitebox_workflows", "numpy_d8"])
 def test_a_stored_terrain_gives_the_site_of_a_fresh_run(scratch, engine):
-    options = GeographicOptions(catchment={"kind": "dem"}, terrain_engine=engine)
+    options = SiteOptions(terrain_engine=engine)
     work = scratch / "work"
     work.mkdir()
     fresh = build_site(options, valley(), TERRAIN_ENGINES[engine], work, store=scratch)
@@ -56,7 +56,7 @@ def test_a_stored_terrain_gives_the_site_of_a_fresh_run(scratch, engine):
 
 
 def test_a_truncated_product_is_refused(scratch):
-    options = GeographicOptions(catchment={"kind": "dem"}, terrain_engine="numpy_d8")
+    options = SiteOptions(terrain_engine="numpy_d8")
     work = scratch / "work"
     work.mkdir()
     build_site(options, valley(), TERRAIN_ENGINES["numpy_d8"], work, store=scratch)
@@ -65,3 +65,45 @@ def test_a_truncated_product_is_refused(scratch):
     with pytest.raises(StoreError) as caught:
         build_site(options, valley(), TERRAIN_ENGINES["numpy_d8"], work, store=scratch)
     assert "delete the folder" in str(caught.value)
+
+
+OUTLET = {
+    "outlet": [300262.5, 6800012.5],
+    "snap_window": 75.0,
+    "buffer": "100 m",
+    "terrain_engine": "numpy_d8",
+}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "valley"},
+        {"gauge": "J0000000"},
+        {"buffer": "50 m"},
+        {"streams": {"threshold": "0.01 km2"}},
+    ],
+)
+def test_what_does_not_change_the_products_keeps_the_same_key(scratch, changes):
+    engine = TERRAIN_ENGINES["numpy_d8"]
+    work = scratch / "work"
+    work.mkdir()
+    for table in (OUTLET, {**OUTLET, **changes}):
+        build_site(SiteOptions.model_validate(table), valley(), engine, work, store=scratch)
+    assert len(list((scratch / ".hmp" / "products").rglob("terrain.json"))) == 1
+
+
+def test_the_breach_limits_change_the_key_of_a_raw_dem_only(scratch):
+    engine = TERRAIN_ENGINES["whitebox_workflows"]
+    work = scratch / "work"
+    work.mkdir()
+
+    def keys_after(depth: float, state: str) -> int:
+        options = SiteOptions(conditioning="capped_breach", breach={"max_depth": depth})
+        build_site(options, valley(), engine, work, state, store=scratch)
+        return len(list((scratch / ".hmp" / "products").rglob("terrain.json")))
+
+    assert keys_after(1.0, "raw") == 1
+    assert keys_after(2.0, "raw") == 2
+    assert keys_after(1.0, "conditioned") == 3
+    assert keys_after(2.0, "conditioned") == 3

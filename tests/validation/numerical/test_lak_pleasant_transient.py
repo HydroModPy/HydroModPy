@@ -29,12 +29,12 @@ from .lak_cases import (
 @pytest.mark.binary
 @pytest.mark.slow
 @pytest.mark.allow_subprocess
-def test_lak_pleasant_transient_matches_tolerances(tmp_path: Path) -> None:
+def test_lak_pleasant_transient_matches_tolerances(scratch: Path) -> None:
     case = PLEASANT
     tolerances = PLEASANT_TOLERANCES
 
     model = pleasant_model(case)
-    sim = solve_case(model, "lakplsnt", tmp_path, **base_runtime())
+    sim = solve_case(model, "lakplsnt", scratch, **base_runtime())
     store = MemoryStore()
     mf6.read(sim, store)
     assert "head" in store.fields
@@ -69,7 +69,7 @@ def test_lak_pleasant_transient_matches_tolerances(tmp_path: Path) -> None:
     # Stages and budget closure per period.
     period_stages = stage_per_period(sim, case.n_periods)
     period_percent = budget_percent_per_period(
-        sim.folder / "lakplsnt.lak.budget.csv", case.n_periods
+        sim.folder / f"{sim.native['sim_name']}.lak.budget.csv", case.n_periods
     )
     n_periods = len(period_stages)
     stage_swing_m = max(period_stages) - min(period_stages)

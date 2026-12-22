@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -38,19 +38,19 @@ def test_bbox_hash_is_the_v2_one(box, expected):
 
 NAMES = [
     (
-        cache.grid_name("etp", "sim2", BOXES[0][0], D(2015, 1, 1), D(2020, 12, 31)),
-        "etp_sim2_2a58bb92_20150101_20201231.nc",
+        cache.grid_name("pet", "sim2", BOXES[0][0], D(2015, 1, 1), D(2020, 12, 31)),
+        "pet_sim2_2a58bb92_20150101_20201231.nc",
     ),
-    (cache.grid_name("etp", "sim2", None, None, None), "etp_sim2.nc"),
+    (cache.grid_name("pet", "sim2", None, None, None), "pet_sim2.nc"),
     (cache.chronicle_stem("water_quality", "hubeau", "J7083-110"), "waterquality_hubeau_J7083_110"),
     (
-        cache.chronicle_name("hydrometry_hubeau_J001401001", D(2015, 1, 1), D(2020, 12, 31), "D"),
-        "hydrometry_hubeau_J001401001_20150101_20201231_D.csv",
+        cache.chronicle_name("discharge_hubeau_J001401001", D(2015, 1, 1), D(2020, 12, 31), "D"),
+        "discharge_hubeau_J001401001_20150101_20201231_D.csv",
     ),
-    (cache.loc_name("hydrometry", "hubeau"), "hydrometry_hubeau_LOC.csv"),
+    (cache.loc_name("discharge", "hubeau"), "discharge_hubeau_LOC.csv"),
     (
-        cache.empty_path_for(Path("d"), "hydrometry_hubeau_B").as_posix(),
-        "d/hydrometry_hubeau_B_empty.csv",
+        cache.empty_path_for(Path("d"), "discharge_hubeau_B").as_posix(),
+        "d/discharge_hubeau_B_empty.csv",
     ),
     (cache.sidecar_path_for("a/b.nc").as_posix(), "a/b.nc.json"),
 ]
@@ -123,7 +123,7 @@ def test_incompatible_units_are_refused(src, dst, said):
 
 
 def test_the_internal_units_convert_to_themselves():
-    assert INTERNAL_UNIT["etp"] == "mm/day" and INTERNAL_UNIT["hydrometry"] == "m3/s"
+    assert INTERNAL_UNIT["pet"] == "mm/day" and INTERNAL_UNIT["discharge"] == "m3/s"
     for unit in INTERNAL_UNIT.values():
         assert convert(1.0, unit, unit) == 1.0
 
@@ -131,14 +131,15 @@ def test_the_internal_units_convert_to_themselves():
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"date_start": "2020-01-01"}, "date_end is missing"),
-        ({"date_start": "2020-02-01", "date_end": "2020-01-01"}, "must be before"),
+        ({"start": "2020-01-01", "end": "2020-01-01"}, "must be before"),
+        ({"start": "2020-02-01", "end": "2020-01-01"}, "must be before"),
     ],
 )
 def test_a_window_needs_both_dates_in_order(fields, said):
     with pytest.raises(ValueError, match=said):
         Window(**fields)
-    assert Window(date_start="2020-01-01", date_end="2020-02-01").date_end == "2020-02-01"
+    assert Window(start="2020-01-01", end="2020-02-01").end == date(2020, 2, 1)
+    assert Window(start="2020-01-01").end is None  # the other bound is the one of the run
 
 
 # -- the sidecar ------------------------------------------------------------------------------------
@@ -146,13 +147,13 @@ def test_a_window_needs_both_dates_in_order(fields, said):
 
 def test_a_written_sidecar_reads_back_equal(scratch):
     root = scratch / "data"
-    station = root / "hydrometry" / "hydrometry_hubeau_ST_A_20200101_20201231_D.csv"
+    station = root / "discharge" / "discharge_hubeau_ST_A_20200101_20201231_D.csv"
     station.parent.mkdir(parents=True)
     station.write_text("payload")
     row = cache.record(
         root,
         station,
-        variable="hydrometry",
+        variable="discharge",
         source="hubeau",
         station_id="ST_A",
         product="QmnJ",
@@ -167,7 +168,7 @@ def test_a_written_sidecar_reads_back_equal(scratch):
     )
     assert cache.read_sidecar(station) == cache.Sidecar(
         source="hubeau",
-        variable="hydrometry",
+        variable="discharge",
         station_id="ST_A",
         product="QmnJ",
         bbox=(-1.5, 48.0, -1.5, 48.0),
@@ -181,7 +182,7 @@ def test_a_written_sidecar_reads_back_equal(scratch):
         sha256=row.sha256,
         bytes=7,
     )
-    (found,) = cache.scan(root).select("hydrometry", "hubeau")
+    (found,) = cache.scan(root).select("discharge", "hubeau")
     assert found.sha256 == row.sha256 and found.path == row.path
 
 
@@ -279,7 +280,7 @@ def test_contains(outer, inner, expected):
 def filled(scratch):
     """A data root with two grids of one variable, a chronicle and an empty station."""
     root = scratch / "data"
-    folder = root / "etp"
+    folder = root / "pet"
     folder.mkdir(parents=True)
     kept = {}
     for name, box, fetched in (
@@ -292,7 +293,7 @@ def filled(scratch):
         kept[name] = cache.record(
             root,
             path,
-            variable="etp",
+            variable="pet",
             source="sim2",
             bbox=box,
             date_start=D(2015, 1, 1),
@@ -317,25 +318,25 @@ FINDS = [
 @pytest.mark.parametrize(("ask", "expected"), FINDS)
 def test_find_returns_the_newest_row_that_holds_the_request(filled, ask, expected):
     root, kept = filled
-    found = cache.find(cache.scan(root), "etp", "sim2", **ask)
+    found = cache.find(cache.scan(root), "pet", "sim2", **ask)
     assert (None if found is None else found.path.stem) == expected
 
 
 def test_find_by_station_sees_an_empty_row_and_a_box_search_does_not(filled):
     root, _ = filled
-    stem = cache.chronicle_stem("etp", "sim2", "B")
+    stem = cache.chronicle_stem("pet", "sim2", "B")
     cache.record_empty(
         root,
-        cache.empty_path_for(root / "etp", stem),
-        variable="etp",
+        cache.empty_path_for(root / "pet", stem),
+        variable="pet",
         source="sim2",
         station_id="B",
         asked_window=(D(2015, 1, 1), D(2020, 12, 31)),
     )
     index = cache.scan(root)
-    assert cache.find(index, "etp", "sim2", station_id="B").empty
-    assert cache.find(index, "etp", "sim2", station_id="B", start=D(2010, 1, 1)) is None
-    assert not cache.find(index, "etp", "sim2", bbox=(1, 1, 2, 2)).empty
+    assert cache.find(index, "pet", "sim2", station_id="B").empty
+    assert cache.find(index, "pet", "sim2", station_id="B", start=D(2010, 1, 1)) is None
+    assert not cache.find(index, "pet", "sim2", bbox=(1, 1, 2, 2)).empty
 
 
 def test_a_station_keeps_one_live_row(scratch):
@@ -360,7 +361,7 @@ def test_a_station_keeps_one_live_row(scratch):
 def test_an_orphan_sidecar_and_a_foreign_json_are_no_rows(filled):
     root, kept = filled
     kept["old"].path.unlink()
-    (root / "etp" / "manifest.json").write_text("{}")
+    (root / "pet" / "manifest.json").write_text("{}")
     (root / "blobs").mkdir()
     (root / "blobs" / "b.nc.json").write_text('{"source": "x", "variable": "v"}')
     index = cache.scan(root)
@@ -384,13 +385,13 @@ def test_a_changed_file_is_stale_only_when_its_bytes_change(filled):
 
 def test_subsume_removes_the_grids_a_new_one_contains(filled):
     root, kept = filled
-    folder = root / "etp"
+    folder = root / "pet"
     big = folder / "big.nc"
     big.write_text("big")
     keep = cache.record(
         root,
         big,
-        variable="etp",
+        variable="pet",
         source="sim2",
         bbox=(0.0, 0.0, 20.0, 20.0),
         date_start=D(2015, 1, 1),
@@ -405,25 +406,25 @@ def test_subsume_removes_the_grids_a_new_one_contains(filled):
 
 def test_prune_keeps_the_cited_rows_and_leaves_the_rest(scratch):
     root = scratch / "data"
-    folder = root / "etp"
+    folder = root / "pet"
     folder.mkdir(parents=True)
     cited = folder / "cited.nc"
     gone = folder / "gone.nc"
     for path in (cited, gone):
         path.write_text(path.name)
     keep = cache.record(
-        root, cited, variable="etp", source="sim2", fetched_at=D(2026, 1, 1, tzinfo=UTC)
+        root, cited, variable="pet", source="sim2", fetched_at=D(2026, 1, 1, tzinfo=UTC)
     )
     drop = cache.record(
-        root, gone, variable="etp", source="sim2", fetched_at=D(2026, 1, 2, tzinfo=UTC)
+        root, gone, variable="pet", source="sim2", fetched_at=D(2026, 1, 2, tzinfo=UTC)
     )
-    (root / "etp" / "orphan.nc.json").write_text('{"source": "sim2", "variable": "etp"}')
+    (root / "pet" / "orphan.nc.json").write_text('{"source": "sim2", "variable": "pet"}')
 
     report = cache.prune(root, keep=[keep.sha256], delete_files=True)
     assert report.removed == (gone,) and report.kept_cited == (cited,)
     assert cache.scan(root).rows == (keep,)
     assert not gone.exists() and cited.is_file()
-    assert not (root / "etp" / "orphan.nc.json").exists()  # a sidecar whose file is gone leaves
+    assert not (root / "pet" / "orphan.nc.json").exists()  # a sidecar whose file is gone leaves
 
     again = cache.prune(root, keep=[], dry_run=True)
     assert again.removed == (cited,) and again.dry_run and cited.is_file()  # nothing written
@@ -622,21 +623,21 @@ def test_an_unpinned_url_is_revalidated_by_its_etag_and_downloaded_again_when_it
 
     sent, queue = wire
     root = scratch / "data"
-    request = Request("etp", root / "etp")
+    request = Request("pet", root / "pet")
     here = Call.bounded(scratch, hosts={"a.example"}, data_root=root)
     spec = UrlOptions(url="https://a.example/dem.tif", license="CC-BY-4.0")
     queue += [
         Reply(200, headers={"ETag": '"v1"'}),
         Reply(200, b"v1 bytes", headers={"ETag": '"v1"'}),
     ]
-    first = fetch_url("etp", spec, request, here)
-    assert first.name.startswith("etp_url_a-example_") and first.suffix == ".tif"
+    first = fetch_url("pet", spec, request, here)
+    assert first.name.startswith("pet_url_a-example_") and first.suffix == ".tif"
     (row,) = cache.scan(root).rows
     assert (row.origin, row.etag, row.license) == (spec.url, '"v1"', "CC-BY-4.0")
 
     sent.clear()
     queue[:] = [Reply(200, headers={"ETag": '"v1"'})]
-    assert fetch_url("etp", spec, request, here) == first
+    assert fetch_url("pet", spec, request, here) == first
     assert [s[0] for s in sent] == ["HEAD"]  # revalidated, not downloaded
 
     sent.clear()
@@ -644,6 +645,6 @@ def test_an_unpinned_url_is_revalidated_by_its_etag_and_downloaded_again_when_it
         Reply(200, headers={"ETag": '"v2"'}),
         Reply(200, b"v2 bytes", headers={"ETag": '"v2"'}),
     ]
-    assert fetch_url("etp", spec, request, here) == first
+    assert fetch_url("pet", spec, request, here) == first
     assert [s[0] for s in sent] == ["HEAD", "HEAD", "GET"]
     assert first.read_bytes() == b"v2 bytes"

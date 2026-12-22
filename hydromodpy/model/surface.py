@@ -117,7 +117,7 @@ def flat_like(top: np.ndarray, elevation: float, min_gap: float, nodata: float) 
     if np.any(finite) and not np.any(top[finite] > elevation + min_gap):
         raise ConfigError(
             f"flat substratum {elevation} m sits at or above the top on every finite cell, "
-            "no aquifer would remain: lower substratum_elevation",
+            "no aquifer would remain: lower [model] bottom",
             code="E101",
         )
     bottom = np.where(top > elevation + min_gap, float(elevation), top - float(min_gap))

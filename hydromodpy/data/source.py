@@ -14,25 +14,26 @@ import hashlib
 import os
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
-from hydromodpy.call import Call, OutOfBounds, require_host, require_path
+from hydromodpy.call import LOCKFILE_NAME, Call, OutOfBounds, require_host, require_path
 from hydromodpy.errors import ConfigError, DataError
-from hydromodpy.io import sha256_file
+from hydromodpy.io import file_lock, sha256_file, sha256_value
+from hydromodpy.options import Options, classes_of, entry_annotation
 from hydromodpy.terrain.dem import Raster
-from hydromodpy.units import kind_of, to_si
+from hydromodpy.units import Length, kind_of, to_si
 
 from . import cache, http
 from .lock import (
-    LOCKFILE_NAME,
     USER_FILE_SOURCE,
     LockedInputs,
     key_of,
@@ -43,6 +44,10 @@ from .masks import read_mask
 
 Kind = Literal["points", "fields", "features", "files"]
 Period = Literal["required", "optional", "refused"]
+
+
+LONGEST_FETCH_S = 3600.0
+"""How long a process waits for the one that downloads the same thing."""
 
 
 @dataclass(frozen=True)
@@ -84,7 +89,8 @@ class Provenance:
     was fetched (a URL with its query, or the call of an API with its parameters), else the
     file that was read. `read_at` is the UTC-naive instant the bytes were read. `sha256`
     is the checksum of those bytes, computed at read time. `path` is the cache file the
-    answer is stored in, told apart from the request; None for an in-memory answer.
+    answer is stored in, told apart from the request; None for an in-memory answer. `license`
+    is the one of the source, or the one written beside a url; None for a file of the user.
     """
 
     source: str
@@ -92,6 +98,7 @@ class Provenance:
     read_at: datetime
     sha256: str
     path: Path | None = None
+    license: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,7 +155,7 @@ def _check_period(name: str, need: Period, request: Request) -> None:
     if need == "required" and (request.start is None or request.end is None):
         raise DataError(
             f"source {name!r} needs a period and the request carries none. "
-            "Give date_start and date_end, or a simulation window",
+            "Give start and end, or a run window",
             code="E207",
         )
 
@@ -161,7 +168,7 @@ def _check_selectors(name: str, declared: tuple[str, ...], spec: Any, request: R
         label
         for label, on in (
             ("extent", request.bbox),
-            ("station_ids", _declared(spec, "station_ids")),
+            ("stations", _declared(spec, "stations")),
         )
         if on
     ]
@@ -222,7 +229,7 @@ def _run(fn: Callable, plan: _Plan, spec: Any, request: Request, call: Call) -> 
 def _request_origin(plan: _Plan, spec: Any, request: Request) -> str:
     """The call a source answered, as the `origin` of a fetched answer: source, selectors, window."""
     asked = [f"{plan.variable}_{plan.name}"]
-    named = _declared(spec, "station_ids")
+    named = _declared(spec, "stations")
     if named:
         asked.append(f"stations={list(named)}")
     if request.bbox is not None:
@@ -264,6 +271,7 @@ def _provenance(
     key = f"{plan.variable}_{plan.name}"
     url = _declared(spec, "url")
     origin_fetched = _request_origin(plan, spec, request)
+    terms = _declared(spec, "license") or plan.license
     out: list[Provenance] = []
     seen: set[Path] = set()
     files = [
@@ -280,11 +288,11 @@ def _provenance(
             origin = origin_fetched  # the API call this answer came from
         else:
             origin = str(path)  # a file read: a user file or a cache hit
-        out.append(Provenance(key, origin, read_at, sha256_file(path), path))
+        out.append(Provenance(key, origin, read_at, sha256_file(path), path, terms))
     if not out:
         for rec in loaded.records:
             origin = origin_fetched if (url is not None or plan.name != "file") else key
-            out.append(Provenance(key, origin, read_at, _record_digest(rec), None))
+            out.append(Provenance(key, origin, read_at, _record_digest(rec), None, terms))
     if not out and _carries_data(loaded):
         raise DataError(
             f"source {key!r} returned data but named no file it read. "
@@ -335,7 +343,7 @@ def _check_user_file(locked: LockedInputs | None, variable: str, path: Path) -> 
                 )
             return
     if locked.path.name == LOCKFILE_NAME:
-        remedy = "Pin it with `hmp data lock`."
+        remedy = "Pin it with `hmp lock`."
     else:  # the pins of a replay come from the inputs of the run it plays
         remedy = (
             f"{locked.path} does not list it, so this run cannot be replayed frozen. "
@@ -377,6 +385,22 @@ def _seal_files(
     return fetched
 
 
+@contextmanager
+def _one_at_a_time(plan: _Plan, spec: Any, request: Request, *, frozen: bool) -> Iterator[None]:
+    """Let one process ask a server for a thing, the ones that want the same then find it cached.
+
+    The cases of a campaign often want the same grid or the same station at the same time. A frozen
+    call downloads nothing, and a cache that is read only holds what it holds: neither waits.
+    """
+    folder = request.folder
+    if not plan.hosts or frozen or (folder.is_dir() and not os.access(folder, os.W_OK)):
+        yield
+        return
+    asked = [plan.name, repr(spec), request.bbox, str(request.start), str(request.end)]
+    with file_lock(folder / f".{sha256_value(asked)[:16]}.lock", timeout_s=LONGEST_FETCH_S):
+        yield
+
+
 def source(
     variable: str,
     name: str,
@@ -403,22 +427,27 @@ def source(
         def run(spec: Any, request: Request, call: Call) -> Loaded:
             _check_period(name, period, request)
             spec = _resolved(spec, plan, call)
-            mask_path = _declared(spec, "mask_path")
+            mask = _declared(spec, "mask")
             # a service asked for named stations takes no box, it reads them wherever they lie
-            by_name = "station_ids" in selectors and _declared(spec, "station_ids")
-            if mask_path is not None and not by_name:
-                request = over_mask(request, mask_path, call)
+            by_name = "stations" in selectors and _declared(spec, "stations")
+            if mask is not None and not by_name:
+                request = over_mask(request, mask, call)
             _check_selectors(name, selectors, spec, request)
             locked = locked_of(call)
             entered = time.time_ns()
             read_at = datetime.now(UTC).replace(tzinfo=None)
-            if kind == "fields" and request.bbox is not None and _declared(spec, "path") is None:
-                loaded, fetched = _fields(fn, plan, spec, request, call, locked, entered)
-            elif kind == "points" and _declared(spec, "path") is None:
-                loaded, fetched = _points(fn, plan, spec, request, call, locked)
-            else:
-                loaded = _run(fn, plan, spec, request, call)
-                fetched = _seal_files(plan, loaded, request, call, locked)
+            with _one_at_a_time(plan, spec, request, frozen=locked is not None):
+                if (
+                    kind == "fields"
+                    and request.bbox is not None
+                    and _declared(spec, "path") is None
+                ):
+                    loaded, fetched = _fields(fn, plan, spec, request, call, locked, entered)
+                elif kind == "points" and _declared(spec, "path") is None:
+                    loaded, fetched = _points(fn, plan, spec, request, call, locked)
+                else:
+                    loaded = _run(fn, plan, spec, request, call)
+                    fetched = _seal_files(plan, loaded, request, call, locked)
             for note in loaded.warnings:
                 warnings.warn(note, UserWarning, stacklevel=2)
             return replace(
@@ -442,7 +471,7 @@ def _fields(
     root = call.data_root
     key = key_of(plan.variable, plan.name, None)
     rows: list[cache.Row] | None = []
-    if not _declared(spec, "force_refresh"):
+    if not _declared(spec, "refresh"):
         index = cache.scan(root)
         for var in plan.names:
             row = cache.find(
@@ -463,8 +492,8 @@ def _fields(
         rows = None
         reject_frozen(
             locked,
-            f"forbids a download: {key} is asked for with force_refresh, which the cache cannot "
-            "answer. Drop force_refresh",
+            f"forbids a download: {key} is asked for with refresh, which the cache cannot "
+            "answer. Drop refresh",
         )
     if rows:
         fields = []
@@ -683,18 +712,18 @@ def _points(
     """Answer station by station: the cache where it covers the window, the source for the gaps."""
     import pandas as pd
 
-    named = list(_declared(spec, "station_ids") or [])
+    named = list(_declared(spec, "stations") or [])
     product = _declared(spec, "product")
     window = (request.start, request.end) if request.start and request.end else None
-    cached = bool(named) and not _declared(spec, "force_refresh") and window is not None
+    cached = bool(named) and not _declared(spec, "refresh") and window is not None
     persisted: set[Path] = set()
     if not cached:
         if locked is not None:
             reject_frozen(
                 locked,
                 f"forbids a download: {key_of(plan.variable, plan.name, None)} is asked for by "
-                "extent or with force_refresh, which the cache cannot answer. Name the stations "
-                "in station_ids and drop force_refresh",
+                "extent or with refresh, which the cache cannot answer. Name the stations "
+                "in stations and drop refresh",
             )
         loaded = _run(fn, plan, spec, request, call)
         if window is not None:
@@ -752,7 +781,7 @@ def _points(
             got = _run(
                 fn,
                 plan,
-                spec.model_copy(update={"station_ids": [sid]}),
+                spec.model_copy(update={"stations": [sid]}),
                 replace(request, start=gap[0], end=gap[1]),
                 call,
             )
@@ -766,7 +795,7 @@ def _points(
         ready.append(_sealed_record(rec, path))
     fresh: list[Record] = []
     if missing:
-        got = _run(fn, plan, spec.model_copy(update={"station_ids": missing}), request, call)
+        got = _run(fn, plan, spec.model_copy(update={"stations": missing}), request, call)
         asked_again.append(got)
         for rec in got.records:
             if not rec.stamps.size:
@@ -846,7 +875,7 @@ def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> 
                     reject_frozen(
                         locked,
                         f"forbids data cache rows absent from hydromodpy.lock: {key}. "
-                        "Pin it with `hmp data lock`",
+                        "Pin it with `hmp lock`",
                     )
                 if pinned.sha256 != row.sha256:
                     reject_frozen(
@@ -900,12 +929,12 @@ def url_source(variable: str, read: Callable[[Any, Request, Call], Loaded]):
 
 INTERNAL_UNIT: dict[str, str] = {
     "dem": "m",
-    "hydrometry": "m3/s",
-    "piezometry": "m",
-    "intermittency": "code",
+    "discharge": "m3/s",
+    "groundwater_level": "m",
+    "flow_state": "code",
     "water_quality": "mg/L",
-    "oceanic": "m",
-    **dict.fromkeys(("recharge", "runoff", "precipitation", "etp"), "mm/day"),
+    "sea_level": "m",
+    **dict.fromkeys(("recharge", "runoff", "precipitation", "pet"), "mm/day"),
     "temperature": "degC",
     "wind": "m/s",
     "humidity": "%",
@@ -913,7 +942,7 @@ INTERNAL_UNIT: dict[str, str] = {
     "soil_moisture": "%",
     "soil_capacity": "mm",
     **dict.fromkeys(("impervious", "infiltration_ratio", "curve_number"), "-"),
-    "lake_levels": "m",
+    "lake_level": "m",
     **dict.fromkeys(("lake_inflow", "lake_outflow", "lake_withdrawal"), "m3/s"),
 }
 """The unit a variable is held in after loading."""
@@ -964,59 +993,188 @@ def convert(data, from_unit: str, to_unit: str):
 # -- the options of a source entry ------------------------------------------------------------------------
 
 StationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+DATA_PREFIX = "data:"
+"""Starts an input path read under the data root of the call, `data:dem/site.tif`."""
+INPUT_PATHS = ("path", "mask", "hsg_path", "labels")
+"""The keys of a source entry that name an input file."""
 
 
-class Window(BaseModel):
-    """The window of a `[data.<variable>]` section: both dates or none, start before end."""
+def _is_path_text(text: str) -> bool:
+    """Whether a bare string names a path (has a suffix, a slash or `data:`) rather than a source."""
+    return text.startswith(DATA_PREFIX) or "/" in text or "\\" in text or bool(Path(text).suffix)
 
-    model_config = ConfigDict(extra="forbid")
 
-    date_start: str | None = Field(None, description="First day, ISO date. With date_end.")
-    date_end: str | None = Field(None, description="Last day, ISO date. With date_start.")
+def expand_source(value: Any) -> Any:
+    """Expand one source entry: bare text/Path or a table with implied `file`/`url`."""
+    if isinstance(value, Path):
+        return {"source": "file", "path": value}
+    if isinstance(value, str):
+        if "://" in value:
+            return {"source": "url", "url": value}
+        if _is_path_text(value):
+            return {"source": "file", "path": value}
+        return {"source": value}
+    if isinstance(value, dict):
+        if "path" in value and "url" in value:
+            raise ValueError("path and url say the same thing, keep one")
+        if "source" not in value:
+            if "path" in value:
+                return {"source": "file", **value}
+            if "url" in value:
+                return {"source": "url", **value}
+    return value
+
+
+class DataSection(Options):
+    """One `[data.<kind>]` section: bare text, single-source table, or `sources = [...]`."""
+
+    variable: ClassVar[str] = ""
+    retired_sources: ClassVar[Mapping[str, str]] = {}
+
+    @classmethod
+    def source_names(cls) -> tuple[str, ...]:
+        """The source names accepted by this section, read from the `sources` union."""
+        field = cls.model_fields.get("sources")
+        if field is None:
+            return ()
+        entry = entry_annotation(field.annotation, list)
+        names: list[str] = []
+        for member in classes_of(entry):
+            src = member.model_fields.get("source")
+            if src is not None and get_origin(src.annotation) is Literal:
+                names.extend(str(a) for a in get_args(src.annotation))
+        return tuple(sorted(dict.fromkeys(names)))
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """Expand the three forms of a `[data.<kind>]` section into the full table."""
+        if isinstance(value, str | Path):
+            return {"sources": [expand_source(value)]}
+        if not isinstance(value, dict):
+            return value
+        if "sources" in value:
+            used = [k for k in ("source", "path", "url") if k in value]
+            if used:
+                raise ValueError(f"sources and {', '.join(used)} say the same thing, keep one")
+            raw = value["sources"]
+            if isinstance(raw, list):
+                return {**value, "sources": [expand_source(item) for item in raw]}
+            return value
+        if any(k in value for k in ("source", "path", "url")):
+            section_keys = set(cls.model_fields) - {"sources"}
+            section_part = {k: v for k, v in value.items() if k in section_keys}
+            source_part = {k: v for k, v in value.items() if k not in section_keys}
+            return {**section_part, "sources": [expand_source(source_part)]}
+        return value
+
+    @field_validator("sources", mode="before", check_fields=False)
+    @classmethod
+    def _check_source_names(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        known = cls.source_names()
+        if not known:
+            return value
+        kind = cls.variable or cls.__name__
+        for item in value:
+            if not isinstance(item, Mapping):
+                continue
+            tag = item.get("source")
+            if tag is None:
+                raise ValueError(
+                    f"[data.{kind}] source is missing; write path, url, or source = one of "
+                    f"{', '.join(known)}"
+                )
+            if isinstance(tag, str) and tag in cls.retired_sources:
+                raise ValueError(cls.retired_sources[tag])
+            if tag not in known:
+                raise ValueError(
+                    f"[data.{kind}] unknown source {tag!r}; available sources: {', '.join(known)}"
+                )
+        return value
+
+
+class Window(DataSection):
+    """The window of a `[data.<kind>]` section: ISO dates `start` and `end`."""
+
+    start: date | None = Field(None, description="First day loaded, ISO date.")
+    end: date | None = Field(None, description="Last day loaded, included, ISO date.")
 
     @model_validator(mode="after")
-    def _both_or_none(self) -> Window:
-        if bool(self.date_start) != bool(self.date_end):
-            missing = "date_end" if self.date_start else "date_start"
-            raise ValueError(
-                f"{missing} is missing: give date_start and date_end together, or neither"
-            )
-        if self.date_start and datetime.fromisoformat(self.date_start) >= datetime.fromisoformat(
-            str(self.date_end)
-        ):
-            raise ValueError("date_start must be before date_end")
+    def _ordered(self) -> Window:
+        if self.start is not None and self.end is not None and self.start >= self.end:
+            raise ValueError(f"start ({self.start}) must be before end ({self.end})")
         return self
 
 
-class FileOptions(BaseModel):
-    """What a source that reads a file or a folder of chronicles shares."""
+class RefreshOptions(Options):
+    """Shared by every source that reads a cache and can force a new fetch or build."""
 
-    model_config = ConfigDict(extra="forbid")
+    refresh: bool = Field(
+        False, description="Download or build again instead of reading the cache."
+    )
+
+
+class MaskedOptions(Options):
+    """Shared by every spatial or station source that takes a mask polygon or raster."""
+
+    mask: Path | None = Field(None, description="Mask polygon or raster the source is asked over.")
+
+
+class CrsOptions(Options):
+    """Shared by every source that accepts an explicit CRS when the file declares none."""
+
+    crs: str | None = Field(None, description="CRS of a file that declares none.")
+
+
+class PointColumns(Options):
+    """Shared by every CSV point source (chronicle locations and geology points)."""
+
+    x_column: str = Field("x", description="Column of the X coordinate.")
+    y_column: str = Field("y", description="Column of the Y coordinate.")
+
+
+class StationSelect(Options):
+    """Shared by every source that selects named stations (one id or a list)."""
+
+    stations: list[StationName] | None = Field(None, description="Station id(s) to select.")
+
+    @field_validator("stations", mode="before")
+    @classmethod
+    def _one_or_many(cls, value: Any) -> Any:
+        return [value] if isinstance(value, str) else value
+
+
+class StationSearch(StationSelect, MaskedOptions, RefreshOptions):
+    """Shared by online station services (Hub'Eau and SHOM)."""
+
+    search_radius: Length | None = Field(
+        None, gt=0.0, description="Radius the search box grows by when empty, m (e.g. '10 km')."
+    )
+
+
+class WfsPaging(RefreshOptions):
+    """Shared by paged vector services (BD Topage, EU-Hydro, BD TOPO, ROE)."""
+
+    page_size: int = Field(1000, ge=1, description="Features requested per page.")
+
+
+class FileOptions(PointColumns, StationSelect, CrsOptions, MaskedOptions, RefreshOptions):
+    """Shared by every source that reads a file or a folder of chronicles."""
 
     path: Path | None = Field(
         None,
-        description="File or folder to read. Relative: project folder, workspace:<name> reads data/<variable>/<name>.",
+        description="File or folder to read. Relative to the project file, or data:<path> under the data root.",
     )
-    col_id: str = Field("id", description="Column of the station id in a location file.")
-    col_x: str = Field("x", description="Column of the X coordinate in a location file.")
-    col_y: str = Field("y", description="Column of the Y coordinate in a location file.")
-    col_crs: str = Field("crs", description="Column of the CRS in a location file.")
-    col_datetime: str = Field("datetime", description="Column of the dates in a chronicle.")
-    col_value: str = Field("value", description="Column of the values in a chronicle.")
-    default_crs: str = Field("EPSG:4326", description="CRS of a location that names none.")
-    station_ids: list[StationName] | None = Field(None, description="Stations to select.")
-    extent: Literal["watershed", "study_area"] | None = Field(
-        None, description="Search the project extent. Only whether it is set matters."
-    )
-    force_refresh: bool = Field(False, description="Download again instead of reading the cache.")
-    mask_path: Path | None = Field(None, description="Mask to filter stations or clip grids.")
-    source_unit: str | None = Field(None, description="Unit of the file, when it names none.")
+    id_column: str = Field("id", description="Column of the station id in a location file.")
+    crs_column: str = Field("crs", description="Column of the CRS in a location file.")
+    date_column: str = Field("datetime", description="Column of the dates in a chronicle.")
+    value_column: str = Field("value", description="Column of the values in a chronicle.")
+    unit: str | None = Field(None, description="Unit of the file when it declares none.")
 
 
-class UrlOptions(BaseModel):
+class UrlOptions(Options):
     """The `url`, `sha256` and `license` of a `source = "url"` entry."""
-
-    model_config = ConfigDict(extra="forbid")
 
     url: str = Field(description="Remote URL of the one file this source reads.")
     sha256: str | None = Field(
@@ -1035,25 +1193,26 @@ class UrlOptions(BaseModel):
         return self
 
 
-INPUT_PATHS = ("path", "mask_path", "hsg_path", "values_table_path")
-"""The keys of a source entry that name an input file."""
-WORKSPACE = "workspace:"
-"""Starts an input path read in the data folder of its variable, `workspace:dem.tif`."""
-
-
 def input_path(given: str | Path, variable: str, call: Call) -> Path:
-    """An input path made absolute: `workspace:<name>` reads data/<variable>/<name>."""
+    """An input path made absolute: `data:<path>` reads `call.data_root`, else `call.root`."""
     text = str(given)
-    if not text.startswith(WORKSPACE):
+    if text.startswith("workspace:"):
+        rest = text[len("workspace:") :]
+        raise ConfigError(
+            f"{text!r} uses the removed 'workspace:' prefix; write a relative path or "
+            f"'data:data/{variable}/{rest}'",
+            code="E101",
+        )
+    if not text.startswith(DATA_PREFIX):
         path = Path(given)
         return path if path.is_absolute() else call.root / path
-    name = text[len(WORKSPACE) :]
-    folder = Path(os.path.normpath(call.data_root / "data" / variable))
-    target = Path(os.path.normpath(folder / name))
-    if not name or not target.is_relative_to(folder):
+    name = text[len(DATA_PREFIX) :]
+    root = Path(os.path.normpath(call.data_root))
+    target = Path(os.path.normpath(root / name))
+    if not name or not target.is_relative_to(root):
         raise ConfigError(
-            f"{text!r} leaves the folder {folder} or names no file. A workspace name stays in "
-            f"data/{variable}/, write 'workspace:.' for the folder itself",
+            f"{text!r} leaves the data root {root} or names no file. Keep 'data:' paths "
+            "inside the data root",
             code="E101",
         )
     return target

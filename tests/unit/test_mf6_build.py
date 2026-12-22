@@ -85,10 +85,10 @@ def drain(cells, elevation, conductance=1e-3) -> Drain:
     return Drain(np.zeros(n, dtype=int), cells, np.full(n, elevation), np.full(n, conductance))
 
 
-def built(model: Model, scratch: Path, vka: float = 1.0, **runtime) -> Sim:
+def built(model: Model, scratch: Path, **runtime) -> Sim:
     """The simulation of the model, written on disk, with a tight closure."""
-    closure = {"mf6_outer_dvclose": 1e-9, "mf6_inner_dvclose": 1e-10}
-    options = mf6.Options(name="m", runtime=closure | runtime, process_specific={"vka": vka})
+    closure = {"outer_dvclose": 1e-9, "inner_dvclose": 1e-10}
+    options = mf6.Options(**closure | runtime)
     return mf6.build(model, options, Call.local(scratch))
 
 
@@ -101,7 +101,7 @@ def test_a_long_name_is_cut_to_16_characters_with_a_stable_hash():
 
 def test_the_files_hold_every_digit_of_a_vertex_in_lambert_93(scratch):
     model = small_model(origin=(352_123.123_456, 6_789_123.123_456))
-    lines = (built(model, scratch).folder / "m.disv").read_text().splitlines()
+    lines = (built(model, scratch).folder / "model.disv").read_text().splitlines()
     first = lines.index("BEGIN vertices") + 1
     rows = [line.split() for line in lines[first : first + len(model.grid.vertices)]]
     written = np.array([[float(x), float(y)] for _, x, y in rows])
@@ -130,7 +130,7 @@ def test_wells_walls_and_evaporation_are_read_back_as_the_model_gives_them(scrat
 
 
 def test_the_vertical_conductivity_is_declared_or_comes_from_the_ratio(scratch):
-    from_ratio = built(small_model(), scratch, vka=20.0).native["gwf"].npf.k33.get_data()
+    from_ratio = built(small_model(K_over_Kv=20.0), scratch).native["gwf"].npf.k33.get_data()
     np.testing.assert_allclose(from_ratio, 1e-4 / 20.0)
     declared = built(small_model(K33=np.full((1, 5), 3e-9)), scratch)
     np.testing.assert_allclose(declared.native["gwf"].npf.k33.get_data(), 3e-9)
@@ -189,8 +189,8 @@ def test_the_recharge_skips_a_layer_without_thickness():
 )
 def test_xt3d_is_on_when_the_tensor_is_not_along_the_faces(changes, expected):
     model = small_model(**changes)
-    assert mf6.xt3d_enabled(model, mf6.Runtime()) is expected
-    assert mf6.xt3d_enabled(model, mf6.Runtime(mf6_enable_xt3d=not expected)) is not expected
+    assert mf6.xt3d_enabled(model, mf6.Options()) is expected
+    assert mf6.xt3d_enabled(model, mf6.Options(xt3d=not expected)) is not expected
 
 
 @pytest.mark.parametrize(("tilt_deg", "expected"), [(0.0, False), (20.0, False), (45.0, True)])
@@ -200,20 +200,20 @@ def test_xt3d_is_on_when_the_faces_are_crossed_far_from_the_right_angle(tilt_deg
     leaning = square.vertices + np.outer(square.vertices[:, 1], [np.tan(np.radians(tilt_deg)), 0.0])
     centres = np.array([leaning[cell].mean(axis=0) for cell in square.cells])
     grid = Grid(vertices=leaning, cells=square.cells, centres=centres, engine="msh")
-    assert mf6.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Runtime()) is expected
+    assert mf6.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Options()) is expected
 
 
 def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
     tilted = small_model(nlay=2, angles={"angle2": np.full((2, 5), 5.0)})
-    with pytest.warns(UserWarning, match="mf6_enable_xt3d = false"):
-        built(tilted, scratch, mf6_enable_xt3d=False)
+    with pytest.warns(UserWarning, match="xt3d = false"):
+        built(tilted, scratch, xt3d=False)
 
 
 def test_the_simple_preset_is_raised_for_the_matrices_it_cannot_solve():
-    simple = {"mf6_ims_complexity": "SIMPLE"}
-    assert mf6.ims_complexity(mf6.Runtime(**simple), xt3d=True) == "COMPLEX"
-    assert mf6.ims_complexity(mf6.Runtime(**simple), xt3d=False) == "MODERATE"
-    assert mf6.ims_complexity(mf6.Runtime(**simple, mf6_newton=False), xt3d=False) == "SIMPLE"
+    simple = {"complexity": "simple"}
+    assert mf6.ims_complexity(mf6.Options(**simple), xt3d=True) == "COMPLEX"
+    assert mf6.ims_complexity(mf6.Options(**simple), xt3d=False) == "MODERATE"
+    assert mf6.ims_complexity(mf6.Options(**simple, newton=False), xt3d=False) == "SIMPLE"
 
 
 def test_the_adaptive_step_starts_at_the_step_of_each_transient_period():
@@ -229,10 +229,10 @@ def test_a_cell_is_written_clockwise():
 
 def test_rewetting_is_written_without_newton_and_refused_with_it(scratch):
     with pytest.raises(SolverError) as refusal:
-        built(small_model(), scratch, mf6_enable_rewet=True)
+        built(small_model(), scratch, rewet=True)
     assert refusal.value.code == "E405"
-    sim = built(small_model(), scratch, mf6_enable_rewet=True, mf6_newton=False)
-    assert "wetdry" in (sim.folder / "m.npf").read_text().lower()
+    sim = built(small_model(), scratch, rewet=True, newton=False)
+    assert "wetdry" in (sim.folder / "model.npf").read_text().lower()
 
 
 def test_a_mesh_of_one_catchment_cell_is_refused_before_writing(scratch):

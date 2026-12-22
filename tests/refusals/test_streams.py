@@ -1,4 +1,4 @@
-"""Refusals of [flow.sinks_sources.sfr] and of the stream build, one input per row.
+"""Refusals of [model.streams.<name>] and of the stream build, one input per row.
 
 Each row gives the exception class, the code when the build raises it itself, and one word
 naming the option at fault. Section rows raise pydantic ValidationError (the loader turns
@@ -75,7 +75,7 @@ _AXIS = TimeAxis(
 
 
 def options(**kw) -> ReachNetworkOptions:
-    return ReachNetworkOptions.model_validate({"enabled": True, **kw})
+    return ReachNetworkOptions.model_validate(kw)
 
 
 def parent(ifno: int, line, rtp: float = 99.0, rgrd: float = 0.01, upstream=(), downstream=()):
@@ -93,35 +93,53 @@ def parent(ifno: int, line, rtp: float = 99.0, rgrd: float = 0.01, upstream=(), 
     )
 
 
+_REACH = {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 99.0}
+
 SECTION_ROWS = [
-    pytest.param({"runoff": {"kind": "constant", "value": -0.002}}, "runoff", id="negative_runoff"),
-    pytest.param(
-        {"headwater_inflow": {"kind": "constant", "value": -1.0}},
-        "headwater_inflow",
-        id="negative_inflow",
-    ),
+    pytest.param({"runoff": -0.002}, "values must be >= 0", id="negative_runoff"),
+    pytest.param({"headwater_inflow": "-1 m3/s"}, "values must be >= 0", id="negative_inflow"),
     pytest.param(
         {
             "evaporation": {
-                "kind": "seasonal",
-                "by_season": {"DJF": 1.0, "MAM": -2.0, "JJA": 1.0, "SON": 1.0},
+                "by_season": {"winter": 1.0, "spring": -2.0, "summer": 1.0, "autumn": 1.0},
+                "unit": "mm/day",
             }
         },
-        "evaporation",
+        "values must be >= 0",
         id="negative_seasonal_evaporation",
     ),
+    pytest.param({"rainfall": 1.0}, "write the unit", id="rain_without_a_unit"),
+    pytest.param({"width": {"by_order": {}}}, "by_order", id="by_order_without_widths"),
+    pytest.param({"width": {"by_order": {0: 1.0}}}, "by_order", id="order_zero"),
+    pytest.param({"width": {"value": 1.0, "coef": 2.0}}, "say the same thing", id="two_widths"),
+    pytest.param({"width": {"exp": 0.5}}, "give a width, by_order, or coef", id="no_width"),
+    pytest.param({"width": {"value": 1.0, "exp": 0.5}}, "exp goes with coef", id="exp_alone"),
     pytest.param(
-        {"width": {"kind": "by_order", "widths": {}}}, "width", id="by_order_without_widths"
-    ),
-    pytest.param(
-        {"outflow_to_lake": 1, "outflow_mvrtype": "FACTOR", "outflow_value": 2.0},
-        "outflow_value",
+        {"outflow_to_lake": "a", "outflow_value": 2.0},
+        "share in [0, 1]",
         id="factor_outflow_above_one",
     ),
     pytest.param(
-        {"streambed_k_unit": "m"}, "streambed_k_unit", id="streambed_k_unit_not_a_velocity"
+        {"outflow_to_lake": "a", "outflow_rule": "upto", "outflow_value": "1 m"},
+        "not discharge",
+        id="outflow_value_not_a_discharge",
     ),
+    pytest.param({"bed_K": "1 m"}, "not velocity", id="bed_k_not_a_velocity"),
+    pytest.param({"bed_thickness": 0.0}, "bed_thickness", id="zero_bed_thickness"),
     pytest.param({"manning": 0.0}, "manning", id="manning_zero"),
+    pytest.param(
+        {"reaches": [{**_REACH, "cell": {"x": 5.0, "y": 5.0}}]},
+        "cell",
+        id="coordinate_location_on_an_explicit_reach",
+    ),
+    pytest.param(
+        {"reaches": [{**_REACH, "layer": 0}]}, "layer goes with cell", id="layer_without_cell"
+    ),
+    pytest.param(
+        {"diversions": [{"reach": 1, "to_reach": 2, "value": "0.5 m3/s"}]},
+        "not fraction",
+        id="share_with_a_unit",
+    ),
     pytest.param({"unknown_key": 1}, "unknown_key", id="unknown_key"),
 ]
 
@@ -217,30 +235,6 @@ BUILD_ROWS = [
     pytest.param(
         lambda: resolve_network(
             GRID,
-            COLUMN,
-            options(
-                reaches=[
-                    {
-                        "cell": {"kind": "absolute_xy", "x": 5.0, "y": 5.0},
-                        "length": 10.0,
-                        "width": 1.0,
-                        "slope": 0.01,
-                        "top": 99.0,
-                    }
-                ]
-            ),
-            None,
-            name="net0",
-            location="flow.sinks_sources.sfr.net0",
-        ),
-        ConfigError,
-        "E101",
-        "cell",
-        id="coordinate_location_on_an_explicit_reach",
-    ),
-    pytest.param(
-        lambda: resolve_network(
-            GRID,
             Column(
                 ground=np.full(4, 100.0),
                 top=np.full(4, 100.0),
@@ -250,7 +244,7 @@ BUILD_ROWS = [
             options(
                 reaches=[
                     {
-                        "cell": {"kind": "cell", "cell": [0, 1, 0]},
+                        "cell": [1, 0],
                         "length": 10.0,
                         "width": 1.0,
                         "slope": 0.01,
@@ -280,8 +274,20 @@ BUILD_ROWS = [
                         "top": 99.0,
                         "downstream": [2, 3],
                     },
-                    {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 98.0, "ustrf": 0.5},
-                    {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 97.0, "ustrf": 0.4},
+                    {
+                        "length": 10.0,
+                        "width": 1.0,
+                        "slope": 0.01,
+                        "top": 98.0,
+                        "upstream_fraction": 0.5,
+                    },
+                    {
+                        "length": 10.0,
+                        "width": 1.0,
+                        "slope": 0.01,
+                        "top": 97.0,
+                        "upstream_fraction": 0.4,
+                    },
                 ]
             ),
             None,
@@ -292,20 +298,6 @@ BUILD_ROWS = [
         "E101",
         "ustrf",
         id="ustrf_siblings_do_not_sum_to_one",
-    ),
-    pytest.param(
-        lambda: resolve_network(
-            GRID,
-            COLUMN,
-            options(streambed_thickness=0.0),
-            [parent(0, LineString([(0.0, 5.0), (10.0, 5.0)]))],
-            name="net0",
-            location="flow.sinks_sources.sfr.net0",
-        ),
-        ConfigError,
-        "E101",
-        "streambed_thickness",
-        id="zero_bed_thickness",
     ),
     pytest.param(
         lambda: resolve_network(
@@ -335,20 +327,10 @@ def _traced(**kw):
     )
 
 
-_REACH = {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 99.0}
-
-
-def _diverted(to_reach: int = 2, cprior: str = "FRACTION", value=0.5, reaches=None):
+def _diverted(to_reach: int = 2, rule: str = "fraction", value=0.5, reaches=None):
     split = options(
         reaches=reaches or [{**_REACH, "downstream": [2]}, {**_REACH, "upstream": [1]}],
-        diversions=[
-            {
-                "reach": 1,
-                "to_reach": to_reach,
-                "cprior": cprior,
-                "divflow": {"kind": "constant", "value": value},
-            }
-        ],
+        diversions=[{"reach": 1, "to_reach": to_reach, "rule": rule, "value": value}],
     )
     net = resolve_network(GRID, COLUMN, split, name="net0", location="t")
     return diversion_records(split, net, _AXIS, Path("."), location="t")
@@ -382,10 +364,7 @@ BUILD_ROWS += [
     ),
     pytest.param(lambda: _diverted(value=1.5), ConfigError, "E101", "share", id="share_above_one"),
     pytest.param(
-        lambda: _diverted(value="0.5 m3/s"), ConfigError, "E101", "unit", id="share_with_a_unit"
-    ),
-    pytest.param(
-        lambda: _diverted(cprior="UPTO", value=-1.0),
+        lambda: _diverted(rule="upto", value=-1.0),
         ConfigError,
         "E101",
         "0 or more",

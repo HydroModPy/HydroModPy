@@ -49,18 +49,18 @@ COLUMN_ROWS = {"regular": 1, "triangle": 3, "voronoi": 3}
 # thickness is exactly the aquifer thickness: the pore velocity is uniform at v = q / n.
 # The residual error of v is the closure of the flow solve, read from the heads in the test.
 MF6_RUNTIME = {
-    "mf6_ims_complexity": "MODERATE",
-    "mf6_newton": False,
-    "mf6_backtracking_number": 10,
-    "mf6_outer_dvclose": 1e-8,
-    "mf6_inner_dvclose": 1e-9,
-    "mf6_inner_rclose": 1e-9,
-    "mf6_outer_maximum": 500,
-    "mf6_inner_maximum": 5000,
-    "mf6_linear_acceleration": "BICGSTAB",
-    "mf6_preconditioner_levels": 10,
-    "mf6_preconditioner_drop_tolerance": 1e-10,
-    "output_level": "step",
+    "complexity": "moderate",
+    "newton": False,
+    "backtracking_number": 10,
+    "outer_dvclose": 1e-8,
+    "inner_dvclose": 1e-9,
+    "inner_rclose": 1e-9,
+    "outer_maximum": 500,
+    "inner_maximum": 5000,
+    "linear_acceleration": "bicgstab",
+    "preconditioner_levels": 10,
+    "preconditioner_drop_tolerance": 1e-10,
+    "every_step": True,
 }
 """The linear settings the long thin strips need: without the deep ILUT the XT3D matrix of a
 1500-cell strip stalls above a 1e-6 m closure."""
@@ -296,10 +296,10 @@ def uniform_flow_strip(
 # --- the runners --------------------------------------------------------------------------------
 
 
-def run_flow(model, call: Call, name: str = "col", **runtime_over):
+def run_flow(model, call: Call, **runtime_over):
     """Solve the MODFLOW 6 flow of ``model`` with the strip runtime, return its Sim."""
-    runtime = mf6.Runtime(**{**MF6_RUNTIME, **runtime_over})
-    return solve(model, "modflow6", mf6.Options(name=name, runtime=runtime), call)
+    options = mf6.Options(**{**MF6_RUNTIME, **runtime_over})
+    return solve(model, "modflow6", options, call)
 
 
 def read_results(flow, sim) -> MemoryStore:
@@ -348,7 +348,7 @@ def score(numerical: np.ndarray, analytical: np.ndarray) -> tuple[float, float]:
 
 def column_scores(store, grid, h, times_s) -> tuple[float, float]:
     """Score the stored concentration of the column against the flux-inlet solution at the probe times."""
-    conc = store.fields["concentration/NO3"]
+    conc = store.fields["concentration_no3"]
     nums, anas = [], []
     for probe_t in PROBE_TIMES_D:
         k = int(np.argmin(np.abs(np.asarray(times_s) - probe_t * SECONDS_PER_DAY)))

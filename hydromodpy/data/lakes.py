@@ -1,79 +1,57 @@
 """Lake data: footprint, stage-volume-area table, bed raster, and four observed series.
 
-Geometry, bathymetry and abacus are files or urls read in place. Levels, inflow, outflow and
-withdrawal are folders of chronicles whose station id is the lake id. The `lake_*` matchers
-pair what was loaded with the lake ids of the flow section; an abacus travels in `features`.
+Geometry, bathymetry and abacus are files or urls read in place. Lake level, inflow,
+outflow and withdrawal are folders of chronicles whose station id is the lake id. The
+`lake_*` matchers pair what was loaded with the lake ids of the model section; an abacus
+travels in `features`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
+from hydromodpy.options import Options
 from hydromodpy.terrain.dem import Raster
 
 from .chronicles import read_chronicles
 from .rasters import crs_of_a_user_file, read_user_raster, user_path
-from .source import INTERNAL_UNIT, Loaded, Request, UrlOptions, source, url_source
+from .source import (
+    INTERNAL_UNIT,
+    CrsOptions,
+    DataSection,
+    Loaded,
+    Request,
+    UrlOptions,
+    Window,
+    source,
+    url_source,
+)
 from .stations import StationFile
 
-DEFAULT_CRS = "EPSG:2154"
-_CRS_DOC = "CRS of a file that declares none. Only a written value is used."
 
-
-class _Entry(BaseModel):
-    """The base of every lake source entry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class _Section(_Entry):
-    """A lake section. `refused` maps a key that no step read to the reason it is refused."""
-
-    refused: ClassVar[Mapping[str, str]] = {}
-
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_keys(cls, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            for key, why in cls.refused.items():
-                if key in data:
-                    raise ValueError(f"'{key}' is refused: {why}")
-        return data
-
-
-class LakeGeometryFile(_Entry):
+class LakeGeometryFile(CrsOptions):
     """A lake footprint (polygons, and the dam line or outlet points) as SHP, GPKG or GeoJSON."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(
-        description="Vector file. Relative: project folder, workspace:<name> reads "
-        "data/lake_geometry/<name>."
-    )
-    default_crs: str = Field(DEFAULT_CRS, description=_CRS_DOC)
+    path: Path = Field(description="Vector file. Relative to the project file, or data:<path>.")
 
 
-class LakeGeometryUrl(UrlOptions):
+class LakeGeometryUrl(UrlOptions, CrsOptions):
     """A lake footprint at a URL, downloaded once into the data cache."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
 
 
-class LakeGeometryData(_Section):
+class LakeGeometryData(DataSection):
     """[data.lake_geometry]: the footprint sources."""
 
-    refused = {
-        "id": (
-            "no step read the name of the lake-geometry field. Each lake is named by the "
-            "lake_id of its table under flow.sinks_sources.lakes."
-        )
-    }
+    variable: ClassVar[str] = "lake_geometry"
     sources: list[Annotated[LakeGeometryFile | LakeGeometryUrl, Field(discriminator="source")]] = (
         Field(min_length=1, description="At least one lake-geometry data source.")
     )
@@ -99,33 +77,23 @@ def read_geometry(spec: Any, request: Request, call: Call) -> Loaded:
 lake_geometry_file = source("lake_geometry", "file", kind="files")(read_geometry)
 
 
-class LakeBathymetryFile(_Entry):
+class LakeBathymetryFile(CrsOptions):
     """A lake bed raster (GeoTIFF, ASC), used when a lake enables bed reconstruction."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(
-        description="Raster file. Relative: project folder, workspace:<name> reads "
-        "data/lake_bathymetry/<name>."
-    )
-    default_crs: str = Field(DEFAULT_CRS, description=_CRS_DOC)
+    path: Path = Field(description="Raster file. Relative to the project file, or data:<path>.")
 
 
-class LakeBathymetryUrl(UrlOptions):
+class LakeBathymetryUrl(UrlOptions, CrsOptions):
     """A lake bed raster at a URL, downloaded once into the data cache."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
 
 
-class LakeBathymetryData(_Section):
+class LakeBathymetryData(DataSection):
     """[data.lake_bathymetry]: the bed raster sources."""
 
-    refused = {
-        "id": (
-            "no step read the name of the lake-bathymetry field. Each lake is named by the "
-            "lake_id of its table under flow.sinks_sources.lakes."
-        )
-    }
+    variable: ClassVar[str] = "lake_bathymetry"
     sources: list[
         Annotated[LakeBathymetryFile | LakeBathymetryUrl, Field(discriminator="source")]
     ] = Field(min_length=1, description="At least one lake-bathymetry data source.")
@@ -140,16 +108,15 @@ lake_bathymetry_file = source("lake_bathymetry", "file", kind="files")(read_bath
 
 
 ABACUS_COLUMNS = ("lake_id", "stage", "volume", "sarea")
-_LAKE_ID = Field(None, description="Lake id written into the table when the file has no lake_id")
+_LAKE_ID = Field(None, description="Lake id written into the table when the file has no lake_id.")
 
 
-class LakeAbacusFile(_Entry):
+class LakeAbacusFile(Options):
     """A stage-volume-area table, CSV or Parquet, with columns stage (m), volume (m3), sarea (m2)."""
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="CSV or Parquet table. Relative: project folder, workspace:<name> reads "
-        "data/lake_abacus/<name>."
+        description="CSV or Parquet table. Relative to the project file, or data:<path>."
     )
     lake_id: str | None = _LAKE_ID
 
@@ -157,31 +124,21 @@ class LakeAbacusFile(_Entry):
 class LakeAbacusUrl(UrlOptions):
     """A stage-volume-area table at a URL, downloaded once into the data cache."""
 
-    model_config = ConfigDict(extra="forbid")
     source: Literal["url"] = "url"
     lake_id: str | None = _LAKE_ID
 
 
-class LakeAbacusData(_Section):
+class LakeAbacusData(DataSection):
     """[data.lake_abacus]: the table sources."""
 
-    refused = {
-        "id": (
-            "no step read the name of the abacus. Each source names the lake its table "
-            "belongs to with lake_id."
-        )
-    }
+    variable: ClassVar[str] = "lake_abacus"
     sources: list[Annotated[LakeAbacusFile | LakeAbacusUrl, Field(discriminator="source")]] = Field(
         min_length=1, description="At least one lake-abacus data source."
     )
 
 
 def _check_abacus(frame, name: str):
-    """The abacus law: numeric columns, stage strictly rising, volume not falling.
-
-    The area `sarea` is only kept at 0 or more here. A model that fits the lake bed to it
-    also requires it not to fall with stage (`model.lake_bed`).
-    """
+    """The abacus law: numeric columns, stage strictly rising, volume not falling."""
     import pandas as pd
 
     missing = [c for c in ABACUS_COLUMNS if c not in frame.columns]
@@ -234,22 +191,41 @@ def read_abacus(spec: Any, request: Request, call: Call) -> Loaded:
 lake_abacus_file = source("lake_abacus", "file", kind="files")(read_abacus)
 
 
-SERIES = {
-    "lake_levels": "lake_level",
-    "lake_inflow": "lake_inflow",
-    "lake_outflow": "lake_outflow",
-    "lake_withdrawal": "lake_withdrawal",
-}
-"""Each series section and the variable name of its records. Station id is the lake id."""
+SERIES = ("lake_level", "lake_inflow", "lake_outflow", "lake_withdrawal")
+"""Each lake series kind. Station id is the lake id."""
 
 
-class LakeSeriesData(_Entry):
-    """[data.lake_levels], [data.lake_inflow], [data.lake_outflow], [data.lake_withdrawal]."""
+class LakeSeriesData(Window):
+    """Base for lake time-series sections."""
 
     sources: list[StationFile] = Field(min_length=1, description="At least one source.")
 
 
-def _series(variable: str, record_variable: str):
+class LakeLevelData(LakeSeriesData):
+    """[data.lake_level]"""
+
+    variable: ClassVar[str] = "lake_level"
+
+
+class LakeInflowData(LakeSeriesData):
+    """[data.lake_inflow]"""
+
+    variable: ClassVar[str] = "lake_inflow"
+
+
+class LakeOutflowData(LakeSeriesData):
+    """[data.lake_outflow]"""
+
+    variable: ClassVar[str] = "lake_outflow"
+
+
+class LakeWithdrawalData(LakeSeriesData):
+    """[data.lake_withdrawal]"""
+
+    variable: ClassVar[str] = "lake_withdrawal"
+
+
+def _series(variable: str):
     """The `file` source of one lake series, read as chronicles of the lake ids."""
 
     @source(variable, "file", kind="points")
@@ -261,7 +237,7 @@ def _series(variable: str, record_variable: str):
             call,
             variable=variable,
             unit=INTERNAL_UNIT[variable],
-            record_variable=record_variable,
+            record_variable=variable,
         )
 
     return read
@@ -315,11 +291,14 @@ SOURCES = {
     "lake_bathymetry_url": url_source("lake_bathymetry", read_bathymetry),
     "lake_abacus_file": lake_abacus_file,
     "lake_abacus_url": url_source("lake_abacus", read_abacus),
-    **{f"{v}_file": _series(v, r) for v, r in SERIES.items()},
+    **{f"{v}_file": _series(v) for v in SERIES},
 }
 SECTIONS = {
     "lake_geometry": LakeGeometryData,
     "lake_bathymetry": LakeBathymetryData,
     "lake_abacus": LakeAbacusData,
-    **dict.fromkeys(SERIES, LakeSeriesData),
+    "lake_level": LakeLevelData,
+    "lake_inflow": LakeInflowData,
+    "lake_outflow": LakeOutflowData,
+    "lake_withdrawal": LakeWithdrawalData,
 }

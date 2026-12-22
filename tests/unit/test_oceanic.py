@@ -1,4 +1,4 @@
-"""Oceanic sources: constant, file chronicles, the SHOM file kept in the data folder.
+"""SeaLevel sources: constant, file chronicles, the SHOM file kept in the data folder.
 
 Laws: a constant is one value per day of the run, a file source reads its chronicles in
 metres, and a source whose stations all lie outside the watershed mask only warns and
@@ -24,18 +24,18 @@ START, END = datetime(2003, 1, 1), datetime(2003, 1, 30)
 
 
 def request(folder: Path, **kw) -> Request:
-    return Request(variable="oceanic", folder=folder, start=START, end=END, **kw)
+    return Request(variable="sea_level", folder=folder, start=START, end=END, **kw)
 
 
 def test_the_three_source_keys():
-    assert sorted(oceanic.SOURCES) == ["oceanic_constant", "oceanic_file", "oceanic_shom"]
+    assert sorted(oceanic.SOURCES) == ["sea_level_constant", "sea_level_file", "sea_level_shom"]
 
 
 def test_a_constant_is_one_value_per_day_of_the_run(tmp_path):
     call = Call.local(tmp_path, data_root=tmp_path)
-    spec = oceanic.OceanicConstant(value=1.5)
-    got = oceanic.oceanic_constant(
-        spec, Request("oceanic", tmp_path, start=START, end=datetime(2003, 1, 10)), call
+    spec = oceanic.SeaLevelConstant(value=1.5)
+    got = oceanic.sea_level_constant(
+        spec, Request("sea_level", tmp_path, start=START, end=datetime(2003, 1, 10)), call
     )
     (rec,) = got.records
     days = (datetime(2003, 1, 10) - START).days + 1
@@ -55,27 +55,27 @@ def test_a_constant_is_one_value_per_day_of_the_run(tmp_path):
 def test_a_constant_needs_a_period_and_a_value(tmp_path):
     call = Call.local(tmp_path, data_root=tmp_path)
     with pytest.raises(DataError) as info:
-        oceanic.oceanic_constant(
-            oceanic.OceanicConstant(value=0.0), Request("oceanic", tmp_path), call
+        oceanic.sea_level_constant(
+            oceanic.SeaLevelConstant(value=0.0), Request("sea_level", tmp_path), call
         )
     assert info.value.code == "E207"
     with pytest.raises(ValueError):
-        oceanic.OceanicData.model_validate({"sources": [{"source": "constant"}]})
+        oceanic.SeaLevelData.model_validate({"sources": [{"source": "constant"}]})
 
 
 def gauge_folder(root: Path) -> Path:
     """A folder of two sea level chronicles with their location file, both in metres."""
-    folder = root / "data" / "oceanic"
+    folder = root / "data" / "sea_level"
     folder.mkdir(parents=True)
-    (folder / "oceanic_file_LOC.csv").write_text(
+    (folder / "sea_level_file_LOC.csv").write_text(
         "id,x,y,crs,unit\n"
         "152,-4.4953,48.3816,EPSG:4326,m\n"
         "GOUVILLE,363002.5,6897390.0,EPSG:2154,m\n"
     )
-    (folder / "oceanic_file_152_20030101_20030130_H.csv").write_text(
+    (folder / "sea_level_file_152_20030101_20030130_H.csv").write_text(
         "datetime,value\n2003-01-01T00:00:00Z,4.52\n2003-01-05T00:00:00Z,4.49\n"
     )
-    (folder / "oceanic_file_GOUVILLE_20160101_20161231_D.csv").write_text(
+    (folder / "sea_level_file_GOUVILLE_20160101_20161231_D.csv").write_text(
         "datetime,value\n2016-01-01,1.10\n2016-06-01,1.20\n"
     )
     return folder
@@ -84,12 +84,12 @@ def gauge_folder(root: Path) -> Path:
 def test_the_file_source_reads_the_chronicles_of_its_folder_in_metres(tmp_path):
     folder = gauge_folder(tmp_path)
     call = Call.local(tmp_path, data_root=tmp_path)
-    spec = oceanic.OceanicFile(path="data/oceanic")
-    got = oceanic.oceanic_file(spec, request(folder), call)
+    spec = oceanic.SeaLevelFile(path="data/sea_level")
+    got = oceanic.sea_level_file(spec, request(folder), call)
     by = {r.station_id: r for r in got.records}
     assert sorted(by) == ["152", "GOUVILLE"]
     for rec in by.values():
-        assert rec.unit == "m" and rec.variable == "oceanic"
+        assert rec.unit == "m" and rec.variable == "sea_level"
         # each record holds the rows of its own chronicle, inside the window
         raw = pd.read_csv(rec.path)
         assert rec.values.size == len(raw)
@@ -101,25 +101,25 @@ def test_no_station_inside_the_mask_warns_and_answers_empty(tmp_path):
     # the optional boundary: the gauges lie on the coast, the watershed is inland
     folder = gauge_folder(tmp_path)
     call = Call.local(tmp_path, data_root=tmp_path)
-    spec = oceanic.OceanicFile(path="data/oceanic")
+    spec = oceanic.SeaLevelFile(path="data/sea_level")
     mask = box(265000.0, 6780000.0, 270000.0, 6785000.0)  # EPSG:2154, inland
     req = request(folder, crs="EPSG:2154", mask=mask)
     with pytest.warns(UserWarning, match="the variable is empty"):
-        got = oceanic.SOURCES["oceanic_file"](spec, req, call)
+        got = oceanic.SOURCES["sea_level_file"](spec, req, call)
     assert got.records == () and len(got.dropped) == 2
 
 
 def test_shom_replays_the_cached_file_offline(tmp_path):
-    folder = tmp_path / "data/oceanic"
+    folder = tmp_path / "data/sea_level"
     folder.mkdir(parents=True)
     hours = pd.date_range(START, END, freq="h")
     values = np.linspace(4.0, 4.5, len(hours))
-    (folder / "sealevel_shom_152_20030101_20030130_H.csv").write_text(
+    (folder / "sea_level_shom_152_20030101_20030130_H.csv").write_text(
         "timestamp,value\n"
         + "".join(f"{h:%Y-%m-%dT%H:%M:%SZ},{v:.3f}\n" for h, v in zip(hours, values))
     )
     call = Call.bounded(tmp_path, hosts=(), data_root=tmp_path)
-    got = oceanic.oceanic_shom(oceanic.OceanicShom(station_ids=["152"]), request(folder), call)
+    got = oceanic.sea_level_shom(oceanic.SeaLevelShom(stations=["152"]), request(folder), call)
     (rec,) = got.records
     assert (rec.variable, rec.source, rec.unit, rec.station_id) == ("sea_level", "shom", "m", "152")
     # the record is the file, hour by hour, inside the window
@@ -131,8 +131,8 @@ def test_shom_replays_the_cached_file_offline(tmp_path):
 def test_shom_without_its_file_reaches_the_host_check_and_is_refused(tmp_path):
     call = Call.bounded(tmp_path, hosts=(), data_root=tmp_path)
     with pytest.raises(ConfigError) as info:
-        oceanic.oceanic_shom(
-            oceanic.OceanicShom(station_ids=["152"]), request(tmp_path / "data/oceanic"), call
+        oceanic.sea_level_shom(
+            oceanic.SeaLevelShom(stations=["152"]), request(tmp_path / "data/sea_level"), call
         )
     assert info.value.code == "E107"
 
@@ -140,7 +140,7 @@ def test_shom_without_its_file_reaches_the_host_check_and_is_refused(tmp_path):
 def test_shom_needs_a_gauge_or_a_mask(tmp_path):
     call = Call.local(tmp_path, data_root=tmp_path)
     with pytest.raises(DataError) as info:
-        oceanic.oceanic_shom(oceanic.OceanicShom(), request(tmp_path), call)
+        oceanic.sea_level_shom(oceanic.SeaLevelShom(), request(tmp_path), call)
     assert info.value.code == "E207"
 
 

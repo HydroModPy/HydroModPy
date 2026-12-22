@@ -62,7 +62,7 @@ def errors(grid, h: float, times: np.ndarray, heads: np.ndarray) -> dict[str, fl
 
 CASE = Case(
     id="dupuit_divide_river_1d",
-    needs=frozenset({"east_side", "recharge", "head_rule", "steady_start"}),
+    needs=frozenset({"east", "recharge", "head_rule", "steady_start"}),
     h=H_M,
     primary="rms_error",
     build=build,

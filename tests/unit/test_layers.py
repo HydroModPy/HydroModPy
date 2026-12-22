@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model.layers import (
-    RULES,
     TRAITS,
     Layers,
     assert_bottom_below_top,
@@ -24,8 +23,8 @@ INVALID = np.array([0, 0, 0, 0, 1, 0], dtype=bool)
 BASES = {"s": np.array([60.0, 95.0, 45.0, 79.0, -9999.0, 59.95])}
 TABLES = [
     {"name": "a", "thickness": 30.0, "min_thickness": 5.0},
-    {"name": "b", "surface": "s", "min_thickness": 5.0},
-    {"name": "c", "elevation": 35.0},
+    {"name": "b", "map": "s", "min_thickness": 5.0},
+    {"name": "c", "altitude": 35.0},
     {"name": "d"},
 ]
 
@@ -35,7 +34,7 @@ def _thickness(top: np.ndarray, botm: np.ndarray) -> np.ndarray:
 
 
 def test_constant_layers_divide_column_equally():
-    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="constant", nlay=4))
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(n=4))
     valid = ~INVALID
     thick = _thickness(TOP[valid], stack.botm[:, valid])
     expected = (TOP[valid] - BOTTOM[valid]) / 4.0
@@ -48,7 +47,7 @@ def test_constant_layers_divide_column_equally():
 
 def test_decay_layers_thicken_geometrically():
     r = 1.5
-    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="decay", nlay=4, lay_decay=r))
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(n=4, growth=r))
     valid = ~INVALID
     thick = _thickness(TOP[valid], stack.botm[:, valid])
     np.testing.assert_allclose(thick[1:] / thick[:-1], r, rtol=1e-12)
@@ -57,7 +56,7 @@ def test_decay_layers_thicken_geometrically():
 
 def test_list_layers_match_declared_proportions():
     shares = [0.1, 0.2, 0.3, 0.4]
-    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(genmtd_lay="list", lay_proportions=shares))
+    stack = layer_stack(TOP, BOTTOM, INVALID, Layers(shares=shares))
     valid = ~INVALID
     thick = _thickness(TOP[valid], stack.botm[:, valid])
     np.testing.assert_allclose(
@@ -68,9 +67,7 @@ def test_list_layers_match_declared_proportions():
 
 
 def test_surfaces_pass_through_conserves_column_and_keeps_at_least_one_active():
-    layers = Layers.model_validate(
-        {"genmtd_lay": "surfaces", "pinch_out": "pass_through", "layer": TABLES}
-    )
+    layers = Layers.model_validate({"pinch_out": "pass_through", "surfaces": TABLES})
     stack = layer_stack(TOP, BOTTOM, INVALID, layers, BASES)
     valid = ~INVALID
     thick = _thickness(TOP[valid], stack.botm[:, valid])
@@ -83,13 +80,11 @@ def test_surfaces_pass_through_conserves_column_and_keeps_at_least_one_active():
 
 
 def test_surfaces_keep_min_thickness_enforces_lower_bound():
-    layers = Layers.model_validate(
-        {"genmtd_lay": "surfaces", "pinch_out": "keep_min_thickness", "layer": TABLES}
-    )
+    layers = Layers.model_validate({"pinch_out": "keep_min_thickness", "surfaces": TABLES})
     stack = layer_stack(TOP, BOTTOM, INVALID, layers, BASES)
     valid = ~INVALID
     thick = _thickness(TOP[valid], stack.botm[:, valid])
-    mins = np.array([lay.min_thickness for lay in layers.layer])[:, None]
+    mins = np.array([lay.min_thickness for lay in layers.surfaces])[:, None]
     assert np.all(stack.idomain[:, valid] == 1)
     assert np.all(thick >= mins - 1e-12)
     check_interfaces(TOP, stack.botm, stack.idomain)
@@ -111,12 +106,12 @@ def test_property_layer_thicknesses_positive_and_sum_to_column(
     bottom = top - np.asarray(depths[:n_cells], dtype=float)
     invalid = np.zeros(n_cells, dtype=bool)
     if mode == "constant":
-        spec = Layers(genmtd_lay="constant", nlay=nlay)
+        spec = Layers(n=nlay)
     elif mode == "decay":
-        spec = Layers(genmtd_lay="decay", nlay=nlay, lay_decay=lay_decay)
+        spec = Layers(n=nlay, growth=lay_decay)
     else:
         weights = np.arange(1, nlay + 1, dtype=float)
-        spec = Layers(genmtd_lay="list", lay_proportions=(weights / weights.sum()).tolist())
+        spec = Layers(shares=(weights / weights.sum()).tolist())
     stack = layer_stack(top, bottom, invalid, spec)
     thick = _thickness(top, stack.botm)
     assert np.all(thick > 0.0)
@@ -125,19 +120,16 @@ def test_property_layer_thicknesses_positive_and_sum_to_column(
 
 
 REFUSED = [
-    {"genmtd_lay": "list", "lay_proportions": []},
-    {"genmtd_lay": "list", "lay_proportions": [0.5, -0.5, 1.0]},
-    {"genmtd_lay": "list", "lay_proportions": [0.5, 0.4]},
-    {"genmtd_lay": "list"},
-    {"genmtd_lay": "decay", "nlay": 3},
-    {"genmtd_lay": "decay", "nlay": 3, "lay_decay": 1.0},
-    {"nlay": None},
-    {"layer": [{"name": "a"}]},
-    {"genmtd_lay": "surfaces"},
-    {"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "a"}]},
-    {"genmtd_lay": "surfaces", "layer": [{"name": "a"}, {"name": "b"}]},
-    {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0, "elevation": 1.0}]},
-    {"genmtd_lay": "surfaces", "layer": [{"name": "a", "depth": 5.0}]},
+    {"shares": []},
+    {"shares": [0.5, -0.5, 1.0]},
+    {"shares": [0.5, 0.4]},
+    {"n": 3, "growth": 1.0},
+    {"n": 7, "shares": [0.5, 0.5]},
+    {"surfaces": []},
+    {"surfaces": [{"name": "a"}, {"name": "a"}]},
+    {"surfaces": [{"name": "a"}, {"name": "b"}]},
+    {"surfaces": [{"name": "a", "depth": 5.0, "altitude": 1.0}, {"name": "b"}]},
+    {"surfaces": [{"name": "a", "depth": 5.0}]},
 ]
 
 
@@ -147,49 +139,22 @@ def test_invalid_layer_options_are_refused(table):
         Layers.model_validate(table)
 
 
-def test_nlay_ignored_for_list_and_surfaces():
-    layers = Layers.model_validate({"genmtd_lay": "list", "nlay": 7, "lay_proportions": [0.5, 0.5]})
-    assert layers.layer_count == 2
-
-
 def test_traits():
-    one, many = Layers(), Layers(nlay=2)
-    surfaces = Layers.model_validate({"genmtd_lay": "surfaces", "layer": [{"name": "a"}]})
+    one, many = Layers(), Layers(n=2)
+    surfaces = Layers(surfaces=[{"name": "a"}])
     asks, passes = TRAITS["layers"][1], TRAITS["pass_through"][1]
     assert [asks(one), asks(many), asks(surfaces)] == [False, True, True]
     assert [passes(one), passes(many), passes(surfaces)] == [False, False, True]
-
-
-def test_layer_bases_rule():
-    rule = RULES["refuse_layer_bases_that_do_not_match"][1]
-
-    class Source:
-        def __init__(self, name):
-            self.name = name
-
-    class Data:
-        def __init__(self, *names):
-            self.layer_base = (
-                type("LayerBase", (), {"sources": [Source(n) for n in names]})() if names else None
-            )
-
-    class Domain:
-        layers = Layers.model_validate(
-            {"genmtd_lay": "surfaces", "layer": [{"name": "a", "surface": "s"}, {"name": "b"}]}
-        )
-
-    assert rule(Domain, Data("s")) is None
-    assert rule(Domain, Data()) is not None
-    assert rule(Domain, Data("s", "t")) is not None
+    assert Layers(shares=[0.5, 0.5]).count == 2
 
 
 def test_bottom_above_top_is_refused():
-    assert_bottom_below_top(TOP, BOTTOM, -9999.0)
+    assert_bottom_below_top(TOP, BOTTOM)
     with pytest.raises(ConfigError) as exc:
-        assert_bottom_below_top(TOP, np.where(TOP == 80.0, 90.0, BOTTOM), -9999.0)
+        assert_bottom_below_top(TOP, np.where(TOP == 80.0, 90.0, BOTTOM))
     assert exc.value.code == "E101"
     with pytest.raises(ConfigError) as exc:
-        assert_bottom_below_top(np.full(2, -9999.0), np.full(2, -9999.0), -9999.0)
+        assert_bottom_below_top(np.full(2, -9999.0), np.full(2, -9999.0))
     assert exc.value.code == "E101"
 
 

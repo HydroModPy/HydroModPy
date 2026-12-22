@@ -25,12 +25,9 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.initial import SolvedState
 from hydromodpy.model.lake_bed import LakeBed
 from hydromodpy.model.lakes import Lake, LakeOptions, lake_connections
-from hydromodpy.pipeline.data import data_of
-from hydromodpy.pipeline.mesh import mesh_of
-from hydromodpy.pipeline.run import model_of, solver_of
-from hydromodpy.pipeline.site import site_of
+from hydromodpy.pipeline.prepare import model_of, prepare, solver_of
 from hydromodpy.solvers import solve
-from hydromodpy.solvers.mf6 import Options, ProcessSpecific, Runtime, solve_start
+from hydromodpy.solvers.mf6 import Options, solve_start
 from hydromodpy.time import TimeAxis
 
 PROJECTS = Path(__file__).parent / "projects"
@@ -143,11 +140,7 @@ def observed(model: Model, folder: Path, mode: str, **runtime) -> dict[str, np.n
     """The stage [m] and the runoff [m3/s] of the lake at each time step."""
     import flopy
 
-    options = Options(
-        name="m",
-        runtime=Runtime(mf6_outer_dvclose=1e-9, mf6_inner_dvclose=1e-10, **runtime),
-        process_specific=ProcessSpecific(lak_forcing_mode=mode),
-    )
+    options = Options(outer_dvclose=1e-9, inner_dvclose=1e-10, lak_forcing_mode=mode, **runtime)
     sim = solve(model, "modflow6", options, Call.local(folder))
     (path,) = sim.folder.glob("*.lak.obs.bin")
     data = flopy.utils.Mf6Obs(path, isBinary=True).get_data()
@@ -185,7 +178,7 @@ def test_a_start_solve_sheds_the_band_too(scratch: Path):
     model = draining_lake(band=True)
     lake = dataclasses.replace(model.lakes[0], start_stage=8.5, forcings={"runoff": BASE})
     model = dataclasses.replace(model, lakes=(lake,))
-    solve_start(model, Options(name="m"), Call.local(scratch), scratch / "start")
+    solve_start(model, Options(), Call.local(scratch), scratch / "start")
     (path,) = (scratch / "start").glob("*.lak.obs.bin")
     data = flopy.utils.Mf6Obs(path, isBinary=True).get_data()
     (column,) = [name for name in data.dtype.names if name.lower().endswith("runoff")]
@@ -197,27 +190,24 @@ def test_the_loaded_runoff_of_a_project_reaches_its_lake(scratch: Path):
     from shapely.geometry import box
 
     shutil.copy(PROJECTS / "demo_mf6.toml", scratch / "project.toml")
-    config = load(scratch / "project.toml")
-    call = Call.local(scratch)
-    site = site_of(config.geographic, config.data, call)
-    grid = mesh_of(config.mesh, config.geographic, site, call)
-    name, options = solver_of(config)
-    step = data_of(config, site, call)
-    plain = model_of(config, call, site, grid, name, options, step)
+    project = load(scratch / "project.toml")
+    prepared = prepare(project)
+    call, site, grid, step = prepared.call, prepared.site, prepared.grid, prepared.step
+    name, options = solver_of(project)
+    plain = model_of(project, call, site, grid, step)
 
     cell = int(np.argmin(np.hypot(*(grid.centres - grid.centres.mean(axis=0)).T)))
     x, y = grid.centres[cell]
     ground = float(plain.column.top[cell])
     carve = {
-        "enabled": True,
         "dynamic_area": True,
         "exposed_band_runoff": True,
         "reconcile_to_abacus": False,
     }
-    lake = LakeOptions(enabled=True, initial_stage=ground, bedleak=1e-6, bed_reconstruction=carve)
-    sinks = config.flow.sinks_sources.model_copy(update={"lakes": {"l0": lake}})
-    flow = config.flow.model_copy(update={"sinks_sources": sinks})
-    config = config.model_copy(update={"flow": flow})
+    lake = LakeOptions(initial_stage=ground, bed_leakance=1e-6, bed=carve)
+    project = project.model_copy(
+        update={"model": project.model.model_copy(update={"lakes": {"l0": lake}})}
+    )
     raster = Raster(
         values=np.full((40, 40), ground - 1.0),
         transform=(5.0, 0.0, x - 100.0, 0.0, -5.0, y + 100.0),
@@ -242,5 +232,5 @@ def test_the_loaded_runoff_of_a_project_reaches_its_lake(scratch: Path):
         "runoff": Loaded("runoff", records=(record,)),
     }
     step = dataclasses.replace(step, loaded=loaded)
-    model = model_of(config, call, site, grid, name, options, step)
+    model = model_of(project, call, site, grid, step)
     np.testing.assert_allclose(model.lakes[0].band_runoff_rate, 2.0 / 86400e3, rtol=1e-12)

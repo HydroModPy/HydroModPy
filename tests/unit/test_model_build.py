@@ -10,10 +10,9 @@ import pytest
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid
-from hydromodpy.model import build
-from hydromodpy.model.boundaries import Drain, DrainRule, FixedHead
-from hydromodpy.model.column import Column, ConstantThickness, DomainOptions, modflow_column
-from hydromodpy.model.flow import FlowOptions
+from hydromodpy.model import ModelOptions, build
+from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.model.column import Column, modflow_column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.lakes import LakeOptions, lake_records
 from hydromodpy.model.model import lake_series_of
@@ -105,25 +104,16 @@ def test_build_assembles_consistent_frozen_model():
         nodata=-9999.0,
         outline=None,
     )
-    domain = DomainOptions(
-        depth_model=ConstantThickness(thickness=20.0),
-        layers={"genmtd_lay": "constant", "nlay": 2},
-    )
-    flow = FlowOptions.model_validate(
-        {
-            "flow_regime": "transient",
-            "param": {"K": {"field": {"kind": "homogeneous", "value": "1e-4 m/s"}}},
-            "bc": {
-                "west_side": {"id": "west_side", "enabled": True, "value": 9.5},
-                "drainage": {"id": "drainage", "enabled": True},
-            },
-            "sinks_sources": {
-                "recharge": {"enabled": True, "values": 1.0, "units": "mm/day"},
-            },
-        }
+    options = ModelOptions(
+        thickness=20.0,
+        layers={"n": 2},
+        K="1e-4 m/s",
+        boundaries={"west": {"value": 9.5}},
+        drain=True,
+        recharge={"value": 1.0, "unit": "mm/day"},
     )
     time = _three_period_time()
-    model = build(flow, domain, time, grid, site, modflow_column, DrainRule())
+    model = build(options, time, grid, site, modflow_column)
 
     assert model.thickness == 20.0
     assert model.K.shape == (2, 3) and np.all(model.K == 1e-4)
@@ -133,7 +123,7 @@ def test_build_assembles_consistent_frozen_model():
     np.testing.assert_allclose(model.column.thickness.sum(axis=0), 20.0)
     np.testing.assert_allclose(model.recharge, 1.0e-3 / 86400.0)
     assert isinstance(model.initial, HeadRule) and model.initial.kind == "top"
-    assert any(isinstance(b, FixedHead) and b.name == "west_side" for b in model.boundaries)
+    assert any(isinstance(b, FixedHead) and b.name == "west" for b in model.boundaries)
     assert any(isinstance(b, Drain) for b in model.boundaries)
 
 
@@ -150,26 +140,17 @@ def test_build_refuses_a_transient_flow_without_specific_yield():
         nodata=-9999.0,
         outline=None,
     )
-    flow = FlowOptions.model_validate(
-        {
-            "flow_regime": "transient",
-            "param": {
-                "K": {"field": {"kind": "homogeneous", "value": "1e-4 m/s"}},
-                "Sy": {"field": {"kind": "raster", "map": "sy"}},
-            },
-        }
-    )
+    options = ModelOptions(K="1e-4 m/s", Sy={"map": "sy"})
     sy = Raster(
         values=np.array([[0.1, -9999.0, 0.1]]),
         transform=(10.0, 0.0, 0.0, 0.0, -10.0, 10.0),
         crs="EPSG:2154",
         nodata=-9999.0,
+        name="sy",
     )
-    loaded = {"property_map": Loaded("property_map", files=(Path("sy.tif"),), rasters=(sy,))}
+    loaded = {"maps": Loaded("maps", files=(Path("carte_Sy_2024.tif"),), rasters=(sy,))}
     with pytest.raises(SolverError) as excinfo:
-        build(
-            flow, DomainOptions(), _three_period_time(), grid, site, modflow_column, loaded=loaded
-        )
+        build(options, _three_period_time(), grid, site, modflow_column, loaded=loaded)
     assert excinfo.value.code == "E405"
 
 
@@ -185,7 +166,7 @@ def test_build_without_params_leaves_k_none():
         nodata=-9999.0,
         outline=None,
     )
-    model = build(FlowOptions(), DomainOptions(), _three_period_time(), grid, site, modflow_column)
+    model = build(ModelOptions(), _three_period_time(), grid, site, modflow_column)
     assert model.K is None and model.K33 is None and model.params == {}
 
 
@@ -194,7 +175,7 @@ def test_loaded_lake_inflow_binds_to_lake_forcing():
     grid = _row_grid()
     column = _row_column(grid)
     time = _three_period_time()
-    lake = LakeOptions.model_validate({"enabled": True, "bedleak": 1e-6, "initial_stage": 9.0})
+    lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
     loaded = {"lake_inflow": _lake_inflow_loaded("r")}
     series = lake_series_of(loaded, time, {"r": lake})
     assert series == {"r": {"inflow": [2.0, 2.0, 2.0]}}
@@ -213,7 +194,7 @@ def test_loaded_lake_inflow_binds_to_lake_forcing():
 
 
 def test_unknown_lake_chronicle_is_refused():
-    lake = LakeOptions.model_validate({"enabled": True, "bedleak": 1e-6, "initial_stage": 9.0})
+    lake = LakeOptions(bed_leakance=1e-6, initial_stage=9.0)
     loaded = {"lake_withdrawal": _lake_inflow_loaded("nope")}
     with pytest.raises(ConfigError) as excinfo:
         lake_series_of(loaded, _three_period_time(), {"r": lake})

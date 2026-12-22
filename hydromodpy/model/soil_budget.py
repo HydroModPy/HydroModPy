@@ -22,6 +22,7 @@ from hydromodpy.model.soil import (
     YEAR_DAYS,
     SoilProduct,
     full_soil,
+    mean_capacity_mm,
     soil_parameters,
     soil_step,
     spinup_state,
@@ -51,7 +52,8 @@ def basin_water(
     spin-up does not settle is NaN: a number built on a soil state that never repeated would be
     wrong.
     """
-    ru = np.asarray([options.ru] if ru_mm is None else ru_mm, dtype=float)
+    default = [mean_capacity_mm(options, soil.columns)] if ru_mm is None else ru_mm
+    ru = np.asarray(default, dtype=float)
     scale = np.ones(ru.size) if rain_scale is None else np.asarray(rain_scale, dtype=float)
     columns, weights = soil.columns, soil.columns.basin_weight
     params = soil_parameters(options, ru[:, None] * columns.ru_shape, columns)

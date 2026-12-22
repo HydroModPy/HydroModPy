@@ -51,7 +51,7 @@ def test_both_runners_give_the_same_heads_and_flows(scratch, cadence):
     model = busy_model()
     sims = {}
     for runner in RUNNERS:
-        sims[runner] = mf6.run(built(model, scratch, mf6_runner=runner, output_level=cadence))
+        sims[runner] = mf6.run(built(model, scratch, runner=runner, every_step=(cadence == "step")))
     one, two = (sims[runner] for runner in RUNNERS)
     active = np.asarray(model.column.idomain) > 0
     for a, b in zip(one.native["heads"], two.native["heads"], strict=True):
@@ -59,8 +59,9 @@ def test_both_runners_give_the_same_heads_and_flows(scratch, cadence):
     names = set(two.native["means"].shapes)
     assert set(one.native["means"].shapes) == names
     assert {
-        "constant_head", "drain", "evapotranspiration", "face_flow", "recharge", "saturation",
-        "storage_ss", "storage_sy", "well", *_mf6_read.SPECIFIC_DISCHARGE_FIELDS,
+        "budget_constant_head", "budget_drain", "budget_evapotranspiration", "connection_flow",
+        "budget_recharge", "saturated_fraction", "budget_storage_elastic", "budget_storage_yield",
+        "budget_well", *_mf6_read.SPECIFIC_DISCHARGE_FIELDS,
     } == names  # fmt: skip
     for name in names:
         a, b = _mf6_read.mean_of(one, name), _mf6_read.mean_of(two, name)
@@ -73,7 +74,7 @@ def test_both_runners_give_the_same_heads_and_flows(scratch, cadence):
         mf6.read(sim, store)
     assert stores[0].fields.keys() == stores[1].fields.keys()
     budgets = [store.tables["budgets"] for store in stores]
-    assert budgets[0]["component"].tolist() == budgets[1]["component"].tolist()
+    assert budgets[0]["term"].tolist() == budgets[1]["term"].tolist()
     np.testing.assert_allclose(budgets[0]["flux_in"], budgets[1]["flux_in"], atol=1e-12)
 
 
@@ -86,20 +87,25 @@ def front_that_needs_small_steps(recharge=(1e-8, 1e-6, 1e-8)):
     return dataclasses.replace(model, recharge=recharge)
 
 
-FEW_ITERATIONS = {"mf6_outer_maximum": 5}
+FEW_ITERATIONS = {"outer_maximum": 5}
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_the_saturation_and_the_discharge_can_be_left_out(scratch, runner):
     off = {"save_saturation": False, "save_specific_discharge": False}
-    sim = mf6.run(built(small_model(), scratch, mf6_runner=runner, **off))
-    assert set(sim.native["means"].shapes) == {"recharge", "storage_ss", "storage_sy", "face_flow"}
+    sim = mf6.run(built(small_model(), scratch, runner=runner, **off))
+    assert set(sim.native["means"].shapes) == {
+        "budget_recharge",
+        "budget_storage_elastic",
+        "budget_storage_yield",
+        "connection_flow",
+    }
 
 
 def test_the_adaptive_step_cuts_a_step_that_fails_with_both_runners(scratch):
     model, runs = front_that_needs_small_steps(), []
     for runner in RUNNERS:
-        sim = built(model, scratch, mf6_ats=True, mf6_runner=runner, **FEW_ITERATIONS)
+        sim = built(model, scratch, ats=True, runner=runner, **FEW_ITERATIONS)
         runs.append(mf6.run(sim))
     api, exe = (sim.native["means"] for sim in runs)
     assert api.step_ends.size > model.time.ends.size
@@ -110,9 +116,9 @@ def test_the_adaptive_step_cuts_a_step_that_fails_with_both_runners(scratch):
 
 def test_a_step_cut_in_the_last_period_needs_the_library(scratch):
     model = front_that_needs_small_steps(recharge=(1e-8, 1e-6))
-    api = mf6.run(built(model, scratch, mf6_ats=True, **FEW_ITERATIONS))
+    api = mf6.run(built(model, scratch, ats=True, **FEW_ITERATIONS))
     assert api.native["means"].step_ends[-1] == pytest.approx(2 * 86400.0)
-    exe = built(model, scratch, mf6_ats=True, mf6_runner="subprocess", **FEW_ITERATIONS)
+    exe = built(model, scratch, ats=True, runner="subprocess", **FEW_ITERATIONS)
     with pytest.raises(SolverError, match="stopped at 89856 s of 172800 s") as refusal:
         mf6.run(exe)
     assert refusal.value.code == "E401"
@@ -149,7 +155,7 @@ def test_the_stop_flag_ends_a_run_after_its_step(scratch):
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_a_run_over_its_time_is_ended(scratch, runner):
     model = small_model(time=time_axis((1.0,) * 20, nstp=1000))
-    sim = built(model, scratch, mf6_runner=runner, solve_time_limit_s=1e-3)
+    sim = built(model, scratch, runner=runner, time_limit="1e-3 s")
     with pytest.raises(SolverError) as refusal:
         mf6.run(sim)
     assert refusal.value.code == "E402"
@@ -164,7 +170,7 @@ def test_a_step_that_does_not_converge_is_refused_with_its_period(scratch):
 
 def test_an_input_modflow_refuses_says_why(scratch):
     sim = built(small_model(), scratch)
-    npf = sim.folder / "m.npf"
+    npf = sim.folder / "model.npf"
     npf.write_text(npf.read_text().replace("BEGIN options", "BEGIN options\n  NOT_AN_OPTION"))
     with pytest.raises(SolverError, match="NOT_AN_OPTION") as refusal:
         mf6.run(sim)
@@ -199,7 +205,7 @@ def test_two_runs_in_two_threads_give_what_each_gives_alone(scratch):
 
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_the_profile_of_modflow_goes_to_the_clock(scratch, runner):
-    sim = built(small_model(), scratch, mf6_profile=True, mf6_runner=runner)
+    sim = built(small_model(), scratch, profile=True, runner=runner)
     sim = dataclasses.replace(sim, call=dataclasses.replace(sim.call, clock=Clock(on=True)))
     tree = _mf6_run.profile_tree(mf6.run(sim).folder / "mfsim.lst")
     paths = [path for path, _, _ in tree]
@@ -224,7 +230,7 @@ def test_no_process_is_left_when_the_reader_stops_early(scratch, monkeypatch):
 
     monkeypatch.setattr(_mf6_run.subprocess, "Popen", recorded)
     sim = built(small_model(time=time_axis((1.0,) * 50)), scratch)
-    steps = _mf6_run.library_steps(sim.folder, "m", (1, 5), sim.call)
+    steps = _mf6_run.library_steps(sim.folder, "model", (1, 5), sim.call)
     next(steps)
     steps.close()
     assert started[0].poll() is not None
@@ -242,7 +248,7 @@ def test_a_forcing_function_sets_the_recharge_of_each_step_and_records_it(scratc
         seen.append((step.time, step.dt, step.period))
         return {"recharge": step.model.recharge[step.period] * (1.0 + 0.1 * len(seen))}
 
-    sim = mf6.run(built(model, scratch, output_level="step"), forcing=stronger)
+    sim = mf6.run(built(model, scratch, every_step=True), forcing=stronger)
     assert len(seen) == 4  # two steps in each of the two periods
     assert [s[2] for s in seen] == [0, 0, 1, 1]
     assert sim.applied_forcing is not None and sim.applied_forcing.name == "applied_forcing.npz"
@@ -255,7 +261,7 @@ def test_a_forcing_function_sets_the_recharge_of_each_step_and_records_it(scratc
             np.testing.assert_allclose(record[f"step{k}/time"], seen[k][0])
     # the recharge term of each solved step is the applied one, m3/s = m/s * the cell area
     # (cell 0 is the fixed head: MODFLOW 6 counts no recharge term on a constant-head cell)
-    recharge = _mf6_read.mean_of(sim, "recharge")
+    recharge = _mf6_read.mean_of(sim, "budget_recharge")
     for k in range(4):
         np.testing.assert_allclose(
             recharge[k, 0, 1:], 1e-8 * (1.0 + 0.1 * (k + 1)) * SIDE**2, rtol=1e-9
@@ -333,7 +339,7 @@ def test_a_time_limit_with_a_forcing_leaves_no_process(scratch, monkeypatch):
         time.sleep(1.0)
         return None
 
-    sim = built(small_model(time=time_axis((1.0,) * 20, nstp=100)), scratch, solve_time_limit_s=0.2)
+    sim = built(small_model(time=time_axis((1.0,) * 20, nstp=100)), scratch, time_limit="0.2 s")
     with pytest.raises(SolverError) as refusal:
         mf6.run(sim, forcing=slow)
     assert refusal.value.code == "E402"
@@ -368,7 +374,7 @@ def test_no_process_is_left_when_the_reader_stops_early_with_a_forcing(scratch, 
     started = _recorded_popen(monkeypatch)
     sim = built(small_model(time=time_axis((1.0,) * 50)), scratch)
     session = forcing.begin(sim, lambda step: None, sim.folder)
-    steps = _mf6_run.library_steps(sim.folder, "m", (1, 5), sim.call, forcing=session)
+    steps = _mf6_run.library_steps(sim.folder, "model", (1, 5), sim.call, forcing=session)
     next(steps)  # one step asked, answered and solved
     steps.close()
     session.close()
@@ -386,5 +392,5 @@ def test_a_mesh_of_one_cell_has_no_face_and_its_run_is_stored(scratch):
     (scratch / "run").mkdir()
     for store in (memory, folder):
         _mf6_read.write(sim, store)
-    assert memory.fields["face_flow"].shape == (2, 0)
-    assert folder.root()["face_flow"].shape == (2, 0)
+    assert memory.fields["connection_flow"].shape == (2, 0)
+    assert folder.root()["connection_flow"].shape == (2, 0)

@@ -19,6 +19,8 @@ from hydromodpy.call import Call
 from hydromodpy.data import geology
 from hydromodpy.data.source import Request
 from hydromodpy.errors import DataError
+from hydromodpy.model.supports import geology_zones
+from hydromodpy.terrain.dem import Raster
 
 BOX = (0.0, 0.0, 25.0, 15.0)
 
@@ -41,7 +43,7 @@ def ask(scratch: Path, spec, request=None):
 
 def test_a_vector_map_keeps_one_class_per_polygon(scratch):
     write_map(scratch / "geo.gpkg")
-    got = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_field="CODE_LEG"))
+    got = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_column="CODE_LEG"))
     assert got.code_field == "CODE_LEG"
     assert len(got.features) == 3
     # each polygon carries exactly one code, in the column the section names
@@ -55,7 +57,7 @@ def test_a_vector_map_keeps_one_class_per_polygon(scratch):
 def test_the_box_crops_the_polygons_and_nothing_outside_is_kept(scratch):
     write_map(scratch / "geo.gpkg")
     request = Request(variable="geology", folder=scratch / "g", bbox=BOX, crs="EPSG:2154")
-    got = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_field="CODE_LEG"), request)
+    got = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_column="CODE_LEG"), request)
     assert got.features["CODE_LEG"].tolist() == ["A1", "B2"]  # C3 is outside the box
     assert got.features.total_bounds[0] >= BOX[0]
     assert got.features.total_bounds[2] <= BOX[2]
@@ -86,7 +88,7 @@ def test_a_map_in_another_crs_comes_back_in_the_one_of_the_project(scratch):
     ) as out:
         out.write(np.full((1, 20, 20), 7, dtype="int32"))
     request = Request(variable="geology", folder=scratch / "geology", crs="EPSG:2154")
-    vector = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_field="CODE_LEG"), request)
+    vector = ask(scratch, geology.GeologyFile(path="geo.gpkg", code_column="CODE_LEG"), request)
     centre = Point(351_000, 6_801_000)
     assert vector.features.geometry.iloc[0].contains(centre)
     (raster,) = ask(scratch, geology.GeologyFile(path="geo.tif"), request).rasters
@@ -153,22 +155,22 @@ def test_the_values_table_covers_the_codes_of_the_map(scratch):
     (scratch / "vals.csv").write_text("geology_code,description\nA1,sand\nB2,clay\nC3,granite\n")
     got = ask(
         scratch,
-        geology.GeologyFile(path="geo.gpkg", code_field="CODE_LEG", values_table_path="vals.csv"),
+        geology.GeologyFile(path="geo.gpkg", code_column="CODE_LEG", labels="vals.csv"),
     )
     assert got.values == {"A1": "sand", "B2": "clay", "C3": "granite"}
     assert set(got.features["CODE_LEG"]) <= set(got.values)
 
 
 REFUSALS = [
-    ({"path": "missing.shp", "code_field": "CODE_LEG"}, "E200", "path not found"),
-    ({"path": "geo.gpkg"}, "E200", "'code_field' is required"),
-    ({"path": "geo.gpkg", "code_field": "NOPE"}, "E201", "column 'NOPE' not found"),
+    ({"path": "missing.shp", "code_column": "CODE_LEG"}, "E200", "path not found"),
+    ({"path": "geo.gpkg"}, "E200", "'code_column' is required"),
+    ({"path": "geo.gpkg", "code_column": "NOPE"}, "E201", "column 'NOPE' not found"),
     ({"path": "notes.md"}, "E201", "unsupported geology format"),
-    ({"path": "empty.gpkg", "code_field": "CODE_LEG"}, "E201", "is empty"),
-    ({"path": "nocrs.gpkg", "code_field": "CODE_LEG"}, "E201", "declares no CRS"),
-    ({"path": "pts.csv", "col_code": "NOPE"}, "E201", "column 'NOPE' not found"),
+    ({"path": "empty.gpkg", "code_column": "CODE_LEG"}, "E201", "is empty"),
+    ({"path": "nocrs.gpkg", "code_column": "CODE_LEG"}, "E201", "declares no CRS"),
+    ({"path": "pts.csv", "code_column": "NOPE"}, "E201", "column 'NOPE' not found"),
     (
-        {"path": "geo.gpkg", "code_field": "CODE_LEG", "values_table_path": "vals.csv"},
+        {"path": "geo.gpkg", "code_column": "CODE_LEG", "labels": "vals.csv"},
         "E201",
         "column 'geology_code' not found",
     ),
@@ -201,18 +203,23 @@ def test_a_box_no_feature_meets_is_refused(scratch):
         crs="EPSG:2154",  # fmt: skip
     )
     with pytest.raises(DataError, match="intersects the box") as error:
-        ask(scratch, geology.GeologyFile(path="geo.gpkg", code_field="CODE_LEG"), request)
+        ask(scratch, geology.GeologyFile(path="geo.gpkg", code_column="CODE_LEG"), request)
     assert error.value.code == "E201"
 
 
 def test_the_options():
     assert [s.source for s in geology.GeologyData().sources] == ["brgm_1m"]
-    assert geology.GeologyData().cell_samples_per_axis == 8
-    for bad in ({"cell_samples_per_axis": 1}, {"id": "Field"}, {"sources": []}):
+    for bad in ({"cell_samples_per_axis": 8}, {"samples": 1}, {"id": "Field"}, {"sources": []}):
         with pytest.raises(ValidationError):
             geology.GeologyData(**bad)
     with pytest.raises(ValidationError):
         geology.GeologyData.model_validate({"sources": [{"source": "brgm_1m", "path": "x"}]})
+
+
+def test_the_samples_of_the_section_reach_the_raster_zones():
+    raster = Raster(np.array([[1.0, 2.0]]), (1.0, 0.0, 0.0, 0.0, -1.0, 1.0), "EPSG:2154", None)
+    loaded = geology.GeologyLoaded("geology", rasters=(raster,), samples=3)
+    assert geology_zones(loaded).samples == 3
 
 
 def test_sources_and_sections():

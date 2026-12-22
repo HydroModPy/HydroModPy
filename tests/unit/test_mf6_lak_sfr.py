@@ -21,10 +21,9 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
-from hydromodpy.model.dated import ConstantForcing
 from hydromodpy.model.initial import SolvedState
 from hydromodpy.model.lake_cells import apply_lake_mask
-from hydromodpy.model.lakes import Lake, Outlet, lake_connections
+from hydromodpy.model.lakes import Lake, Outlet, lake_connections, release_key
 from hydromodpy.model.streams import ReachNetwork, diversion_records, resolve_network
 from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.model.transfers import Transfer
@@ -38,7 +37,7 @@ from hydromodpy.solvers._mf6_lak_sfr import (
     sfr_period_rows,
 )
 from hydromodpy.solvers._mf6_library import band_runoff
-from hydromodpy.solvers.mf6 import Options, ProcessSpecific, Runtime
+from hydromodpy.solvers.mf6 import Options
 from hydromodpy.time import TimeAxis
 
 RAIN_M_S = 1.0e-7
@@ -184,25 +183,22 @@ def sfr_model(factor: float | None) -> Model:
     return base_model(grid, plain_column(grid), rivers=(net,), transfers=transfers)
 
 
-def solve_model(model: Model, scratch: Path, name: str = "m"):
+def solve_model(model: Model, scratch: Path, forcing_mode: str = "auto"):
     """Solve with the target modflow6 solver on a lenient IMS, return the Sim."""
     from hydromodpy.call import Call
     from hydromodpy.solvers import solve
 
-    runtime = dict(
-        mf6_ims_complexity="SIMPLE",
-        mf6_outer_dvclose=1e-8,
-        mf6_inner_dvclose=1e-9,
-        mf6_linear_acceleration="BICGSTAB",
-        mf6_outer_maximum=100,
-        mf6_inner_maximum=100,
-        mf6_newton=False,
-    )
     options = Options(
-        name=name,
-        runtime=__import__("hydromodpy.solvers.mf6", fromlist=["Runtime"]).Runtime(**runtime),
+        complexity="simple",
+        outer_dvclose=1e-8,
+        inner_dvclose=1e-9,
+        linear_acceleration="bicgstab",
+        outer_maximum=100,
+        inner_maximum=100,
+        newton=False,
+        lak_forcing_mode=forcing_mode,
     )
-    return solve(model, "modflow6", options, Call.local(scratch / name))
+    return solve(model, "modflow6", options, Call.local(scratch / "m"))
 
 
 def gwf_of(scratch: Path, nper: int = 1):
@@ -428,7 +424,8 @@ def test_add_packages_refuses_several_networks(scratch: Path):
     assert err.value.code == "E405"
 
 
-def test_add_packages_refuses_a_specified_outlet_with_a_transient_forcing(scratch: Path):
+def releasing_lake(rates) -> Lake:
+    """The lake of `one_lake` with one specified release, (nper,) in m3/s, negative out."""
     outlet = Outlet(
         index=0,
         lake=0,
@@ -438,13 +435,43 @@ def test_add_packages_refuses_a_specified_outlet_with_a_transient_forcing(scratc
         rough=0.0,
         slope=0.0,
         receiver=-1,
-        rate=None,
-        forcing=ConstantForcing(value=1.0, units="m3/s"),
     )
-    model = small_model(lakes=(one_lake((outlet,)),))
-    with pytest.raises(SolverError) as err:
-        add_packages(gwf_of(scratch), model, "m", Options())
-    assert err.value.code == "E405"
+    return replace(one_lake((outlet,)), forcings={release_key(0): np.asarray(rates, dtype=float)})
+
+
+# (rates, the rows written as (period, rate))
+RELEASES = [
+    pytest.param([-1.0e-4, -1.0e-4], [(0, -1.0e-4)], id="constant"),
+    pytest.param([-1.0e-4, -2.0e-4], [(0, -1.0e-4), (1, -2.0e-4)], id="transient"),
+]
+
+
+@pytest.mark.parametrize(("rates", "written"), RELEASES)
+def test_a_release_is_the_rate_of_its_outlet(scratch: Path, rates, written):
+    gwf = gwf_of(scratch, nper=2)
+    add_packages(gwf, small_model(lakes=(releasing_lake(rates),)), "m", Options())
+    periods = gwf.get_package("LAK").perioddata.get_data()
+    got = [
+        (kper, float(row[2]))
+        for kper, rows in sorted(periods.items())
+        for row in rows
+        if str(row[1]).lower() == "rate"
+    ]
+    assert got == written
+
+
+@pytest.mark.mf6
+@pytest.mark.binary
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize("forcing_mode", ["inline", "ts6"])
+def test_a_lake_releases_what_each_period_says(scratch: Path, forcing_mode: str):
+    lake = replace(releasing_lake([-1.0e-4, -2.0e-4]), start_stage=9.0)
+    grid = row_grid()
+    column = apply_lake_mask(plain_column(grid), {"l0": [4]}, occupied_layers=1)
+    sim = solve_model(base_model(grid, column, lakes=(lake,)), scratch, forcing_mode)
+    with (sim.folder / "model.lak.budget.csv").open(newline="") as fh:
+        rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(fh)]
+    assert [row["EXT-OUTFLOW_OUT"] for row in rows] == pytest.approx([1.0e-4, 2.0e-4])
 
 
 # --- the records, read back from flopy by column name ---------------------------------------
@@ -550,7 +577,7 @@ def test_a_transient_lake_forcing_goes_to_a_ts6_file_in_ts6_mode(scratch: Path):
     lake = one_lake()
     lake = type(lake)(**{**lake.__dict__, "forcings": {"runoff": np.array([1.0e-3, 2.0e-3])}})
     model = small_model(time=time, lakes=(lake,))
-    options = Options(process_specific=ProcessSpecific(lak_forcing_mode="ts6"))
+    options = Options(lak_forcing_mode="ts6")
     gwf = gwf_of(scratch, nper=2)
     add_packages(gwf, model, "m", options)
     lak = gwf.get_package("LAK")
@@ -575,7 +602,7 @@ def test_inline_mode_expands_the_periods_without_a_ts6_file(scratch: Path):
         **{**lake.__dict__, "forcings": {"runoff": np.linspace(1.0e-3, 2.0e-3, nper)}}
     )
     model = small_model(time=time, lakes=(lake,))
-    options = Options(process_specific=ProcessSpecific(lak_forcing_mode="inline"))
+    options = Options(lak_forcing_mode="inline")
     gwf = gwf_of(scratch, nper=nper)
     add_packages(gwf, model, "m", options)
     lak = gwf.get_package("LAK")
@@ -598,10 +625,9 @@ def test_the_observation_entries_carry_what_the_reader_reads(scratch: Path):
         rough=0.0,
         slope=0.0,
         receiver=-1,
-        rate=1.0e-3,
-        forcing=None,
     )
-    model = small_model(lakes=(one_lake((outlet,)),), rivers=(one_network(),))
+    lake = replace(one_lake((outlet,)), forcings={release_key(0): np.full(2, 1.0e-3)})
+    model = small_model(lakes=(lake,), rivers=(one_network(),))
     out = add_packages(gwf_of(scratch), model, "m", Options())
     lak_meta = out["meta"]["m.lak.meta.json"]
     assert lak_meta["obs_file"] == "m.lak.obs.bin"
@@ -666,9 +692,9 @@ def test_the_budget_of_a_leaking_and_spilling_lake_closes(scratch: Path):
     model = spilling_lake_model()
     lake = model.lakes[0]
     sim = solve_model(model, scratch)
-    with (sim.folder / "m.lak.budget.csv").open(newline="") as fh:
+    with (sim.folder / "model.lak.budget.csv").open(newline="") as fh:
         rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(fh)]
-    header, obs = mf6_read.read_obs(sim.folder / "m.lak.obs.bin")
+    header, obs = mf6_read.read_obs(sim.folder / "model.lak.obs.bin")
     volume = [float(row[header.index("L0_VOLUME")]) for row in obs]
     volume.insert(0, float(np.interp(lake.start_stage, lake.table_stage, lake.table_volume)))
     area = float(lake.table_sarea[0])
@@ -704,7 +730,7 @@ def test_a_downstream_reach_receives_the_outflow_of_its_upstream_reach(scratch: 
     from hydromodpy.solvers import _mf6_read as mf6_read
 
     sim = solve_model(sfr_model(None), scratch)
-    header, obs = mf6_read.read_obs(sim.folder / "m.sfr.obs.bin")
+    header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
     col = {name: i for i, name in enumerate(header)}
     for row in obs:
         routed = -float(row[col["R0_DOWNSTREAM_FLOW"]])
@@ -722,7 +748,7 @@ def test_the_mover_moves_exactly_what_it_takes(scratch: Path, factor: float):
     from hydromodpy.solvers import _mf6_read as mf6_read
 
     sim = solve_model(sfr_model(factor), scratch)
-    header, obs = mf6_read.read_obs(sim.folder / "m.sfr.obs.bin")
+    header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
     col = {name: i for i, name in enumerate(header)}
     for row in obs:
         taken = -float(row[col["R0_TO_MVR"]])
@@ -740,21 +766,13 @@ def split_network(cprior: str, divflow: float) -> ReachNetwork:
     reach = {"length": 10.0, "width": 2.0, "slope": 0.01, "top": 9.0}
     options = ReachNetworkOptions.model_validate(
         {
-            "enabled": True,
             "connected_to_aquifer": False,
             "reaches": [
                 {**reach, "downstream": [2, 3]},
                 {**reach, "upstream": [1]},
-                {**reach, "upstream": [1], "ustrf": 0.0},
+                {**reach, "upstream": [1], "upstream_fraction": 0.0},
             ],
-            "diversions": [
-                {
-                    "reach": 1,
-                    "to_reach": 3,
-                    "cprior": cprior,
-                    "divflow": {"kind": "constant", "value": divflow},
-                }
-            ],
+            "diversions": [{"reach": 1, "to_reach": 3, "rule": cprior.lower(), "value": divflow}],
         }
     )
     grid = row_grid()
@@ -786,7 +804,7 @@ def test_a_diversion_splits_the_flow_and_the_stream_budget_closes(
     grid = row_grid()
     model = base_model(grid, plain_column(grid), rivers=(split_network(cprior, divflow),))
     sim = solve_model(model, scratch)
-    header, obs = mf6_read.read_obs(sim.folder / "m.sfr.obs.bin")
+    header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
     col = {name: i for i, name in enumerate(header)}
     for row in obs:
         entered = float(row[col["R0_EXT_INFLOW"]])

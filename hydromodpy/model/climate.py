@@ -19,7 +19,7 @@ from datetime import date
 
 import numpy as np
 
-from hydromodpy.data.climate import VolumeClosureOptions
+from hydromodpy.data.climate import ClosureOptions
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.grid import Grid, geometry
@@ -100,17 +100,17 @@ def station_mean(records) -> tuple[np.ndarray, np.ndarray]:
 
 
 def on_periods(
-    time: TimeAxis, stamps, values, policy: str = "fail", label: str = "the record"
+    time: TimeAxis, stamps, values, policy: str = "refuse", label: str = "the record"
 ) -> np.ndarray:
     """Volume-preserving period mean of a dated array; applies ``policy`` on uncovered periods."""
-    if policy not in ("fail", "error", "warn", "ignore"):
+    if policy not in ("refuse", "warn", "ignore"):
         raise ConfigError(
-            f"coverage_policy = {policy!r} is invalid; write fail, warn or ignore", code="E101"
+            f"outside_record = {policy!r} is unknown, write refuse, warn or ignore", code="E101"
         )
     if policy != "ignore" and not covers(time, stamps):
         msg = (
-            f"{label} does not cover every period of [simulation.time]; "
-            "extend the record, narrow the window, or set coverage_policy to 'warn' or 'ignore'"
+            f"{label} does not cover every period of [run]; "
+            "extend the record, narrow the window, or set [run] outside_record to 'warn' or 'ignore'"
         )
         if policy == "warn":
             warnings.warn(msg, UserWarning, stacklevel=2)
@@ -308,7 +308,7 @@ def grids_on_cells(
     grid: Grid,
     method: str = "nearest",
     factor: float = 1.0,
-    policy: str = "fail",
+    policy: str = "refuse",
     peak_label: str | None = None,
 ) -> np.ndarray:
     """Project gridded forcing(s) in mm/day onto ``(nper, n_cells)`` rates in m/s (equal weights)."""
@@ -344,7 +344,7 @@ def stations_on_cells(
     grid: Grid,
     method: str = "nearest",
     factor: float = 1.0,
-    policy: str = "fail",
+    policy: str = "refuse",
     power: float = 2.0,
 ) -> np.ndarray:
     """Interpolate located station records onto ``(nper, n_cells)`` rates in m/s."""
@@ -414,7 +414,7 @@ def basin_series(item: Loaded | None, outline: object | None, unit: str | None =
 def gauge_mm_per_day(hydrometry: Loaded | None, area_km2: float | None):
     """The discharge of the outlet gauge as a depth over the catchment, mm/day by day."""
     if hydrometry is None or not hydrometry.records:
-        raise DataError("no [data.hydrometry] loaded, add it", code="E206")
+        raise DataError("no [data.discharge] loaded, add it", code="E206")
     if len(hydrometry.records) != 1:
         raise DataError(
             f"{len(hydrometry.records)} gauges loaded, keep the one at the outlet", code="E206"
@@ -441,7 +441,7 @@ def scenario(values, stamps, dry_years=(), repeat: int = 0, start: int | None = 
     values = np.asarray(values, dtype=float)
     if np.unique(month).size < 12:
         raise DataError(
-            f"[flow.sinks_sources.recharge.scenario] covers only {np.unique(month).size} months; load a full year",
+            f"[data.recharge.scenario] covers only {np.unique(month).size} months; load a full year",
             code="E209",
         )
     out = np.stack([values[month == m].mean(axis=0) for m in range(12)])[month]
@@ -450,14 +450,14 @@ def scenario(values, stamps, dry_years=(), repeat: int = 0, start: int | None = 
         missing = sorted(set(dry_years) - set(year[in_dry]))
         if missing:
             raise DataError(
-                f"[flow.sinks_sources.recharge.scenario] dry_years {missing} are not covered by the record",
+                f"[data.recharge.scenario] dry_years {missing} are not covered by the record",
                 code="E209",
             )
         dry = np.stack([values[in_dry & (month == m)].mean(axis=0) for m in range(12)])
         row = (year >= start) & (year < start + repeat)
         if not row.any():
             raise DataError(
-                f"[flow.sinks_sources.recharge.scenario] dry-year start {start} lies outside {year.min()}-{year.max()}",
+                f"[data.recharge.scenario] dry-year start {start} lies outside {year.min()}-{year.max()}",
                 code="E209",
             )
         out[row] = dry[month[row]]
@@ -467,7 +467,7 @@ def scenario(values, stamps, dry_years=(), repeat: int = 0, start: int | None = 
 def scenario_of(item: Loaded, options) -> Loaded:
     """The loaded recharge replaced by its scenario, stations and grids alike.
 
-    `options` is `[flow.sinks_sources.recharge.scenario]`.
+    `options` is `[data.recharge.scenario]`.
     """
     years = {"dry_years": options.dry_years, "repeat": options.repeat, "start": options.start}
     fields = []
@@ -484,6 +484,26 @@ def scenario_of(item: Loaded, options) -> Loaded:
         for r in item.records
     ]
     return replace(item, records=tuple(records), fields=tuple(fields))
+
+
+def closure_station(discharge: Loaded | None, station: str, gauge_id: str | None) -> Loaded | None:
+    """The discharge record the volume is closed on.
+
+    "gauge" is the only record loaded, else the one of [site] gauge.
+    """
+    records = () if discharge is None else discharge.records
+    if not records or (station == "gauge" and len(records) == 1):
+        return discharge
+    name = gauge_id if station == "gauge" else station
+    found = tuple(r for r in records if r.station_id == name)
+    if len(found) != 1:
+        loaded = ", ".join(str(r.station_id) for r in records)
+        raise DataError(
+            f"[data] closure finds no station {name!r} in [data] discharge (loaded: {loaded}), "
+            "write closure = one of them",
+            code="E204",
+        )
+    return replace(discharge, records=found)
 
 
 def closure_days(first, last, gauge, recharge, runoff=None) -> tuple[np.ndarray, np.ndarray]:
@@ -504,7 +524,7 @@ def closure_factor(first, last, gauge, recharge, runoff=None) -> float:
     g, water = closure_days(first, last, gauge, recharge, runoff)
     if g.size < MIN_CLOSURE_DAYS:
         raise DataError(
-            f"[data.volume_closure] needs {MIN_CLOSURE_DAYS} common finite days, found {g.size}; "
+            f"[data] closure needs {MIN_CLOSURE_DAYS} common finite days, found {g.size}; "
             "widen the window or write factor = <number>",
             code="E206",
         )
@@ -512,7 +532,7 @@ def closure_factor(first, last, gauge, recharge, runoff=None) -> float:
     factor = gauge_mean / forcing_mean if forcing_mean > 0.0 else float("nan")
     if not (np.isfinite(factor) and factor > 0.0):
         raise DataError(
-            f"[data.volume_closure] requires positive gauge ({gauge_mean:.3g}) and forcing "
+            f"[data] closure requires positive gauge ({gauge_mean:.3g}) and forcing "
             f"({forcing_mean:.3g}) means; check the units of the series",
             code="E209",
         )
@@ -536,7 +556,7 @@ class VolumeClosure:
         """The one line that says the forcing was corrected."""
         head = f"volume closure on: recharge and runoff multiplied by F = {self.factor:g}, "
         if self.origin == "written":
-            return head + "written by hand in [data.volume_closure]"
+            return head + "written by hand in [data] closure"
         return (
             f"{head}computed against {self.station} over {self.start} to {self.end} "
             f"({self.n_days} days); PBIAS and KGE beta on this window are not independent"
@@ -544,46 +564,43 @@ class VolumeClosure:
 
 
 def volume_closure(
-    options: VolumeClosureOptions,
+    options: ClosureOptions,
     loaded: dict[str, Loaded],
     area_km2: float | None,
     run_window: tuple[date, date] | None,
     outline: object | None = None,
+    gauge_id: str | None = None,
 ) -> VolumeClosure:
-    """F of ``[data.volume_closure]``: the written one, or the one that closes the volume.
+    """F of ``[data] closure``: the written one, or the one that closes the volume.
 
-    A computed F reads the section window, else the run window, else the gauge record.
+    A computed F reads the days of `options`, each missing bound taken from the run, else from
+    the gauge record. `gauge_id` is [site] gauge.
     """
     if "recharge" not in loaded:
         raise ConfigError(
-            '[data.volume_closure] scales the loaded recharge and none is loaded: add "recharge" '
-            "to data.types with its sources",
+            "[data] closure scales the loaded recharge and none was loaded: write [data] recharge",
             code="E102",
         )
-    if options.factor != "gauge":
+    if options.factor is not None:
         return VolumeClosure(float(options.factor), "written")
     recharge = basin_series(loaded["recharge"], outline)
     if recharge is None:
         raise DataError(
-            '[data.volume_closure] factor = "gauge" reads a recharge series and [data.recharge] '
-            "loaded none, write factor = <number>",
+            "[data] closure reads a recharge series and [data] recharge loaded none, write a factor",
             code="E206",
         )
-    gauge = gauge_mm_per_day(loaded.get("hydrometry"), area_km2)
+    station = closure_station(loaded.get("discharge"), options.station, gauge_id)
+    gauge = gauge_mm_per_day(station, area_km2)
     runoff = basin_series(loaded.get("runoff"), outline)
-    if options.window is not None:
-        first, last = options.window.start, options.window.end
-    elif run_window is not None:
-        first, last = run_window
-    else:
-        first, last = gauge.index[0].date(), gauge.index[-1].date()
+    first, last = run_window or (gauge.index[0].date(), gauge.index[-1].date())
+    first, last = options.start or first, options.end or last
     series = [None if s is None else (s.index.values, s.values) for s in (gauge, recharge, runoff)]
     factor = closure_factor(first, last, *series)
     g, water = closure_days(first, last, *series)
     return VolumeClosure(
         factor,
         "gauge",
-        loaded["hydrometry"].records[0].station_id,
+        station.records[0].station_id,
         first,
         last,
         int(g.size),
@@ -592,9 +609,9 @@ def volume_closure(
     )
 
 
-def scaled(item: Loaded, factor: float) -> Loaded:
+def scaled(item: Loaded, factor: float, reason: str = "volume closure") -> Loaded:
     """The loaded variable times ``factor``: stations, grids and rasters, sources marked."""
-    mark = f" x {factor:g} (volume closure)"
+    mark = f" x {factor:g} ({reason})"
     fields = []
     for dataset in item.fields:
         out = dataset.copy()

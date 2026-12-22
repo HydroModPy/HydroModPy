@@ -4,7 +4,7 @@ Every storage law has the same signature
 ``(soil, inflow, demand, ru, alpha) -> (etr, soil_end, excess)``, all terms in mm and rates in
 mm/day, and closes ``soil + inflow = etr + soil_end + excess``. A law that does not read
 ``alpha`` says so in its docstring. ``LAWS`` keys the laws by the ``method`` name of
-``[flow.sinks_sources.recharge.soil]``.
+``[model.soil]``.
 
 The runoff laws: the SCS curve number turns rain into runoff (SCS 1972, with the antecedent
 moisture conversion of Chow et al. 1988), a linear reservoir routes it over ``runoff_time``

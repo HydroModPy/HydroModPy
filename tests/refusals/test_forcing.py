@@ -74,18 +74,14 @@ def test_the_runoff_of_a_lake_with_an_exposed_band_is_refused_E407(scratch):
 
 
 def test_the_subprocess_runner_is_refused_E407(scratch):
-    sim = built(small_model(), scratch, mf6_runner="subprocess")
-    with pytest.raises(SolverError, match='mf6_runner = "subprocess"') as refusal:
+    sim = built(small_model(), scratch, runner="subprocess")
+    with pytest.raises(SolverError, match='runner = "subprocess"') as refusal:
         forcing.begin(sim, lambda step: None, sim.folder)
     assert refusal.value.code == "E407"
 
 
 def test_a_lake_forcing_as_a_ts6_series_is_refused_E407(scratch):
-    options = mf6.Options(
-        name="m",
-        runtime=mf6.Runtime(mf6_outer_dvclose=1e-9, mf6_inner_dvclose=1e-10),
-        process_specific=mf6.ProcessSpecific(lak_forcing_mode="ts6"),
-    )
+    options = mf6.Options(lak_forcing_mode="ts6")
     sim = mf6.build(lake_model(), options, Call.local(scratch))
     with pytest.raises(SolverError, match="TS6 time series") as refusal:
         forcing.begin(sim, lambda step: None, sim.folder)

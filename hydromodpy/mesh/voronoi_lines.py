@@ -21,12 +21,14 @@ keep it consistent (`drop_segment_pair`, `remove_seed`, `remap_chain`,
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 
 import numpy as np
 
+from hydromodpy.errors import MeshError
 from hydromodpy.grid import vertex_keys
 from hydromodpy.mesh.inputs import LineFamily, SizeField, sample
 
@@ -97,6 +99,10 @@ class SizeSampler:
 # one: a lake shore or a barrier does not yield to a geology contact.
 FACE_PRIORITY = ("lakes", "barriers", "geology", "watershed_boundary")
 
+# Share of a line's length above which the clip to the domain warns the user. Below it
+# the cut is rounding noise of a line read on the catchment ring.
+CLIP_WARN_SHARE = 1.0e-3
+
 
 def family_sort_key(spec: LineFamily) -> tuple[int, int, str]:
     """Cell families first, by name; face families by priority, then by name."""
@@ -155,6 +161,106 @@ def _line_key(coords: np.ndarray) -> tuple[float, ...]:
     return (*head, *coords.ravel().tolist())
 
 
+def _clip_line_to_domain(line: object, domain: object) -> list:
+    """Return the in-domain LineString pieces of `line`, preserving its original orientation."""
+    import shapely
+    from shapely.geometry import LineString
+
+    if shapely.covers(domain, line):
+        return [line]
+    pieces = []
+    for part in shapely.get_parts(shapely.line_merge(line.intersection(domain))):
+        if not isinstance(part, LineString) or part.length <= 0.0:
+            continue
+        head = line.project(shapely.Point(part.coords[0]))
+        ahead = line.project(part.interpolate(min(0.5 * part.length, 1.0e-3 * line.length)))
+        advance = ahead - head
+        if line.is_closed:
+            advance %= line.length
+            backwards = advance > 0.5 * line.length
+        else:
+            backwards = advance < 0.0
+        if backwards:
+            part = LineString(part.coords[::-1])
+        pieces.append((head, part))
+    return [part for _, part in sorted(pieces, key=lambda item: item[0])]
+
+
+def _first_cut_place(line: object, removed: object, domain: object) -> tuple[float, float]:
+    """The first place (x, y) [m] along `line` where the domain boundary cuts it."""
+    import shapely
+
+    best = math.inf
+    for part in shapely.get_parts(removed):
+        xy = shapely.get_coordinates(part)
+        nearest = int(np.argmin(shapely.distance(shapely.points(xy), domain)))
+        best = min(best, float(line.project(shapely.Point(xy[nearest]))))
+    pt = line.interpolate(best if math.isfinite(best) else 0.0)
+    return float(pt.x), float(pt.y)
+
+
+def clip_families_to_domain(
+    families: Sequence[LineFamily], domain: object, boundary_tol: float
+) -> tuple[LineFamily, ...]:
+    """Clip every line of `families` that extends outside `domain`, preserving orientation and zones.
+
+    A line covered by `domain` buffered by `boundary_tol` is kept whole: a line within the
+    tolerance outside the domain, a DEM stream cut on the catchment ring, stays one line,
+    never dropped or cut in pieces. The other lines are cut at the domain boundary; a cut
+    longer than `CLIP_WARN_SHARE` of the line warns (`UserWarning`) with its share and its
+    first place. A family that has lines and keeps none after the clip is refused (E301)
+    with the place: check the CRS and the outline. This is the only clip of the build.
+    """
+    import shapely
+
+    cover = domain.buffer(boundary_tol)
+    shapely.prepare(cover)
+    out: list[LineFamily] = []
+    for family in families:
+        kept_lines = []
+        kept_left: list[str] = []
+        kept_right: list[str] = []
+        for index, line in enumerate(family.lines):
+            if shapely.covers(cover, line):
+                parts = [line]
+            else:
+                parts = _clip_line_to_domain(line, domain)
+                cut_share = 1.0 - sum(part.length for part in parts) / line.length
+                if cut_share > CLIP_WARN_SHARE:
+                    x, y = _first_cut_place(line, line.difference(cover), domain)
+                    warnings.warn(
+                        f"{family.name!r}: {100.0 * cut_share:.2f}% of a {line.length:.1f} m "
+                        f"line lies outside the domain and was cut, first at ({x:.3f}, {y:.3f}): "
+                        "check the CRS and the outline",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            for part in parts:
+                kept_lines.append(part)
+                if family.zone_left:
+                    kept_left.append(family.zone_left[index])
+                if family.zone_right:
+                    kept_right.append(family.zone_right[index])
+        if not kept_lines:
+            if not family.lines:
+                continue
+            pt = family.lines[0].interpolate(0.5, normalized=True)
+            raise MeshError(
+                f"{family.name!r}: all {len(family.lines)} line(s) lie outside the domain, "
+                f"first at ({pt.x:.3f}, {pt.y:.3f}): check the CRS and the outline",
+                code="E301",
+            )
+        out.append(
+            replace(
+                family,
+                lines=tuple(kept_lines),
+                zone_left=tuple(kept_left),
+                zone_right=tuple(kept_right),
+            )
+        )
+    return tuple(out)
+
+
 def canonical_lines(
     specs: Sequence[LineFamily],
     frame: LocalFrame,
@@ -164,8 +270,10 @@ def canonical_lines(
 ) -> tuple[list[CanonicalLine], list[SharedStretch], tuple[str, ...]]:
     """Step 1: every line in the local frame, families in priority order, sorted in each.
 
-    Returns the canonical lines, the stretches of face lines that run on an
-    earlier line, and a note per family that lost length along the domain boundary.
+    The lines must already lie in `domain` within `boundary_tol`: the caller clips them
+    once in the world frame (`clip_families_to_domain`), this step does not clip again.
+    Returns the canonical lines, the stretches of face lines that run on an earlier
+    line, and a note per family that lost length along the domain boundary.
     """
     import shapely
 
@@ -177,11 +285,14 @@ def canonical_lines(
     for index, spec in enumerate(specs):
         entries = []
         for k, line in enumerate(spec.lines):
-            coords = shapely.get_coordinates(frame.to_local(line))
+            local_line = frame.to_local(line)
+            parts = [local_line]
             left = zone_names.index(spec.zone_left[k]) if spec.zone_left else -1
             right = zone_names.index(spec.zone_right[k]) if spec.zone_right else -1
-            closed = bool(spec.closed and np.array_equal(coords[0], coords[-1]))
-            entries.append((_line_key(coords), coords, closed, left, right))
+            for part in parts:
+                coords = shapely.get_coordinates(part)
+                closed = bool(spec.closed and np.array_equal(coords[0], coords[-1]))
+                entries.append((_line_key(coords), coords, closed, left, right))
         entries.sort(key=lambda entry: entry[0])
         removed = 0.0
         for _, coords, closed, left, right in entries:

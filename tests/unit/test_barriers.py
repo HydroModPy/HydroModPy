@@ -1,4 +1,4 @@
-"""Flow barriers of [flow.sinks_sources.flow_barriers]: trace, rows, hydchr.
+"""Flow barriers of [model.barriers.<name>]: trace, rows, leakance.
 
 On the n x n unit-quad grid (cell j*n+i at (i, j)) a near-vertical trace at x = 1.01 bars
 the faces (0, 1) and (2, 3) per row of cells. The column has top 10 m, layer 0 bottom 5 m,
@@ -64,10 +64,10 @@ def column_of(
 
 
 def options(**kw) -> BarrierOptions:
-    base = {"enabled": True, "line": CUT, "depths": [7.0], "hydchr": 1e-9}
+    base = {"line": CUT, "depth": [7.0], "leakance": 1e-9}
     base.update(kw)
-    if "base_elevation" in kw and "depths" not in kw:
-        del base["depths"]
+    if "base" in kw and "depth" not in kw:
+        del base["depth"]
     return BarrierOptions.model_validate(base)
 
 
@@ -79,19 +79,19 @@ def rows_of(grid: Grid, column: Column, opts: BarrierOptions, line=None, name="b
 # Layer 0 spans (5, 10], layer 1 spans (0, 5] on the default column.
 SYNTHETIC = [
     # band [4 - 3, 4] = [1, 4]: cuts layer 1 (0, 5] only.
-    (None, None, {"depths": [3.0], "crest_elevation": 4.0}, [(1, 0, 1, 1e-9), (1, 2, 3, 1e-9)]),
+    (None, None, {"depth": [3.0], "crest": 4.0}, [(1, 0, 1, 1e-9), (1, 2, 3, 1e-9)]),
     # band [1, 10] (base 1, crest = cell top 10): cuts both layers.
     (
         None,
         None,
-        {"base_elevation": 1.0},
+        {"base": 1.0},
         [(0, 0, 1, 1e-9), (1, 0, 1, 1e-9), (0, 2, 3, 1e-9), (1, 2, 3, 1e-9)],
     ),
     # band [2, 10]: cuts both layers (layer 1 interval (0, 5] meets [2, 10]).
     (
         None,
         None,
-        {"base_elevation": 2.0},
+        {"base": 2.0},
         [(0, 0, 1, 1e-9), (1, 0, 1, 1e-9), (0, 2, 3, 1e-9), (1, 2, 3, 1e-9)],
     ),
     # botm0 = 3 at cells 1 and 3: layer 1 there spans (0, 3]; band [3.5, 4.5] cuts only
@@ -100,7 +100,7 @@ SYNTHETIC = [
     (
         np.array([5.0, 3.0, 5.0, 3.0]),
         None,
-        {"crest_elevation": 4.5, "depths": [1.0]},
+        {"crest": 4.5, "depth": [1.0]},
         [(0, 0, 1, 1e-9), (1, 0, 1, 1e-9), (0, 2, 3, 1e-9), (1, 2, 3, 1e-9)],
     ),
     # band [12, 15] is above the aquifer: no interval cuts it, the nearest active layer
@@ -108,7 +108,7 @@ SYNTHETIC = [
     (
         None,
         None,
-        {"base_elevation": 12.0, "crest_elevation": 15.0},
+        {"base": 12.0, "crest": 15.0},
         [(0, 0, 1, 1e-9), (0, 2, 3, 1e-9)],
     ),
     # band [-5, -1] is below the aquifer: the nearest active layer from the bottom
@@ -116,32 +116,32 @@ SYNTHETIC = [
     (
         None,
         None,
-        {"base_elevation": -5.0, "crest_elevation": -1.0},
+        {"base": -5.0, "crest": -1.0},
         [(1, 0, 1, 1e-9), (1, 2, 3, 1e-9)],
     ),
     # layer 0 inactive everywhere: only layer 1 can be barred.
     (
         None,
         np.array([[True] * 4, [False] * 4]),
-        {"base_elevation": 12.0, "crest_elevation": 15.0},
+        {"base": 12.0, "crest": 15.0},
         [(1, 0, 1, 1e-9), (1, 2, 3, 1e-9)],
     ),
     # everything inactive: no layer to bar, no rows.
-    (None, np.ones((2, 4), dtype=bool), {"base_elevation": 12.0, "crest_elevation": 15.0}, []),
+    (None, np.ones((2, 4), dtype=bool), {"base": 12.0, "crest": 15.0}, []),
     # per-vertex depths [4, 7] interpolated along the trace: the lower face (s near 0)
     # gets depth ~4 -> band [6, 10] cuts layer 0; the upper face (s near 1) gets ~7 ->
     # band [3, 10] cuts both.
     (
         None,
         None,
-        {"depths": [4.0, 7.0]},
+        {"depth": [4.0, 7.0]},
         [(0, 0, 1, 1e-9), (0, 2, 3, 1e-9), (1, 2, 3, 1e-9)],
     ),
-    # hydchr from k and thickness: k = 2e-4 m/day, thickness 1 m -> 2e-4/86400 1/s.
+    # leakance from K and thickness: K = 2e-4 m/day, thickness 1 m -> 2e-4/86400 1/s.
     (
         None,
         None,
-        {"depths": [7.0], "hydchr": None, "k": 2e-4, "k_unit": "m/day", "thickness": 1.0},
+        {"depth": 7.0, "leakance": None, "K": "2e-4 m/day", "thickness": 1.0},
         [
             (0, 0, 1, 2e-4 / 86400.0),
             (1, 0, 1, 2e-4 / 86400.0),
@@ -165,7 +165,7 @@ def test_trace_weight_on_a_diagonal():
     # A diagonal trace bars a staircase of 10 faces of 1 m; the trace is shorter, so
     # each face hydchr is scaled by L_trace / 10.
     line = LineString([(0.0, 0.3), (6.0, 5.7)])
-    bar = rows_of(unit_grid(6), column_of(6), options(depths=[2.0], hydchr=1e-6), line=line)
+    bar = rows_of(unit_grid(6), column_of(6), options(depth=[2.0], leakance=1e-6), line=line)
     pairs = list(zip(bar.cell_a.tolist(), bar.cell_b.tolist()))
     assert pairs == [
         (0, 6),
@@ -184,44 +184,39 @@ def test_trace_weight_on_a_diagonal():
     np.testing.assert_array_equal(bar.layer, np.zeros(10, dtype=int))
 
 
-def test_disabled_barrier_builds_nothing():
-    assert (
-        barrier_rows([("b", LineString(CUT), options(enabled=False))], unit_grid(2), column_of(2))
-        == ()
-    )
-
-
-@given(k=st.floats(1e-14, 1e-2), thickness=st.floats(0.01, 100.0))
-def test_hydchr_is_k_over_thickness(k, thickness):
+@given(K=st.floats(1e-14, 1e-2), thickness=st.floats(0.01, 100.0))
+def test_leakance_is_k_over_thickness(K, thickness):
     # The barrier characteristic is K / thickness, in 1/s, for any positive K and thickness.
-    opts = options(hydchr=None, k=k, k_unit="m/s", thickness=thickness, thickness_unit="m")
-    assert opts.effective_hydchr() == k / thickness
+    opts = options(leakance=None, K=K, thickness=thickness)
+    assert opts.effective_leakance() == K / thickness
 
 
-def test_effective_hydchr_units():
-    assert (
-        options(hydchr=1.0, hydchr_unit="1/day", depths=[7.0]).effective_hydchr() == 1.0 / 86400.0
-    )
-    assert options(hydchr=None, k=1e-12, thickness=1.0, depths=[7.0]).effective_hydchr() == 1e-12
-    opts = options(
-        hydchr=None, k=2e-4, k_unit="m/day", thickness=100.0, thickness_unit="cm", depths=[7.0]
-    )
-    assert opts.effective_hydchr() == 2e-4 / 86400.0 / 1.0
+def test_effective_leakance_units():
+    assert options(leakance="1 1/day").effective_leakance() == 1.0 / 86400.0
+    assert options(leakance=None, K=1e-12, thickness=1.0).effective_leakance() == 1e-12
+    opts = options(leakance=None, K="2e-4 m/day", thickness="100 cm")
+    assert opts.effective_leakance() == 2e-4 / 86400.0 / 1.0
+
+
+def test_one_depth_is_the_same_as_a_list_of_one():
+    assert options(depth="7 m").depth == options(depth=[7.0]).depth == [7.0]
 
 
 # (options kwargs, fragment) -- the section refusals, all pydantic ValidationError.
 REFUSALS = [
-    ({"line": [[1.0, 2.0]]}, "at least two vertices"),
-    ({"depths": [0.0]}, "depths must be positive"),
-    ({"depths": [1.0], "base_elevation": 41.0}, "exactly one vertical extent"),
-    ({"depths": None}, "exactly one vertical extent"),
-    ({"line": CUT, "line_path": "w.gpkg"}, "exactly one geometry source"),
-    ({"auto": True, "line": CUT}, "auto derives the trace"),
-    ({"hydchr": 1e-9, "k": 1e-12}, "over-specified"),
-    ({"hydchr": None, "k": 1e-12}, "needs a resistance source"),
-    ({"hydchr_unit": "m"}, "accepted for inverse_time"),
-    ({"k_unit": "m"}, "accepted for velocity"),
-    ({"thickness_unit": "1/s"}, "accepted for length"),
+    ({"line": [[1.0, 2.0]]}, "at least two [x, y] points"),
+    ({"line": None}, "line"),
+    ({"depth": [0.0]}, "write it positive"),
+    ({"depth": []}, "write it positive"),
+    ({"depth": [1.0], "base": 41.0}, "depth and base say the same thing"),
+    ({"depth": None}, "give depth below the top, or the base altitude"),
+    ({"leakance": 1e-9, "K": 1e-12}, "leakance and K say the same thing"),
+    ({"thickness": 1.0}, "thickness goes with K, not with leakance"),
+    ({"leakance": None, "K": 1e-12}, "give leakance, or both K and thickness"),
+    ({"leakance": -1e-9}, "greater than or equal to 0"),
+    ({"leakance": "1 m"}, "not inverse_time"),
+    ({"leakance": None, "K": "1 m", "thickness": 1.0}, "not velocity"),
+    ({"thickness": "1 1/s", "leakance": None, "K": 1e-12}, "not length"),
     ({"unknown_key": 1}, "extra_forbidden"),
 ]
 
@@ -240,9 +235,9 @@ def test_no_interior_face_is_refused():
 
 
 def test_wrong_depths_count_is_refused():
-    with pytest.raises(ConfigError, match=r"depths must have 1 value or one per line vertex \(2\)"):
+    with pytest.raises(ConfigError, match=r"depth must have 1 value or one per line vertex \(2\)"):
         barrier_rows(
-            [("b", LineString(CUT), options(depths=[1.0, 2.0, 3.0]))], unit_grid(2), column_of(2)
+            [("b", LineString(CUT), options(depth=[1.0, 2.0, 3.0]))], unit_grid(2), column_of(2)
         )
 
 
@@ -252,17 +247,11 @@ def test_barrier_line_inline():
 
 def test_barrier_line_reads_a_csv(scratch):
     (scratch / "wall.csv").write_text("x,y\n1.01,-0.5\n1.01,2.5\n")
-    line = barrier_line(options(line=None, line_path="wall.csv"), scratch)
+    line = barrier_line(options(line="wall.csv"), scratch)
     assert line.coords[:] == [(1.01, -0.5), (1.01, 2.5)]
-
-
-def test_barrier_line_without_a_source_is_refused():
-    with pytest.raises(ValueError, match="has neither auto, line, nor line_path"):
-        barrier_line(options(auto=True, line=None, line_path=None), Path("/nowhere"))
 
 
 def test_flow_barriers_trait():
     fn = TRAITS["flow_barriers"][1]
     assert fn({"a": options()}) is True
-    assert fn({"a": options(enabled=False)}) is False
     assert fn({}) is False
