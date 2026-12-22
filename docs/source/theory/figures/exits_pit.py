@@ -3,7 +3,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.catchment.drainage.descent import build_descent
+from hydromodpy.terrain.descent import build_descent
 
 NROW, NCOL, SIZE = 3, 3, 10.0
 # Tops in meters. Row 0 is the south row, so north is up on the figure.
@@ -18,13 +18,12 @@ def quad_mesh(nrow, ncol, size):
     return np.column_stack([xx.ravel(), yy.ravel(), np.zeros(xx.size)]), faces
 
 
-vertices, faces = quad_mesh(NROW, NCOL, SIZE)
+_, faces = quad_mesh(NROW, NCOL, SIZE)
 rows, cols = np.divmod(np.arange(NROW * NCOL), NCOL)
 centres = np.column_stack([(cols + 0.5) * SIZE, (rows + 0.5) * SIZE])
 descent = build_descent(
     TOP.ravel(),
     faces,
-    vertices=vertices,
     centroids=centres,
     routable=np.ones(NROW * NCOL, dtype=bool),
 )

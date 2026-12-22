@@ -8,7 +8,6 @@ extend-exclude = [
   "docs/source/_static/**",
   "docs/source/_data/**",
   "docs/source/theory/references.bib",
-  "docs/source/theory/validation_results.json",
   "docs/source/about/affiliations.yaml",
   "docs/build/**",
 ]

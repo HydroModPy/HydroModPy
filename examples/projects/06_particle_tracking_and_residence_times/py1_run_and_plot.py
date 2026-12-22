@@ -1,158 +1,97 @@
-"""Play project.toml in the lab, one step at a time, and look at what each step built: the
-catchment, the DEM, the mesh on the relief, the ten layers and the K the solver will read in
-each. Then solve, keep the model as a run, and draw from the run the water table, the
-seepage and the particles. The travel times of the particles are then counted in a small plot
-of their own.
+"""Play project.toml one step at a time, look at the ten layers and the K the solver reads in
+each, then run the model with its particles and read the travel times of the water.
 
     python py1_run_and_plot.py
 """
 
 # %% Setup
 
+import dataclasses
 from pathlib import Path
 
-import geopandas as gpd
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 import hydromodpy as hmp
 
 HERE = Path(__file__).resolve().parent
-FIGURES = HERE / "summary" / "figures"
-FIGURES.mkdir(parents=True, exist_ok=True)
+SUMMARY = HERE / "summary" / "figures"
+SUMMARY.mkdir(parents=True, exist_ok=True)
+# North to south over the two summits of the box.
+SECTION = [[600300.0, 6195600.0], [600300.0, 6190800.0]]
+YEAR = 365.25 * 86400.0
 
-# %% Open the lab
+# %% The site, the mesh and the Model
 
-# A lab holds the model in memory and plays the steps of a run one at a time. Nothing is
-# built yet: each row of `lab.steps` is a step with its status.
-lab = hmp.Lab(HERE / "project.toml")
-print(lab.steps[["step", "status"]].to_string(index=False))
+project = hmp.config.load(HERE / "project.toml")
+site = hmp.prepare(project, until="site").site
+print(f"{site.name}: {site.shape[1]} x {site.shape[0]} cells of {site.dx:g} m, {site.crs}")
+prepared = hmp.prepare(project)
+model, grid = prepared.model, prepared.grid
+print(f"mesh {grid.shape}, {model.K.shape[0]} layers, recharge {model.recharge.ravel()[0]:.3g} m/s")
 
-# %% The catchment
-
-# `advance` plays every missing step up to the one named. The catchment is cut out of the
-# regional DEM from the outlet, which moves onto the flow network when it lies off it.
-# The box around the catchment is the domain of the model.
-state = lab.advance("build_geographic")
-print(state.geographic)
-
-# %% The DEM
-
-# `load_data` reads the files of [data]. The DEM of the box is a table of heights at 75 m.
-state = lab.advance("load_data")
-print(state.data)
-
-# %% The mesh
-
-# One cell per pixel of the DEM in the box. The mesh says its cells, its area and its extent.
-state = lab.advance("build_mesh")
-print(state.mesh)
-
-# %% The mesh on the relief, before the solve
-
-# `prepare_solver` freezes the model the solver reads. A run stopped there already stores the
-# ground of every cell, so it draws the mesh on the relief. It has no seal yet.
-state = lab.advance("prepare_solver")
-print(state.model)
-before = lab.run(until_step="prepare_solver")
-print(
-    before.figure(
-        "topography",
-        overlays=["mesh", "outline", "outlet"],
-        save=FIGURES / "mesh_on_relief.png",
-    )
-)
-
-# %% The ten layers and their K
-
-# `solve(build_only=True)` writes the MODFLOW 6 model without solving it. Its packages hold
-# what the solver will read: one row per layer and one column per cell. The base is flat at
-# 1000 m, so the aquifer is 120 m thick under the valleys and more than 1300 m under the
-# crests, and each layer is 1.5 times thicker than the one above it. K falls as
-# exp(-depth / 50 m), at the ground for the first layer and at the base of the others. Each value is the mean over the cells
-# of the box.
-built = lab.solve(build_only=True)
-mf6 = built["flow_main::modflow6"].solver_model
-ground = np.asarray(state.model.geometry.column.top).ravel()
-bases = mf6.dis.botm.array
-tops = np.vstack([ground, bases[:-1]])
+# The base is flat at 1000 m, so the aquifer is thin under the valleys and thick under the
+# crests, and K falls as exp(-depth / 50 m). Each value below is the mean over the cells.
+ground = np.asarray(model.column.top)
+bases = np.asarray(model.column.botm)
+tops = np.vstack([ground[None, :], bases[:-1]])
 layers = pd.DataFrame(
     {
         "thickness (m)": (tops - bases).mean(axis=1),
         "base depth (m)": (ground - bases).mean(axis=1),
-        "K (m/s)": mf6.npf.k.array.mean(axis=1),
+        "K (m/s)": model.K.mean(axis=1),
     },
-    index=pd.RangeIndex(1, len(bases) + 1, name="layer"),
+    index=pd.RangeIndex(1, model.K.shape[0] + 1, name="layer"),
 )
 print(layers.to_string(float_format="{:.3g}".format))
 
-# %% Solve and read the water table
+# %% The run of project.toml, with its particles
 
-# `lab.read` solves, then reads a variable of the solve: one row per period, one column per
-# cell. Nothing is written to runs/ yet. The water table is seepage where it reaches the
-# ground.
-head = lab.read("head").to_numpy().ravel()
-seep = head >= ground
+run = hmp.run(project)
+head = np.asarray(run.field("water_table_altitude").values).ravel()
+ground = np.asarray(run.field("ground_altitude").values).ravel()
 print(
     f"water table from {head.min():.1f} to {head.max():.1f} m, mean depth {(ground - head).mean():.1f} m"
 )
-print(f"seepage in {seep.mean() * 100:.1f} % of the cells of the box")
-print(f"discharge at the outlet: {float(lab.read('discharge').squeeze()) * 86400:.0f} m3/day")
+seep = np.asarray(run.field("seepage_mask").values)
+print(f"seepage in {float((seep > 0).mean() * 100):.1f} % of the cells of the box")
+q = run.series("discharge")
+print(f"discharge at the outlet: {float(q.iloc[0]) * 86400:.0f} m3/day")
+balance = run.table("mass_balance")
+print(f"water balance error: {balance['percent_error'].abs().max():.2e} %")
 
-# %% Keep the run
+# %% The figures of the run, asked again from Python
 
-# The run takes the solve of the lab, tracks the particles, then draws the figures and writes
-# the files that project.toml asks for.
-run = lab.run()
-lab.close()
-print(run.name)
-for path in run.figures:
-    print(path)
-
-# %% Two more figures, asked from Python
-
-# `run.figure` takes the keys of a [[display.figure]] table and draws from the sealed run, so
-# nothing is solved again. The pathlines over the water-table depth, then the water table
-# from east to west through the outlet.
-print(
-    run.figure(
-        "watertable_depth",
-        overlays=["outline", "seepage", "pathlines"],
-        limits=[0.0, 100.0],
-        save=FIGURES / "watertable_depth_and_pathlines.png",
-    )
+hmp.figures.map(
+    run, "water_table_depth", overlays=["seepage", "outline"], limits=[0.0, 100.0], line=SECTION
+).savefig(SUMMARY / "depth_and_section.png", dpi=150)
+hmp.figures.section(run, "water_table_altitude", line=SECTION).savefig(
+    SUMMARY / "section_north_south.png", dpi=150
 )
-print(
-    run.figure(
-        "watertable_elevation",
-        type="section",
-        line=[[598500.0, 6193904.0], [602200.0, 6193904.0]],
-        save=FIGURES / "section_west_east.png",
-    )
-)
+hmp.figures.particle_tracks(run).savefig(SUMMARY / "particle_tracks.png", dpi=150)
+hmp.figures.travel_time(run, limits=[1.0, 1000.0]).savefig(SUMMARY / "travel_time.png", dpi=150)
+hmp.figures.residence_times(run).savefig(SUMMARY / "residence_times.png", dpi=150)
 
 # %% The travel times
 
-# The [[export]] blocks of project.toml wrote these files when the run was sealed. The
-# particle tracks are one line per particle, with its travel time in years from its cell to
-# where it leaves the aquifer.
-for path in run.exports:
-    print(path)
-tracks = gpd.read_file(next(path for path in run.exports if path.name == "pathlines.gpkg"))
-years = np.sort(tracks["travel_yr"].to_numpy())
+# One row per particle, with the time from its release to where it leaves the aquifer.
+table = hmp.figures.residence_times_table(run)
+years = np.sort(table["travel_time"].dropna().to_numpy() / YEAR)
 print(
     f"{len(years)} particles, median travel time {np.median(years):.1f} years, "
-    f"mean {years.mean():.1f} years, 90 % leave within {np.quantile(years, 0.9):.0f} years"
+    f"mean {years.mean():.1f} years, 90 % leave within {np.quantile(years, 0.9):.0f} years, "
+    f"{int(table['still_in_aquifer'].sum())} still in the aquifer at the end"
 )
 
-# The share of the particles that are still in the aquifer after a time t, on two log axes.
-# The long tail belongs to the water that goes deep under the crests.
-share = 1.0 - np.arange(1, len(years) + 1) / len(years) + 1.0 / len(years)
-fig, ax = plt.subplots(figsize=(6, 4))
-ax.loglog(years, share, color="navy", lw=2)
-ax.set_xlabel("Travel time (years)")
-ax.set_ylabel("Share of particles still in the aquifer")
-ax.set_title("Residence times, Lasset")
-ax.grid(alpha=0.3, which="both")
-fig.savefig(FIGURES / "residence_times_loglog.png", dpi=150, bbox_inches="tight")
+# %% One change by hand: a K that does not fall with depth
+
+# The exponential profile makes the deep paths under the crests slow. A constant K at the
+# surface value shortens every travel time.
+flat = dataclasses.replace(model, K=np.full_like(model.K, model.params["K"]["catchment"]))
+even = hmp.run(project, model=flat)
+other = hmp.figures.residence_times_table(even)
+flat_years = np.sort(other["travel_time"].dropna().to_numpy() / YEAR)
+print(
+    f"with a constant K: median {np.median(flat_years):.1f} years, "
+    f"90 % within {np.quantile(flat_years, 0.9):.0f} years, longest {flat_years.max():.0f} years"
+)

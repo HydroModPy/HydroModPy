@@ -1,0 +1,222 @@
+# Main CI gate: on every push and every pull request.
+#
+# Jobs, in the order a reader checks them:
+#   ruff      lint and format, with the ruff pin of the dev extra
+#   mypy      type baseline, advisory (a failure warns, never blocks)
+#   tests     unit + refusals + ports + architecture, Python 3.11 to 3.13 on
+#             Linux, and the same four families on Windows and macOS with 3.13
+#   scenarios the chains that run end to end, plus the fast validation, Linux
+#   wheel     build the distributions, install the wheel in a clean venv,
+#             and run `hmp doctor` from it
+#
+# The Whitebox file runs alone, without -n: the native binding calls
+# process::exit and kills a long-lived xdist worker.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MPLBACKEND: Agg
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  ruff:
+    name: Lint / ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # The same pin as the dev extra of pyproject.toml and the pre-commit hook.
+      - name: Install ruff
+        run: pip install "ruff==0.17.6"
+
+      - name: Check lint rules
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
+  mypy:
+    name: Typing / mypy (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install package and mypy
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run mypy baseline
+        run: |
+          set +e
+          mypy hydromodpy
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::mypy advisory baseline failed with exit code $status"
+          fi
+          exit 0
+
+  tests:
+    name: Tests / ${{ matrix.os }} py${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package and test extras
+        shell: bash
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[test,calibration,mesh]"
+
+      # The MODFLOW executables of this machine's system, checked by `hmp doctor`.
+      - name: Install the solver binaries
+        shell: bash
+        run: hmp install-binaries
+
+      # Whitebox runs alone below; the parallel run leaves its file out.
+      - name: Run unit, refusals, ports and architecture
+        shell: bash
+        run: >
+          python -m pytest tests/unit tests/refusals tests/ports tests/architecture
+          --ignore=tests/unit/test_whitebox.py
+          -m "not whitebox"
+          -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
+          --cov --cov-report=xml --cov-fail-under=0
+
+      - name: Run Whitebox alone (serial)
+        shell: bash
+        run: python -m pytest tests/unit/test_whitebox.py --timeout=900 -q
+
+      - name: Upload the coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' && github.event_name != 'pull_request'
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: unit
+          fail_ci_if_error: false
+
+  scenarios:
+    name: Scenarios + fast validation / Linux py3.13
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install package and test extras
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[test,calibration,mesh]"
+
+      - name: Install the solver binaries
+        run: hmp install-binaries
+
+      - name: Run the scenarios
+        run: >
+          python -m pytest tests/scenarios
+          -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
+          --cov --cov-report=xml --cov-fail-under=0
+
+      - name: Upload the coverage
+        if: github.event_name != 'pull_request'
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: scenarios
+          fail_ci_if_error: false
+
+      # PETSc variants wait for nightly.yml; online sources are marked network there.
+      - name: Run the fast validation
+        run: >
+          python -m pytest tests/validation
+          -m "fast and not petsc and not network"
+          -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
+
+      - name: Run the frozen regression
+        run: >
+          python -m pytest tests/regression -m "not whitebox"
+          -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
+
+      - name: Run the frozen regression that needs Whitebox (serial)
+        run: python -m pytest tests/regression -m whitebox --timeout=900 -q
+
+  wheel:
+    name: Package / wheel in a clean venv py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install build tooling
+        run: pip install --upgrade pip "build>=1.2"
+
+      - name: Build wheel and sdist
+        run: python -m build
+
+      - name: Install the wheel in a clean venv
+        run: |
+          python -m venv "$RUNNER_TEMP/hmp-wheel"
+          "$RUNNER_TEMP/hmp-wheel/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/hmp-wheel/bin/pip" install dist/*.whl
+
+      - name: Run hmp from the wheel install
+        run: |
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/hmp-wheel/bin/python" -c "import hydromodpy; print(hydromodpy.__version__)"
+          "$RUNNER_TEMP/hmp-wheel/bin/hmp" --version
+          "$RUNNER_TEMP/hmp-wheel/bin/hmp" doctor -o json

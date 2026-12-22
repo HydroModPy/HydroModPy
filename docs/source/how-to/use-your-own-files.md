@@ -1,138 +1,71 @@
 # Use your own files
 
-HydroModPy reads elevation models, hydrography, geology, structures, forcings
-and observation series from public APIs or from files on disk. When I bring my
-own data, I place the files under the `inputs/` folder of my project and
-declare them in the project configuration.
+A source of `[data]` can read a public service or a file on disk. When I bring my own data, I put
+the files in the project, in `inputs/` for instance, and declare them with `source = "file"`.
+Units are converted to SI when the file is read.
 
-## Where files sit
+## Where a path is read
 
-I store local data files under `<project>/inputs/`. Paths written in the
-configuration are relative to the project root, so they remain valid when the
-project moves or when I share it with a collaborator.
-
-For example, a digital elevation model in `inputs/elevation.tif` is declared
-with `path = "inputs/elevation.tif"`.
-
-HydroModPy resolves relative paths against the project root only. A bare file
-name such as `path = "elevation.tif"` is not looked up in the data folders of
-the workspace. When a bare name is not found at the project root, the run
-stops, and the message gives the form to write.
-
-## Files shared by several projects
-
-A file that several projects of the workspace read, such as a regional
-elevation model or a regional stream network, sits in the data folder of the
-workspace, in the folder of its variable. I name it with `workspace:`, and
-HydroModPy reads it in that folder.
+A relative path is read from the folder of the file that writes it, so a project can move or be
+shared with its `inputs/`. An absolute path is read as it is. A path that starts with `data:` is
+read under the data root, which is the project folder unless you give `--data-root`. Use it for
+files that several projects share.
 
 ```toml
-[[data.dem.sources]]
-source = "file"
-path = "workspace:regional_dem_aber.tif"        # data/dem/regional_dem_aber.tif
-
-[[data.hydrography.sources]]
-source = "file"
-path = "workspace:regional_stream_network.shp"  # data/hydrography/regional_stream_network.shp
+[data]
+dem = { sources = [{ source = "file", path = "inputs/dem.tif" }] }
+hydrography = { sources = [{ source = "file", path = "data:shared/streams.gpkg" }] }
 ```
 
-A station folder is the folder of the variable itself, `path = "workspace:."`.
-It holds `hydrometry_file_LOC.csv`, with the id, x, y, CRS and unit of each
-station, and one chronicle per station,
-`hydrometry_file_<id>_<start>_<end>_<step>.csv`. For hydrometry, recharge and
-runoff, a source without `station_ids` reads the gauge of `[site]`. The files a
-provider cached in the same folder carry the name of the provider, such as
-`hydrometry_hubeau_...`, and this source does not read them.
+The digest of each file that a run reads goes into its `provenance.json`.
 
-When a folder holds two chronicles of one station, a monthly and a daily series
-for example, the run stops and lists them. I then name the one to read, and
-HydroModPy reads it with the location file of its folder.
+## Station series
+
+A series of stations is a CSV with a `datetime` and a `value` column, and a location file beside
+it that says where each station is and in which unit its values are. The location file is
+`<variable>_file_LOC.csv` or `<variable>_custom_LOC.csv`, with the columns `id`, `x`, `y`,
+`crs` and `unit`. Shapefile, GeoPackage and GeoJSON also work.
+
+```text
+id,x,y,crs,unit
+NANCON,389285.9,6816518.7,EPSG:2154,m3/s
+```
+
+```text
+datetime,value
+2000-01-31,2.47
+2000-02-29,1.27
+```
+
+The source names one file, or the folder that holds the series of several stations.
 
 ```toml
-[[data.recharge.sources]]
-source = "file"
-path = "workspace:recharge_file_NANCON_20000101_20021231_M.csv"
+[data.discharge]
+sources = [{ source = "file", path = "inputs/discharge", stations = ["NANCON"] }]
 ```
 
-A named chronicle belongs to one station, the one of `station_ids` or of the
-gauge of `[site]`. A file whose name says another station is refused. After the
-id, a chronicle name holds nothing, a step such as `_D`, or the two dates and the
-step, so `hydrometry_file_NANCON_REA_...` is a chronicle of station
-`NANCON_REA` and never of `NANCON`.
+In a folder, the series of a station is named after the location file and the station, such as
+`discharge_file_NANCON_D.csv`, with the step and optionally the first and last dates. When a
+folder holds two series of one station, the run stops and lists them. Point `path` at the one to
+read. A series of the whole catchment, such as
+the discharge, reads the station named by {toml}`site.gauge`. `hmp explain data.discharge.sources`
+lists the other keys, such as the names of your columns.
 
-The name does not depend on where the project sits in the workspace, and it
-follows `[workspace] data_dir` when the data folder lives elsewhere, on a shared
-disk for example. A run writes the same form in its frozen configuration and in
-its manifest, so the index of the project lists the file under this name with
-its digest. The parameter reference gives the folder on the card of each key
-that accepts a workspace name.
+## A file behind a URL
 
-A path cannot start with a URL scheme such as `https://`. When data reside on
-a remote server, I declare them with `source = "url"` instead.
-
-## The `file` source
-
-Local files are declared with `source = "file"`. This source replaces the
-earlier `source = "custom"` and works for rasters, vector layers, tabular
-data and station chronicle folders.
+`source = "url"` reads one file on a server. It applies to the data read from a single file, such
+as a DEM, a geology map or a stream network.
 
 ```toml
-[[data.dem.sources]]
-source = "file"
-path = "inputs/elevation.tif"
+[data]
+dem = { sources = [{ source = "url", url = "https://example.org/dem.tif", sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", license = "CC-BY-4.0" }] }
 ```
 
-The `file` source reads files directly from disk without copying them into the
-data cache. Before the run begins, HydroModPy calculates the SHA-256 digest of
-each input file to record its provenance in the run manifest and seal.
+The file is downloaded into the data cache and read from there afterwards. HTTPS is accepted as
+it is. Plain HTTP needs the `sha256` of the file. Give a `license` if you want
+{doc}`hmp publish <../get-started/share-a-simulation>` to copy the file.
 
-If an older configuration still writes `source = "custom"`, `hmp doctor --fix-config`
-rewrites it to `source = "file"`.
+## Check what was read
 
-## The `url` source
-
-When a file is hosted online, I can declare it directly with `source = "url"`.
-The `url` source applies to variables that are read from a single file, such as
-digital elevation models, geology rasters or vectors, stream networks, structures,
-and single-file climate grids.
-
-```toml
-[[data.dem.sources]]
-source = "url"
-url = "https://example.org/data/dem.tif"
-sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-```
-
-The URL source downloads the remote file once into the local data cache under
-`data/<variable>/` and creates an accompanying JSON sidecar. The simulation run
-then reads the cached file in the same way as a local `file` source.
-
-HTTPS is accepted directly. An unencrypted HTTP URL is accepted only when I pin
-its expected SHA-256 digest with the `sha256` parameter.
-
-When a download is already cached, HydroModPy sends a HEAD request to check the
-remote ETag and Last-Modified headers before downloading again. If the headers
-match, or if the pinned SHA-256 digest is already present in the cache, the
-cached file is reused without downloading.
-
-Network downloads are constrained by execution bounds. The default byte limit
-is 2 GiB. Private network IP addresses are refused unless the host is
-explicitly permitted with the `--allow-host` command-line flag or the execution
-environment.
-
-## Elevation model declaration
-
-In earlier versions, a digital elevation model was declared through
-`dem_init_path` under `[geographic.catchment]`. This parameter has been removed.
-
-The elevation model is now declared under `[[data.dem.sources]]` with
-`source = "file"` or `source = "url"`.
-
-```toml
-[[data.dem.sources]]
-source = "file"
-path = "inputs/dem.tif"
-```
-
-The pre-processing pipeline resolves the digital elevation model from this
-table and passes the resolved path to the catchment delineation steps.
+`hmp run project.toml --until data` loads the sources and stops before the mesh, so a wrong path
+or column shows in a few seconds. `hmp overview project.toml` draws what was loaded.

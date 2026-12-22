@@ -1,85 +1,50 @@
 # Example 09: nitrate in the aquifer of an agricultural catchment
 
-The Kervidy catchment at Naizin (Morbihan), 5.0 km² of farmland cut out of a 25 m DEM, in a box
-of 134 by 165 cells. A synthetic drought year 2003 in 52 weekly stress periods: 2 mm/day of
-recharge in January, February, November and December, and none from March to October. The
-aquifer sits on a flat base at sea level, about 100 m under the valley, cut in ten layers that
-thicken with depth. K and Sy fall with depth, and every cell drains at the ground surface. The
-nitrate starts at 100 mg/L in the whole aquifer, the recharge brings 50 mg/L, and it decays with
-a mean life of two years. MODFLOW 6 solves the flow, its transport model GWT carries the nitrate
-and its particle tracking PRT gives the travel time of the water. A run takes about 20 minutes.
-
-## The files
-
-- `project.toml`: the model, its figures and its exports.
-- `py1_run_and_plot.py`: plays `project.toml` step by step in a `hmp.Lab`. It draws the recharge,
-  the runoff and the gauged discharge of 2003, then the mesh on the relief, and prints for each
-  of the ten layers its thickness, K and Sy as MODFLOW 6 will read them. It then solves and keeps
-  the model as a run. From the run it prints the water table, the seepage and the discharge week
-  by week, draws the nitrate of the seepage cells of each week as a box beside the recharge, asks
-  the run for a map of that nitrate every four weeks and stitches the maps into an animated GIF.
-  It ends with the travel times of the particles.
-
-The DEM, the mapped streams of BD Topage, the discharge gauged at the outlet (station `KERVIDY`)
-and the runoff are read from the shared `data/` folder of the workspace, by a `workspace:` name.
-The recharge is written in `project.toml`.
-
-## Commands
+How fast does nitrate leave an aquifer through its streams when the recharge stops? The
+Kervidy catchment at Naizin (Morbihan), 5.0 km2 of farmland cut out of a 25 m DEM, in a box of
+134 by 165 cells. A synthetic drought year 2003 in 52 weekly periods: 2 mm/day of recharge in
+January, February, November and December, none from March to October. The aquifer sits on a
+flat base at sea level, in ten layers, with K and Sy falling with depth. The nitrate starts at
+100 mg/L, the recharge brings 50 mg/L, and it decays with a mean life of two years. MODFLOW 6
+solves the flow, its GWT model carries the nitrate and its PRT model tracks 2000 particles.
 
 From this folder:
 
 ```bash
+hmp check project.toml
 hmp run project.toml
 python py1_run_and_plot.py
-hmp export naizin_example_09 --list
 ```
 
-Run the file twice and nothing is computed the second time. The script keeps a run of its own
-each time it is played, so it writes the next version, `naizin_example_09_v2`, and takes as long
-as `hmp run`.
+The run takes about three quarters of an hour: MODFLOW 6 solves the flow three times, alone,
+then beside GWT, which is the longest part, then beside PRT. The script reads the run back and
+solves nothing again. It prints the forcing, the ten layers, the water table, the seepage and
+the discharge week by week, and the nitrate and travel times below.
 
-The run is long because the box holds 221 100 cells and 52 weeks, and MODFLOW 6 solves the flow
-three times: alone in about 4 minutes, then beside GWT and beside PRT in about 6 minutes each.
+## What one sees
+The water table runs from 86.7 to 136.2 m. The simulated discharge is 0.038 m3/s on average,
+between 0.005 and 0.120 m3/s, and the water balance closes within 0.007 %. The streams shrink as
+the drought goes on: the seepage cells go from about 5 % of the catchment in the wet season to
+0.5 % at the end of October, while the mean water-table depth goes from about 2 m to 6.8 m.
 
-## The model
+The gauge runs dry from July to November and the model does not: it keeps 0.005 to 0.01 m3/s.
+It also misses the winter peaks. The NSE of the log discharge is 0.20. The recharge is synthetic
+while the gauge is that of the real 2003, so this score says nothing about K and Sy.
 
-The first week is solved in steady state under the mean recharge of the year, 0.65 mm/day, so
-the drought starts from a water table in balance. K is 5e-5 m/s at the ground and falls with
-depth, faster under the hills: its decay length is 15 m where the ground stands at 93 m or lower
-and 1 m where it stands at 136 m or higher, down to 1e-8 m/s. Sy is 0.02 at the ground and falls
-the same way, with a decay length of 30 m in the valley and 10 m on the hills, down to 0.001.
-The first layer takes both at the ground, and each layer below at its base. The runoff is a
-tenth of the recharge. It does not enter the aquifer and is added to the drain flow to give the
-discharge.
+The mean nitrate of the seepage cells is 98 mg/L in early January and 74 mg/L in early March,
+diluted by the recharge. It then falls slowly through the dry months, 68 mg/L at the end of May
+and 56 mg/L at the end of October, because the old water decays. The second wet season brings
+it to 49 mg/L at the end of December.
 
-## The nitrate
-
-The nitrate is written in kg/m3 in `project.toml`, 0.1 for 100 mg/L, and the figures draw it in
-mg/L. GWT counts time in seconds, so the decay rate is 1.5855e-8 /s for a mean life of two years
-and the diffusion is 1e-10 m²/s. The longitudinal dispersivity is 5 m, and the transverse ones
-are ratios of it, 0.5 across and 0.05 down. No porosity is given, so each cell takes its Sy as
-porosity, and HydroModPy warns about it. The nitrate of the seepage cells falls from 96 mg/L to
-76 mg/L over the wet weeks of the winter, then by about 0.6 mg/L a week through the dry months
-as the old water decays, down to 50 mg/L in December.
-
-## The particles
-
-PRT tracks forward only. One particle starts in each of 2000 columns spread over the box and
-travels with the flow until it leaves the aquifer, most of them in a seepage cell. After the last
-week the particles go on with the flow of December. The travel time of a particle is the time its
-water needs to reach the stream from the cell where it entered. Half of the particles leave
-within 0.8 years and nine in ten within 2 years.
+The travel time of a particle is the time its water needs to reach a stream from the cell where
+it entered. Half of the particles leave within 0.74 year and nine in ten within 2.3 years, so
+most of the water that feeds the streams is young.
 
 ## What a run writes
-
-- `runs/naizin_example_09/figures/`: the catchment card, the mesh on the topography, the
-  simulated discharge against the gauge, the weekly water budget, the water-table depth with the
-  seepage cells at the end of October, the share of the year each cell seeps, the nitrate of the
-  seepage cells in January and in October, a section of the nitrate from west to east in
-  October, and the map of the travel time of each cell under the pathlines of the particles.
-- `runs/naizin_example_09/exports/`: the catchment and the mapped streams as GeoPackage, the
-  water table, its depth and the seepage cells of the end of October as GeoTIFF, the nitrate of
-  the seepage cells at the end of the year as GeoTIFF, the simulated and
-  gauged discharge and the budget as CSV, and the particle tracks as GeoPackage, one line per
-  particle with its travel time in years. Every file opens in QGIS or a spreadsheet.
-- `summary/`: the figures and the animation the script draws, outside the sealed run.
+- `runs/naizin_example_09/figures/`: the catchment card, the mesh on the relief, the discharge
+  against the gauge, the weekly budget, the water-table depth, the seepage frequency, the
+  nitrate of the seepage cells and a section of it, and the travel time of each cell.
+- `runs/naizin_example_09/exports/`: the catchment and the streams as GeoPackage, the fields as
+  GeoTIFF, the discharge, the records and the budget as CSV, and the pathlines as GeoPackage,
+  one line per particle with its travel time in seconds.
+- `summary/figures/`: the nitrate week by week and the June map that the script draws.

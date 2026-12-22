@@ -1,24 +1,16 @@
-# Include important documentation files
+# Files the sdist carries beside the package: the documents a reader needs.
 include README.md
 include LICENSE
 include NOTICE
 include CITATION.cff
 include pyproject.toml
 
-# Exclude compiled Python files
+# Exclude compiled Python files and the checkouts of tools and tests.
 global-exclude *.py[cod]
 global-exclude __pycache__
-global-exclude *.so
 global-exclude .DS_Store
-
-# Exclude development and test files
-exclude .gitignore
 recursive-exclude tests *
 recursive-exclude .git *
 recursive-exclude .venv *
-
-# Solver binaries are downloaded lazily into ~/.cache/hydromodpy/bin/.
-# Never ship MODFLOW/MODPATH/MT3D-USGS executables inside the wheel.
-prune bin
-recursive-exclude bin *
-global-exclude mf6 mf6.exe mfnwt mfnwt.exe mp6 mp6.exe mp7 mp7.exe mt3dusgs mt3dusgs.exe
+recursive-exclude docs *
+recursive-exclude examples *

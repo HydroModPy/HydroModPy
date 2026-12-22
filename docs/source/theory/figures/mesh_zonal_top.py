@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.path import Path
 
-from hydromodpy.mesh.cells.zonal_stats import zonal_top
+from hydromodpy.mesh.cells import zonal_top
 
 # A DEM of 5 m pixels: a V-shaped valley with a channel incised 2 m along it.
 PIXEL, N = 5.0, 24
@@ -34,19 +34,22 @@ centroid = (
 )
 common = {
     "labels": labels,
+    "active": np.array([True]),
     "dem": dem,
     "transform": None,
     "out_shape": dem.shape,
     "centroid_top": np.array([centroid]),
+    "nodata": -9999.0,
     "hillslope_stat": "median",
     "channel_stat": "min",
+    "min_pixels": 3,
     "spike_guard_tol_m": 0.0,
 }
 with_channel = zonal_top(channel_mask=channel, **common).top[0]
 without_channel = zonal_top(channel_mask=None, **common).top[0]
 
 fig, (plan, values) = plt.subplots(1, 2, figsize=(6.4, 3.4), gridspec_kw={"width_ratios": [1.2, 1]})
-image = plan.imshow(
+plan.imshow(
     dem, origin="lower", extent=(0, N * PIXEL, 0, N * PIXEL), cmap="Greys_r", vmin=47, vmax=58
 )
 plan.contourf(X, Y, channel.astype(float), levels=[0.5, 1.5], colors=["C0"], alpha=0.55)
@@ -54,13 +57,11 @@ plan.fill(*hexagon.T, fc="none", ec="C1", lw=2.0)
 plan.plot(*centre, "o", color="C1", ms=6)
 plan.plot(X[inside], Y[inside], ".", color="C1", ms=2)
 plan.set_title("The cell, its pixels, the channel", fontsize=10)
-plan.set_xticks([])
-plan.set_yticks([])
+plan.set(xticks=[], yticks=[])
 for side in plan.spines.values():
     side.set_visible(False)
 
-in_cell = dem[inside]
-is_channel = channel[inside]
+in_cell, is_channel = dem[inside], channel[inside]
 jitter = np.random.default_rng(0).uniform(-0.25, 0.25, in_cell.size)
 values.plot(
     jitter[~is_channel], in_cell[~is_channel], ".", color="C6", ms=3, label="hillslope pixel"
@@ -72,8 +73,7 @@ for level, text, color, style in [
     (with_channel, "zonal min of the channel pixels", "C0", "-"),
 ]:
     values.axhline(level, color=color, ls=style, lw=1.8, label=f"{text}: {level:.1f} m")
-values.set_xticks([])
-values.set_xlim(-0.6, 0.6)
+values.set(xticks=[], xlim=(-0.6, 0.6))
 values.set_ylabel(r"elevation (m)")
 values.set_title(r"Three candidate tops $z_{\mathrm{top},c}$", fontsize=10)
 values.legend(loc="upper center", bbox_to_anchor=(0.45, -0.04), fontsize=7.5, frameon=False)

@@ -1,3 +1,13 @@
+"""Check a developer environment beyond what `hmp doctor` says.
+
+`hmp doctor` reads the dependencies of the installed distribution, the solver
+binaries, PROJ, the disk and the runs. It does not check that this checkout is
+the one installed, in editable mode, nor the modules of the test and docs extras. This
+script checks those, so a contributor sees a missing extra before the CI does.
+
+    python install/verify_dev_env.py --require-docs --require-tests
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -11,10 +21,11 @@ from urllib.request import url2pathname
 
 CORE_MODULES = (
     "duckdb",
-    "pandera",
+    "flopy",
     "zarr",
     "xugrid",
 )
+"""A few of the runtime dependencies, to tell an install from a bare import."""
 
 DOC_MODULES = (
     "myst_parser",
@@ -23,13 +34,11 @@ DOC_MODULES = (
 )
 
 TEST_MODULES = (
-    "coverage",
-    "jsonschema",
+    "hypothesis",
     "pytest",
     "pytest_cov",
     "pytest_timeout",
     "xdist",
-    "yaml",
 )
 
 
@@ -45,17 +54,15 @@ def _file_url_to_path(url: str) -> Path | None:
     if parsed.scheme != "file":
         return None
 
-    path_text = url2pathname(unquote(parsed.path))
+    text = url2pathname(unquote(parsed.path))
     if parsed.netloc and parsed.netloc != "localhost":
-        path_text = f"//{parsed.netloc}{path_text}"
-    if os.name == "nt" and len(path_text) >= 3 and path_text[0] == "/" and path_text[2] == ":":
-        path_text = path_text[1:]
-    return Path(path_text)
+        text = f"//{parsed.netloc}{text}"
+    if os.name == "nt" and len(text) >= 3 and text[0] == "/" and text[2] == ":":
+        text = text[1:]
+    return Path(text)
 
 
-def editable_root_from_distribution(
-    distribution: metadata.Distribution,
-) -> Path | None:
+def editable_root_from_distribution(distribution: metadata.Distribution) -> Path | None:
     raw = distribution.read_text("direct_url.json")
     if not raw:
         return None
@@ -78,13 +85,13 @@ def editable_root_from_distribution(
 
 
 def missing_modules(module_names: tuple[str, ...]) -> list[str]:
-    return [module_name for module_name in module_names if find_spec(module_name) is None]
+    return [name for name in module_names if find_spec(name) is None]
 
 
 def collect_issues(
     *,
     dist_name: str,
-    expected_editable_root: Path | None,
+    expected_editable_root: Path,
     require_docs: bool,
     require_tests: bool = False,
 ) -> tuple[str | None, Path | None, list[str]]:
@@ -97,23 +104,23 @@ def collect_issues(
     except metadata.PackageNotFoundError:
         issues.append(
             f"{dist_name!r} is not installed as a distribution in this environment. "
-            "A source checkout import can mask this when the current directory is the repository root."
+            "A source checkout import can mask this when the current directory is the "
+            "repository root."
         )
         distribution = None
     else:
         version = distribution.version
-        if expected_editable_root is not None:
-            editable_root = editable_root_from_distribution(distribution)
-            if editable_root is None:
-                issues.append(
-                    f"{dist_name!r} is installed, but not as an editable checkout with "
-                    "PEP 660 direct_url metadata."
-                )
-            elif editable_root != expected_editable_root:
-                issues.append(
-                    f"{dist_name!r} is editable, but points to {editable_root} instead of "
-                    f"the expected repository root {expected_editable_root}."
-                )
+        editable_root = editable_root_from_distribution(distribution)
+        if editable_root is None:
+            issues.append(
+                f"{dist_name!r} is installed, but not as an editable checkout with "
+                "PEP 660 direct_url metadata."
+            )
+        elif editable_root != expected_editable_root:
+            issues.append(
+                f"{dist_name!r} is editable, but points to {editable_root} instead of "
+                f"the expected repository root {expected_editable_root}."
+            )
 
     missing_core = missing_modules(CORE_MODULES)
     if missing_core:
@@ -137,16 +144,12 @@ def main(argv: list[str] | None = None) -> int:
         description="Verify that a HydroModPy developer environment is fully installed."
     )
     parser.add_argument("--dist-name", default="hydromodpy")
-    parser.add_argument("--expected-editable-root", default=None)
+    parser.add_argument("--expected-editable-root", default=Path(__file__).parents[1])
     parser.add_argument("--require-docs", action="store_true")
     parser.add_argument("--require-tests", action="store_true")
     args = parser.parse_args(argv)
 
-    expected_root = (
-        _resolve(Path(args.expected_editable_root).expanduser())
-        if args.expected_editable_root
-        else None
-    )
+    expected_root = _resolve(Path(args.expected_editable_root).expanduser())
 
     version, editable_root, issues = collect_issues(
         dist_name=args.dist_name,
@@ -160,16 +163,12 @@ def main(argv: list[str] | None = None) -> int:
         for issue in issues:
             print(f"  - {issue}")
         print("")
-        print("Recreate or repair the environment with:")
-        extras = []
+        print("Repair the environment with:")
+        extras = ["test"] if args.require_tests else []
         if args.require_docs:
             extras.append("docs")
-        if args.require_tests:
-            extras.append("test")
-        if extras:
-            print(f'  pip install -e ".[{",".join(extras)}]"')
-        else:
-            print("  pip install -e .")
+        extras.append("dev")
+        print(f'  pip install -e ".[{",".join(extras)}]"')
         return 1
 
     detail = f"{args.dist_name} {version or '?'}"

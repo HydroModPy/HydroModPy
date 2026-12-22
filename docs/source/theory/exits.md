@@ -6,15 +6,13 @@ reaches the ground, a fixed head at the sea, a stream that routes what it
 receives, a lake that stores it. The laws are those of MODFLOW. These pages give
 the way HydroModPy builds each exit, and how the cells where the water table
 reaches the surface become a simulated network. The keys of a routed network and
-of a lake are in {doc}`../reference/parameters/flow/sinks_sources/sfr` and
-{doc}`../reference/parameters/flow/sinks_sources/lakes`.
+of a lake are in {toml}`model.streams` and {toml}`model.lakes`.
 
 :::{note}
-**Scope.** MODFLOW 6 builds every exit below. MODFLOW-NWT builds the drains, the
-sea, the side heads and the evapotranspiration package, and no stream, lake or
-water mover: a file that declares a stream network or a lake with another solver in
-{toml}`solver.backend` is refused when it is read, with the solvers that honor it. The Boussinesq solver has its own surface exchange, on
-{doc}`boussinesq`.
+**Scope.** MODFLOW 6 builds every exit below. MODFLOW-NWT builds the drains, the sea, the side
+heads and the evapotranspiration package, and no stream, lake or water mover: a file that
+declares a stream network or a lake with another solver in {toml}`solver.name` is refused when
+it is read. The Boussinesq solver has its own surface exchange, on {doc}`boussinesq`.
 :::
 
 ::::{dropdown} Notation of this page
@@ -31,12 +29,12 @@ m³/s, a flux per unit of area in m/s. Every symbol of the site is on
 
 | Exit | Law | MODFLOW 6 | MODFLOW-NWT | Switched on by | Page |
 |---|---|---|---|---|---|
-| Drain at the ground surface | one-sided, head dependent | DRN | DRN | a `[flow.bc.drainage]` table | {doc}`exits/drains-and-et` |
-| Evapotranspiration from the water table | linear in depth | EVTA | EVT | a `[flow.sinks_sources.etp]` table, or a negative recharge | {doc}`exits/drains-and-et` |
-| Sea | fixed head | CHD | BAS and CHD | a `[flow.bc.ocean]` table | {doc}`exits/head-boundaries` |
-| River head, lateral heads | fixed head | CHD | lateral heads only | a `[flow.bc.stream]` table, `[flow.bc.west_side]` and the other sides | {doc}`exits/head-boundaries` |
-| Lake or reservoir | storage, head dependent bed and banks | LAK | none | a `[flow.sinks_sources.lakes.<id>]` table | {doc}`exits/lakes` |
-| Stream network | routed flow, head dependent streambed | SFR | none | a `[flow.sinks_sources.sfr.<id>]` table | {doc}`exits/streams-and-mover` |
+| Drain at the ground surface | one-sided, head dependent | DRN | DRN | {toml}`model.drain` | {doc}`exits/drains-and-et` |
+| Evapotranspiration from the water table | linear in depth | EVTA | EVT | {toml}`model.evapotranspiration`, a soil, or a negative recharge | {doc}`exits/drains-and-et` |
+| Sea | fixed head | CHD | CHD | `[model.boundaries.ocean]` | {doc}`exits/head-boundaries` |
+| River head, side heads | fixed head | CHD | CHD | {toml}`model.boundaries` | {doc}`exits/head-boundaries` |
+| Lake or reservoir | storage, head dependent bed and banks | LAK | none | {toml}`model.lakes` | {doc}`exits/lakes` |
+| Stream network | routed flow, head dependent streambed | SFR | none | {toml}`model.streams` | {doc}`exits/streams-and-mover` |
 | Transfer between exits | a rule on a provider flow | MVR | none | a mover key of an exit | {doc}`exits/streams-and-mover` |
 
 Wells are a prescribed flux and not an exit. Recharge is not an exit either, but
@@ -63,35 +61,28 @@ count as flowing streams is on {doc}`exits/simulated-network`.
 
 The order matters, because each exit masks the others.
 
-1. The lake cells are made inactive in their top layers, so that every other
-   exit sees the aquifer without them.
-2. The fixed heads are placed: sea, river, sides.
-3. The descent $D$ is built from the model top, the fixed-head cells and the
+1. The lake cells are made inactive in their top layers, so that every other exit sees the
+   aquifer without them.
+2. The descent $D$ is built from the model top, the fixed-head cells and the lakes.
+3. The fixed heads are placed: sea, named heads, sides.
+4. The drains are written on every cell, minus the sea, the named heads, the reaches and the
    lakes.
-4. The recharge and the evapotranspiration are written, with no recharge on a
-   lake cell.
-5. The drains are written on every cell, minus the cells that host a reach or a
-   lake bed.
-6. The lake, then the stream network, then the water mover, which names the
-   packages above.
-
-In the code: `run_pre_processing`.
+5. The recharge and the evapotranspiration are written, with no recharge on a lake cell.
+6. The lake, then the stream network, then the water mover, which names the packages above.
 
 (exits-budget)=
 ## The budget closes
 
-The budget is the one of MODFLOW: each package reports its flow into the cells,
-$\Phi_{n,p}$, positive into the aquifer, and the terms close against the change
-of storage. The solver prints the percent discrepancy of the sum, and the
-options that bound it are on {doc}`solvers`. The budget terms are those of
-{cite:t}`langevin2017`. The input of each package is in the
+The budget is the one of MODFLOW: each package reports its flow into the cells, $\Phi_{n,p}$,
+positive into the aquifer, and the terms close against the change of storage. The solver prints
+the percent discrepancy of the sum, and the options that bound it are on {doc}`solvers`. The
+budget terms are those of {cite:t}`langevin2017`. The input of each package is in the
 [MODFLOW 6 input and output guide](https://modflow6.readthedocs.io/en/latest/mf6io.html).
 
-HydroModPy stores the terms as `recharge`, `evapotranspiration`, `drain`,
-`drain_to_mover`, `stream`, `lake`, `constant_head`, `well` and `storage`. The
-part of the drain handed to the mover leaves the aquifer through its own record
-and enters the stream or the lake as water from the mover, so the package budgets
-of SFR and LAK close the rest.
+HydroModPy stores each term as a field, `budget_drain` or `budget_lake` for instance. The part
+of the drain handed to the mover leaves the aquifer through its own field,
+`budget_drain_to_mover`, and enters the stream or the lake as water from the mover, so the
+package budgets of SFR and LAK close the rest.
 
 ## Assumptions common to every exit
 
@@ -113,27 +104,6 @@ exits/lakes
 exits/streams-and-mover
 exits/simulated-network
 ```
-
-## Parameters of this page
-
-```{hmp-params}
-flow.bc.<name>.enabled
-flow.sinks_sources.recharge.enabled
-solver.backend
-```
-
-Example 04 declares the drains alone:
-
-```{hmp-resolved} flow.bc
-:config: 04_streamflow_intermittence_in_transient/project.toml
-```
-
-## In the code
-
-| What | Where |
-|---|---|
-| The order of the build | `hydromodpy/solver/modflow6/build.py` |
-| What a file may say about an exit | `hydromodpy/model/boundaries/boundary_condition_registry.py`, `hydromodpy/model/sinks_sources/` |
 
 ## See also
 

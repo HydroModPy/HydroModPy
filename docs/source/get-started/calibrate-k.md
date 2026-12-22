@@ -1,93 +1,99 @@
-# Calibrate K on a network
+# Calibrate K on a stream network
 
-```{hmp-task}
-Task
-: Move K until the stream network the water table sustains matches the mapped one.
+In a steady state, how far up the valleys the streams reach depends on K / R, the hydraulic
+conductivity over the recharge. The recharge is known, so the mapped stream network gives K,
+and the storage plays no part. Example 13 of the repository fits exactly that on the Nançon
+catchment, then fits Sy on the gauged discharge. This page walks through it.
 
-Time
-: About a minute for the search, 14 steady solves.
-
-Needs
-: The files of example 10. The network map is a file of the example, so nothing is downloaded.
-
-Gives
-: The best K, a full run at that K with its figures, and a trace of the search.
-```
-
-Example 10 models the Urse catchment, an Alpine headwater with no gauge. The only thing to match
-is the mapped stream network. The search moves K alone until the cells where the water table
-reaches the ground fall on the mapped reaches. The map is a target. It scores the model and
-never enters it. {doc}`../understand/how-sure` says what the result can and cannot tell.
-
-## What can be calibrated
-
-`hmp config targets` lists the parameters a calibration can move, with their current value,
-unit and the path they write to. It loads the file and solves nothing. On example 10:
-
-```{literalinclude} /_static/figures/calibrate/targets.txt
-:language: text
-```
-
-A parameter you move gets a `[calibration.parameters.<name>]` table with a pair of bounds. The
-search is in log space.
+The mapped streams are a target. They score the model and never enter it as an input.
 
 ## The file
 
-`run_calibration_k.toml` inherits `project.toml` and writes only the search. K goes from one
-to a thousand times the recharge, and a bisection closes on the K where the gap between the two
-networks changes sign.
+From the folder of example 13, `examples/projects/13_calibration_on_the_streams_then_the_discharge/`:
 
-```{hmp-toml}
-:file: 10_coupling_with_land_surface_model_pyhelp/run_calibration_k.toml
+```toml
+[calibration]
+name = "nancon_calibration"
+max_budget_error = 1.0
+
+[calibration.parameters.K]
+bounds = ["1e-6 m/s", "1e-3 m/s"]
+scale = "log"
+
+[calibration.targets.streams]
+observed = "data.hydrography"
+metric = "distance_gap"
+
+# K, alone on the streams, in a steady state under the mean recharge. The gap between the
+# simulated and the mapped streams has a sign, so a bisection finds where it is zero.
+[[calibration.phases]]
+name = "conductivity"
+parameters = ["K"]
+targets = ["streams"]
+regime = "steady"
+method = "bisection"
 ```
 
-An output is a simulated quantity paired with its observation. The tables of the network output
-carry the choices that matter.
+- `[calibration.parameters.<name>]` declares one unknown: its {toml}`bounds|calibration.parameters.K.bounds`, the
+  {toml}`scale|calibration.parameters.K.scale` of the search (`"log"` for a conductivity), and the {toml}`key|calibration.parameters.K.key` of the project
+  it writes. Unset, the key is `model.<name>`, so `K` writes {toml}`model.K`.
+- `[calibration.targets.<name>]` declares what is compared: {toml}`observed|calibration.targets.streams.observed` names a record
+  of `[data]` (`"data.hydrography"` for the mapped streams, `"data.discharge"` for the gauge),
+  and {toml}`metric|calibration.targets.streams.metric` says how a miss is counted, a name of the metrics
+  (`distance_gap`, `distance_mean`, `nse_log`, ...). A series target adds
+  {toml}`stations|calibration.targets.streams.stations`, {toml}`period|calibration.targets.streams.period` and {toml}`check_period|calibration.targets.streams.check_period`, the days scored but not fitted.
+- `[[calibration.phases]]` is one step of the search: the {toml}`parameters|calibration.phases.parameters` it moves, the
+  {toml}`targets|calibration.phases.targets` it scores (a list, or a table of weights), its {toml}`regime|calibration.phases.regime`, its
+  {toml}`method|calibration.phases.method` and its {toml}`max_trials|calibration.phases.max_trials`. {toml}`after|calibration.phases.after` names the phase that must end
+  first, and the values a phase finds are kept for the next ones unless
+  {toml}`keep_fixed|calibration.phases.keep_fixed` is false. {doc}`../how-to/write-calibration-phases` shows more shapes.
 
-- {toml}`map|calibration.outputs.<name>.map` is the mapped network. `complete` is every reach.
-  A file that also gives `permanent`, the reaches that never dry, makes a two-bound search.
-- {toml}`model|calibration.outputs.<name>.model` says how the model draws its own network, with
-  the weight of each cell and the flow a reach must carry to count.
-- {toml}`verdict|calibration.outputs.<name>.verdict` says when the result holds. A distance
-  above the validity length logs a warning, or stops the run with `on_invalid = "error"`.
-  {doc}`../theory/downslope-distance` gives the criterion.
-
-A block scores outputs with one metric, and a phase moves some parameters against some blocks.
-A file can chain phases, K on the network then Sy on a gauged discharge, and each phase can
-carry a {toml}`window|calibration.phases.window`. {doc}`../how-to/write-calibration-phases`
-shows how.
+Without `phases`, every parameter is fitted together on every target.
 
 ## Check it, then run it
 
-From the folder of example 10:
-
 ```bash
-hmp check run_calibration_k.toml
-hmp calibrate run_calibration_k.toml --list-phases
-hmp run run_calibration_k.toml
+hmp calibrate project.toml --list-phases    # what each phase looks for, nothing is solved
+hmp calibrate project.toml --dry-run        # prepares every phase, solves nothing
+hmp calibrate project.toml --parallel 4     # a few minutes
 ```
 
-The first command lists every problem of the file at once. The second prints each phase before
-any solve. The third runs the search and replays the best trial as a full run,
-`runs/urse_example_10_k/`. Its trials are in `sessions/urse_example_10_k/`.
+A session that stopped goes on with the same command. `hmp stop <session>` asks it to stop
+at its next trial.
 
 ## Read the result
 
-The `root_search` preset, asked with `when = "session"`, draws the search. Each point is a
-trial. The two curves are the mean distance from the simulated network to the mapped one, and
-from the mapped one to the simulated one. A K too small lets the water table reach the ground
-nearly everywhere, so the simulated network is far longer than the map. A K too large leaves
-the streams dry. The search closes on K = 3.9e-6 m/s, a bracket 0.9 % wide, where the two
-distances cross.
+`sessions/nancon_calibration/` holds the session: `session.json` for a program, `trials.jsonl`
+with one line per trial, `series/` with the simulated values beside the observed ones,
+`found/<phase>.toml` with the values each phase found, and `report.md` saying in words what
+was found, how sure it is, and which parameters were not fitted. The best trial is kept as a
+run under `runs/`, and `hmp promote nancon_calibration 3 --phase storage` makes a run of
+another trial.
 
-```{image} /_static/figures/calibrate/root_search_urse.webp
-:alt: The two mean distances against K on a log axis. They cross near K = 3.9e-6 m/s, where the bisection closes its bracket after 14 trials.
-:width: 80%
-:align: center
+```bash
+hmp report sessions/nancon_calibration        # one HTML page with the figures
+hmp show nancon_calibration                   # the facts of the best trial
 ```
 
-The figure comes from `hmp show sessions/urse_example_10_k --figure root_search`, and the table
-of targets from `hmp config targets project.toml`, both in the folder of example 10.
-{doc}`../understand/network-metrics` explains the network criterion. The options of each method
-are on {doc}`../reference/calibration-methods`, and the keys on
-{doc}`../reference/parameters/calibration/index`.
+On this catchment K comes out near 9e-5 m/s, with an interval of almost one order of
+magnitude: the streams of the map are placed to about 300 m on cells of this size. Sy comes
+out near 0.03. The methods a phase can run are listed in
+{doc}`../reference/calibration-methods` (`bisection`, `grid`, `lhs`, `lhs_zoom`,
+`random_search`, `scipy_nelder_mead`, `scipy_de`, `cma_es`, `optuna`, ...), and the keys of
+the sections on {doc}`../reference/parameters/index`.
+
+## From Python
+
+The same calibration from a script, on the file above:
+
+```python
+import hydromodpy as hmp
+
+project = hmp.config.load("project.toml")
+session = hmp.calibrate(project, until="conductivity")
+print(session.status, session.document["best"]["values"])
+```
+
+`hmp.calibrate` takes the same project; `until` ends after one phase, and the phases that
+came before are read back from the session. {doc}`../how-to/write-calibration-phases` shows
+the same sections in a dict.

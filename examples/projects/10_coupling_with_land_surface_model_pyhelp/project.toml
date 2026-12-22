@@ -5,20 +5,24 @@
 # radiation turned into a grid of daily percolation, 40 by 40 cells of 250 m, over 2021-2023.
 # The groundwater model takes the mean of that grid. MODFLOW 6 solves the flow.
 #
-#   hmp run project.toml --data-root ../../data
-#   hmp calibrate run_calibration_k.toml --dry-run --data-root ../../data
+#   hmp run project.toml
+#   hmp calibrate run_calibration_k.toml --dry-run
+#   hmp calibrate run_calibration_k.toml
+#
+# The recharge grid was written by the annex `hydromodpy_annex/pyhelp`, which ran the HELP
+# column model on every cell of the catchment; py1_run_and_plot.py reads it back.
 
 [run]
 name = "urse_example_10"
 # The three years the grid covers. A steady run is one stress period, but a gridded
 # forcing is cut on the window of the run before it is averaged, so the window is needed.
-start = "2021-01-01"
-end = "2023-12-31"
-step = "1 day"
+start = 2021-01-01
+end = 2023-12-31
 regime = "steady"
 
 [study]
 title = "Urse catchment, steady state, one layer, recharge from a land surface grid."
+site = "Urse catchment, Switzerland"
 
 [site]
 name = "urse"
@@ -34,85 +38,54 @@ dem = { sources = [{ source = "file", path = "../../data/dem/DEM_urse_25m.tif" }
 # The mapped stream network. The model does not read it: it is drawn over the maps and it
 # is what run_calibration_k.toml compares the simulated network with.
 hydrography = { sources = [{ source = "file", path = "../../data/hydrography/urse_stream_network.gpkg" }] }
-# The daily percolation below the root zone, in mm/day. The cells of the grid are 250 m
-# wide, ten times the cells of the model, and each cell of the model takes the value of
-# the grid cell under it. One rain series and one soil were given, so all the cells of the
-# grid hold the same series, about 750 mm/year.
+# The daily percolation below the root zone that PyHELP computed, in mm/day. The cells of the
+# grid are 250 m wide, ten times the cells of the model, and each cell of the model takes the
+# value of the grid cell under it. One rain series and one soil were given, so all the cells
+# of the grid hold the same series, about 750 mm/year.
 recharge = { sources = [{ source = "file", path = "../../data/recharge/recharge_pyhelp_urse.nc", unit = "mm/day" }] }
 
-[mesh]
-engine = "regular"
-# The cell size is the pixel of the DEM, 25 m.
+# The cell size is the pixel of the DEM, 25 m: the default of [mesh].
 
 [model]
 # One layer, 50 m thick under the ground.
 thickness = "50 m"
-# 3.1e-6 m/s, a K / recharge of 122. run_calibration_k.toml searches K on the mapped network
-# and finds 4.3e-6 m/s.
+# 3.1e-6 m/s, a K / recharge of 131. run_calibration_k.toml searches K on the mapped network
+# and finds 5.2e-6 m/s.
 K = "3.11338e-6 m/s"
 Sy = 0.01
 Ss = "1e-5 m-1"
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m, so the extent of the seepage depends on the ratio K / recharge.
-drain = {}
+drain = true
 # The recharge is the record of [data.recharge]; a steady run takes its mean over the window.
 recharge = {}
 
-[solver]
-name = "modflow6"
-
+# The figures land in runs/urse_example_10/figures/. Each one that applies and fails
+# stops the run, so a broken figure cannot go unseen.
 [figures]
 on_error = "raise"
 
+[figures.draw]
 # The catchment, its relief and the mesh of the model.
-[[figures.figure]]
-preset = "watershed_id_card"
-
-[[figures.figure]]
-variable = "ground_altitude"
-overlays = ["mesh", "outline", "outlet"]
-name = "mesh_map"
-
+id_card = {}
+mesh_map = { figure = "map", variable = "ground_altitude", overlays = ["mesh", "outline", "outlet"] }
 # The recharge each cell receives, the mean of the grid over the three years.
-[[figures.figure]]
-variable = "budget_recharge"
-
+budget_recharge = { figure = "map", variable = "budget_recharge" }
 # The water table, how deep it lies under the ground, and where it reaches the ground. The
 # seepage cells are the stream network the model sustains.
-[[figures.figure]]
-variable = "water_table_altitude"
-overlays = ["outline"]
-
-[[figures.figure]]
-variable = "water_table_depth"
-overlays = ["outline", "network"]
-
-[[figures.figure]]
-variable = "seepage_mask"
-overlays = ["outline", "network"]
-
+water_table = { figure = "map", variable = "water_table_altitude", overlays = ["outline"] }
+water_table_depth = { figure = "map", variable = "water_table_depth", overlays = ["outline", "streams"] }
+seepage = { figure = "map", variable = "seepage_mask", overlays = ["outline", "streams"] }
 # The mapped network on the relief, then the network the water table sustains, alone and
 # over the mapped one.
-[[figures.figure]]
-variable = "ground_altitude"
-overlays = ["relief", "network"]
-name = "mapped_network"
-
-[[figures.figure]]
-variable = "stream_network_simulated"
-
-[[figures.figure]]
-variable = "stream_network_simulated"
-overlays = ["relief", "network"]
-name = "simulated_over_mapped_network"
-
+mapped_network = { figure = "map", variable = "ground_altitude", overlays = ["relief", "streams"] }
+simulated_network = { figure = "network", show = "flowing" }
+simulated_over_mapped = { figure = "network", show = "agreement", overlays = ["outline", "streams"] }
 # The water table from west to east through the outlet, at y = 1 133 790 m. The catchment
 # has no outlet in its configuration, so the line is written.
-[[figures.figure]]
-variable = "water_table_altitude"
-type = "section"
-name = "cross_section"
-line = [[2795210.0, 1133790.0], [2798885.0, 1133790.0]]
+cross_section = { figure = "section", variable = "water_table_altitude", line = [[2795210.0, 1133790.0], [2798885.0, 1133790.0]] }
+
+# What lands in runs/urse_example_10/exports/, ready for QGIS or a spreadsheet.
 
 # The catchment and the mapped network: GeoPackage.
 [[export]]

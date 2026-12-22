@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from hydromodpy.core.time.period_aggregation import period_mean_on_index, period_point_on_index
+from hydromodpy.time import observed_on_periods
 
 BLUE, ORANGE = "#0072B2", "#D55E00"
 start = pd.Timestamp("2000-01-01")
@@ -13,8 +13,9 @@ days = pd.date_range(start, "2000-04-30", freq="D")
 phase = np.arange(days.size) / 120.0 * 2.0 * np.pi
 discharge = pd.Series(1.0 + 0.6 * np.cos(phase) + 0.25 * np.sin(5.0 * phase), index=days)
 head = pd.Series(12.0 + 0.8 * np.cos(phase - 0.6), index=days)
-period_mean = period_mean_on_index(discharge, stamps, start=start)
-at_stamp = period_point_on_index(head, stamps)
+begins = [start, *stamps[:-1]]
+period_mean = observed_on_periods(begins, stamps, days, discharge, "mean")
+at_stamp = observed_on_periods(begins, stamps, days, head, "point")
 
 fig, axes = plt.subplots(2, 1, figsize=(6.4, 4.2), sharex=True)
 axes[0].plot(days, discharge, color="0.6", lw=0.9, label="daily flux")

@@ -1,85 +1,53 @@
 # On a cluster
 
-A project of {doc}`many catchments <many-catchments>` runs on a Slurm cluster from its plan.
-HydroModPy writes the job scripts; you submit them with `sbatch`, as any other job. Each
-task of the array runs one case, the same `hmp run plan/<hash>/<case>.toml` the local
-launcher runs.
+A project of {doc}`many catchments <many-catchments>` runs on a Slurm cluster as a job array,
+one task per case. Each case has its own run folder and its own record, so two tasks never
+write the same file.
 
 ```{warning}
-Nothing on this page is verified on a cluster. The scripts are tested for their content
-and their shell syntax, and run under stand-in `hmp` and `sacct` commands, never under a
-real scheduler. Read them before the first submission, and run a small plan first.
+The generated script has not been played under a real Slurm scheduler. Read it before the first
+submission, and try a single case first.
 ```
 
-## Write the scripts
+## Try one case
+
+From the folder of the project, on the login node:
 
 ```bash
-hmp project plan .
-hmp campaign array . --scheduler slurm
+hmp campaign project.toml --case 0
 ```
 
-`hmp campaign array` writes a folder `jobs/<stamp>-slurm/` with three files, frozen when they
-are written:
+It plays the first case only. The cases are numbered from 0 to the number of cases minus one.
 
-| File | What it holds |
-|---|---|
-| `cases.txt` | One case per line, the cases of the current plan. Task N of the array reads line N. |
-| `prepare.sh` | An array that fetches the data of each case, `hmp run <case> --until load_data`, with `--set workflow.mode=simulation` for a calibration case. It is the only job that adds to the input cache of the workspace. |
-| `array.sh` | The array of the solves, `hmp run <case> --frozen`, one task per case, plus `--resume <case>` on a simulation that an earlier attempt left unfinished. |
+The data a case needs is downloaded into the data root, which is the project folder unless you
+give `--data-root`. If the compute nodes have no network, fill it from the login node first.
+With a `[calibration]` section, `hmp calibrate project.toml --dry-run` reads every input of every
+site and solves nothing.
 
-Each task finds its case with `hmp campaign case <job> <N>`, which reads the frozen
-`cases.txt` of its own job, and chooses the flags of `hmp run` when it starts, from the
-state its case is in: a resubmitted task resumes its case. `HMP_PYTHON` overrides the
-interpreter the scripts call. A new plan, written while an array waits in the queue, does not
-change what its tasks run; `hmp project plan` refuses to write one while a case of the
-current plan is running.
-
-`--partition`, `--time` and `--threads-per-case` set the partition, the wall time and the
-threads of each case; the {doc}`command reference <../reference/cli/project>` lists the
-options. A task asks for {toml}`sites.run.threads_per_case` CPUs times the solves of the
-largest case, since a calibration solves several trials side by side, and the worker limits
-its own threads to that budget.
-
-## Submit
+## Write the script and submit it
 
 ```bash
-sbatch jobs/20261020-143000-slurm/prepare.sh
-sbatch --dependency=afterok:<id of prepare> jobs/20261020-143000-slurm/array.sh
+hmp campaign project.toml --slurm --partition normal --time 02:00:00 --cpus 4 --memory "8 GB"
+sbatch campaign.slurm
 ```
 
-Each task runs in the scratch of its node: `array.sh` sets `HMP_SCRATCH_ROOT` to
-`$SLURM_TMPDIR` when the node has one. The folder of the case, under `runs/`, receives the
-results.
+The first command plays nothing. It writes `campaign.slurm` beside the project file and prints
+it: one array of one task per case, one CPU each, and each task runs
+`hmp campaign project.toml --case "$SLURM_ARRAY_TASK_ID"`. The `--overlay` and `--set` options
+you give are copied into the command of the tasks. `--data-root` is not, so add it to the file
+by hand if you use one. Add the lines that activate your environment to the script too.
 
-A task ends with an outcome in every case. Slurm sends `SIGTERM` ten minutes before the
-wall time (`--signal=B:TERM@600`), and the worker writes `aborted` before it stops. When the
-worker dies without writing anything (a native crash, an out-of-memory kill), a `trap` in
-the script writes `failed` with the exit code, the signal and the end of the log, marked
-`written_by = "trap"`. The log of a task is written under `jobs/<stamp>-slurm/logs/`, and
-the trap copies it to `runs/<case>/logs/job-<id>.out`.
-
-A task that Slurm resubmits, or a job submitted twice, never makes a `_v2`: the claim of an
-attempt is atomic, so the second worker on a case leaves, and a case that failed resumes in
-place.
-
-## Follow and collect
+## Collect
 
 ```bash
-hmp ls --plan
-hmp project log . --failed
-hmp catalog reindex -w . --incremental
-hmp campaign collect .
+hmp campaign project.toml --collect
+hmp status
 ```
 
-`hmp ls --plan` reads the `outcome.json` and the heartbeat of each case. When `sacct`
-is on the path, it also asks Slurm which jobs ended: a task whose job ended while its outcome
-still says running shows as failed instead of stale. `hmp project log` rebuilds the journal of the job from the
-outcomes. No task opens the index of the project: rebuild it once the array is done, then
-write the summary.
+`--collect` plays nothing and writes the result table, `campaigns/<name>.parquet` and `.gpkg`,
+from what the tasks left. A case that did not end is `pending` in it, and so is a case played
+before the project changed. To retry, submit the script again: a case that is done is given
+back without solving.
 
-## Limits
-
-The layout assumes a file system where `mkdir`, `rename` and file locks behave as on a local
-disk. A network file system depends on its mount options, and HydroModPy does not test any:
-keep the input cache and the project where the cluster documents these operations as safe,
-and keep the solver scratch on the node.
+A calibration is not split over an array. `hmp calibrate` runs in one job, and
+{toml}`calibration.parallel` or `--parallel` says how many trials it plays at once.

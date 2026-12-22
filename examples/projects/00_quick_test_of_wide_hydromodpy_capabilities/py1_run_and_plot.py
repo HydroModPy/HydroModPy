@@ -1,153 +1,99 @@
-"""Play project.toml in the lab to watch the model take shape: look at its objects, load
-the mesh in a variable, read its parameters and try another K. Then keep the model as a
-run. HydroModPy draws every figure: the mesh on the relief before the solve, the figures
-project.toml lists, and two more asked from Python. The files of [[export]] are then listed,
-the particle tracks for QGIS among them.
+"""Play project.toml one step at a time: prepare it, look at the site, the mesh and the Model,
+try another K in memory, then keep the run of the file, read it and ask it two figures.
 
     python py1_run_and_plot.py
 """
 
 # %% Setup
 
+import dataclasses
 from pathlib import Path
+
+import numpy as np
 
 import hydromodpy as hmp
 
 HERE = Path(__file__).resolve().parent
 FIGURES = HERE / "summary" / "figures"
 FIGURES.mkdir(parents=True, exist_ok=True)
+PROJECT = HERE / "project.toml"
 
-# %% Open the lab
+# %% The project, prepared
 
-# A lab holds the model in memory and plays the steps of a run one at a time.
-lab = hmp.Lab(HERE / "project.toml")
-
-# %% Look at the objects
-
-# `lab.state` keeps the objects of the engine by name. Each one prints a short summary,
-# so its name typed at the prompt says what it is and where its arrays are.
-state = lab.advance("prepare_solver")
-print(state)
-
-# %% The mesh in a variable
-
-# The mesh says its cells, its area and its extent. The mesh of a lab and the mesh of a run
-# answer the same calls, on a regular grid and on triangles or polygons alike, and every
-# array has one row per cell.
-mesh = state.mesh
-print(mesh)
-centres, areas = mesh.cell_centers(), mesh.cell_areas()
-# Only a regular grid has a shape. It folds a value per cell into rows and columns.
-if mesh.structured_shape is not None:
-    ground = state.model.geometry.column.top.reshape(mesh.structured_shape)
-    print(f"ground in {ground.shape} rows and columns, {ground.min():.1f} to {ground.max():.1f} m")
-
-# %% The model and its parameters
-
-# `prepare_solver` freezes the model the solver reads. It prints its size, its periods,
-# its properties and its terms, and `properties` gives the value of each parameter.
-model = state.model
-print(model)
-print(model.properties)
-print("K written in the file:", lab.config.flow.param["K"].field.value, "m/s")
-# The wells map a name to a position and a rate.
-for name, well in model.wells.items():
-    peak = -min(well.flux) * 86400
-    print(f"{name}: x = {well.location.x:.0f} m, y = {well.location.y:.0f} m, {peak:.0f} m³/day")
-
-# %% The mesh on the relief, before the solve
-
-# A run stopped at `prepare_solver` already stores the ground of every cell, so it draws
-# the relief under the mesh. It has no seal yet: `lab.run` finishes it further down.
-before = lab.run(until_step="prepare_solver")
+project = hmp.config.load(PROJECT)
+prepared = hmp.prepare(project)
+site, grid, model = prepared.site, prepared.grid, prepared.model
+print(f"site {site.name}: DEM {site.shape} at {site.dx:g} m, snapped outlet {site.outlet}")
+print(f"mesh: {grid.n_cells} cells of shape {grid.shape}, {grid.crs}")
 print(
-    before.figure(
-        "topography", overlays=["mesh", "network", "outlet"], save=FIGURES / "mesh_on_relief.png"
+    f"K {model.K[0, 0]:.1e} m/s, Sy {model.Sy[0, 0]}, Ss {model.Ss[0, 0]:.1e} 1/m, "
+    f"recharge {model.recharge.mean() * 86400 * 1000:.2f} mm/day on average"
+)
+for well in model.wells:
+    x, y = grid.centres[well.cell]
+    print(
+        f"well {well.name}: cell {well.cell} at ({x:.0f}, {y:.0f}), layer {well.layer}, "
+        f"{-min(well.rate) * 86400:.0f} m3/day at the peak"
     )
+
+# %% Another K, solved in memory
+
+solver, solver_options = hmp.solver_of(project)
+
+
+def mean_water_table(one: hmp.Model) -> float:
+    store = hmp.MemoryStore(precision="exact")
+    hmp.read(hmp.solve(one, solver, solver_options, prepared.call), store)
+    return float(np.nanmean(store.fields["water_table_altitude"]))
+
+
+print(f"mean water table, K of the file: {mean_water_table(model):.3f} m")
+print(
+    f"mean water table, K x 5: {mean_water_table(dataclasses.replace(model, K=5 * model.K)):.3f} m"
 )
 
-# %% Solve and read the head
+# %% The run of project.toml
 
-# `lab.read` solves what is stale, then reads a variable of the solve: one row per period,
-# one column per cell. Nothing is written to runs/.
-head = lab.read("head", time="first")
-print(f"mean head in January, K = 1e-5 m/s: {float(head.mean()):.3f} m")
-print(lab.read("discharge").to_series().round(4).to_string())
-
-# %% Change K
-
-# A new K makes the model stale, and only the two solver steps play again.
-lab.set(K=5e-5)
-print(lab.steps[["step", "status"]].query("status != 'built'").to_string(index=False))
-head = lab.read("head", time="first")
-print(f"mean head in January, K = 5e-5 m/s: {float(head.mean()):.3f} m")
-
-# %% Keep the run
-
-# Back to the K of the file: the lab forgets changes that bring it back to the
-# file, so the run kept is the run of project.toml.
-# The test with K = 5e-5 m/s stays in the lab and leaves no trace.
-lab.set(K=1e-5)
-run = lab.run()
-print(run.name)
-lab.close()
+run = hmp.run(project)
+print(run.name, run.status)
 
 # %% Read the run
 
-# A sealed run gives the same things back from disk: its mesh, its parameters as a table,
-# and each stored variable as an array with named axes.
-print(run.mesh)
-print(run.parameters)
-depth = run.read("watertable_depth", time=0)
-print(f"water-table depth in January: {dict(depth.sizes)}, mean {float(depth.mean()):.2f} m")
-
-# %% The figures of the run
-
-# The [display] list of project.toml is drawn when the run is sealed: the catchment card,
-# the maps, the section through the two wells, the particle tracks and the water budget.
-for path in run.figures:
-    print(path)
-
-# %% Two more figures, asked from Python
-
-# `run.figure` takes the keys of a [[display.figure]] table and draws from the sealed run,
-# so nothing is solved again. Without `save` it gives back the matplotlib figure.
-# The section through the two wells again, in September.
+head = run.field("head").isel(time=0)
+print(f"head in January: {float(head.min()):.2f} to {float(head.max()):.2f} m")
+print(run.series("discharge").round(4).to_string())
+budget = run.table("budgets")
 print(
-    run.figure(
-        "watertable_elevation",
-        type="section",
-        line=[[152700.0, 6858862.5], [152700.0, 6856762.5]],
-        time="2017-09-15",
-        save=FIGURES / "section_through_wells_september.png",
-    )
+    budget.pivot(index="timestep", columns=["zone_id", "term"], values="flux_out")
+    .round(4)
+    .to_string()
 )
-# The water-table depth of January with the well cells and the seepage cells,
-# its colours bounded at 10 m.
-print(
-    run.figure(
-        "watertable_depth",
-        time="2017-01-15",
-        overlays=["outline", "network", "wells", "seepage"],
-        limits=[0.0, 10.0],
-        save=FIGURES / "watertable_depth_wells_and_seepage.png",
-    )
+print("water balance error, %:", run.table("mass_balance")["percent_error"].round(4).tolist())
+
+# %% Two figures asked from Python
+
+fig = hmp.figures.map(
+    run,
+    variable="water_table_depth",
+    time="2017-01-15",
+    overlays=["outline", "streams", "wells", "seepage"],
+    limits=[0.0, 10.0],
 )
+fig.savefig(FIGURES / "depth_wells_and_seepage.png")
+fig = hmp.figures.section(
+    run,
+    variable="water_table_altitude",
+    time="2017-09-15",
+    line=[[152700.0, 6858862.5], [152700.0, 6856762.5]],
+)
+fig.savefig(FIGURES / "section_through_wells_september.png")
 
-# %% The numbers behind a figure
+# %% The numbers behind the water budget figure
 
-# With `data=True` a figure gives its tables and draws nothing. Table `a` of the water
-# budget holds one row per month and per term, in mm per day over the catchment.
-budget = run.figure("water_budget", data=True)["a"]
-print(budget.pivot(index="time", columns="variable", values="simulated").round(3).to_string())
+print(hmp.figures.water_budget_table(run).head(8).to_string())
 
 # %% The files for QGIS
 
-# The [[export]] blocks of project.toml wrote these files when the run was sealed. The
-# particle tracks are among them: one line per particle, from the cell it was released
-# in to where it leaves the aquifer, with its travel time in years.
-for path in run.exports:
-    print(path)
-# `run.export` takes the words of an [[export]] block. The tracks again, in longitude
-# and latitude.
-print(run.export("pathlines", file="pathlines_wgs84.gpkg", crs="EPSG:4326"))
+for path in sorted((run.path / "exports").iterdir()):
+    print(path.name)
+print(run.export("head", time="2017-07-15", format="geotiff"))

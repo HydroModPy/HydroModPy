@@ -7,15 +7,10 @@ enough to show the four levels. Every step after it is a call of the code.
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.catchment.drainage.descent import build_descent, descent_graph
-from hydromodpy.catchment.drainage.distance import build_downslope_metric, shared_node_adjacency
-from hydromodpy.catchment.drainage.filling import fill_depressions_on_graph
-from hydromodpy.catchment.drainage.graph import accumulate_on_downhill_graph, domain_edge_cells
-from hydromodpy.catchment.stream_network.network import (
-    build_simulated_network,
-    specific_seepage_threshold,
-)
-from hydromodpy.core.budget.flux import seepage_mask
+from hydromodpy.budget import seepage_mask
+from hydromodpy.terrain.descent import build_descent
+from hydromodpy.terrain.network import build_simulated_network, specific_seepage_threshold
+from hydromodpy.terrain.routing import accumulate_on_downhill_graph
 
 N, SIZE = 24, 25.0  # cells per side, cell size in m
 RECHARGE = 1.0e-8  # m/s, about 315 mm per year
@@ -29,11 +24,10 @@ def quad_mesh(n, size):
     return np.column_stack([xx.ravel(), yy.ravel(), np.zeros(xx.size)]), faces
 
 
-vertices, faces = quad_mesh(N, SIZE)
+_, faces = quad_mesh(N, SIZE)
 rows, cols = np.divmod(np.arange(N * N), N)
 x, y = (cols + 0.5) * SIZE, (rows + 0.5) * SIZE
 centres = np.column_stack([x, y])
-# A valley that falls to the south, and a tributary from the north-east.
 main = np.abs(x - 300.0 - 40.0 * np.sin(y / 120.0))
 t = np.clip(((x - 330.0) * 220.0 + (y - 250.0) * 250.0) / (220.0**2 + 250.0**2), 0.0, 1.0)
 tributary = np.hypot(x - 330.0 - 220.0 * t, y - 250.0 - 250.0 * t)
@@ -43,42 +37,26 @@ excess = 0.2 + 0.4 * (1.0 - y / 600.0) + 0.3 * np.sin(y / 40.0) - 0.6 * relief
 watertable = top + excess
 
 routable = np.ones(N * N, dtype=bool)
-descent = build_descent(top, faces, vertices=vertices, centroids=centres, routable=routable)
-mask = seepage_mask(watertable=watertable, topography=top)
+descent = build_descent(top, faces, centroids=centres, routable=routable)
+mask = seepage_mask(watertable, top, band_depth=0.0)
 release = CONDUCTANCE * np.maximum(watertable - top, 0.0)
-accumulated = accumulate_on_downhill_graph(
-    descent_graph(descent.receiver, descent.surface), release
-)
-
-adjacency = shared_node_adjacency(faces, n_cells=N * N)
-filled = fill_depressions_on_graph(top, adjacency, domain_edge_cells(faces, routable)).surface
-metric = build_downslope_metric(
-    filled, faces, vertices=vertices, centroids=centres, adjacency=adjacency
-)
+accumulated = accumulate_on_downhill_graph(descent.metric.graph, release)
 threshold = specific_seepage_threshold(np.full(N * N, SIZE * SIZE), RECHARGE, ratio=0.5)
-network = build_simulated_network(release, threshold_m3_s=threshold, metric=metric)
+network = build_simulated_network(release, threshold_m3_s=threshold, metric=descent.metric)
 classes = np.where(network.seepage, 2.0, np.where(network.network, 1.0, 0.0))
 
+released = np.where(release > 0, release, np.nan)
+log_flow = np.where(accumulated > 0, np.log10(np.maximum(accumulated, 1e-12)), np.nan)
 panels = (
     (mask, "1. seepage mask $m$", "Blues", None),
-    (
-        np.where(release > 0, release, np.nan),
-        "2. release $q^\\mathrm{rel}$ (m$^3$/s)",
-        "viridis",
-        None,
-    ),
-    (
-        np.where(accumulated > 0, np.log10(np.maximum(accumulated, 1e-12)), np.nan),
-        "3. $\\log_{10} F$ on $D$",
-        "magma_r",
-        None,
-    ),
+    (released, "2. release $q^\\mathrm{rel}$ (m$^3$/s)", "viridis", None),
+    (log_flow, "3. $\\log_{10} F$ on $D$", "magma_r", None),
     (classes, "4. sources and the network", "Greens", (0.0, 2.2)),
 )
 fig, axes = plt.subplots(1, 4, figsize=(8.0, 2.6))
 for ax, (values, title, cmap, limits) in zip(axes, panels, strict=True):
     vmin, vmax = limits if limits else (None, None)
-    image = ax.imshow(
+    ax.imshow(
         values.reshape(N, N),
         origin="lower",
         cmap=cmap,

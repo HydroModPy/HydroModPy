@@ -7,7 +7,7 @@
 # Manual run on the whole repo:
 #   pre-commit run --all-files
 #
-# The ruff rev equals the ruff pin of the dev extra and of main-ci.yml, so the
+# The ruff rev equals the ruff pin of the dev extra and of ci.yml, so the
 # hook, the CI and a local install format alike. Move the three together.
 
 repos:
@@ -20,23 +20,22 @@ repos:
       # 2. Format - apply ruff's formatter (black-compatible).
       - id: ruff-format
 
-  # Small, uncontroversial hygiene hooks. Remove any you don't want.
+  # Small, uncontroversial hygiene hooks.
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      # The frozen runs, documents and replay run are compared by digest, so nothing edits them.
+      # The frozen run archives are compared by digest, so nothing edits them.
       - id: trailing-whitespace
-        exclude: ^tests/regression/frozen_(runs|documents|replay)/v
+        exclude: ^tests/frozen/
       - id: end-of-file-fixer
-        exclude: ^tests/regression/frozen_(runs|documents|replay)/v
+        exclude: ^tests/frozen/
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files
         args: [--maxkb=1000]
 
-  # Secret scanning. Same engine as the CI gitleaks job, but on staged diff.
+  # Secret scanning. Same engine as the security.yml workflow, on the staged diff.
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
       - id: gitleaks
-

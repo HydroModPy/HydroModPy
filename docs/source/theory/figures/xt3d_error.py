@@ -1,24 +1,18 @@
 """What the two-point flux drops on a skewed face, and what XT3D buys back.
 
-The share comes from eq-xt3d-split; the trigger from resolve_xt3d_decision;
-the errors are the golden reference of test_xt3d_irregular_tri_fast_regression.
+The share comes from eq-xt3d-split; the trigger from NONORTHOGONALITY_LIMIT_DEG of
+mesh/quality.py; the errors are the limits of the two runs of the validation case
+patch_test_skewed_triangles, with XT3D and with the two-point flux only.
 """
-
-import json
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.solver.modflow6.builders.solver_options import _NONORTH_P95_TRIGGER_DEG
+from hydromodpy.mesh.quality import NONORTHOGONALITY_LIMIT_DEG
+from validation_cases.cases.patch_test_skewed_triangles import LIMITS, LIMITS_TWO_POINT
 
-GOLDEN = Path(
-    "tests/regression/reference/golden_references/fast/intercomparison/"
-    "intercomparison_xt3d_irregular_tri_dupuit_uniform_recharge.json"
-)
-row = json.loads(GOLDEN.read_text())["intercomparison_expected"]["rows"][
-    "dupuit_uniform_recharge_1d"
-]
+with_xt3d = LIMITS["modflow6_irregular_tri"]
+without = LIMITS_TWO_POINT["modflow6_irregular_tri"]
 
 fig, (share, error) = plt.subplots(1, 2, figsize=(6.4, 3.4), gridspec_kw={"width_ratios": [1.4, 1]})
 phi = np.linspace(0.0, 60.0, 241)
@@ -27,25 +21,28 @@ for angle in (15.0, 30.0, 45.0):
     value = np.tan(np.deg2rad(angle))
     share.plot(angle, value, "o", color="C0", ms=5)
     share.annotate(f"{value:.2f}", (angle, value), xytext=(-26, 4), textcoords="offset points")
-share.axvline(_NONORTH_P95_TRIGGER_DEG, color="C1", lw=1.2, ls="--")
-share.text(_NONORTH_P95_TRIGGER_DEG + 1, 1.5, "trigger\nangle", color="C1", fontsize=9)
+share.axvline(NONORTHOGONALITY_LIMIT_DEG, color="C1", lw=1.2, ls="--")
+share.text(NONORTHOGONALITY_LIMIT_DEG + 1, 1.5, "trigger\nangle", color="C1", fontsize=9)
 share.set_xlabel(r"angle of the connection $\varphi_{nm}$ (degrees)")
 share.set_ylabel(r"dropped share, $\tan\varphi_{nm}$")
 share.set_title("Tangential gradient left out", fontsize=10)
 
 labels = ["RMSE", "largest error"]
-without = [row["rmse_without_xt3d"], row["max_error_without_xt3d"]]
-with_xt3d = [row["rmse_with_xt3d"], row["max_error_with_xt3d"]]
+without_values = [without["rms_error"], without["max_error"]]
+with_values = [with_xt3d["rms_error"], with_xt3d["max_error"]]
 x = np.arange(2)
-error.bar(x - 0.18, without, width=0.34, color="C6", alpha=0.6, label="without XT3D")
-error.bar(x + 0.18, with_xt3d, width=0.34, color="C1", label="with XT3D")
-for xi, a, b in zip(x, without, with_xt3d, strict=True):
-    error.text(xi - 0.18, a, f"{a:.3f}", ha="center", va="bottom", fontsize=8)
-    error.text(xi + 0.18, b, f"{b:.3f}", ha="center", va="bottom", fontsize=8)
+error.bar(
+    x - 0.18, without_values, width=0.34, color="C6", alpha=0.6, label="two-point flux (XT3D off)"
+)
+error.bar(x + 0.18, with_values, width=0.34, color="C1", label="with XT3D")
+for xi, a, b in zip(x, without_values, with_values, strict=True):
+    error.text(xi - 0.18, a, f"{a:.3g}", ha="center", va="bottom", fontsize=8)
+    error.text(xi + 0.18, b, f"{b:.3g}", ha="center", va="bottom", fontsize=8)
+error.set_yscale("log")
+error.set_ylim(1e-9, 5.0)
 error.set_xticks(x, labels)
-error.set_ylabel("head error (m)")
+error.set_ylabel("head error, limit (m)")
 error.grid(axis="x", visible=False)
-error.set_title("Irregular triangles, Dupuit case", fontsize=10)
-error.set_ylim(0, 0.45)
+error.set_title("Skewed triangles, patch test", fontsize=10)
 error.legend(loc="upper left", fontsize=8, frameon=False)
 fig.tight_layout()

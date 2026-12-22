@@ -9,8 +9,10 @@ each direction, and at which value of the calibrated ratio do the two walks
 balance?
 
 How a model makes streams in plain words is on
-{doc}`../understand/stream-network`. The keys of a calibration on a network are
-in {doc}`../reference/parameters/calibration/outputs`.
+{doc}`../understand/stream-network`. A calibration reads this distance through a
+target of kind `network`, one {toml}`[calibration.targets.<name>]|calibration.targets`
+table per comparison, whose
+{toml}`observed|calibration.targets.<name>.observed` names the mapped lines.
 
 :::{note}
 **Scope.** The page covers the distances, the criterion, what it identifies, and
@@ -77,11 +79,8 @@ legitimate end of a search interval.
    flooded top. Left: from each simulated cell down to the map, the two hillside
    cells walk 42 m. Right: from each mapped cell down to the simulated network,
    the three upper cells walk 10, 20 and 30 m. The two means differ, and so do
-   the cells that carry them. Every number is a call of
-   ``downslope_distance_to_mask``.
+   the cells that carry them. Every number is computed by the code.
 ```
-
-In the code: `downslope_distance_to_mask`.
 
 (downslope-catchment)=
 ## 2. The outlet, the catchment and the saturation length
@@ -92,7 +91,7 @@ outlet is the most drained cell within two neighbor rings of the cell nearest
 to the pour point the catchment was delineated from (two cells is the
 `SnapPourPoints` distance of the paper, read on the mesh). Without a pour point,
 the most drained cell of the delineated polygon closes the catchment, and without
-the polygon the largest basin of the mesh does, with a warning.
+the polygon the largest basin of the mesh does.
 
 The catchment scored, and the longest descent in it, are read on the same graph:
 
@@ -103,21 +102,18 @@ $$ (eq-catchment)
 
 The delineated polygon builds the domain and places the outlet; it is not the
 support. Their symmetric difference over the area of the polygon, the outline the
-mesh followed when it followed one, is published as `catchment_mismatch`. The same
-gap to the basin of D the build kept, the cells the budget zone sums, is published
-as `basin_mismatch`. A wrong outlet closes the basin of D on the same wrong branch,
-so only the first one shows it. Above
-{toml}`max_catchment_mismatch|calibration.outputs.<name>.verdict.max_catchment_mismatch`,
-5 per cent by default, the search is refused before its first solve. On the Nançon
-the gap is 0.2 per cent on the default grid of 27 004 cells, 4.2, 3.0, 2.1 and 4.2 per
-cent on grids of 45, 60, 80 and 120 cells a side, and 0.2 per cent on a Voronoi mesh of
-100 m that follows the smoothed outline. It passes 5 per cent on the grid of 30 cells a
-side (9.4), on a Voronoi mesh of 400 m (6.6) and on a Voronoi mesh of 200 m (11.2),
-where the outlet closes on another branch. $L_{cap}$ is
+mesh followed when it followed one, is the catchment mismatch. A wrong outlet
+closes the basin on a wrong branch, and this number shows it. Above
+{toml}`max_catchment_mismatch|calibration.targets.<name>.max_catchment_mismatch`,
+5 per cent by default, the target is refused before the first solve, and `false`
+removes the check. On the Nançon the gap is 0.2 per cent on the default grid of
+27 004 cells, 4.2, 3.0, 2.1 and 4.2 per cent on grids of 45, 60, 80 and 120 cells
+a side, and 0.2 per cent on a Voronoi mesh of 100 m that follows the smoothed
+outline. It passes 5 per cent on the grid of 30 cells a side (9.4), on a Voronoi
+mesh of 400 m (6.6) and on a Voronoi mesh of 200 m (11.2), where the outlet closes
+on another branch. $L_{cap}$ is
 static: it is the value an unreachable cell takes in the means
 ({ref}`downslope-means`).
-
-In the code: `resolve_outlet`.
 
 (downslope-networks)=
 ## 3. The two networks on the cells
@@ -126,33 +122,35 @@ In the code: `resolve_outlet`.
 sources $\Sigma$, the cells whose release flux exceeds a share of their own
 recharge, {eq}`eq-sources`. The release flux is the union of
 {eq}`eq-release-flux`, the same union for the criterion and for the stored
-field. A steady phase reads one state of the run.
+field. A steady run has one state.
+A transient run is read on the state that
+{toml}`state|calibration.targets.<name>.state` names, and `auto` takes the maximal
+yearly extent when the release holds complete calendar years.
 
 **The mapped network** $\mathcal{O}$ is a set of lines, drawn on the cells by
 one of three rules chosen by
-{toml}`drawn_by|calibration.outputs.<name>.map.drawn_by`.
-It is first cut to the delineated catchment
-({toml}`clip_to_catchment|calibration.outputs.<name>.map.clip_to_catchment`),
-with the shape {toml}`data.hydrography` clips what it loads to, so a file and that
-section draw the same map, and so does a figure redrawn from the run.
+{toml}`drawn_by|calibration.targets.<name>.drawn_by`. It is first cut to the
+delineated catchment
+({toml}`clip_to_catchment|calibration.targets.<name>.clip_to_catchment`).
 
 *Heads* keeps only where the map says a stream starts, and lets the
 receiver graph draw the rest: the path a ditch gave a mapped line is something a
 model on a DEM cannot reproduce, and drawn cell by cell it would count as error.
+The radius $r_s$ is {toml}`heads_radius|calibration.targets.<name>.heads_radius`
+and $A_{d,\min}$ is {toml}`heads_min_area|calibration.targets.<name>.heads_min_area`.
 
 1. The lines are merged between junctions and free ends. A free end on the outline
-   the map was cut along was made by the cut: the stream goes on beyond it, so it is
-   no head. It is counted as `n_cut_ends`.
+   the map was cut along was made by the cut: the stream goes on beyond it, so it is no head.
 2. A free end is a head when the largest drained area within the radius $r_s$ of
    it does not exceed the same quantity at the other end of its reach. The
    drained area decides, never the direction the line was drawn in.
 3. A head lands on the nearest active cell within $r_s$ that drains at least
-   $A_{d,\min}$, or is lost.
+   $A_{d,\min}$, or is lost. The score counts the lost heads and the run says so, because
+   the reach under a lost head is not drawn and $K$ then reads too high.
 4. From each landing cell, the trace follows the receivers until the descent ends
    or meets a traced cell.
-5. The foot of each dam of a lake with a declared spillway is a forced head: the
-   stream under a reservoir has no free end. Only the MODFLOW 6 build stores the
-   dam feet.
+5. The cell under each dam is traced as a head, because the stream starts again there and
+   its line has no free end.
 
 The traced map is connected to the outlet by construction.
 
@@ -166,20 +164,17 @@ The traced map is connected to the outlet by construction.
    The drawn map follows the descent of the model, not the line.
 ```
 
-*Crossing*, the default, draws the map as the data gives it. It keeps a cell when a mapped line crosses the segment joining the
-centers of two cells that share an edge: on a structured grid, the cell medians,
-which is what the WhiteboxTools tool `VectorLinesToRaster` of the paper tests.
-The map is one cell wide, like the simulated network. A reach that crosses no
-segment marks the cell holding its midpoint instead, and the count is published
-per trial as `n_observed_features_fallback`. This is the rule for a map that is
-not a tree: canals, braids, polders, karst.
+*Crossing*, the default, draws the map as the data gives it. It keeps a cell when
+a mapped line crosses the segment joining the centers of two cells that share an
+edge: on a structured grid, the cell medians, which is what the WhiteboxTools tool
+`VectorLinesToRaster` of the paper tests. The map is one cell wide, like the
+simulated network. A reach that crosses no segment marks the cell holding its
+midpoint instead. This is the rule for a map that is not a tree: canals, braids,
+polders, karst.
 
 *Touch* keeps every cell a line touches, corners included. Each diagonal step of
 the map then gains the two cells that share the corner, so a model that
-reproduces the map exactly is pulled towards a smaller K. It is kept to replay a
-session recorded before 2026-09.
-
-In the code: `trace_from_heads`.
+reproduces the map exactly is pulled towards a smaller K.
 
 (downslope-supports)=
 ## 4. The supports and the targets
@@ -226,8 +221,8 @@ $$ (eq-means)
 
 With $\mu = 1$, each cell has one vote, as in the paper; with $\mu = a_n$ the
 mean is weighted by area, which matters on a mesh refined along the streams.
-Both pairs are reported at every trial, and
-{toml}`weighting|calibration.outputs.<name>.model.weighting` selects the one the
+One pair is computed at each trial, and
+{toml}`weighting|calibration.targets.<name>.weighting` selects the one the
 criterion reads.
 
 $D_{so}$ large means a simulated network spilling far from the mapped one, an
@@ -243,8 +238,6 @@ into the talwegs, and mapped cells legitimately have nothing left to descend int
 `frac_outlet_terminated` is the share of the simulated support whose descent meets
 the target only at the sealed outlet. It says how much of $D_{so}$ rests on that one
 cell, and a network in excess legitimately gives a large share, so it bounds nothing.
-
-In the code: `mean_downslope_distance`.
 
 (downslope-criterion)=
 ## 6. The criterion
@@ -286,15 +279,12 @@ nothing places its minimum at the crossing.
 The two estimators are needed and are not interchangeable. Inside one model
 structure, $J$ finds the parameter, and $D_{optim}$ cannot separate two points
 that both balance. Between structures already balanced at $J = 0$, only
-$D_{optim}$ separates them. The code names them apart in
-{toml}`metric|calibration.objective_blocks.metric`: `distance_gap` is the cost
-$J$ and carries the signed residual; `distance_mean` is $D_{optim}$, a
-diagnostic. With two maps, each bound is this same pair evaluated once, and the
-cost is the sum of the weighted gaps. A run with a permanent map beside the full
-one, in one state, scores the state against the permanent map; the full map is
-scored at the same state as a validation and never enters the cost.
-
-In the code: `seepage_distance_cost`.
+$D_{optim}$ separates them. A network target names them apart in
+{toml}`metric|calibration.targets.<name>.metric`: `distance_gap` is the cost $J$
+and carries the signed residual, `distance_mean` is $D_{optim}$, a diagnostic.
+A map of the reaches that flow all year is a second target, with
+{toml}`observed|calibration.targets.<name>.observed` set to
+`data.hydrography.permanent`.
 
 (downslope-validity)=
 ## 7. When a result is valid
@@ -312,27 +302,24 @@ D_{optim} \leq V, \qquad V = 2\,\max(h_{obs},\ \sigma_o) .
 $$ (eq-validity)
 
 With no declared accuracy, $V = 2 h_{obs}$, the bound of the paper. A declared
-accuracy $\sigma_o$ above $h_{obs}$ widens $V$ and leaves $r_{optim}$ comparable
-with the paper. A declared
-{toml}`validity_length|calibration.outputs.<name>.verdict.validity_length` replaces the
-computation. The bound is read on the trial the search returns, and qualifies the
-value without replacing it: a violation logs a warning, or is refused after the
-session is saved when
-{toml}`on_invalid|calibration.outputs.<name>.verdict.on_invalid` is
-`"error"`. Each trial publishes `r_optim` and `r_optim_valid`.
+{toml}`position_accuracy|calibration.targets.<name>.position_accuracy` $\sigma_o$
+above $h_{obs}$ widens $V$ and leaves $r_{optim}$ comparable with the paper. A
+declared {toml}`valid_length|calibration.targets.<name>.valid_length` replaces the
+computation. The bound qualifies the value without replacing it: each trial
+publishes `r_optim` and `r_optim_valid`, and the session warns when the
+streams of the answer lie further from the map than $V$.
 
 **The map against the surface.** Wherever the mapped lines do not sit in the
 talwegs of the model top, the distances measure a disagreement between two
-datasets rather than hydrogeology. The code publishes the share of the
+datasets rather than hydrogeology. The code computes the share of the
 downstream closure of the map that the map itself holds, inside the catchment:
 
 $$
 \alpha_o = \frac{\lvert \mathcal{O} \cap \Omega_o \rvert}{\lvert \mathrm{closure}(\mathcal{O}) \cap \Omega_o \rvert},
 $$ (eq-alpha)
 
-as `alpha_obs_closure_catchment`. A value below
-{toml}`alpha_warning_threshold|calibration.outputs.<name>.verdict.alpha_warning_threshold`
-logs a warning, once per process.
+which the map is checked against. A value below 0.9 is a warning, and so is a clipped map whose closure ratio
+moves with the support.
 
 (downslope-identifies)=
 ## What the criterion identifies
@@ -358,14 +345,9 @@ mask, the release flux and the criterion, depend only on $K/\bar N$. What the
 criterion calibrates is that ratio, not $K$. A $K$ read from it inherits the
 recharge series entirely: report $K/\bar N$ and name the recharge beside it.
 
-When the search moves the homogeneous conductivity alone, the report publishes
-the ratio with what it rests on: `k_over_r` ($K/\bar N$), `k_optim_m_s`,
-`R_mean_m_s` ($\bar N$), `d_sat_m` (the saturated thickness averaged over the
-catchment, $\bar B$), and `t_over_r_m` ($T/\bar N = K \bar B / \bar N$, a length).
-For any other search they are not published.
-
-This is why a search that moves $K$ is refused when a conductance does not
-follow $K$ (see the limits).
+The ratio reads with the recharge it was found under, the mean recharge
+$\bar N$ each trial records, and with the saturated thickness $\bar B$, since a
+thicker aquifer carries the same water at a smaller $K$.
 
 (downslope-search)=
 ## How a search reaches the zero
@@ -374,92 +356,28 @@ The masks are discrete, so $J_{signed}$ steps over zero instead of reaching it.
 On a real catchment $|J|$ never drops below three meters while the root is
 bracketed to a factor 1.0015. The zero is a plateau whose width sets how
 precisely the parameter is known. A bisection therefore stops on the width of its
-bracket, on a logarithmic transform, never on the size of the residual. A search
-that stops on $|J| < \epsilon$ may never stop at all.
+bracket, taken on the logarithm for a parameter walked in log, never on the size of the residual. A
+search that stops on $|J| < \epsilon$ may never stop at all.
 
 Monotonicity is not proven, since the direction of variation was established on
-three points. A coarse sweep runs first, checks it instead of assuming it and
-sees every crossing. Its solves are the same ones that draw the diagnostic
-curves. A bracket with no sign change is reported, never closed: returning the
-better end would be a minimized mean distance in disguise, which is the drift
-this criterion exists to correct. The search raises and prints both residuals.
-The options are on {doc}`../reference/calibration-methods`.
+three points. A sweep of evenly spaced points runs first, and it sees every
+crossing instead of assuming there is one. The narrowest interval with a change
+of sign is halved, and the report says so when there are several. A bracket with
+no sign change is refused, never closed: returning the better end would be a
+minimized mean distance in disguise, which is the drift this criterion exists to
+correct. The search never looks outside the declared bounds, so it asks to widen
+them. When the model fails at the middle of the interval, the quarter points are
+tried. The options are on {doc}`../reference/calibration-methods`.
 
-### Two roots
+The budget is known before the first solve. It counts the sweep, the halvings
+that bring one sweep interval to the tolerance, and two spare trials for a sweep
+point that fails. When places are free in parallel, the middles the next
+halvings may ask are played in advance.
 
-A network output scored on two bounds ($n_{bounds} = 2$, a transient extent
-table and a minimal map) publishes one residual per bound, `J_signed_minimal` and
-`J_signed_maximal`, and no `J_signed`. The search sweeps once, keeps one bracket
-per bound on the same trials, and halves each until its width reaches the
-tolerance. The value it returns is the weighted geometric mean of the two roots
-
-$$\log K = w_\mathrm{min} \log K^*_\mathrm{min} + w_\mathrm{max} \log K^*_\mathrm{max},$$
-
-with the weights the output publishes. This value is solved once more, so every
-number published beside it comes from a real solve. The two roots and their
-spread $\Delta = \log_{10}(K^*_\mathrm{max} / K^*_\mathrm{min})$ are published
-in `roots_record`. A bound weighted zero is not searched, because its root would
-move nothing and a missing sign change on it would refuse a search that does not
-depend on it.
-
-### Points asked together
-
-An engine that asks for $n$ points at once gets $n$. The sweep is fixed in
-advance, so it is handed out $n$ points at a time. A bracket is cut by $n$ points
-into $n + 1$ equal parts in the log variable, all solved together, and the part
-whose ends change sign is kept. A round that needs fewer points to reach the
-tolerance places only those. With two roots the $n$ points of a round are shared
-between the two brackets, one each first, then one at a time to the bracket that
-would stay widest, and a bracket both bounds share is cut once. One point per ask
-is the binary search, trial for trial.
-
-When one round leaves several parts that change sign, the residual is not
-monotone there. The part kept is the one binary bisection keeps. Its halvings are
-followed through the points evaluated, as far as each midpoint is one of them,
-which is all the way when $n + 1$ is a power of two. Past the last midpoint
-evaluated, the lowest crossing left is kept, the rule the sweep applies to
-crossings of one width.
-
-### The budget before the first solve
-
-The budget is known before the first solve, from `root_search_budget`. Let $d$ be
-the declared interval in decades, $t = \log_{10}(1 + \mathrm{rel\_tol})$, $S$ the
-sweep points (two when `sweep_points` is zero), $s = d / (S - 1)$ the sweep step,
-$h(w) = \lceil \log_2 (w / t) \rceil$ the halvings of a bracket $w$ decades wide
-and $E$ the `bracket_expand`. Then
-
-- one root inside the declared bounds costs $N_\mathrm{nominal} = S + h(s)$,
-- one root found after $e$ expansions costs $S + 2e + h(1)$, since each expansion
-  solves two new ends and leaves a bracket one decade wide,
-- two roots inside the bounds cost $S + 2 h(s) + 1$, the last one being the solve
-  at the combined value,
-- two roots of which one needed $e$ expansions cost
-  $S + 2e + h(1) + \max(h(s), h(1)) + 1$,
-- $N_\mathrm{worst}$ is the largest of these, reached at $e = E$ whenever the
-  sweep step is at most a decade.
-
-On the Nançon, $[10^{-7}, 10^{-3}]$ m/s, seven sweep points and one per cent, one
-root costs 15 evaluations inside the bounds and 17, 19, 21 and 23 after one to
-four expansions. Two roots cost 24 inside the bounds and 26 to 32 after
-expansions. `max_trials = "auto"` budgets the worst case, and a declared budget
-below the nominal case is refused before the first solve. When a budget still
-runs out, the search publishes the halvings its brackets still need
-(`evaluations_remaining`), and the engine grants exactly those, once.
-
-With $n$ points per ask, $h(w)$ becomes the number of evaluations that close the
-bracket $n$ cuts at a time, and the two brackets of a two-root search are closed
-together. With $n = 1$ the counts above hold. There are more evaluations and far
-fewer rounds. On the Nançon with four points, one root costs 20 evaluations in 6
-rounds instead of 15 in 15, and two roots cost 26 in 8 instead of 24 in 24.
-
-### The interval around the root
-
-The interval reported beside the root is read on the cost curve. The trials give
-one cost per point of the search variable, the first solved cost when a point was
-asked twice, and none on a point that did not solve. From the root the cost is
-followed on each side to its first crossing of the margin, by a straight line
-between two points, so no solve is added. A point with no cost stops the walk,
-since a line drawn to it would claim a crossing no solve showed.
+The width reported beside the value is read on the signed gap of the trials
+already played, so no solve is added. It holds the values where the gap stays
+within the accuracy of the map, $V$, with a straight line between two trials.
+This is a tolerance of the map and not a confidence interval.
 
 ## Assumptions
 
@@ -471,28 +389,26 @@ since a line drawn to it would claim a crossing no solve showed.
 - The release flux is the whole of what leaves the aquifer for the surface.
 - For the reading of $K/\bar N$: the state is steady, the drain conductance
   follows $K$, and $K$ is scaled by one factor while $N$ keeps its shape.
-- The threshold $\tau_\mathrm{s}$ and the mean recharge $\bar N$ are frozen over a
-  search.
+- The ratio $\tau_\mathrm{s}$, the mapped network and the ground are fixed over a
+  search. The threshold follows the mean recharge $\bar N$ of each trial.
 
 ## Limits
 
 What the code refuses:
 
-- a search whose scored catchment differs from the delineated outline by more than
+- a target whose scored catchment differs from the delineated outline by more than
   its bound, before the first solve: an outlet on another branch, or a mesh too
   coarse for the catchment;
-- a mapped network that lands on no active cell, or on no cell of the catchment.
-  The message names the CRS as the first suspect;
+- a mapped network with no cell in the catchment. The message names the CRS as the
+  first suspect;
 - a heads rule that draws no stream: no free end on an active cell, every free
   end draining more than the other end of its reach, or every head lost;
-- a release record in the budget that no declared package reads, which would
-  report its water as dry land;
-- a search that moves a conductivity while a drain has a fixed conductance, or
-  while SFR or LAK is active: those conductances do not follow $K$, so
-  {eq}`eq-k-over-n` does not hold. A search driving another parameter gets a
-  warning instead;
-- a bisection on more than one parameter, or on a parameter without a
-  logarithmic transform.
+- a maximal or minimal state on a run whose release holds no complete calendar
+  year;
+- a bisection on more than one parameter;
+- a search of $K$ beside an exit whose conductance does not follow $K$, a drain with a
+  written conductance, a routed stream or a lake, because {eq}`eq-k-over-n` does not hold
+  there. When another parameter moves, the session warns.
 
 What the code does not represent:
 
@@ -504,46 +420,37 @@ What the code does not represent:
   validity lengths are.
 - **Tail statistics.** Reading $r_{optim} \leq 2$ as "the typical gap is under
   two cells" is wrong when the median distance is zero.
-- **The surface is not repaired.** {toml}`dem_correc_type|geographic.dem_correc_type`
-  conditions the DEM before the catchment is delineated (`fill`, the tool of the
-  paper, or `breach` {cite:p}`lindsay2016breaching`, or `capped_breach`). A DEM
-  declared `state = "conditioned"` on its source is treated as `provided`: HydroModPy
-  skips the conditioning and still computes the D8 directions and the accumulation.
-  The criterion always floods the model top on the mesh; a breached raster reaches it
-  only through the domain and the outlet.
-- **The recharge of the steady stage.** The protocol averages it over the window the
-  run loads, three years in example 04, where the paper reads a normal of sixty
-  years, 1960 to 2019. It is a declared departure, and $K$ is only readable with
-  the $\bar N$ and the window printed beside it. Write a long
-  {toml}`steady_window|calibration.protocol.steady_window` when the forcing covers one.
-  A window across 31 July 2015 reads a break of the SIM2 product: the summer drainage
-  over example 04 no longer falls under 0.3 mm/day after it ({doc}`soil-reservoir`).
+- **The surface is not repaired.** {toml}`site.conditioning` conditions the DEM
+  before the catchment is delineated (`fill`, the tool of the paper, or `breach`
+  {cite:p}`lindsay2016breaching`, or `capped_breach`). A DEM its source declares
+  conditioned is routed as it is. The criterion always floods the model top on the
+  mesh, so a breached raster reaches it only through the domain and the outlet.
+- **The recharge of the steady state.** $K$ is only readable with the $\bar N$ and
+  the window it was averaged over printed beside it. The paper reads a normal of
+  sixty years, 1960 to 2019, so a short window is a departure to declare. A window
+  across 31 July 2015 reads a break of the SIM2 product: the summer drainage over
+  the Nançon no longer falls under 0.3 mm/day after it ({doc}`soil-reservoir`).
 - **The visible flow.** In one state the simulated network is the closure of the
-  sources, whatever it carries. A visible flow exists in a transient run only, in
-  the two-bound mode and in the persistence figures, which apply
-  {toml}`calibration.outputs.<name>.model.extent.visible_flow` ({doc}`../understand/stream-network`),
-  so such a figure and a one-state score do not read the same network.
-- **The two-bound mode is outside the protocol.** The protocol scores its network
-  output at its steady stage, and an extent table is refused on a steady search. Its
-  transient stage scores the hydrograph alone. A two-bound search is written by hand.
+  sources, whatever it carries. A visible flow exists in a transient run only, on a
+  maximal or minimal state, with
+  {toml}`visible_flow|calibration.targets.<name>.visible_flow`
+  ({doc}`../understand/stream-network`), so such a score and a one-state score do
+  not read the same network.
 - **Intermittent reaches.** A complete map mixes the reaches that flow all year with
-  those that flow part of it. A one-state output scores it against one state, so an
-  intermittent reach counts as if it flowed in that state. Only
-  {toml}`calibration.outputs.<name>.map.permanent` and the two-bound mode separate the two,
-  and only when the source says which reach is permanent. The code does not know when an
+  those that flow part of it. A one-state target scores it against one state, so an
+  intermittent reach counts as if it flowed in that state. Only a map that says
+  which reach is permanent separates the two, and the code does not know when an
   intermittent reach flows.
-- **The resolution of the DEM.** The model top and the descent $D$ come from the DEM,
+- **The resolution of the DEM.** The model top and the descent come from the DEM,
   so the simulated network cannot sit closer to a talweg than the DEM places it. A mesh
   finer than the DEM does not place it better. Under the heads rule the map is drawn on
   the same descent and shares that error. Under `crossing` or `touch` it is drawn where
   the lines are, so a talweg the DEM shifts leaves a distance that no parameter closes.
-- **Tracing error and snapping.** The cost reads the mapped lines as exact.
-  {toml}`calibration.outputs.<name>.map.position_accuracy` enters the validity length only.
-  Under the heads rule a head lands up to {toml}`calibration.outputs.<name>.map.heads.radius`
-  from its point, on a cell that drains at least
-  {toml}`calibration.outputs.<name>.map.heads.min_drained_area`. A head that lands in the
-  next talweg, or is lost, changes the drawn map, and no part of that uncertainty is
-  carried into the score.
+- **Tracing error and snapping.** The cost reads the mapped lines as exact. The
+  declared accuracy enters the validity length only. Under the heads rule a head
+  lands up to the radius from its point, on a cell that drains at least the minimal
+  area. A head that lands in the next talweg, or is lost, changes the drawn map,
+  and no part of that uncertainty is carried into the score.
 - **Domain of validity.** The method was built for unconfined aquifers in a
   temperate humid climate, with gentle gradients and a strong groundwater-stream
   connection. Outside that, the criterion still computes, and it means less.
@@ -552,7 +459,7 @@ What the code does not represent:
 
 **A twin with six heads.** A comb basin of 5600 cells of 20 m makes a network one
 cell wide at $K/\bar N = 600$, and that network, written as a map of six lines, is
-the truth. The protocol finds $K$ again to 0.45 per cent on MODFLOW-NWT, MODFLOW 6
+the truth. The search finds $K$ again to 0.45 per cent on MODFLOW-NWT, MODFLOW 6
 and a Voronoi mesh, with $J = 0$, inside a band of 3 per cent that the width of the
 zero plateau and the stop of the search set. A map drawn at another $K$ gives that
 $K$. A wrong map moves the answer, and the last two rows below are what a balanced
@@ -567,12 +474,12 @@ $J$ does not show:
 | 200 m off, five of six heads lost | a factor of 9.6 | 0 m | yes |
 
 The bound of two cells passes every row, so it does not check a map. Read
-$D_{optim}$ against zero on a twin, and `n_heads_lost` on any run: a lost head logs a
-warning, because the reach under it leaves the map and $K$ reads higher. A map that
+$D_{optim}$ against zero on a twin, and on any run compare the drawn map with the
+data: the reach under a lost head leaves the map and $K$ reads higher. A map that
 wanders a cell off its talwegs below its heads gives the same $K$ to the last bit
 under the heads rule, and $K$ 11.6 per cent low under the crossing rule.
 
-**On the Nançon.** The default grid of 27 004 cells, protocol 1.3, recharge over
+**On the Nançon.** The default grid of 27 004 cells, recharge over
 2000 to 2002, with the 29 heads the cut map holds, none lost (31 under D4), is below.
 One root over four decades of $K$ in each case.
 
@@ -598,77 +505,23 @@ along the grid axes the two are equal.
 The hydrograph does not decide. NSE moves by 1.2e-3 over these three values of $K$,
 and `Sy` stays within the 5 per cent the search stops on.
 
-**The visible flow.** In the two-bound mode, $K$ depends on the flow a reach must carry to count as a stream. On the Nançon with the BD Topage maps, the mean of the two roots is 1.73e-5, 1.29e-5 and 7.80e-6 m/s at 0.5, 1 and 2 L/s, a factor of 2.2. Most of it comes from the root on the complete map, 4.97e-6, 2.95e-6 and 1.32e-6 m/s, because $\lvert J \rvert$ stays under one cell over half a decade of $K$ or more there. The root on the permanent map moves less, 6.01e-5, 5.61e-5 and 4.61e-5 m/s, but its $D_{optim}$ is over 260 m, past the bound of 150 m. The two roots lie 1.1 to 1.5 decades apart, so their mean meets neither map. Quote each root with its visible flow.
-
-**K and Sy on two maps.** A twin whose two maps come from a run at a known $K$ and `Sy` finds $K$ to a few per cent. It does not find `Sy`. Over a factor of 16 in `Sy`, $\lvert J \rvert$ stays under one cell on both maps at the true $K$, and two of three search methods return a `Sy` near 80 per cent high. Where the two maps are nearly the same, $K$ lands 32 per cent high and `Sy` 70 per cent low at a cost of zero. On the Nançon only the permanent root follows `Sy`, with a slope of 0.61 in log-log. The two roots meet at $K$ = 9.1e-6 m/s and `Sy` = 0.0040, which is below the usual range. There NSE falls from 0.96 to 0.77 and the NSE on log discharge from 0.98 to 0.43. So the route is allowed, and it is not recommended. A minimiser on one parameter is refused, because the same trials give 1e-7 m/s, the search bound, where the root search gives 1.29e-5.
+**K and Sy on two maps.** A twin whose two maps, permanent and complete, come from a
+run at a known $K$ and `Sy` finds $K$ to a few per cent. It does not find `Sy`: over
+a factor of 16 in `Sy`, $\lvert J \rvert$ stays under one cell on both maps at the
+true $K$. So the maps are a target for $K$, and `Sy` comes from the hydrograph.
 
 **The step of D4.** The 12.4 per cent of D4 comes from one cell. It lies on a hillslope at 170 m, and it dries between $K$ = 8.697e-5 and 8.715e-5 m/s. With it go 37 cells of stream under D4 and 27 under D8, all absent from the map. Under D4 this takes $J_{signed}$ from +65 to +3.0 m, within 3 m of zero, and the root falls just above it. D8 loses the same cell at the same $K$, and $J_{signed}$ stays positive, from 83 to 34 m. A solver closure a hundred times tighter gives the same $J$, so the step belongs to the model and not to the solver. Under D4, $K$ is set by that one cell, and its narrow band is apparent precision.
 
-**Comparing structures.** Two structures compare only at an equal balance, so a plain bisection closes the root of $J$ at each one and gives its $D_{optim}$. On the Nançon, thicknesses of 10 to 90 m give $D_{optim}$ of 142, 168, 107, 112 and 123 m, each in 24 solves at a width of 8, except 10 m, whose root lies above the search bound of $K$ and costs 27. Between 17.3 and 90 m, $K \cdot \bar B$ stays within 13 per cent, as the ratio $T/\bar N$ predicts. One step of $J$ moves $D_{optim}$ by 30 m at 17.3 m, so a smaller gap between two structures says nothing. Scoring $D_{optim}$ without the balance finds 105 m at $J$ = +24 m, with a network 21 per cent longer than the map.
+**Comparing structures.** Two structures compare only at an equal balance, so a plain bisection closes the root of $J$ at each one and gives its $D_{optim}$. On the Nançon, thicknesses of 10 to 90 m give $D_{optim}$ of 142, 168, 107, 112 and 123 m, each at its own root, except 10 m, whose root lies above the upper bound of $K$
+used here, so that bound has to be widened. Between 17.3 and 90 m, $K \cdot \bar B$ stays within 13 per cent, as the ratio $T/\bar N$ predicts. One step of $J$ moves $D_{optim}$ by 30 m at 17.3 m, so a smaller gap between two structures says nothing. Scoring $D_{optim}$ without the balance finds 105 m at $J$ = +24 m, with a network 21 per cent longer than the map.
 
 **Triangles.** The twin has no triangle column. With XT3D and Newton, MODFLOW 6 keeps cycling by 2 to 5 cm on one border triangle, whatever the under-relaxation. Without Newton it closes, and the side triangles then seep beside the talweg. The network is wider than one cell, so no map of lines can equal it. The Voronoi column, whose cells follow the talwegs, passes.
 
-## Parameters of this page
-
-```{hmp-params}
-calibration.objective_blocks.metric
-calibration.outputs.<name>.variable
-calibration.outputs.<name>.map.complete
-calibration.outputs.<name>.map.permanent
-calibration.outputs.<name>.model.seepage_threshold
-calibration.outputs.<name>.model.weighting
-calibration.outputs.<name>.model.neighbours
-calibration.outputs.<name>.map.drawn_by
-calibration.outputs.<name>.map.clip_to_catchment
-calibration.outputs.<name>.map.heads.radius
-calibration.outputs.<name>.map.heads.min_drained_area
-calibration.outputs.<name>.map.position_accuracy
-calibration.outputs.<name>.verdict.validity_length
-calibration.outputs.<name>.verdict.on_invalid
-calibration.outputs.<name>.verdict.max_catchment_mismatch
-calibration.outputs.<name>.verdict.alpha_warning_threshold
-calibration.method_options
-geographic.dem_correc_type
-solver.drain_bed_thickness_m
-```
-
-The keys of a calibration on a network are in
-{doc}`[calibration.outputs] <../reference/parameters/calibration/outputs>`.
-
-## Checked by
-
-The tests that import the code of this page. The box is generated: a new test
-appears here on the next build.
-
-```{hmp-tested-by}
-hydromodpy.catchment.drainage.distance
-hydromodpy.catchment.drainage.filling
-hydromodpy.catchment.stream_network.geometry
-hydromodpy.catchment.stream_network.heads
-hydromodpy.catchment.stream_network.network
-hydromodpy.catchment.stream_network.cost
-hydromodpy.calibration.criteria.hydrographic_network_distance
-```
-
-## In the code
-
-| What | Where |
-|---|---|
-| The flood on the mesh graph | `hydromodpy/catchment/drainage/filling.py` |
-| The receivers and the distance to a set | `hydromodpy/catchment/drainage/distance.py` |
-| The outlet, the catchment, $h_{obs}$, $V$, the supports | `hydromodpy/catchment/stream_network/geometry.py` |
-| The heads rule | `hydromodpy/catchment/stream_network/heads.py` |
-| The crossing rule | `hydromodpy/mesh/cells/crossed_by_lines.py` |
-| The means and the criterion | `hydromodpy/catchment/stream_network/cost.py` |
-| The two estimators | `hydromodpy/calibration/criteria/hydrographic_network_distance.py` |
-| The root search | `hydromodpy/calibration/optim/adapters/bisection_adapter.py` |
-
 ## See also
 
-- {doc}`../reference/parameters/calibration/outputs`: the keys of a calibration on
-  the network, the two-bound mode of a transient run included.
-- {doc}`exits/simulated-network`: the sources, the closure and the diagnostics
-  against a map.
+- {doc}`calibration/inverse-problem-formulation`: the targets, the metrics and
+  the search.
+- {doc}`exits/simulated-network`: the sources and the closure.
 - {doc}`../understand/stream-network`: how the model makes streams, in plain
   words.
 - {doc}`bibliography`: the full list of references.

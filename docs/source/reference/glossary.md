@@ -1,12 +1,6 @@
 # Glossary
 
-The terms used in this part of the site, with a short definition. Where a term has a setting in
-the configuration file, the second line of its entry says where. A term can be cited from
-another page with `` {term}`unconfined aquifer` ``.
-
-On the pages of this part, a term underlined with dots shows its definition when you point at it
-or move the keyboard focus to it. On a touch screen, tap it once for the definition and a second
-time to open this page.
+The terms used on this site. Where a term has a key in the project file, its entry gives it.
 
 ```{glossary}
 :sorted:
@@ -19,86 +13,69 @@ aquifer
   Rock or sediment saturated with water, which lets the water move and stores it.
 
 aquifer thickness
-  Depth of the modeled layer below the ground surface: 30 m in example 04. This is an
-  assumption. The {term}`depth to water table` cannot exceed it.
+  Depth of the modeled aquifer below the ground surface. It is an assumption, and the
+  {term}`depth to water table` cannot exceed it.
 
-  *In the file:* {toml}`domain.depth_model.thickness`.
-
-available water capacity
-  Water that roots can take from the soil, in mm. Abbreviated AWC. It sets how much water the
-  soil keeps before it lets water pass to the water table.
-
-  *In the file:* {toml}`flow.sinks_sources.recharge.soil.ru`.
+  *In the file:* {toml}`model.thickness`.
 
 baseflow
-  The part of the river flow that comes from the aquifer. In the model: the water that leaves
-  the aquifer through the {term}`drains <drain>`, summed over the catchment.
-
-BD Topage
-  The reference hydrographic network of France, published by Sandre. HydroModPy can download
-  it as a {term}`mapped network`. It is not the same product as the {term}`BD TOPO`.
-
-  *In the file:* {toml}`data.hydrography`.
+  The part of the river flow that comes from the aquifer. In the model, the water that leaves
+  the aquifer at the ground and into streams, summed over the catchment.
 
 BD TOPO
-  The topographic database of the French national mapping agency (IGN). Example 04 takes its
-  {term}`mapped network` from the permanent reaches of this database.
+  The topographic database of the French national mapping agency (IGN). Its watercourses can
+  serve as a {term}`mapped network`.
 
   *In the file:* {toml}`data.hydrography`.
 
 calibration
-  Tuning of the model parameters (here K, then Sy) so that its results look like observations.
-  A calibrated result is not, for that reason, validated (see {term}`validation`).
+  Tuning of the model parameters so that its results look like observations. A calibrated
+  result is not, for that reason, validated (see {term}`validation`).
 
-  *In the file:* {toml}`calibration.protocol.name`.
+  *In the file:* {toml}`calibration`.
 
 catchment
-  Surface that gathers water toward a single exit point, the {term}`outlet`. In HydroModPy, it
-  is drawn from the relief and the position of the outlet.
+  Surface that gathers water toward a single exit point, the {term}`outlet`. HydroModPy draws it
+  from the relief and the position of the outlet.
 
-  *In the file:* {toml}`geographic.catchment.kind`.
+  *In the file:* {toml}`site.outlet`.
 
 cell
-  One square of the computation grid: 75 m wide in example 04. The model computes one value per
-  cell, and the maps count cells. The set of cells that cuts the model area is the
-  {term}`mesh`.
+  One polygon of the computation grid, a square on a regular mesh. The model computes one value
+  per cell and per layer. The set of cells is the {term}`mesh`.
+
+  *In the file:* {toml}`mesh.cell_size`.
 
 conductance
-  How freely a {term}`drain` passes water for a given rise of the water table. Unless you
-  declare one, the model derives it from the {term}`hydraulic conductivity` and from the
-  thickness of the clogging layer of the drain bed.
+  How freely a {term}`drain` passes water for a given rise of the water table, in m2/s. When
+  none is written, it is derived from the {term}`hydraulic conductivity` of the cell, its area and
+  the thickness of the drain bed.
 
-  *In the file:* {toml}`solver.drain_bed_thickness_m`.
+  *In the file:* {toml}`model.drain`.
 
 criterion
-  A number that a {term}`calibration` drives toward a target, over many {term}`trials <trial>`.
-  It must behave well along that search. The same number, only read, is a {term}`diagnostic`.
+  A number that a {term}`calibration` drives toward its best value, over many
+  {term}`trials <trial>`. The same number, only read, is a {term}`diagnostic`.
+
+  *In the file:* {toml}`calibration.targets`.
 
 depth to water table
-  Distance between the ground and the top of the {term}`water table`, in meters, never negative.
-
-  *Figure:* `variable = "watertable_depth"`, in {toml}`display.figure`.
+  Distance between the ground and the {term}`water table`, in meters.
 
 diagnostic
-  A number that you read to describe a result, put in a report or use to compare two runs. It
-  is not driven to a target. See {term}`criterion`.
+  A number that you read to describe a result or to compare two runs. It is not driven to a
+  value by a search. See {term}`criterion`.
 
 digital elevation model
-  Map of the ground elevation, on a regular grid. Abbreviated DEM.
+  Map of the ground elevation on a regular grid. Abbreviated DEM.
 
   *In the file:* {toml}`data.dem`.
 
-downslope distance
-  Distance a cell travels along the slope before it reaches a network. Written $D_{so}$ from
-  the simulated network to the mapped one, and $D_{os}$ in the opposite direction. It measures
-  how far apart two networks are.
-
 drain
   Condition that lets water leave the aquifer when the water table reaches its elevation, never
-  the reverse. In example 04, the drains are placed at the ground surface and their capacity
-  (the {term}`conductance`) is deduced from K.
+  the reverse. Drains are placed at the ground surface.
 
-  *In the file:* a `[flow.bc.drainage]` table.
+  *In the file:* {toml}`model.drain`.
 
 ensemble
   A set of runs of the same model with different parameters or inputs. The spread between the
@@ -115,89 +92,37 @@ forcing
   What drives the model through time: the recharge, or the rainfall and the
   {term}`potential evapotranspiration` from which a {term}`soil reservoir` computes it.
 
-attempt
-  One try of a {term}`run`. A run that failed is tried again in its own folder: the earlier
-  attempt moves under `attempts/<n>/`, and the run keeps its name and its version.
-
-case
-  One point of a {term}`plan`: a {term}`site` crossed with a {term}`recipe`, named
-  `<site>-<recipe>`. Its run is the folder `runs/<site>-<recipe>/`.
-
 gauge
-  The station at the outlet of a {term}`site` whose discharge the model is compared with.
-  Every observed series and every score reads it, unless a section names another station.
+  The station at the outlet of a catchment whose discharge the model is compared with.
 
   *In the file:* {toml}`site.gauge`.
-
-plan
-  The list of the {term}`cases <case>` of a project of many sites, with the resolved
-  configuration of each. A plan is written once under `plan/<hash>/` and never rewritten.
-
-recipe
-  A variant run on every {term}`site` of a project: a file, or a file with a few keys changed.
-
-  *In the file:* {toml}`sites.recipes`.
-
-run
-  One execution of a configuration file, kept in its own folder `runs/<name>/`. Its
-  `README.md` says its catchment, its period, its version, its checks and its
-  {term}`run label`.
-
-run label
-  One of four words derived from the checks of a {term}`run` when it is read: exploratory,
-  calibrated, evaluated or failed. Calibrated means the run comes from a completed
-  {term}`calibration` and passed its checks; evaluated means it was then scored on a window
-  the calibration did not use. The label is computed on read, so a run sealed by a version with
-  a known defect is downgraded without being rewritten. It is not the
-  {term}`reliability label` of a figure.
-
-session
-  The record of one {term}`calibration`, the folder `sessions/<name>/`: its configuration,
-  every {term}`trial` and the best one. The best trial becomes a {term}`run` of the same name.
-
-site
-  The catchment a file models: a name, and optionally a label, a {term}`gauge` and a code that
-  identifies it across workspaces.
-
-  *In the file:* {toml}`site.name`.
-
-summary
-  The tables, map, figures and report over all the {term}`cases <case>` of a project, written
-  under `summary/` by `hmp campaign collect`. It is rebuilt from the runs each time.
 
 groundwater
   Water that fills the pores of the ground below the {term}`water table`.
 
 Hub'Eau
-  The public interface to French water data. HydroModPy can download the discharge measured at
-  a gauging station from its hydrometry service.
+  The public web interface to French water data. HydroModPy can download measured discharge and
+  groundwater levels from it.
 
-  *In the file:* {toml}`data.hydrometry`.
+  *In the file:* {toml}`data.discharge`, {toml}`data.groundwater_level`.
 
 hydraulic conductivity
   How easily the subsurface lets water pass, written K, in m/s. It cannot be measured at the
-  scale of a catchment: it is calibrated.
+  scale of a catchment, so it is calibrated.
 
-  *In the file:* {toml}`flow.param.K.field.value`.
+  *In the file:* {toml}`model.K`.
 
 hydraulic head
-  Elevation of the {term}`water table` at a point. It is the unknown that the model computes in
-  each cell; the {term}`depth to water table` is deduced from it.
+  Elevation of the water in the aquifer at a point. It is the unknown the model computes in each
+  cell, and the {term}`depth to water table` is deduced from it.
 
-  *In the file (initial state):* {toml}`flow.ic.h.kind`.
+  *In the file:* {toml}`model.initial`.
 
 hydrograph
   Curve of the flow as a function of time.
 
 indicative
-  A reliability label. No field measurement was compared with this result. See
-  {term}`reliability label`.
-
-initial condition
-  State of the water table at the start of the computation. In example 04, a first month in
-  {term}`steady state` provides it.
-
-  *In the file:* {toml}`flow.ic.h.kind`, {toml}`flow.first_period_steady`.
+  A {term}`reliability label`. The result was not fitted, and no test on unseen data backs it.
 
 interfluve
   The higher ground between two valleys. The water table is deep under it.
@@ -207,14 +132,13 @@ intermittent flow
   some time steps of the year, not at all of them.
 
 lockfile
-  The file `hydromodpy.lock` at the root of a project. It pins the fetched data and your own
-  files by checksum, gives the licence of each, and records the version of the code. `hmp data
-  lock` writes it. Each {term}`run` also seals the inputs it read in its own
-  `inputs.json`. See {doc}`/understand/can-i-check-what-was-run`.
+  The file `hydromodpy.lock` of a project. It pins each input by checksum, so a run with
+  `--frozen` reads the same data. `hmp lock` writes it. See
+  {doc}`/understand/can-i-check-what-was-run`.
 
 mapped network
-  Streams drawn on a map (here, the permanent reaches of the {term}`BD TOPO`). It is a
-  reference to compare and calibrate against, not an input to the flow computation.
+  Streams drawn on a map. It is a reference to compare and calibrate against, and the flow
+  solution does not read it unless reaches are built on it.
 
   *In the file:* {toml}`data.hydrography`.
 
@@ -226,43 +150,36 @@ missing
   A cell where the map has a stream and the model puts none. See {term}`valid`.
 
 MODFLOW 6
-  The groundwater flow code of the United States Geological Survey (USGS). It is the solver of
-  example 04. HydroModPy also runs MODFLOW-NWT, an older code of the same family, and a
-  Boussinesq solver written for HydroModPy.
+  The groundwater flow code of the United States Geological Survey (USGS), and the default
+  solver. HydroModPy also runs MODFLOW-NWT, a Boussinesq solver and a linear reservoir.
 
-NANCON station
-  The {term}`gauge` at the outlet of the Nançon catchment. Example 04 compares the discharge
-  measured there with the simulated one.
-
-  *In the file:* {toml}`site.gauge`.
+  *In the file:* {toml}`solver.name`.
 
 NSE
-  Nash-Sutcliffe efficiency: compares simulated and measured flow. 1 is a perfect match, 0 is
-  the same as predicting the mean of the measurements, and a negative value is worse. The "log"
-  variant computes it on the logarithms to give weight to low flows. A run scores it at the
-  {term}`gauge` over the declared window, and leaves it empty without a window.
+  Nash-Sutcliffe efficiency, which compares simulated and measured values. 1 is a perfect match,
+  0 is the same as predicting the mean of the measurements, and a negative value is worse. The
+  log variant computes it on the logarithms to give weight to low flows.
 
-  *In the file:* {toml}`metrics.window`, {toml}`calibration.protocol.transient_metric`.
+  *In the file:* {toml}`calibration.targets.<name>.metric`.
 
 numerical check
-  A reliability label. An internal check of the computation, independent of the
-  {term}`calibration`. See {term}`reliability label`.
+  A {term}`reliability label`. An internal check of the computation, independent of any
+  observation.
 
 objective
-  What a {term}`calibration` tries to reach: one or several {term}`criteria <criterion>`, each
-  computed on an observation such as the stream network or the discharge.
+  What a {term}`calibration` tries to reach, made of one or several {term}`criteria <criterion>`,
+  each computed on an observation such as the stream network or the discharge.
 
-  *In the file:* {toml}`calibration.objective_blocks.metric`.
+  *In the file:* {toml}`calibration.targets`.
 
 outlet
   Exit point of the catchment, where the flow is measured.
 
-  *In the file:* {toml}`geographic.catchment.x_outlet`.
+  *In the file:* {toml}`site.outlet`.
 
 percent bias
-  Volume gap between the simulated flow and the measured flow, as a percentage of the measured
-  volume. Abbreviated PBIAS. It has the sign of the mean error, simulated minus measured: positive
-  when the model overestimates, that is when it is too wet, and negative when it underestimates.
+  Volume gap between the simulated and the measured flow, as a percentage of the measured
+  volume. Abbreviated PBIAS. It is positive when the model is too wet.
 
 perennial flow
   A stream that flows all year. On the intermittence map: a cell that flows at every time step
@@ -272,134 +189,98 @@ persistence
   Share of the time steps during which a cell flows, over the whole simulation.
 
 potential evapotranspiration
-  Amount of water that the atmosphere could take back from a soil that is well supplied with
-  water. Abbreviated PET.
+  Amount of water the atmosphere could take back from a soil well supplied with water.
+  Abbreviated PET.
 
-  *In the file:* {toml}`data.etp`.
+  *In the file:* {toml}`data.pet`.
 
 provenance
   The record of what produced a result: the version of the code, the solver, the input files and
   their checksums. See {doc}`/understand/can-i-check-what-was-run`.
 
-reach
-  A stretch of stream between two points.
-
-reanalysis
-  A gridded estimate of past weather or hydrology, made by running a model over all the
-  observations available. {term}`SIM2` is one.
-
 recharge
-  Water that reaches the water table from the soil. It is supplied, or computed by a soil
-  reservoir.
+  Water that reaches the water table from the soil. It is written, read from a record or computed
+  by a {term}`soil reservoir`.
 
-  *In the file:* {toml}`flow.sinks_sources.recharge`, {toml}`data.recharge`.
+  *In the file:* {toml}`model.recharge`, {toml}`data.recharge`.
 
 reliability label
-  One of three words that tell how far a result can be trusted: {term}`numerical check`,
-  {term}`calibrated <calibration>` and {term}`indicative`. They are used under every figure of
-  {doc}`/understand/reading-results`.
+  One of three words that say how far a figure can be trusted: numerical check, calibrated and
+  indicative ({doc}`/understand/reading-results`).
 
 resolution
-  The size of one {term}`cell`, 75 m in example 04. A feature smaller than the resolution is
-  not drawn.
+  The size of one {term}`cell`. A feature smaller than the resolution is not drawn.
+
+  *In the file:* {toml}`mesh.cell_size`.
 
 runoff
-  Water that reaches the stream without passing through the water table. In example 04, it is
-  given to the model as data and is added to the drainage to form the simulated flow.
+  Water that reaches the stream without passing through the water table.
 
   *In the file:* {toml}`data.runoff`.
 
 scoring window
-  Period over which simulated and measured flow are compared. In example 04, 2001 and 2002;
-  the year 2000 is used as {term}`spin-up`. The window of a run's scores is also the default
-  window of a calibration, which may narrow it. Under the network protocol with no window
-  written, the second stage scores from one year after the start of the run. A validation
-  window is taken out of that default: the search never reads its dates, and each trial is
-  scored on them beside its cost.
+  Period over which simulated and measured values are compared. The years before it serve as
+  {term}`spin-up`.
 
-  *In the file:* {toml}`metrics.window`, {toml}`calibration.window`,
-  {toml}`calibration.validation_window`, and for the network protocol
-  {toml}`calibration.protocol.window`.
+  *In the file:* {toml}`calibration.period`, {toml}`calibration.check_period`.
 
 seepage
-  Cell where the {term}`water table` reaches the ground surface and where water leaves the
-  aquifer.
-
-  Rebuilt on read from the head and the ground surface (or from the surface excess of a
-  Boussinesq run); nothing to set.
+  Cell where the {term}`water table` reaches the ground and water leaves the aquifer.
 
 seepage threshold
-  Fraction of the mean basin recharge, over its own area, that a cell must give back to count as seepage: 0.01 % by
-  default. Another threshold changes the network maps.
+  Share of the mean recharge times the cell area that a cell must give back to count as seeping.
+  Another threshold changes the network maps.
 
-  *In the file:* {toml}`calibration.outputs.<name>.model.seepage_threshold`.
-
-sidecar
-  The small file `<file>.json` that sits next to a file a provider delivered. It records the
-  variable, the source, the area and period, the checksum, the licence and where the file came
-  from. The sidecars are the data cache: there is no database. A file you provide yourself,
-  under `inputs/`, is not part of the cache, even if it has a sidecar to state its licence.
+  *In the file:* {toml}`calibration.targets.<name>.seepage_threshold`.
 
 SIM2
-  Météo-France reanalysis on an 8 km grid, which supplies rainfall and potential
-  evapotranspiration to the soil reservoir.
+  Météo-France reanalysis on an 8 km grid. It supplies rainfall and
+  {term}`potential evapotranspiration`.
 
-  *In the file:* {toml}`data.etp`.
+  *In the file:* {toml}`data.precipitation`, {toml}`data.pet`.
 
 simulated network
   Extension downstream, following the slope of the terrain, of the cells where the aquifer
   gives water back to the surface. It does not result from a hydraulic river computation.
 
 soil reservoir
-  Simple daily balance: the soil fills with rain, empties by evapotranspiration and lets the
-  surplus pass to the water table.
+  Daily water balance of the soil. It fills with rain, empties by evapotranspiration and lets
+  the surplus pass to the water table.
 
-  *In the file:* {toml}`flow.sinks_sources.recharge.soil`.
+  *In the file:* {toml}`model.soil`.
 
 specific yield
-  Share of the rock volume that drains when the water table falls, written Sy, without
-  dimension. It sets the speed at which the water table empties and refills.
+  Share of the rock volume that drains when the water table falls, written Sy, without unit. It
+  sets how fast the water table empties and refills.
 
-  *In the file:* {toml}`flow.param.Sy.field.value`.
+  *In the file:* {toml}`model.Sy`.
 
 spin-up
-  Start of the simulation that is not scored, while the initial state of the model fades out.
-  In example 04, the year 2000. The second stage of the network protocol leaves the first year
-  out when no window is written.
+  Start of a simulation that is not scored, while the initial state fades out.
 
-  *In the file:* a {term}`scoring window` that starts after it.
-
-spring
-  A place where groundwater comes out of the ground. A {term}`seepage` cell is a spring of
-  the model.
+  *In the file:* {toml}`run.spinup`.
 
 steady state
-  Computation where nothing changes with time: the recharge is a constant mean.
+  Computation where nothing changes with time.
 
-  *In the file:* {toml}`flow.flow_regime`.
-
-stream head
-  The upstream end of a stream, where it starts to flow. The heads dry up first in summer.
+  *In the file:* {toml}`run.regime`.
 
 stress period
-  Interval over which the {term}`forcing` is held constant. It is one month in example 04. The
-  solver may cut it into smaller time steps.
+  Interval over which the {term}`forcing` is held constant. The solver may cut it into smaller
+  time steps.
 
-  *In the file:* {toml}`simulation.time.step_value`, {toml}`simulation.time.substeps_per_period`.
+  *In the file:* {toml}`run.step`, {toml}`run.substeps`.
 
 time step
-  On the maps and curves of this part of the site, the unit of time of the results: one month
-  in example 04. Strictly, the month is a {term}`stress period` and the solver may cut it into
-  smaller steps.
+  The interval the solver advances by. A {term}`stress period` holds one or several of them.
 
 TOML
-  The plain-text format of the configuration file. One TOML file describes a whole run. The
-  file of example 04 is walked through in {doc}`/get-started/example-04`.
+  The plain-text format of a project file.
 
 transient
-  Computation where the recharge and the water table vary from one time step to the next.
+  Computation where the recharge and the water table vary from one period to the next.
 
-  *In the file:* {toml}`flow.flow_regime`.
+  *In the file:* {toml}`run.regime`.
 
 trial
   One run of the model with one set of parameter values, tried by a {term}`calibration`. A
@@ -422,10 +303,10 @@ validation
   {doc}`/understand/what-validated-means`.
 
 visible flow
-  Minimum flow that a cell must carry to count as "flowing" on the persistence maps: 1 L/s by
-  default. It is a convention.
+  Least flow that a cell must carry to count as flowing on the network maps. It is a convention,
+  1 L/s by default.
 
-  *In the file:* {toml}`calibration.outputs.<name>.model.extent.visible_flow`.
+  *In the file:* {toml}`calibration.targets.<name>.visible_flow`.
 
 water budget
   What enters the aquifer (recharge), what leaves it (drainage) and the change in storage. Its
@@ -434,4 +315,31 @@ water budget
 water table
   The top of the {term}`groundwater`: the level below which the ground is saturated. The model
   computes its elevation in every cell, as the {term}`hydraulic head`.
+
+case
+  One problem with an exact solution, in the validation grid. See {doc}`/theory/validation`.
+
+run
+  One execution of a project, kept in its own folder `runs/<name>/` ({doc}`outputs`).
+
+  *In the file:* {toml}`run.name`.
+
+run label
+  One of four words read from a {term}`run`: failed, exploratory, calibrated or evaluated.
+  Calibrated means its parameters come from a finished {term}`calibration`. Evaluated means it was
+  also scored on days the calibration never saw.
+
+session
+  The record of one {term}`calibration`, the folder `sessions/<name>/`, with every
+  {term}`trial` of it.
+
+site
+  The catchment a project models.
+
+  *In the file:* {toml}`site.name`, {toml}`study.site`.
+
+NANCON station
+  The {term}`gauge` of the Nançon catchment, in Brittany, used by the examples.
+
+  *In the file:* {toml}`site.gauge`.
 ```

@@ -1,72 +1,65 @@
 # Can I check what was run?
 
-Yes. A result of HydroModPy is not only a map. It comes with the record of what produced it, and
-that record can be read without the person who made the run. This page lists what is kept, and
-what you can ask for when you receive a result. The word for this record is
-{term}`provenance`.
+Yes. A run is a folder that keeps what produced it, and it can be read without the person who
+made it. This record is its {term}`provenance`.
 
-## What a run keeps
+## What the folder keeps
 
-Every finished run has its own folder. In it you find:
+| File | What it says |
+|---|---|
+| `config.toml` | The project that ran, with the file each option comes from. |
+| `provenance.json` | The version of HydroModPy and of the numeric packages, the digest and licence of each input, the digest of each solver binary. |
+| `manifest.json` | The seal, written last. It holds a digest of every file of the run. |
+| `outcome.json` | How the run ended, and its error when it failed. |
+| `README.md` | A short description of the folder. |
+| `fields.zarr`, `tables/` | The results. |
+| `final_state.zarr` | The last state at full precision, to start another run. |
 
-- **The configuration that ran.** A frozen copy of the TOML file, not the file as it is today.
-  The run is stored with a fingerprint of that configuration, so two runs can be told apart or
-  matched.
-- **A provenance record**, `provenance.json`. It names the version of HydroModPy, the commit of
-  the code it came from, the version of Python, the machine, the packages installed, and the
-  solver with its version and the SHA-256 checksum of its binary.
-- **The inputs it read**, `inputs.json`: one entry per dataset, downloaded or yours, with the
-  provider, the product and its version, the full request (extent, period, stations), the
-  date of the download, the checksum and the licence.
-- **A manifest**, `manifest.json`, written last. It names the catchment, lists the output
-  files, the period, the geometry, the scores with the window they were computed on, and the
-  checks of the run (water budget, convergence). A run folder
-  without a manifest is an incomplete run by construction; its `outcome.json` says how it
-  ended.
-- **A `README.md`**, generated from the manifest: the same facts in words, the {term}`run label`
-  of the day, and the checksum of the manifest it summarizes.
+A folder without `manifest.json` is a run that never completed. A digest is a short code computed
+from the content of a file. If one byte changes, the code changes. In Python,
+`hmp.runs.open(folder).problems()` returns one sentence per file that changed after the seal, and
+an empty list when the run is intact.
 
-A checksum is a short code computed from the content of a file. If one byte changes, the code
-changes. A checksum that matches is a strong sign that the file is the one that was used.
+## What makes two runs the same
 
-## What the project keeps
+Each run has a solution key, computed from everything that moves a number. It includes the options
+of the site, data, mesh, model, solver, transports and time, the content of every input file, the
+installed code of HydroModPy and its plugins, the numeric packages, the solver binaries, the runs
+it starts from and the arrays a script changed. The name of the run, its figures and its exports
+are not in it. A run with a key that exists is not computed again, unless you pass `--force`.
 
-At the root of a project, the {term}`lockfile` `hydromodpy.lock` pins what fed the runs: the
-version of the code, and every cached input with its source, licence, checksum and size, read
-from the sidecar that sits next to each file. The files you provide yourself, under `inputs/`,
-are listed too. You write it with `hmp data lock`, and a launch of many cases writes it once the
-data are fetched, not every run. Each run records the solver binary it used, with its checksum.
+## What you can ask
 
-The lockfile answers a wider question than the manifest of one run: in what state was the whole
-data cache before the run?
+| You want to know | Command |
+|---|---|
+| What one run is | `hmp show <run>`, and `hmp show <run> config` for its project |
+| What differs between runs | `hmp compare <run A> <run B>`, with `--field head` for the difference of a field |
+| Whether the result can be computed again | `hmp replay <run>` |
+| Which data a project reads | `hmp lock project.toml`, then `hmp run project.toml --frozen` |
+| What a folder says about your machine | `hmp privacy <run>` |
+| How to hand a run over | `hmp publish <run> <folder>` |
 
-## What you can ask for
+`hmp replay` checks that each input still has its digest, computes the run again in a new run named
+`<name>_replay`, and prints the largest gap of each field with the first one
+({doc}`/how-to/replay-a-run`).
 
-| You want to know | You ask for | Command |
-|---|---|---|
-| What exactly was run? | The summary of the run: solver, status, duration, size of the grid, parameters, scores and the start of the configuration fingerprint. The frozen configuration and the provenance record are files of the run folder, which you can open. | `hmp show <run>` |
-| What differs between two runs? | The comparison of the two. | `hmp diff <run A> <run B>` |
-| Whether the data cache is still the one that was used | A check of the cache against the lockfile. | `hmp data lock --check` |
-| To replay a stored run with exactly the same data and settings | A run that pins each input at the digest of the seal, classed `bit` or `deviation` ({doc}`../how-to/replay-a-run`). | `hmp replay <run>` |
-| To replay a project file on its pinned data | A run that refuses any fresh download and stops on a checksum that does not match the lockfile. | `hmp run --frozen <file>` |
-| To rerun a stored run, changing one setting | A rerun from the stored configuration. A default that moved since gets a warning and a line in the lineage of the new run. | `hmp catalog rerun <run> --set path=value` |
-| To hand a run to someone | A copy that stands alone, with the checksum of every file ({doc}`../get-started/share-a-simulation`). | `hmp publish <run> --to <folder>` |
-| To hand a run and its data to a colleague, who reruns it | The default copy, with every file the run read ({doc}`../get-started/share-a-simulation`). | `hmp publish <run> --to sim.tar --container tar`, then `hmp catalog import sim.tar` |
-| Whether a copy you received is intact | A check of every file of the copy against the checksums it carries. | `hmp publish --verify <folder>` |
+`hmp lock` writes `hydromodpy.lock` at the root of the project with the digest, the licence and the
+size of each cached file and of each file of yours. A run with `--frozen` reads only what the lock
+pins.
 
-The options of each command are in the {doc}`command reference <../reference/cli/index>`.
+## Handing a run to someone
+
+`hmp publish` copies the sealed run, writes its RO-Crate metadata and removes the names of your
+machine. It refuses a run whose seal is broken. It copies an input file only when its licence is
+known, which is the case for the public sources and for a URL source that states one
+({toml}`data.hydrography.sources.license`). A local file of yours has no licence, so it is left out, and the
+copy says where it came from. Send such a file yourself. `--no-inputs` leaves every input out, and
+`--archive tar` or `zip` writes one file. To check a copy you received, call
+`hydromodpy.runs.publish.verify(folder)` in Python, which returns the list of its problems. More on
+this in {doc}`/get-started/share-a-simulation`.
 
 ## What this does not prove
 
 A record shows what was run. It does not show that the run was a good idea. Two identical records
-mean two identical computations, and a correct computation can still rest on a poor assumption or
-a poor dataset. For that, read {doc}`what-validated-means` and {doc}`where-the-data-come-from`.
-
-A note on recorded data: the record contains the name of the machine and the user. `hmp publish`
-removes them from the copy it writes. A run folder copied by hand still carries them.
-
-## Where to go next
-
-- {doc}`where-the-data-come-from`: the origin of each input.
-- {doc}`../reference/cli/run`: `--frozen` runs from the cache, with no download.
-- {doc}`/reference/glossary`: the terms of this page.
+mean two identical computations, and a correct computation can still rest on a poor assumption or a
+poor dataset ({doc}`what-validated-means`, {doc}`where-the-data-come-from`).

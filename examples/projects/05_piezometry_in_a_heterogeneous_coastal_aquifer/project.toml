@@ -1,241 +1,170 @@
 # Example 05: the coastal aquifer of Gouville-sur-Mer (Manche).
 #
-# One year 2016 in daily stress periods on a 3.3 km2 strip of coast, cut on a
-# 25 m DEM. The aquifer is not uniform: a western strip along the shore and an
-# eastern one inland carry their own K and their own Sy. Two things drive the
-# water table, a recharge that changes every day and a sea level that follows
-# the tide. The simulated head is put next to the record of the piezometer
-# BSS 01423X0044/F4. MODFLOW 6 solves the flow.
+# One year 2016 in daily stress periods on a 3.3 km2 strip of coast, cut on a 25 m DEM. The
+# aquifer is not uniform: a western strip along the shore and an eastern one inland carry
+# their own K and their own Sy. Two things drive the water table, a recharge that changes
+# every day and a sea level that follows the tide. The simulated head is put next to the
+# record of the piezometer BSS 01423X0044/F4. MODFLOW 6 solves the flow.
 #
 #   hmp run project.toml
 
+[run]
+name = "gouville_example_05"
+start = 2016-01-01
+end = 2016-12-31
+step = "1 day"
+first_period = "steady"
+
+# The head in the cell of the piezometer, kept at every time step so the run holds a series
+# to put next to the measured one.
+[run.points.GOUVILLE_F4]
+at = [363780.7, 6897112.7]
+
 [site]
 name = "gouville"
-
-[workflow]
-mode = "simulation"
-
-[simulation]
-name = "gouville_example_05"
-description = "Gouville coastal aquifer, daily transient 2016, two parameter zones, tidal sea level, one piezometer."
-
-# 366 daily stress periods, one time step each.
-[simulation.time]
-start_datetime = "2016-01-01"
-end_datetime = "2016-12-31"
-step_value = "1 day"
-
-[[simulation.process]]
-id = "flow_main"
-kind = "flow"
-solvers = ["modflow6"]
-
-# The domain is the model area drawn by hand along the coast, not a catchment
-# cut from an outlet. The DEM covers this polygon and no more, so the grid is
-# the DEM itself.
-[geographic]
-crs_project = "EPSG:2154"
-
-[geographic.catchment]
-kind = "from_polyg_shp"
-polyg_shp_path = "workspace:gouville_model_area.shp"
-buff_area = "10 m"
-
-# The two polygons of gouville_param_zones.gpkg become a zone number per cell.
-# They come in through the geology support, the generic way a polygon layer
-# becomes a zone of the parameters. Nothing here is about rock types.
-[domain.supports.param_zones]
-kind = "geology"
-
-# One layer down to a flat base at 20 m below sea level.
-[domain.depth_model]
-kind = "flat_substratum"
-substratum_elevation = "-20 m"
+crs = "EPSG:2154"
+# The domain is the model area drawn by hand along the coast, not a catchment cut from an
+# outlet. The DEM covers this polygon and no more, so the grid is the DEM itself.
+polygon = "../../data/watershed_polygon/gouville_model_area.shp"
+buffer = "10 m"
 
 [data]
-types = ["dem", "geology", "piezometry", "recharge"]
+dem = { sources = [{ source = "file", path = "../../data/dem/DEM_gouville_25m.tif" }] }
 
-[[data.dem.sources]]
-source = "file"
-path = "workspace:DEM_gouville_25m.tif"
-
-[data.geology]
-id = "param_zones"
-
+# The two polygons become the zone of each cell. They come through the geology support, the
+# generic way a polygon layer becomes a zone of the parameters. Nothing here is about rock
+# types.
 [[data.geology.sources]]
 source = "file"
 path = "../../data/masks/gouville_param_zones.gpkg"
-code_field = "zone"
+code_column = "zone"
 
-# The daily water-table elevation of the piezometer, in m above sea level. The
-# model does not read it. It is drawn next to the simulated head.
-[[data.piezometry.sources]]
+# The daily water-table elevation of the piezometer, in m above sea level. The model does not
+# read it. It is drawn next to the simulated head.
+[[data.groundwater_level.sources]]
 source = "file"
-path = "workspace:."
-station_ids = ["GOUVILLE_F4"]
+path = "../../data/piezometry/"
+stations = ["GOUVILLE_F4"]
 
 # The daily recharge of a reanalysis over 2016, in mm/day.
 [[data.recharge.sources]]
 source = "file"
-path = "workspace:."
-station_ids = ["GOUVILLE"]
+path = "../../data/recharge/"
+stations = ["GOUVILLE"]
 
-[flow]
-flow_regime = "transient"
-param_list = ["K", "Sy", "Ss"]
-# 1 January is solved in steady state under the mean recharge of the year and
-# the mean sea level, so the year starts from a water table in balance.
-first_period_steady = true
+[model]
+# One layer down to a flat base at 20 m below sea level.
+bottom = "-20 m"
+Ss = 1e-5
+drain = true
 
 # zone_1 is the western strip along the shore, zone_2 the eastern one inland.
-[flow.param.K.field]
-kind = "heterogeneous"
+[model.K]
+zones = "geology"
 unit = "m/day"
-field_spatial_id = "param_zones"
 values = { zone_1 = 18.5, zone_2 = 95.0 }
 
-[flow.param.Sy.field]
-kind = "heterogeneous"
-unit = "-"
-field_spatial_id = "param_zones"
+[model.Sy]
+zones = "geology"
 values = { zone_1 = 0.08, zone_2 = 0.45 }
 
-[flow.param.Ss.field]
-kind = "homogeneous"
-unit = "m-1"
-value = 1e-5
+# The sea. Every cell whose ground is at or below the highest sea level of the year is held
+# at the sea level of the day. The steady 1 January takes the mean sea level of the year,
+# 0.519 m, and the record of the tide takes over on 2 January.
+[model.boundaries.ocean]
+unit = "m"
+pieces = [
+  { start = "2016-01-01", end = "2016-01-02", value = 0.519 },
+  { start = "2016-01-02", path = "../../data/oceanic/oceanic_custom_GOUVILLE_20160101_20161231_D.csv", date_column = "datetime" },
+]
 
-# The sea. Every cell whose ground is at or below the highest sea level of the
-# year is held at the sea level of the day. The steady 1 January takes the mean
-# sea level of the year, 0.519 m, and the record of the tide takes over on
-# 2 January.
-[flow.bc.ocean]
-enabled = true
-kind = "dirichlet"
-
-[flow.bc.ocean.forcing]
-kind = "piecewise"
-units = "m"
-
-[[flow.bc.ocean.forcing.segments]]
-start = "2016-01-01"
-end = "2016-01-02"
-forcing = { kind = "constant", value = 0.519 }
-
-[[flow.bc.ocean.forcing.segments]]
-start = "2016-01-02"
-forcing = { kind = "csv", path_file = "../../data/oceanic/oceanic_custom_GOUVILLE_20160101_20161231_D.csv", date_column = "datetime", value_column = "value" }
-
-# Every other cell drains at the ground surface. The conductance follows K,
-# C = K * cell area / 1 m.
-[flow.bc.drainage]
-enabled = true
-kind = "drain"
-
-# The steady 1 January takes the mean recharge of the year, the default.
-[flow.sinks_sources.recharge]
-enabled = true
-
-# The head in the cell of the piezometer, kept at every time step so the run
-# holds a series to put next to the measured one.
-[observation]
-variables = ["head"]
-
-[[observation.points]]
-id = "GOUVILLE_F4"
-x = 363780.7
-y = 6897112.7
-layer = 0
-
-# The figures land in runs/gouville_example_05/figures/. Each one that applies
-# and fails stops the run, so a broken figure cannot go unseen. The red
-# triangle is the piezometer.
-[display]
+# The figures land in runs/gouville_example_05/figures/. Each one that applies and fails
+# stops the run, so a broken figure cannot go unseen. The red triangle is the piezometer.
+[figures]
 on_error = "raise"
 
-[[display.figure]]
-variable = "topography"
+[figures.draw.ground]
+figure = "map"
+variable = "ground_altitude"
 overlays = ["mesh", "stations"]
 
-# The two zones of K. A cell the zone border crosses takes the mean of the
-# two, weighted by the share of the cell each zone covers.
-[[display.figure]]
+# The two zones of K and of Sy. A cell the zone border crosses takes the mean of the two,
+# weighted by the share of the cell each zone covers.
+[figures.draw.k_zones]
+figure = "map"
 variable = "hydraulic_conductivity"
 overlays = ["stations"]
 
-[[display.figure]]
+[figures.draw.sy_zones]
+figure = "map"
 variable = "specific_yield"
 overlays = ["stations"]
 
-# The water-table depth on 1 January, the steady state, as a first look. The
-# black cells are the sea and the seepage cells.
-[[display.figure]]
-variable = "watertable_depth"
+# The water-table depth on 1 January, the steady state, as a first look. The black cells are
+# the sea and the seepage cells. Then the same depth in mid March, at the high of the
+# piezometer, and in mid October, at its low.
+[figures.draw.depth_january]
+figure = "map"
+variable = "water_table_depth"
 time = "first"
 overlays = ["seepage", "stations"]
 limits = [0.0, 15.0]
 
-# The same depth in mid March, at the high of the piezometer, and in mid
-# October, at its low.
-[[display.figure]]
-variable = "watertable_depth"
-name = "watertable_depth_march"
+[figures.draw.depth_march]
+figure = "map"
+variable = "water_table_depth"
 time = "2016-03-15"
 overlays = ["seepage", "stations"]
 limits = [0.0, 15.0]
 
-[[display.figure]]
-variable = "watertable_depth"
-name = "watertable_depth_october"
+[figures.draw.depth_october]
+figure = "map"
+variable = "water_table_depth"
 time = "2016-10-15"
 overlays = ["seepage", "stations"]
 limits = [0.0, 15.0]
 
-# West to east along the strip, through the piezometer, at the high and at
-# the low.
-[[display.figure]]
-variable = "watertable_elevation"
-type = "section"
-name = "section_west_east_march"
+# West to east along the strip, through the piezometer, at the high and at the low.
+[figures.draw.section_march]
+figure = "section"
+variable = "water_table_altitude"
 time = "2016-03-15"
 line = [[363010.0, 6897112.7], [366330.0, 6897112.7]]
 
-[[display.figure]]
-variable = "watertable_elevation"
-type = "section"
-name = "section_west_east_october"
+[figures.draw.section_october]
+figure = "section"
+variable = "water_table_altitude"
 time = "2016-10-15"
 line = [[363010.0, 6897112.7], [366330.0, 6897112.7]]
 
-# What enters and leaves the aquifer each day, over the whole strip: recharge,
-# sea, drains and storage. The strip has no single outlet, so the budget is
-# read on the zone of the whole domain.
-[[display.figure]]
-preset = "water_budget"
-station = "zone:domain"
+# What enters and leaves the aquifer each day, over the whole strip: recharge, sea, drains
+# and storage. The strip has no single outlet, so the budget is read on the whole domain.
+[figures.draw.water_budget]
+zone = "domain"
 
-# What lands in runs/gouville_example_05/exports/, ready for QGIS or a
-# spreadsheet.
+# What lands in runs/gouville_example_05/exports/, ready for QGIS or a spreadsheet.
 
 # The DEM of the model: GeoTIFF.
 [[export]]
-variable = "watershed_dem"
+variable = "terrain/watershed_dem"
 
-# The water table, its depth and the seepage cells in mid March and in mid
-# October: one GeoTIFF each.
+# The head, the water-table depth and the seepage cells in mid March and in mid October: one
+# GeoTIFF each.
 [[export]]
-variable = ["head", "watertable_depth", "seepage_mask"]
+variable = ["head", "water_table_depth", "seepage_mask"]
 time = "2016-03-15"
+format = "geotiff"
 
 [[export]]
-variable = ["head", "watertable_depth", "seepage_mask"]
+variable = ["head", "water_table_depth", "seepage_mask"]
 time = "2016-10-15"
+format = "geotiff"
 
-# The 366 days of the water table in one NetCDF file.
+# The 366 days of the same fields in one NetCDF file.
 [[export]]
-variable = ["head", "watertable_depth", "seepage_mask"]
+variable = ["head", "water_table_depth", "seepage_mask"]
 file = "watertable_2016.nc"
 
 # The water budget of every day: CSV.
 [[export]]
-variable = "budget"
+variable = "budgets"

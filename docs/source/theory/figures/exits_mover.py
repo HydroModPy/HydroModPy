@@ -2,7 +2,7 @@
 
 import matplotlib.pyplot as plt
 
-from hydromodpy.solver.modflow6.builders.mvr import MVR_TYPES
+from hydromodpy.model.transfers import MOVER_RULES
 
 NODES = {  # name: (x, y, package)
     "drain": (0.0, 1.0, "DRN"),
@@ -23,7 +23,7 @@ LABELS = {
 EDGES = (  # provider, receiver, rule, key
     ("drain", "reach", "FACTOR 1", "route_drainage"),
     ("terminal", "lake", "rule of the network", "outflow_to_lake"),
-    ("outlet", "next", "rule of the outlet", "outlets.mover.mvrtype"),
+    ("outlet", "next", "rule of the outlet", "outlets.mover.rule"),
 )
 ROUTED = ("reach", "terminal")  # SFR routes the water itself, not the mover
 
@@ -60,7 +60,7 @@ ax.text((x0 + x1) / 2, y0 - 0.22, "routed by SFR", ha="center", va="top", fontsi
 ax.text(
     0.0,
     -0.15,
-    "MVR rules: " + ", ".join(MVR_TYPES),
+    "MVR rules: " + ", ".join(MOVER_RULES),
     ha="center",
     va="top",
     fontsize=7,

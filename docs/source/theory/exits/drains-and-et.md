@@ -2,8 +2,8 @@
 
 Two exits act at the top of the model. A drain discharges where the water table
 reaches the ground. The evapotranspiration package draws water where the water
-table is shallow. Recharge is not an exit, but it is written by the same step of
-the build and it decides what the drains carry, so it opens this page.
+table is shallow. Recharge is not an exit, but it decides what the
+drains carry, so it opens this page.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
@@ -13,86 +13,69 @@ the build and it decides what the drains carry, so it opens this page.
 (drains-recharge)=
 ## Recharge in
 
-MODFLOW 6 reads the recharge as one array per stress period (RCHA), put on the
-top layer or on the first active layer below it
+MODFLOW 6 reads the recharge as one array per stress period (RCHA), put on the top layer or on
+the first active layer below it
 ([RCHA input guide](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-rcha.html)).
-HydroModPy adds one rule: the recharge is set to zero on lake cells. The lake
-already takes its own rain through LAK, and otherwise RCHA would move the recharge
-of a lake cell to the first active cell under the lake, so the rain would be counted
-twice.
+HydroModPy adds one rule: the recharge is set to zero on lake cells. The lake already takes its
+own rain through LAK, and otherwise RCHA would move the recharge of a lake cell to the first
+active cell under the lake, so the rain would be counted twice.
 
-The recharge comes from a series or a grid that the run loads, or from the daily
-soil reservoir of {doc}`../soil-reservoir`. How it becomes one value per stress
-period, and how a negative recharge is split, is on {doc}`../forcing`.
-
-In the code: `mask_recharge_on_lake_cells`.
+The recharge comes from a value or a record ({toml}`model.recharge`) or from the daily soil
+reservoir of {doc}`../soil-reservoir`. How it becomes one value per stress period, and how a
+negative recharge is split, is on {doc}`../forcing`.
 
 (drains-et)=
 ## Evapotranspiration out
 
-Both MODFLOW solvers use the same linear law
-{cite:p}`harbaugh2005,langevin2017`: the package draws water at the full rate
-$E^\mathrm{et}_n$ when the head is at or above the surface $z_\mathrm{et}$, and at
-a rate that falls linearly to zero at the depth $d_\mathrm{ext}$ below it (input
-guides: [EVTA](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evta.html),
-[EVT](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evt.html)). HydroModPy
-chooses the rate, the surface and the depth from three sources.
+Both MODFLOW solvers use the same linear law {cite:p}`harbaugh2005,langevin2017`: the package
+draws water at the full rate $E^\mathrm{et}_n$ when the head is at or above the surface
+$z_\mathrm{et}$, and at a rate that falls linearly to zero at the depth $d_\mathrm{ext}$ below
+it (input guides: [EVTA](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evta.html),
+[EVT](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evt.html)). HydroModPy chooses the
+rate, the surface and the depth from three cases, the same for both solvers.
 
-| Source | Rate $E^\mathrm{et}_n$ | Surface $z_\mathrm{et}$ | Depth $d_\mathrm{ext}$ |
+| Case | Rate $E^\mathrm{et}_n$ | Surface $z_\mathrm{et}$ | Depth $d_\mathrm{ext}$ |
 |---|---|---|---|
-| MODFLOW 6, deficit of a negative recharge | the deficit $N^-_k$ | $z_{\mathrm{top},n}$ | {toml}`evt_extinction_depth\|solver.modflow6.process_specific.evt_extinction_depth` |
-| MODFLOW 6, the ETP the soil reservoir left unmet | that residual ETP | $z^d_n - o_\mathrm{et}$ | {toml}`extinction_depth\|flow.sinks_sources.etp.extinction_depth` |
-| MODFLOW-NWT, the loaded ETP and the deficit | the ETP as loaded, plus the deficit | $z_{\mathrm{top},n} - o_\mathrm{et}$ | {toml}`extinction_depth\|flow.sinks_sources.etp.extinction_depth` |
+| A negative recharge and no `[model.evapotranspiration]` table | the deficit $N^-_k$ | the top of the highest active layer | 1 m |
+| A `[model.evapotranspiration]` table | the potential rate, plus the deficit | $z_{\mathrm{top},n} - o_\mathrm{et}$ | {toml}`model.evapotranspiration.extinction_depth`, 2 m |
+| A soil reservoir | the demand the soil left unmet | $z^d_n - o_\mathrm{et}$ | {toml}`model.evapotranspiration.extinction_depth`, 2 m |
 
-$z^d_n$ is the drain elevation of the cell (below): the top, or the top lowered by
-half the band, and the top when the run has no drain. The surface of the soil
-residual sits there because the soil has already taken the ETP it could, and
-what is left may only draw from water that would otherwise reach the drain. The
-card of {toml}`surface_offset|flow.sinks_sources.etp.surface_offset` says which
-value applies to which solver.
+$z^d_n$ is the drain elevation of the cell (below): the top of the column, lowered by half the
+band when there is one. The surface of the soil residual sits there because the soil has already
+taken the demand it could, and what is left may only draw from water that would otherwise reach
+the drain.
 
-The offset $o_\mathrm{et}$ has one rule. A value written in the file wins. With the key
-unset, $o_\mathrm{et}$ is 0 m in soil mode, where the reference is the drain elevation, and
-2 m in every other case, where the reference is the topographic surface. So 2 m applies
-as soon as a run reads an ETP from [data.etp], whether or not the file holds a
-[flow.sinks_sources.etp] table, and it comes from no source: it reproduces the first
-versions of HydroModPy. A run writes the value it used in `config.resolved.toml`, under
-`resolved_at_build`.
+The offset $o_\mathrm{et}$ is {toml}`model.evapotranspiration.surface_offset`. A written value
+wins. Unset, it is 0 m with a soil, where the reference is the drain elevation, and 2 m under a
+written or loaded rate, where the reference is the topographic surface. This 2 m comes from no
+source: it reproduces the first versions of HydroModPy. The potential rate is
+{toml}`model.evapotranspiration.rate`, or else `[data.pet]`.
 
-The sea cells, the river cells and the lake cells carry no aquifer
-evapotranspiration: a lake evaporates through LAK. The deficit of a negative
-recharge is also kept off the cells that have no active layer.
-
-A [flow.sinks_sources.etp] table acts differently by solver.
-Under MODFLOW-NWT the loaded ETP drives the package. Under MODFLOW 6 it acts in
-soil mode only, where it sends the residual ETP of the reservoir to EVTA; outside
-soil mode MODFLOW 6 ignores it and logs a warning. The Boussinesq solver refuses
-it.
-
-In the code: `build_evt_array_stress_period_data`.
+Lake cells carry no aquifer evapotranspiration, because a lake evaporates through LAK. The sea
+and the cells of a `stream` boundary carry none either. The Boussinesq solver refuses a
+`[model.evapotranspiration]` table.
 
 (drains-law)=
 ## The drain law
 
 The drain is the one-sided law of the DRN package of both MODFLOW solvers
-{cite:p}`harbaugh2005,langevin2017`: it removes water in proportion to the head
-above the drain elevation $z^d_n$ and never feeds the aquifer (input guide:
-[DRN](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-drn.html)). In
-HydroModPy the drain stands for seepage at the ground surface. There is one row
-per cell, in the top layer, at the elevation of the top. The cells outside the
-model domain, the sea cells and the river cells carry no row. The rows are
-dropped later in the cells that host a connected reach
-({doc}`streams-and-mover`) and in the cells of a lake bed that stays active
-({doc}`lakes`). A drain does not read $D$: its elevation is $z_{\mathrm{top},n}$,
-never the filled $\tilde z_n$.
+{cite:p}`harbaugh2005,langevin2017`: it removes water in proportion to the head above the drain
+elevation $z^d_n$ and never feeds the aquifer (input guide:
+[DRN](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-drn.html)). In HydroModPy the drain
+stands for seepage at the ground surface, and {toml}`model.drain` turns it on. There is one row
+per cell, in the top active layer, at the elevation of the top. The cells outside the model, the
+sea cells, the cells of a named fixed head, the cells that host a stream reach and the lake
+cells carry no row. The cells on a side keep theirs. {toml}`model.drain.cells` keeps the rows of
+one side or cell group only. A drain does not read $D$: its elevation is $z_{\mathrm{top},n}$,
+never the filled $\tilde z_n$. A steady run with a recharge and no drain, boundary, stream or
+lake is refused, because the water has nowhere to leave.
 
 (drains-conductance)=
 ## The conductance
 
-When the file declares a conductance, every cell takes it as a conductance per
-cell, with the floor: $C_n = \max(C^\mathrm{decl}, C_\mathrm{min})$. When it
-declares none, which is the case of example 04, each drain derives its
-conductance from the conductivity of its cell:
+A declared {toml}`model.drain.conductance` is a conductance per cell, with the floor:
+$C_n = \max(C^\mathrm{decl}, C_\mathrm{min})$. When none is declared, which is the case of
+example 04, each drain derives its conductance from the conductivity of its cell:
 
 $$
 C_n = \max\!\left(\frac{K_n\,a_n}{b_d},\ C_\mathrm{min}\right).
@@ -113,16 +96,13 @@ the water surfaces, and the drain must not limit it. The floor $C_\mathrm{min}$
 exists only for a degenerate cell, a zero conductivity for instance, whose
 formula would give a conductance MODFLOW reads as no drain at all.
 
-A zero or a negative declared value selects the derivation; it does not close
-the boundary. The conductance is static unless the value is a series. A period
-is written only when the declared value changes, and MODFLOW 6 reuses the last
-data for the periods left out.
+A declared zero selects the derivation, it does not close the boundary, and a negative value is
+refused. The conductance is static unless the value is a series. A period is written only when
+the declared value changes, and MODFLOW reuses the last data for the periods left out.
 
-The bed thickness $b_d$ is {toml}`solver.drain_bed_thickness_m`. The
-Boussinesq solver derives its drain conductance with the same $b_d$, without the
-floor ({doc}`../boussinesq`).
-
-In the code: `hk_fallback_drain_conductance`.
+The bed thickness $b_d$ is {toml}`model.drain.bed_thickness` and the floor
+{toml}`model.drain.floor`. The Boussinesq solver derives its drain conductance with the same
+$b_d$ ({doc}`../boussinesq`).
 
 (drains-band)=
 ## The discharge band
@@ -132,7 +112,7 @@ remedy is a sub-cell discharge band, not an edit of the elevation
 {cite:p}`langevin2017`, with a depth that can come from the standard deviation of
 the fine land surface elevations inside the cell {cite:p}`feinstein2020drain`.
 With a band of depth $\delta$
-({toml}`solver.drain_band_depth_m`), the drain sits lower and its conductance
+({toml}`model.drain.band_depth`), the drain sits lower and its conductance
 grows:
 
 $$
@@ -144,27 +124,23 @@ $$ (eq-drain-band)
 The factor is the bed thickness and not the cell area: the conductance it scales
 is already $K_n a_n / b_d$, so the product is $K_n a_n / \delta$, the conductance
 of a band of depth $\delta$. With the derived conductance, $b_d$ drops out. The
-cell begins to discharge before the head reaches its mean elevation, and
-discharges harder as the head climbs into the band. No elevation is raised and no
-DEM is rewritten. MODFLOW 6 solves its own band with a smooth curve; this rule is
-the piecewise equivalent, applied alike by both MODFLOW solvers.
+cell begins to discharge before the head reaches its mean elevation, and discharges harder as
+the head climbs into the band. No elevation is raised and no DEM is rewritten. MODFLOW 6 solves
+its own band with a smooth curve. This rule is the piecewise equivalent, applied alike by both
+MODFLOW solvers.
 
-The seepage mask of {doc}`simulated-network` reads the band: a banded cell
-discharges at $z_{\mathrm{top},n} - \delta/2$ and never climbs back to its top,
-so the run keeps $\delta$ in its store for every reader.
-
-In the code: `drain_discharge_band`.
+The seepage mask of {doc}`simulated-network` reads the band: a banded cell discharges at
+$z_{\mathrm{top},n} - \delta/2$ and never climbs back to its top.
 
 (drains-sink-fill)=
 ## The other answer: no drain in the pits
 
-{toml}`solver.sink_fill` sets the conductance to zero in every cell that sits in
-a closed depression of the top. The depressions are found on the solver mesh by
-a priority flood seeded on every cell water can leave the domain through, counted
-on the shared faces that MODFLOW connects. Both MODFLOW solvers read the same
-mask. No manual or USGS document removes a discharge boundary where a pit is
-found, and the card of the key says so. The band and this key answer the same
-question in opposite directions, and a file that sets both is refused.
+{toml}`model.drain.skip_depressions` sets the conductance to zero in every cell that sits in a
+closed depression of the top. The depressions are found on the solver mesh by a priority flood
+seeded on every cell water can leave the domain through, counted on the shared faces that
+MODFLOW connects. Both MODFLOW solvers read the same rows. No manual or USGS document removes a
+discharge boundary where a pit is found, so this is off by default. The band and this key
+answer the same question in opposite directions.
 
 (drains-worked-cell)=
 ## One cell, by hand
@@ -189,8 +165,7 @@ then limits the discharge. In the last row the head stands 7.0 cm above a drain
 .. plot:: theory/figures/exits_drain_curves.py
    :alt: Drain discharge divided by the recharge of the cell, against the head minus the model top, for the four rows of the table. The 30 m bed stays near zero, the 0.1 m bed rises steeply at the top, the banded drain starts 25 cm below the top.
 
-   The four rows of the table as curves, from ``hk_fallback_drain_conductance``
-   and ``drain_discharge_band``. The dashed line is the discharge that passes
+   The four rows of the table as curves, from the drain rows the model builds. The dashed line is the discharge that passes
    the recharge of the cell. The 30 m bed reaches it 4.17 m above the top, off
    the figure.
 ```
@@ -204,44 +179,5 @@ then limits the discharge. In the last row the head stands 7.0 cm above a drain
 
 ## Limits
 
-- **A drain cell has one elevation.** The band is the one remedy. It applies to
-  every drain cell alike and classifies nothing.
-- **A declared conductance has a floor under MODFLOW 6 only.** MODFLOW-NWT takes
-  it as it is.
-- **The ETP is not read under MODFLOW 6 outside soil mode.** A loaded ETP is
-  ignored, with a warning.
-
-## Parameters of this page
-
-```{hmp-params}
-flow.bc.<name>.value
-solver.drain_bed_thickness_m
-solver.drain_conductance_floor_m2_s
-solver.drain_band_depth_m
-solver.sink_fill
-flow.sinks_sources.recharge.negative_to_evt
-flow.sinks_sources.etp.extinction_depth
-flow.sinks_sources.etp.surface_offset
-solver.modflow6.process_specific.evt_extinction_depth
-```
-
-## Checked by
-
-The tests that import the code of this page. The box is generated: a new test
-appears here on the next build.
-
-```{hmp-tested-by}
-hydromodpy.solver.base.drain_conductance
-hydromodpy.solver.modflow6.builders.recharge
-hydromodpy.solver.modflow6.builders.boundary_conditions
-hydromodpy.solver.modflow_nwt.nwt.payloads
-```
-
-## In the code
-
-| What | Where |
-|---|---|
-| Recharge, EVTA, the lake mask | `hydromodpy/solver/modflow6/builders/recharge.py` |
-| Drain rows | `hydromodpy/solver/modflow6/builders/boundary_conditions.py` |
-| Derived conductance and band | `hydromodpy/solver/base/drain_conductance.py` |
-| Drains and EVT under MODFLOW-NWT | `hydromodpy/solver/modflow_nwt/nwt/payloads/` |
+- **A drain cell has one elevation.** The band is the one remedy. It applies to every drain cell
+  alike and classifies nothing.

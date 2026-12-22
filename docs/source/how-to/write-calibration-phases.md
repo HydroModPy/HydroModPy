@@ -1,0 +1,101 @@
+# Write calibration phases
+
+A calibration runs as one or more phases. A phase says which parameters it moves, which targets it
+compares, in which flow regime and by which method. Without `[[calibration.phases]]`, every
+parameter is fitted together on every target. The page on
+{doc}`calibrating K on a stream network <../get-started/calibrate-k>` shows the sections of
+`[calibration]` one by one, and the blocks below lay over the project of example 13.
+
+## The rules
+
+The phases play in their order. A parameter that a phase does not list holds the value an earlier
+phase found for it, unless that phase wrote {toml}`calibration.phases.keep_fixed` = false, or the
+value of the project when no phase fitted it. A phase that waits for another one names it with
+{toml}`calibration.phases.after` and starts only if it ended by its own rule.
+
+Unless you write a {toml}`calibration.method`, one parameter against `distance_gap` or
+`mean_gap` targets, whose misfit has a sign, is found by bisection, and anything else by
+Nelder-Mead. A phase takes its own
+{toml}`calibration.phases.method`, {toml}`calibration.phases.max_trials`, bounds, days and keys of
+the project. {toml}`calibration.phases.regime` = `"steady"` solves one steady state under the mean
+forcing. {toml}`calibration.phases.period` sets the days compared, which leaves a spin-up out of the
+score, and {toml}`calibration.phases.check_period` days that are scored beside and never fitted.
+
+## Refine after the two stages
+
+Example 13 fits K on the streams, then Sy on the discharge. A third phase can move both again
+around what they found. A phase list is merged by name, so this overlay adds a phase to the two of
+the file:
+
+```toml
+[[calibration.phases]]
+name = "refine"
+after = "storage"
+parameters = ["K", "Sy"]
+targets = ["discharge"]
+bounds = { K = ["5e-5 m/s", "2e-4 m/s"], Sy = [0.01, 0.08] }
+max_trials = 40
+```
+
+Write the bounds of a phase inside the ones of `[calibration.parameters.<name>]`. They replace
+them for this phase, and nothing checks that they are narrower.
+
+## Fit everything at once
+
+Removing the phases gives one search of both parameters on both targets. `unset` takes a key of
+the files below away:
+
+```toml
+unset = ["calibration.phases"]
+
+[calibration]
+method = "cma_es"
+max_trials = 120
+```
+
+`cma_es` needs the `calibration` extra.
+
+## Weigh two targets
+
+A phase lists its targets, or gives each a weight. The weights are normalized to sum to one. With
+several targets, each misfit in a unit is divided by the accuracy of its record, so a discharge and
+a distance can be added.
+
+```toml
+[[calibration.phases]]
+name = "storage"
+targets = { discharge = 0.8, streams = 0.2 }
+```
+
+## The soil before the aquifer
+
+A target with `metric = "mean_gap"` compares the mean water that leaves the soil, recharge and
+runoff, with the mean discharge of a gauge. It reads the model and needs no solve, so a first phase
+on it can fit a parameter of {toml}`model.soil` before the phases that solve the flow.
+
+## Run and check
+
+```bash
+hmp calibrate project.toml --overlay refine.toml --list-phases
+hmp calibrate project.toml --overlay refine.toml --dry-run
+hmp calibrate project.toml --overlay refine.toml
+```
+
+`--list-phases` shows what each phase moves, compares and runs. `--dry-run` also reads the data and
+builds the mesh, and solves nothing. `--phase <name>` ends after one phase, and the phases before
+it are read back from the session. The report of a phase in `sessions/<name>/report.md` gives the
+width of each value found. It says which values the search could not tell apart, and it never
+moves the value. Its method is in {doc}`../theory/downslope-distance`.
+
+## From Python
+
+The same calibration, with an overlay or with tables. `hmp.config.load` reads a file, and
+`hmp.config.from_dict(tables, root=".")` reads dictionaries with the keys of the file.
+
+```python
+import hydromodpy as hmp
+
+project = hmp.config.load("project.toml", overlays=("refine.toml",))
+session = hmp.calibrate(project, until="conductivity")
+print(session.status, session.document["best"]["values"])
+```

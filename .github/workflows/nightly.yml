@@ -1,0 +1,124 @@
+# Nightly: the suites too slow for every push.
+#
+#   validation-cases  the whole `python -m validation_cases.run_cases`
+#   petsc             the PETSc variants (conda-forge PETSc, pip install of the
+#                     checkout): every test marked `petsc`
+#   slow              the validation cases marked `slow`, and every test marked
+#                     `network` (online data sources), anywhere under tests/
+#
+# The PETSc job is separate because PETSc and petsc4py come from conda-forge
+# only, not from a pip wheel on a plain runner.
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MPLBACKEND: Agg
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  validation-cases:
+    name: Nightly / validation cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install package and test extras
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[test]"
+
+      - name: Install the solver binaries
+        run: hmp install-binaries
+
+      - name: Play every validation case
+        run: python -m validation_cases.run_cases --jobs 8
+
+  petsc:
+    name: Nightly / PETSc variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Miniforge
+        uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4
+        with:
+          miniforge-version: latest
+          activate-environment: hmp_petsc
+          auto-activate-base: false
+          channels: conda-forge
+          channel-priority: strict
+          python-version: "3.13"
+
+      # PETSc, petsc4py and mpi4py come from conda-forge; the checkout and the
+      # test extras go in with pip. The solver refusal of boussinesq names this
+      # environment: `run under hmp_petsc`.
+      - name: Install PETSc and the checkout
+        shell: bash -el {0}
+        run: |
+          conda install -y petsc petsc4py mpi4py gmsh flopy geopandas rasterio rioxarray \
+            pyproj shapely netcdf4 numpy scipy pandas xarray matplotlib pytest pytest-xdist \
+            pytest-timeout
+          pip install -e ".[test]"
+
+      - name: Install the solver binaries
+        shell: bash -el {0}
+        run: hmp install-binaries
+
+      - name: Run every test marked petsc
+        shell: bash -el {0}
+        run: >
+          python -m pytest tests/validation tests/unit
+          -m petsc -n auto --dist loadgroup --max-worker-restart=0 --timeout=1800 -q
+
+  slow:
+    name: Nightly / slow and network tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install package and test extras
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[test]"
+
+      - name: Install the solver binaries
+        run: hmp install-binaries
+
+      - name: Run the slow validation cases
+        run: >
+          python -m pytest tests/validation
+          -m "slow and not petsc and not network"
+          -n auto --dist loadgroup --max-worker-restart=0 --timeout=1800 -q
+
+      # Online data sources. Exit code 5 (no test collected) is fine today:
+      # the marker exists for the sources that need a host.
+      - name: Run the tests that reach the network
+        run: |
+          status=0
+          python -m pytest tests -m network --timeout=1800 -q || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 5 ]; then exit "$status"; fi

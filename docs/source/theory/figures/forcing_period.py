@@ -4,29 +4,28 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from hydromodpy.core.time.coverage import record_step, samples_by_period
+from hydromodpy.time import axis, covers, mean_on_periods
 
 BLUE, ORANGE, GREEN = "#0072B2", "#D55E00", "#009E73"
 edges = pd.date_range("2000-01-01", "2000-07-01", freq="MS")  # six monthly periods
-# A weekly record with a gap over March, ending at the start of May.
+# A weekly record with a gap over March, ending in late April.
 stamps = pd.DatetimeIndex(
     list(pd.date_range("2000-01-05", "2000-02-16", freq="7D"))
     + list(pd.date_range("2000-04-05", "2000-04-26", freq="7D"))
 )
 values = 2.0 + 1.5 * np.sin(np.arange(stamps.size) / 2.0)
-periods = samples_by_period(stamps, edges)
-step = record_step(stamps)
+periods = axis("2000-01-01", "2000-06-30", "1 month")
+taken = mean_on_periods(periods, stamps, values)
+step = pd.Timedelta(np.median(np.diff(stamps.values)))
 
 fig, ax = plt.subplots(figsize=(6.4, 3.4))
 for i, (left, right) in enumerate(zip(edges[:-1], edges[1:], strict=True)):
-    inside = periods.inside[i]
-    if inside.size:
-        value, color = values[inside].mean(), BLUE
-    else:
-        value = values[periods.fill[i]]
-        color = ORANGE if i in periods.uncovered else GREEN
-    ax.hlines(value, left, right, color=color, lw=2.5)
-    if i in periods.uncovered:
+    inside = (stamps >= left) & (stamps < right)
+    month = axis(left, right - pd.Timedelta(days=1), "1 month")
+    color = BLUE if inside.any() else GREEN if covers(month, stamps) else ORANGE
+    value = taken[i]
+    ax.hlines(value, left, right, color=color, lw=2.5, zorder=3)
+    if color == ORANGE:
         ax.axvspan(left, right, color=ORANGE, alpha=0.12, lw=0)
 for edge in edges:
     ax.axvline(edge, color="0.6", lw=0.7)

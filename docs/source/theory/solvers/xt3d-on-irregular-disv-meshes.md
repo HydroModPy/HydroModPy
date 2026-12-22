@@ -38,54 +38,40 @@ layers and needs no XT3D.
 
 XT3D writes the flux through each face with the full head gradient, estimated from the heads of
 both cells and of their neighbors. The tangential term is then in the balance. The price is a
-wider stencil and a matrix that is not symmetric, so HydroModPy promotes a `SIMPLE` IMS preset
-to `COMPLEX` ({ref}`solvers-newton-ims`). On the validation case `dupuit_uniform_recharge_1d`
-run on irregular triangles, the head RMSE falls from 0.211 m to 0.0077 m, a factor of 27.
+wider stencil and a matrix that is not symmetric, so HydroModPy promotes a `simple` IMS preset
+to `complex` ({ref}`solvers-newton-ims`). The validation case `patch_test_skewed_triangles`
+carries a uniform flow, with a head drop of 0.2 m, across a strip of skewed triangles. The head
+RMSE is 0.0057 m with the two-point flux and 3 × 10⁻⁸ m with XT3D.
 
 ```{eval-rst}
 .. plot:: theory/figures/xt3d_error.py
-   :alt: The dropped share tan phi against the connection angle, and the head errors with and without XT3D.
+   :alt: The dropped share tan phi against the connection angle, and the accepted head errors with and without XT3D.
    :caption: Left: the share :math:`\tan\varphi_{nm}` of :eq:`eq-xt3d-split`, with the 30°
-      angle of the rule below. Right: the head errors of the golden reference of the case.
+      angle of the rule below. Right: the largest errors the patch test accepts with each flux.
 ```
 
 (xt3d-rule)=
 ## When HydroModPy turns it on
 
-The code decides once per run and takes the first row of this table that fits.
+The code decides once per run and takes the first row of this table that fits. The rule is in
+`hydromodpy/solvers/mf6.py`.
 
 | Case | XT3D | Why |
 |---|---|---|
-| {toml}`solver.modflow6.runtime.mf6_enable_xt3d` is `true` or `false` | as written | your value wins. `false` against a tensor row below raises a `RuntimeWarning`, any other disagreement logs a warning |
-| `angle2` or `angle3` not zero on a cell | on, with a `RuntimeWarning` | MODFLOW 6 reads these angles only under XT3D |
-| `K22` different from $K$ on a cell whose `angle1` is not a multiple of 90 degrees, or on any cell of an unstructured mesh | on, with a `RuntimeWarning` | the axes of the tensor leave the connections |
-| Structured grid | off | the connections are orthogonal and follow the axes |
+| {toml}`solver.xt3d` is written | as written | your value wins. `false` against a tensor row below raises a warning |
+| `angle2` or `angle3` not zero on a cell | on | MODFLOW 6 reads these angles only under XT3D |
+| `K22` different from $K$ on a cell whose `angle1` is not a multiple of 90 degrees, or on any cell of an unstructured mesh | on | the axes of the tensor leave the connections |
+| Regular grid | off | the connections are orthogonal and follow the axes |
 | Triangle cells | on | the flux between the vertex means of two triangles is not consistent, whatever the angle |
 | More than 5 % of the connections, or the 95th percentile of $\varphi_{nm}$, above 30 degrees | on | the dropped term reaches 0.58 of the tangential gradient |
 | Otherwise | off | the dropped term is small |
 
 The two tensor rows come first ({ref}`gwf-tensor`), because their error does not shrink with
-refinement. Take a steady well with $K_{22} = K/10$ and `angle1` at 30 degrees on a structured
-grid. The head error is 2.2 m for a 7 m drawdown, with cells of 40 m and of 20 m. With XT3D it
-is 0.04 m, then 0.013 m. XT3D costs from about 1.5 times the MODFLOW 6 run time on one layer
-to about 10 times on ten layers, and the `RuntimeWarning` says so. The code also writes the warning to the log. Setting
-`mf6_enable_xt3d = true` keeps XT3D on without the warning. The triangle and non-orthogonality
-rows only log at INFO level, with no warning.
+refinement. XT3D costs run time, more on a model with many layers. The code turns it on without
+a message, so read the mesh and the tensor you wrote when a run is slow.
 
 The Voronoi cells of the `voronoi` engine are orthogonal by construction ({ref}`mesh-voronoi`),
 so XT3D stays off there when `K22` equals $K$.
-
-## The same case on two grids
-
-```{image-comparison}
-:before: /_static/theory/solvers/xt3d/circular_island_structured_dis.png
-:after: /_static/theory/solvers/xt3d/circular_island_irregular_disv.png
-:before-label: Structured DIS
-:after-label: Irregular triangles, XT3D on
-:before-alt: The circular-island case on a structured grid
-:after-alt: The same case on irregular triangles with XT3D
-:caption: The circular-island case on two MODFLOW 6 grids. Drag the handle to compare. The connections of the triangles are not perpendicular to the faces, so XT3D is on.
-```
 
 ## Assumptions
 
@@ -96,48 +82,16 @@ so XT3D stays off there when `K22` equals $K$.
 
 ## Limits
 
-- XT3D exists in MODFLOW 6 only. MODFLOW-NWT runs on structured grids, and the Boussinesq solver
+- XT3D exists in MODFLOW 6 only. MODFLOW-NWT runs on regular grids, and the Boussinesq solver
   has no correction for skewed cells.
 - Any `K22` on an unstructured mesh turns XT3D on, even if the connections happen to follow the
   axes of the tensor.
-- Every run of a sweep near the trigger pays for the wider stencil.
-- On triangle cells under Newton, XT3D can cycle without converging. MODFLOW 6 scales the XT3D
-  face area by the saturation of the upstream cell, but the cross term of XT3D is not zero at
-  equal heads, so the discrete system can have no root. The steady state of the Nançon on
-  triangles stops with E401 this way, in MODFLOW 6.6.3 and 6.8.1, and ghost nodes (GNC) do not
-  converge either. The build warns about it. The `voronoi` engine needs no XT3D and converges on
-  the same inputs. With `mf6_enable_xt3d = false` the run converges too, with heads about 0.1 m
-  RMSE away from XT3D.
-
-## Parameters of this page
-
-```{hmp-params}
-solver.modflow6.runtime.mf6_enable_xt3d
-mesh.engine
-solver.modflow6.runtime.mf6_ims_complexity
-flow.param.K22.field.value
-flow.param.angle1.field.value
-flow.param.angle2.field.value
-```
-
-## Checked by
-
-```{hmp-tested-by}
-hydromodpy.solver.modflow6.builders.solver_options
-hydromodpy.mesh.planar.quality
-```
-
-## In the code
-
-| What | Where |
-|---|---|
-| The rule and its limits | `hydromodpy/solver/modflow6/builders/solver_options.py` (`resolve_xt3d_decision`, `_recommend_xt3d`, `k_tensor_is_tilted`, `k_tensor_is_off_axis`, `_NONORTH_FRAC_GT30_TRIGGER`, `_NONORTH_P95_TRIGGER_DEG`) |
-| The angle of each connection | `hydromodpy/mesh/planar/quality.py` (`connection_nonorthogonality_deg`, `nonorthogonality_summary`) |
-| The IMS promotion | `solver_options.py` (`resolve_ims_complexity`) |
-| The regression with and without XT3D | `tests/regression/fast/intercomparison/test_xt3d_irregular_tri_fast_regression.py` |
+- On triangle cells under Newton, XT3D can cycle without converging, and the run stops with
+  E401. MODFLOW 6 scales the XT3D face area by the saturation of the upstream cell, but the cross
+  term of XT3D is not zero at equal heads. The `voronoi` engine needs no XT3D. With
+  `xt3d = false` a triangle run converges, but its heads carry the error of the two-point flux.
 
 ## See also
 
 - {doc}`../mesh`: the mesh engines, the Voronoi cells and the angle of a connection.
 - {doc}`../solvers`: the packages MODFLOW 6 writes.
-- {doc}`../../reference/cli/diff`: `hmp diff`, a run with XT3D against one without.

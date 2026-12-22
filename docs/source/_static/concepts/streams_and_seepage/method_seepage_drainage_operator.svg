@@ -69,7 +69,7 @@
 <line x1="812" y1="197" x2="865" y2="197" class="thin-flow" marker-end="url(#arrowBlue)"/>
 <rect x="886" y="118" width="346" height="158" rx="14" class="card"/>
 <text x="908" y="152" class="card-title">SOLVER OR DIAGNOSTIC OUTPUT</text>
-<text x="908" y="188" class="card-text"><tspan x="908" dy="0">zero where h_i &lt;= z_s,i</tspan><tspan x="908" dy="25">positive where h_i &gt; z_s,i</tspan><tspan x="908" dy="25">local outflow_drain field</tspan></text>
+<text x="908" y="188" class="card-text"><tspan x="908" dy="0">zero where h_i &lt;= z_s,i</tspan><tspan x="908" dy="25">positive where h_i &gt; z_s,i</tspan><tspan x="908" dy="25">local drain_outflow field</tspan></text>
 <rect x="82" y="287" width="112" height="31" rx="16" class="tag"/>
 <text x="138" y="308" class="label" text-anchor="middle">support</text>
 <rect x="520" y="287" width="112" height="31" rx="16" class="tag"/>

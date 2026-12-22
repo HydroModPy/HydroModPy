@@ -1,221 +1,122 @@
 # How the model makes streams
 
-HydroModPy does not draw rivers. It computes a {term}`water table`. Where the water table reaches
-the ground, water leaves the {term}`aquifer`. Those exits are the sources of the streams, and
-the stream network is what they generate downhill.
+HydroModPy does not draw rivers. It computes a {term}`water table`, lets water leave the
+{term}`aquifer` where the table reaches the ground, and follows that water down the slope. This
+page follows the chain. The equations are in {doc}`/theory/downslope-distance` and
+{doc}`/theory/exits`.
 
-This page follows that chain: the exits, the network they generate, why the network breathes
-with the seasons, and how it is compared with a map. It uses no equation. The equations are in
-{doc}`../theory/downslope-distance`.
+## Where water leaves
 
-## Where the water table reaches the ground
-
-With the drainage condition, the model places a {term}`drain` in every cell that has no fixed
-head, at the elevation of the ground. A drain lets water out when the water table rises to the
-ground surface, and in that direction only. Water that has left does not come back, and a river
-does not feed the aquifer in this setup.
+With {toml}`model.drain`, every open cell has a {term}`drain` at the altitude of the ground. It
+releases water when the head rises above the ground and never takes water back.
 
 ```{figure} /_static/concepts/streams_and_seepage/method_seepage_drainage_operator.svg
-:alt: Sketch of a ground surface and a water table above it in places. Where the water table head exceeds the ground elevation, water is released as seepage. Elsewhere the cell stays dry.
+:alt: Sketch of a ground surface and a water table. Water is released where the head exceeds the ground altitude, and elsewhere the cell stays dry.
 :width: 90%
 
-**Look at:** the cells where the head of the water table is above the ground line: only they
-release water. **Does not show:** how much water a drain releases, or a real catchment.
+Only the cells whose head is above the ground release water.
 ```
 
-How much water a drain passes for a given rise of the water table depends on the
-{term}`hydraulic conductivity` K of the cell: the more permeable the ground, the more freely it
-drains. The drain is not a free exit. Unless you declare a {term}`conductance`, the model derives
-it from K and from the thickness of the clogging layer of the drain bed (the thin, less permeable
-film that lines a stream bed). The drain follows K, and this
-is why the extent of the network carries information on K.
+The flow a drain passes for a given rise depends on its {term}`conductance`. Unless you write one
+in {toml}`model.drain.conductance`, it is K times the cell area divided by the bed thickness
+({toml}`model.drain.bed_thickness`). So the drain follows K, and the extent of the network carries
+information on K.
 
-In example 04, drains are the only way water leaves the aquifer: the list of boundary
-conditions of the model names the drain and nothing else.
+## A seepage cell is a source
 
-## A seepage cell is a point, not a stream
+The water the aquifer releases to the surface in a cell, summed over every condition that releases
+water, decides whether the cell starts a stream. It does when that flux is above the
+{term}`seepage threshold`, a share of the mean recharge over the area of the cell. The default
+share is 1e-4. It is set with {toml}`calibration.targets.<name>.seepage_threshold` for a
+calibration target, and by the option `seepage_threshold` of the network figure. A test on the
+flux is used because the water budget fixes the flux, while "the head touches the ground" changes
+a lot with the drain conductance. With a threshold of 0 the test is purely geometric.
 
-A cell where the aquifer gives water back to the ground is a *seepage cell*. It is a point
-where water appears, a spring, and not a stretch of river. Isolated cells and short lines of
-cells are normal.
+The seepage map of {ref}`reading-seepage` shows the cells where the water table reaches the
+ground. It does not apply the threshold.
 
-```{figure} /_static/figures/understand/ex04_seepage_map.webp
-:alt: Map of the Nançon catchment in October 2002. Blue cells, isolated or in short lines, are the cells where the water table is at or above the ground.
-:width: 75%
+## The network
 
-{bdg-warning}`Indicative` **Look at:** the isolated blue cells, each a point where water leaves the aquifer.
-**Does not show:** any stream, which is drawn in the next step.
-
-The request `variable = "seepage_mask"` of example 04, October 2002, the driest month of the series according to the
-comments of the example file ({doc}`reading-results`).
-```
-
-The map above shows the raw state of the water table. For the network, the model asks a
-slightly different question: how much water leaves the cell. A cell counts as a source when it
-gives back more than a small share of the mean {term}`recharge` over its area
-(the {term}`seepage threshold`, 0.01 % of its own recharge by default). Another threshold
-changes the network maps. The test is
-made on the flux because the water budget fixes the flux, while "the head touches the ground"
-is a geometric condition that changes a lot when the drain conductance moves. The setting
-is {toml}`seepage_threshold|calibration.outputs.<name>.model.seepage_threshold`.
-
-## Seepage cells draw the network
-
-The water that leaves the aquifer in a seepage cell flows downhill over the ground. The
-*simulated network* is every cell this water goes through, from each source as far as
-the slope leads it. The slope is the one of the {term}`digital elevation model`, read on the
-model cells. Pits (cells lower than all their neighbors, where water would be trapped) are
-filled first, so that every cell has a way down.
+The simulated network is every source cell and every cell its water crosses on the way down. The
+slope is the one of the ground on the model cells, with depressions filled so that each cell has a
+way out.
 
 ```{figure} /_static/concepts/streams_and_seepage/method_simulated_active_postprocess.svg
-:alt: Sketch of seepage sources on surface cells whose outflow is routed downstream and added up. A threshold turns the routed flow into an active mask, a diagnostic view of the water budget.
+:alt: Sketch of seepage sources whose outflow is routed downstream and added up, then thresholded into a mask of active cells.
 :width: 90%
 
-**Look at:** the order of the steps: sources, routing downstream, then a threshold that gives the
-active network. **Does not show:** a river volume. The network is a view drawn after the
-computation, and the water budget fields stay untouched.
+Sources, routing downslope, then a threshold on the routed flow. The water budget is not changed.
 ```
 
-```{figure} /_static/figures/understand/ex04_flow_intermittence_map.webp
-:alt: Map of the Nançon catchment for the year 2002. Perennial streams in blue form a trunk and its main branches. Intermittent streams in orange are at the upstream ends and on side branches. The rest of the catchment is dry, in gray.
+The network has no width, depth or velocity. Its shape depends on the DEM and on the cell size.
+For the figures of flowing cells, a cell flows only when the routed water reaches a
+{term}`visible flow`, {toml}`calibration.targets.<name>.visible_flow`, 1 L/s by default. It is a
+convention with no agreed value. Thresholds of 1 to 3 L/s are used for field observation of dry
+reaches, and 10 L/s has been used for simulated discharge.
+
+## Why it grows in winter and shrinks in summer
+
+A larger recharge raises the water table. More cells pass the threshold and each sends water
+farther down. When the recharge is small the sources retreat into the valley bottoms and the
+upstream ends dry first. The network is computed again at every period.
+
+```{figure} /_static/concepts/results/frequency.webp
+:alt: Share of months in which each cell of the simulated network of the Nançon catchment flows, high on the main streams, low at the heads.
 :width: 75%
 
-{bdg-warning}`Indicative` **Look at:** the blue trunk and the orange upstream ends. **Does not show:** which
-reaches dry up in the field.
-
-The request `variable = "simulated_active_network"` with `reduce = "frequency"` on example 04, year 2002, from the calibrated run. Blue cells flow
-every month of the year, orange cells some months, gray cells never.
+Share of the 36 months during which each cell flows, example 04.
 ```
 
-Three things follow from this construction.
+## What sets its size
 
-- **The network has no width, depth or velocity.** In the drain setup, the model does not
-  compute the river. A cell "flows" means that the aquifer feeds it, directly or from upstream.
-  There is no water level, no flood and no travel time in the channel. The routed streams
-  described {ref}`below <other-exits>` are the exception.
-- **Its shape depends on the relief.** A coarser cell size or a different digital elevation
-  model moves the paths. A stream occupies one cell, so a map is read at the scale of the
-  hillside, not of the field (see {term}`resolution`).
-- **A flow threshold keeps only cells that carry water.** On the flow maps, a downstream cell
-  flows only if the water routed to it reaches a minimum discharge
-  (the {term}`visible flow`, {toml}`calibration.outputs.<name>.model.extent.visible_flow`,
-  1 L/s by default). It is a convention, and it does not mean the same as the seepage
-  threshold, which counts only the exit points. No value is agreed on. Thresholds from 1
-  to 3 L/s are used in the field, and Zanetti et al. (2024) use 10 L/s for a simulated
-  discharge. Another threshold changes the layout.
+Two quantities compete, how fast the ground carries water away and how much water arrives. In a
+permeable ground compared with the recharge, the water table stays deep and the network retracts
+into the valleys. Otherwise the water table reaches the hillsides. In steady state the extent is a
+function of the ratio K over R, so the streams of a map can give K when the recharge is known.
+Example 13 does this.
 
-## Why the network grows in winter and shrinks in summer
-
-The recharge feeds the water table. In winter the recharge is large and the water table
-rises. More cells reach the ground and give back water above the threshold, and the water of
-each of them reaches farther downhill. In summer the recharge is small, the water table
-drops, and the sources retreat toward the valley bottoms. The upstream ends of the streams
-dry up first, and only the reaches fed by the lowest water table keep flowing.
-
-The model repeats this at every {term}`stress period`, a month in example 04. For each period it finds
-the seepage cells, draws the network, and counts the cells that flow. Over a year, a cell is then:
-
-- *perennial*, if it flows at every time step of the year;
-- *intermittent*, if it flows at some time steps and not all;
-- *dry*, if it never flows.
-
-Example 04 shows it. The comment of its configuration file says that the seepage cells and
-the active network expand and contract with the wet winters and the dry summers. The maps of
-the example draw October 2002 because it is the driest month of the record.
-
-Two limits come with a monthly step. A reach that dries up for two weeks does not appear,
-and "intermittent" means dry for at least one {term}`time step`.
-
-## What sets the size of the network
-
-Two quantities compete: how fast the ground carries water away (K) and how much water arrives
-(the recharge). If the ground is permeable compared with the recharge, the water table stays
-deep, and the network retracts into the valley bottoms. If it is not, the water table reaches
-the ground on the hillsides, and the network reaches the upper slopes. The extent of the
-network is a function of the ratio of K to the recharge. This is what the {term}`calibration` on
-the stream network exploits ({doc}`../theory/downslope-distance`). In example 04,
-the discharge at the outlet does not tell values of K apart, but the extent of the seepage
-does.
+A calibration on several states, or a transient run, reads one network per period.
+{toml}`calibration.targets.<name>.state` chooses the one that is scored. The default `auto` takes
+the largest yearly extent of a transient run with complete calendar years, and the last state
+otherwise.
 
 (other-exits)=
-## What else can take water out
+## Other ways out
 
-The drain is the way the model lets the aquifer produce streams. Other conditions exist, and
-they answer other questions. They should not be confused with it.
+The drain is what lets the aquifer produce streams. The other conditions answer other questions.
 
-| You want | The model uses | What you give | What the model computes |
+| You want | Declare | What you give | What the model computes |
 |---|---|---|---|
-| The model to decide where water emerges | A drain at the ground, the `drainage` boundary of {toml}`flow.bc` | Nothing, or a drain conductance ({toml}`flow.bc.<name>.value`) | Where the water table reaches the ground, and how much water leaves |
-| To impose the water level of a river on known cells | A fixed-head stream boundary (a `[flow.bc.stream]` table) | The head, on the cells tagged as river | The exchange with the aquifer, in either direction |
-| The water that leaves to travel down a river | A routed stream network ({doc}`../reference/parameters/flow/sinks_sources/sfr`) | The reaches and their properties | The routing of the water along the reaches |
-| A lake whose level moves | A lake package ({doc}`../reference/parameters/flow/sinks_sources/lakes`) | A footprint and a stage-volume-area table | The stage and the exchange with the aquifer |
-
-The stream boundary is not available with MODFLOW-NWT. It prescribes a level: it supposes you
-know where the river is and how high its water stands. A drain supposes neither. Choose the
-drain when the network is the question.
+| The model to decide where water emerges | {toml}`model.drain` | Nothing, or a conductance. | Where the table reaches the ground and how much leaves. |
+| A water level held on a side, the sea or named cells | {toml}`model.boundaries` | A head. | The exchange with the aquifer, both ways. |
+| Water routed along reaches | {toml}`model.streams` | Reaches, or a network traced from the DEM, with their beds. | The flow along the reaches and the exchange. |
+| A lake whose level moves | {toml}`model.lakes` | A footprint and its bathymetry. | The stage and the exchange. |
 
 ```{figure} /_static/concepts/streams_and_seepage/method_stream_stage_boundary.svg
-:alt: Sketch of a river drawn as a line on the ground surface. A water level is imposed on the line, the head of the water table is solved, and the exchange between river and aquifer is computed.
+:alt: Sketch of a river drawn as a line on the ground. A level is imposed on the line, and the exchange between river and aquifer is computed.
 :width: 90%
 
-**Look at:** the direction of the arrows. With a stream boundary, you impose the water level of
-the river and the model computes the exchange. **Does not show:** the drain, which decides by
-itself where water comes out.
+A held level asks you to know where the river is and how high it stands. A drain asks neither.
 ```
 
-Whatever the condition, the network is read from the same quantity: the water the aquifer
-releases to the surface in each cell, summed over every condition that releases water.
+Routed streams and lakes need MODFLOW 6.
 
 ## Comparing with a mapped network
 
-A {term}`mapped network` is the set of streams drawn on a map, such as the permanent reaches of
-the {term}`BD TOPO`. It is a reference. The model never receives it.
+A {term}`mapped network` is the set of streams drawn on a map. The model never reads it. It does
+not burn it into the relief, place drains on it or set K from it. It is declared with
+{toml}`data.hydrography` and read afterwards.
 
-- It is not burned into the relief.
-- It does not place drains.
-- It does not set K.
+The lines are first drawn on the model cells. The default,
+{toml}`calibration.targets.<name>.drawn_by` set to `crossing`, keeps the cells a line crosses
+between two neighbouring centres, one cell wide as in {cite:p}`abherve2023`. The value `touch`
+keeps every cell the line meets. The value `heads` keeps only where the map says a stream starts
+and lets the slope of the model draw the path below. It helps where field ditches and straightened
+reaches follow paths a DEM cannot reproduce. By default the lines are also cut to the catchment.
 
-The model is built from the relief, the geology, the recharge and the thickness. The map is
-read afterwards, to score and to draw ({doc}`reading-results`). You declare it as a data source ({doc}`../reference/parameters/data/hydrography`), and the code treats it as a {term}`diagnostic`, not as a model input.
+Then the two networks are compared along the slope, in both directions. {doc}`network-metrics`
+says how. Lake cells are left out of both, since a line across a lake is no stream and a lake cell
+is no hillslope seepage.
 
-To compare the two networks, the lines of the map are first placed on the model cells
-({toml}`drawn_by|calibration.outputs.<name>.map.drawn_by`). By default HydroModPy draws the
-map as the data gives it, on every cell a line crosses, the rule of the paper. The `heads`
-rule keeps only the places where the map says a stream starts, and lets the slope of the
-model draw the path below them. Field ditches and rectified reaches follow paths that a
-model on a digital elevation model cannot reproduce, and drawn cell by cell they count as
-errors of the model, which the `heads` rule avoids.
-
-Then the comparison goes both ways, along the slope.
-
-- From each cell of the simulated network, follow the slope down until you meet the mapped
-  network. A long walk means the model makes a stream where the map has none: an excess.
-- From each cell of the mapped network, follow the slope down until you meet the simulated
-  network. A long walk means the model misses a stream of the map: a deficit.
-
-When K increases, the simulated network retracts and the deficit grows. When K decreases, the
-network spreads and the excess grows. The calibration looks for the value of K where the two
-mean walks are equal. {doc}`network-metrics` says how to read these scores, and
-{doc}`../theory/downslope-distance` defines the distances.
-
-A figure drawn from a finished run reads what the calibration trial read: the cell centers of the
-solver, the cells of open water, the outline of the catchment and the mean recharge the run kept.
-Lake cells leave both networks, because a line drawn across a lake is no stream and a lake cell is
-no hillslope seepage. So the map of a run shows the partition behind the score it reports. A run
-that kept no mean recharge cannot show a seepage threshold above zero, and a run that kept no cells
-of open water cannot be drawn. Both are refused with a sentence that says to replay the run with
-`hmp replay`, or to set `seepage_threshold = 0` for the first.
-
-Calibrating on the map is not {term}`validating <validation>` against it ({doc}`what-validated-means`).
-
-## Limits of the simulated network
-
-In the drain setup the channel has no hydraulics, so the network gives no water depth and no velocity. The budget counts the water that leaves the aquifer as the release of the drains, and the network shows where this water leaves and where it goes. A simulated network counts as evidence once it is compared with a map that the calibration has not seen. The network is a set of cells, and this set changes at each time step.
-
-## Where to go next
-
-- {doc}`reading-results`: the maps of example 04, one by one.
-- {doc}`network-metrics`: how a simulated network is scored.
-- {doc}`../reference/parameters/calibration/outputs`: the network criterion of a calibration.
-- {doc}`../theory/downslope-distance`: the distances and the criterion, with equations.
-- {doc}`../theory/exits`: how water leaves the aquifer.
+A simulated network counts as evidence only once it is compared with a map that the calibration did
+not use ({doc}`what-validated-means`).

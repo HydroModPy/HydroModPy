@@ -2,8 +2,8 @@
 
 A theory page gives the equations of one model, in the order the code applies
 them, with their assumptions and their limits. It is the one part of the site
-written by hand, so the build checks what it can: every TOML path it cites,
-every field it lists, and the tests that cover the code it describes.
+written by hand, so the build checks what it can: every TOML key it cites and
+every symbol it shows.
 
 ## What goes on a theory page
 
@@ -18,9 +18,8 @@ equation and no figure for it, unless other pages build on that equation.
 A page has no how-to. What a user must know to set something up goes in the
 description of the field, which the generated reference shows, or in a tested
 example. The theory page links the reference page of the section. A page does
-not copy generated content either: defaults and ranges come from `hmp-params`
-and the parameter reference, and validation numbers come from
-{doc}`../theory/validation`.
+not copy generated content either: defaults and ranges are in the parameter
+reference, and validation numbers are in {doc}`../theory/validation`.
 
 ## The parts of a page, in this order
 
@@ -33,9 +32,8 @@ unit and the TOML field that sets it, through the `{toml}` role. A symbol that
 no field sets is a state variable, and the page says so. The table is not typed:
 list the symbols in `docs/source/theory/symbols.yaml` with the page name, and
 show them with the `hmp-notation` directive. A symbol has one meaning on the
-whole site: the build stops on a symbol that carries two, unless the registry
+whole site: the build stops on a symbol that carries two, unless the file
 declares the pair and the two meanings never meet on one page.
-`tests/unit/docs/test_notation_registry.py` checks this.
 :::
 
 :::{grid-item-card} Equations, in code order
@@ -48,12 +46,6 @@ Assumptions are what the equations take for granted. Limits are what the code
 refuses or does not represent. Both are lists, one line each. When both are
 three bullets or fewer, they are merged under Limits.
 :::
-
-:::{grid-item-card} Generated boxes
-`hmp-params` lists the fields of the equations with their type, default, unit
-and range. `hmp-tested-by` lists the tests that import the modules of the
-page. Neither is typed by hand, so neither goes out of date.
-:::
 ::::
 
 ## Citing a source
@@ -65,19 +57,5 @@ cites.
 
 ## What the build checks
 
-- A `{toml}` path that no field has fails the build, with the page and
-  the line.
-- A field in `hmp-params` that does not exist fails the build.
-- A module in `hmp-tested-by` that no test imports: the box says so in red,
-  so an untested model shows on its own page.
-- A theory page without a `hmp-tested-by` block fails the build. The block is
-  required, and it puts the page in the {doc}`../theory/science-map`. Only the
-  pages that hold a `toctree`, the notation, the bibliography and the validation
-  page are exempt.
-- A prefix in `hmp-tested-by` that is not a module of `hydromodpy` fails the
-  build, so a renamed module shows at once.
-
-## Example
-
-{doc}`../theory/soil-reservoir` is written this way. Its last two boxes,
-"Parameters of this page" and "Checked by", are generated.
+- A `{toml}` key that no options class has stops the build, with the page and the line.
+- A symbol with two meanings on one page stops the build.

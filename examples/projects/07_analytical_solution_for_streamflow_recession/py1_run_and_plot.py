@@ -1,161 +1,91 @@
-"""Play project.toml in the lab, one step at a time, and look at what each step built. Then
-solve, keep the model as a run, and draw from the run the water table after the pulse of
-recharge and at the end of the recession. The discharge of the falling limb is then read from
-the run and set against the late-time solution of the non-linear Boussinesq equation, in a
-log-log plot of numbers the script computes.
+"""Play project.toml one step at a time, read the run: the water table along the hillslope at
+five days, and the discharge of the falling limb set against the late-time solution of the
+non-linear Boussinesq equation.
 
     python py1_run_and_plot.py
 """
 
 # %% Setup
 
+import dataclasses
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.ticker import NullFormatter
 
 import hydromodpy as hmp
 
 HERE = Path(__file__).resolve().parent
-FIGURES = HERE / "summary" / "figures"
-FIGURES.mkdir(parents=True, exist_ok=True)
+SUMMARY = HERE / "summary" / "figures"
+SUMMARY.mkdir(parents=True, exist_ok=True)
 # The one row of cells, from the stream at x = 0 to the closed edge at x = 1000 m.
 LINE = [[0.0, 10.0], [1000.0, 10.0]]
-SECONDS_PER_DAY = 86400.0
+DAY = 86400.0
 
-# %% Open the lab
+# %% The domain and the Model
 
-# A lab holds the model in memory and plays the steps of a run one at a time. Nothing is
-# built yet: each row of `lab.steps` is a step with its status.
-lab = hmp.Lab(HERE / "project.toml")
-print(lab.steps[["step", "status"]].to_string(index=False))
+project = hmp.config.load(HERE / "project.toml")
+prepared = hmp.prepare(project)
+model, grid = prepared.model, prepared.grid
+print(f"mesh {grid.shape}, K {float(model.K.mean()) * DAY:.3f} m/day, Sy {float(model.Sy.mean())}")
+print(f"aquifer {float(model.column.top.mean() - model.column.botm.mean()):.0f} m thick")
+print(
+    f"recharge: {model.recharge.shape[0]} days, {model.recharge.max() * DAY * 1000:.2f} mm/day on the pulse"
+)
 
-# %% The domain
+# %% The run of project.toml
 
-# The domain is built, not read: 1000 m by 20 m, one row of 50 cells of 20 m, flat at 100 m.
-# This example reads no data file, so `load_data` has nothing to load. `advance` plays every
-# missing step up to the one named.
-state = lab.advance("build_mesh")
-print(state.mesh)
-
-# %% The model the solver reads
-
-# `prepare_solver` freezes the model. `solve(build_only=True)` writes the MODFLOW 6 model
-# without solving it, so its packages hold what the solver will read.
-state = lab.advance("prepare_solver")
-print(state.model)
-built = lab.solve(build_only=True)
-mf6 = built["flow_main::modflow6"].solver_model
-k_day = float(mf6.npf.k.array.mean()) * SECONDS_PER_DAY
-sy = float(mf6.sto.sy.array.mean())
-print(f"K = {k_day:.3f} m/day, Sy = {sy}, aquifer {float(mf6.dis.top.array.mean()):.0f} m thick")
-
-# %% Solve and read the water table
-
-# `lab.read` solves, then reads a variable of the solve: one row per period, one column per
-# cell, from the stream at the west to the closed edge at the east. Nothing is written to
-# runs/ yet. The first period is steady under the mean recharge, then each period is a day.
-head = lab.read("head").to_numpy()
+run = hmp.run(project)
+head = run.field("head").values[:, 0, :]
 for day in (0, 30, 90, 500, len(head) - 1):
-    print(f"day {day:3d}: water table {head[day, 0]:6.2f} m at the stream cell, {head[day].max():6.2f} m at the top")
-
-# %% Keep the run
-
-# The run takes the solve of the lab, then draws the figures and writes the files that
-# project.toml asks for.
-run = lab.run()
-lab.close()
-print(run.name)
-for path in run.figures:
-    print(path)
-for path in run.exports:
-    print(path)
-
-# %% The water table along the hillslope
-
-# `run.figure` takes the keys of a [[display.figure]] table and draws from the sealed run, so
-# nothing is solved again. Day 30 ends the pulse, day 90 is where the recession is read,
-# and the last day is the end of the record.
-for day in (30, 90, 300):
     print(
-        run.figure(
-            "watertable_elevation",
-            type="section",
-            time=day,
-            line=LINE,
-            save=FIGURES / f"section_day_{day}.png",
-        )
+        f"day {day:3d}: water table {head[day, 0]:6.2f} m at the stream cell, {head[day].max():6.2f} m at the top"
     )
+balance = run.table("mass_balance")
+print(f"water balance error, largest: {balance['percent_error'].abs().max():.4f} %")
 
-# %% The discharge of the stream
+# %% The figures, asked again from Python
 
-# The stream is a fixed head on the west edge, so its flow is the budget term `constant_head`,
-# in m3/s for the 20 m strip of the row. The series has one value per day.
-fixed_head = run.budget(component="constant_head").sort_values("timestep")
-recharge = run.budget(component="recharge").sort_values("timestep")
-width = float(run.mesh.cell_areas()[0]) ** 0.5
-days = np.arange(len(fixed_head))
-
-# The Boussinesq solution is written for a stream of unit length drained from both banks, so
-# the discharge is the flow of this strip counted twice, per metre of stream (m3/day/m).
-q = 2.0 * fixed_head["flux_out"].to_numpy() * SECONDS_PER_DAY / width
-rain = 2.0 * recharge["flux_in"].to_numpy() * SECONDS_PER_DAY / width
+for day in (30, 90, 300):
+    hmp.figures.section(run, "water_table_altitude", time=day, line=LINE).savefig(
+        SUMMARY / f"section_day_{day}.png", dpi=150
+    )
+hmp.figures.recession(run, outflow="constant_head", skip=90, sides=1).savefig(
+    SUMMARY / "recession.png", dpi=150
+)
 
 # %% The falling limb against the late-time solution
 
-# After the pulse the discharge falls as -dQ/dt = a Q^b. The late-time solution of
-# Boussinesq (1904) gives b = 3/2 and
-#     a = 4.804 K^(1/2) L / (f A^(3/2))
+# The stream is a fixed head, not a drain, so its flow is the budget term read by the recession
+# table as constant_head. After the pulse the discharge falls as -dQ/dt = a Q^b. The late-time
+# solution of Boussinesq (1904) gives b = 3/2 and
+#     a = 4.804 K^(1/2) L / (Sy A^(3/2))
 # for an aquifer of area A drained through a stream of length L, with K in m/day and the
-# drainable porosity f equal to Sy. Here L = 1 m and A = 2 x 1000 m2, the two banks.
-# The first 90 days are left out, so the pulse has finished acting on the discharge.
-L, area = 1.0, 2.0 * 1000.0
-a = 4.804 * k_day**0.5 * L / (sy * area**1.5)
-start = 90
-flow = 0.5 * (q[start:-1] + q[start + 1 :])
-rate = -np.diff(q[start:])
-falling = rate > 0
-flow, rate = flow[falling], rate[falling]
-line = a * flow**1.5
-residual = np.log10(rate) - np.log10(line)
-slope, intercept = np.polyfit(np.log10(flow), np.log10(rate), 1)
-print(f"a = {a:.3e} for the solution, {len(flow)} falling days")
+# drainable porosity equal to Sy. Here the solution is written per metre of stream drained
+# from both banks, so q is twice the flow of the strip divided by its width, L = 1 m and
+# A = 2 x 1000 m2. The first 90 days are left out, so the pulse has finished acting.
+table = hmp.figures.recession_table(run, outflow="constant_head", skip=90)
+length, width = np.ptp(grid.vertices, axis=0)
+sim = table[table["source"] == "simulated"]
+q = 2.0 * sim["discharge"].to_numpy() * DAY / width
+r = 2.0 * sim["recession_rate"].to_numpy() * DAY * DAY / width
+k_day = float(model.K.mean()) * DAY
+sy = float(model.Sy.mean())
+a = 4.804 * k_day**0.5 * 1.0 / (sy * (2.0 * length) ** 1.5)
+line = a * q**1.5
+slope, _ = np.polyfit(np.log10(q), np.log10(r), 1)
+residual = np.log10(r) - np.log10(line)
+print(f"a = {a:.3e} m^-3/2 day^-1/2 for the solution, {len(q)} falling days after day 90")
 print(f"fitted exponent b = {slope:.3f} (solution: 1.5)")
 print(
-    f"log10 of the simulated rate minus the solution: mean {residual.mean():+.4f}, "
-    f"largest {np.abs(residual).max():.4f}, that is {(10 ** residual.mean() - 1) * 100:+.1f} % on a"
+    f"log10 of the simulated rate minus the solution: mean {residual.mean():+.4f}, that is "
+    f"{(10 ** residual.mean() - 1) * 100:+.1f} %, largest {np.abs(residual).max():.4f}"
 )
 
-# %% The recharge and the discharge
+# %% One change by hand: twice the conductivity
 
-fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(days, rain, color="royalblue", lw=2, label="Recharge")
-ax.plot(days, q, color="crimson", lw=2, label="Discharge")
-ax.set_xlabel("Time (days)")
-ax.set_ylabel("Flow per metre of stream (m$^3$/day/m)")
-ax.set_title("A pulse of 30 days, then a recession")
-ax.legend()
-ax.grid(alpha=0.3)
-fig.savefig(FIGURES / "recharge_and_discharge.png", dpi=150, bbox_inches="tight")
-
-# %% The recession plane
-
-fig, axes = plt.subplots(1, 2, figsize=(10, 4.2))
-ax = axes[0]
-ax.loglog(flow, rate, color="crimson", lw=2, label="Simulated")
-ax.loglog(flow, line, color="black", lw=3, zorder=-1, label="Boussinesq (1904), late time")
-ax.set_xlabel("Q (m$^3$/day/m)")
-ax.set_ylabel("-dQ/dt (m$^3$/day$^2$/m)")
-ax.legend(loc="upper left")
-ax.grid(alpha=0.3, which="both")
-ax = axes[1]
-ax.semilogx(flow, residual, color="darkorange")
-for ax_ in axes:
-    ax_.xaxis.set_minor_formatter(NullFormatter())
-ax.axhline(0.0, color="black", lw=2, zorder=-1)
-ax.set_xlabel("Q (m$^3$/day/m)")
-ax.set_ylabel("log10 simulated - log10 solution")
-ax.grid(alpha=0.3, which="both")
-fig.tight_layout()
-fig.savefig(FIGURES / "recession_against_boussinesq.png", dpi=150, bbox_inches="tight")
+# K sets the slope of the falling limb: with twice the K the aquifer empties twice as fast.
+fast = hmp.run(project, model=dataclasses.replace(model, K=2.0 * model.K))
+other = fast.field("head").values[:, 0, :]
+print(
+    f"day 500, K and 2K: water table at the top {head[500].max():.2f} m and {other[500].max():.2f} m"
+)

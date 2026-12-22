@@ -21,14 +21,14 @@ Two public places are better when the answer can help others:
 The team works in research. A request for a study on your territory is read by the two
 contacts above, who say whether and how the team can take it on. To help them answer, say:
 
-1. **The question.** What you want to know: where the water table is, which streams keep
+1. The question, that is what you want to know, such as where the water table is, which streams keep
    flowing in a dry year, what a change of climate or of use does.
-2. **The place.** The catchment, with its outlet or a map.
-3. **The data you hold.** Heads, discharge, geology, pumping, and the licence of each.
-4. **The time frame and what you will do with the answer.**
+2. The place, the catchment with its outlet or a map.
+3. The data you hold, heads, discharge, geology, pumping, and the licence of each.
+4. The time frame and what you will do with the answer.
 
 Observed data such as a gauged discharge or a mapped stream network are used to compare the
-model with the field and to calibrate it. They are not inputs of the model. The
+model with the field and to calibrate it. The model does not read them. The
 {doc}`user guide </user-guide/index>` explains what a result shows and what it does not.
 
 ## Add your work to this site

@@ -1,80 +1,30 @@
 # Quick start
 
-Ten minutes from a clone to a first commit. The {doc}`handbook` has the long
-version: conda environments, WSL, PETSc, the pull-request flow.
-
-## 1. Install an editable clone
-
-You need Python 3.11, 3.12 or 3.13.
+You need Python 3.11 to 3.13 and git. {doc}`../get-started/install` covers the other ways to
+install the library.
 
 ```bash
 git clone https://github.com/HydroModPy/HydroModPy.git
 cd HydroModPy
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev,test,docs]"
-pre-commit install
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[test,dev]"
+hmp install-binaries       # MODFLOW, into the folder `hmp doctor` names
+pre-commit install         # ruff at every commit
 ```
 
-`dev` brings `ruff` and `pre-commit`, `test` brings `pytest` and its plugins,
-`docs` brings Sphinx and the extensions of this site. Check the result:
+The install is editable, so a change in `hydromodpy/` is what `hmp` runs next. Two extras
+matter for some work: `calibration` for the population methods and `docs` to build this site.
+
+Run one test and one project. Tests write in a scratch folder, which you set once, on a disk
+and not in a RAM disk.
 
 ```bash
-hmp doctor
+export HMP_TEST_SCRATCH_ROOT=~/.cache/hmp-scratch
+python -m pytest tests/unit/test_scoring.py -q
+hmp init ~/demo
+hmp run ~/demo/project.toml
+hmp show ~/demo/runs/demo
 ```
 
-`hmp` and `hydromodpy` are the same command.
-
-## 2. Run the architecture gate
-
-This is the one test tier worth running before every push. It checks the import
-layers and the other structural contracts, and it takes about a minute and a half with two workers.
-
-```bash
-python -m pytest tests/unit/architecture -q -n 2
-```
-
-If it fails on an import, read {doc}`architecture/how-to/fix-an-architecture-gate`.
-
-## 3. Run the tests of the area you touch
-
-Name the folder, not the suite. For a change in `hydromodpy/model/`:
-
-```bash
-python -m pytest tests/unit/model -q -n 2
-```
-
-Do not run the whole suite locally: CI does. Before you run tests in parallel,
-read the rules in {ref}`run-the-tests`.
-
-## 4. Lint what you changed
-
-```bash
-ruff check --fix path/to/file.py
-ruff format path/to/file.py
-```
-
-The `pre-commit` hook runs the same two commands, then `gitleaks` (secrets)
-and a few hygiene checks. It runs on staged files only.
-
-## 5. Commit
-
-Stage the files you mean by name, then write one line:
-
-```bash
-git add hydromodpy/model/flow_config.py tests/unit/model/test_flow_config.py
-git commit -m "feat(flow): add an aquifer anisotropy ratio"
-```
-
-The subject is a Conventional Commits line in the imperative, 72 characters at
-most with the prefix, and no body. The allowed types are `feat`, `fix`,
-`refactor`, `cleanup`, `perf`, `chore`, `docs`, `tests`, `validation`,
-`examples`, `pipeline`, `config`, `adapters`, `data` and `style`. The scope is
-the area you touched, in one lowercase word. The reason for a change goes in
-the code, the tests or `CHANGELOG.md`, not in the commit message.
-
-## Where next
-
-- Add something: pick a recipe in {doc}`architecture/how-to/index`.
-- Understand the code first: {doc}`architecture/mental-model`.
-- Change a page of this site: {doc}`documentation/index`.
+Before a commit, the hook runs `ruff check` and `ruff format`. {doc}`tests` says which tests
+to run for which change.

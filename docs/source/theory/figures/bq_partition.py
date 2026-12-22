@@ -1,39 +1,35 @@
 """The share of the inflow a cell releases at the surface, by depth of the water table.
 
-Drawn by regularized_partition_surface_rate_from_balance on cells 10 m thick that
-receive 1 m/s, so the rate it returns is the factor itself.
+Drawn by seepage_share on cells 10 m thick, so the share it returns is the factor
+of eq-bq-partition itself.
 """
-
-from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.solver.boussinesq.assembly.surface import (
-    regularized_partition_surface_rate_from_balance,
-)
-from hydromodpy.solver.boussinesq.options import DEFAULT_PARTITION_RELEASE_DEPTH_M
+from hydromodpy.solvers._boussinesq_jacobian import Mesh, seepage_share
+from hydromodpy.solvers.boussinesq import Options
 
 depth = np.linspace(0.0, 1.2, 1201)
-cells = SimpleNamespace(
-    n_cells=depth.size,
-    z_bottom_m=np.zeros(depth.size),
-    z_top_m=np.full(depth.size, 10.0),
-    cell_area_m2=np.ones(depth.size),
+mesh = Mesh(
+    area=np.ones(depth.size),
+    z_top=np.full(depth.size, 10.0),
+    z_bot=np.zeros(depth.size),
+    K=np.ones(depth.size),
+    Sy=np.zeros(depth.size),
+    ea=np.zeros(0, dtype=np.int64),
+    eb=np.zeros(0, dtype=np.int64),
+    length=np.zeros(0),
+    dist=np.zeros(0),
 )
 
 
 def factor(depth_scale_m):
-    return regularized_partition_surface_rate_from_balance(
-        cells,
-        10.0 - depth,
-        lateral_flux_residual_m3_s=np.zeros(depth.size),
-        surface_input_rate_m_s=1.0,
-        regularization_radius=depth_scale_m,
-    )
+    """exp(-d / r) at the water-table depth d, for a release depth r."""
+    return seepage_share(mesh, 10.0 - depth, depth_scale_m)[0]
 
 
-default = DEFAULT_PARTITION_RELEASE_DEPTH_M
+default = Options().release_depth
 marks = np.array([0.0, 0.05, 0.1, 0.2, 1.0])
 fig, (lin, log) = plt.subplots(1, 2, figsize=(6.4, 3.4))
 for ax in (lin, log):

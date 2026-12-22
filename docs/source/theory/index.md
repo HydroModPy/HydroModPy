@@ -28,7 +28,7 @@ Take the soil reservoir. Each door says something different about it.
 | Place | What it says | Example |
 |---|---|---|
 | {doc}`User guide, the overview <../understand/what-it-computes>` | What it means, in plain words | Part of the rain never reaches the water table: the soil keeps it and plants take it back. |
-| {toml}`Reference\|flow.sinks_sources.recharge.soil` | Every key, generated | `ru`: capacity of the store, in mm, default and range. |
+| {toml}`Reference|model.soil` | Every key, generated | `capacity`: capacity of the store, default and bounds. |
 | {doc}`Theory <soil-reservoir>` | What HydroModPy computes, with its assumptions | $S_t = W_t - \mathrm{ETR}_t - X_t$, where $X_t$ is the water above $\mathrm{RU}$. |
 
 ## Follow the water
@@ -134,17 +134,11 @@ downslope-distance
 notation
 bibliography
 validation
-science-map
 ```
 
 ## How we know the code solves them
 
-{doc}`validation` is generated from `tests/validation/`: each check, its
-reference, the solvers it runs and the thresholds it must stay under. A check
-appears there only when a test exists for it.
+{doc}`validation` shows the validation matrix: each case of `validation_cases/cases/`, its
+reference solution and what it measured.
 
-{doc}`science-map` gives one row per page of this section: the modules that
-compute it, their unit tests and the validation cases that check it.
-
-How a theory page is written, and what its build checks, is in
-{doc}`../contribute/write-a-theory-page`.
+How a theory page is written is in {doc}`../contribute/write-a-theory-page`.

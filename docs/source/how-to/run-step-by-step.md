@@ -1,42 +1,62 @@
 # Run step by step
 
-A run can stop after any step and continue later. This page shows how I look at the ground of a model before the solve, draw a figure at that point and then finish the run. To build a model in memory and change it, see [Work in the lab](work-in-the-lab.md).
+A run plays a project in one go. `hmp.prepare` plays the steps before the solver and hands you
+what each one made, so you can look at it, change the model and then solve. Use it when you want
+to check a catchment or a mesh before a long solve, or to test a hypothesis that no key of the
+file states.
 
-## Stop at a step
+## The steps
 
-`hmp.run(project, until_step="prepare_solver", name="demo")` plays the steps up to `prepare_solver` and stops. It gives back an outcome, and `hmp.open(outcome.run_dir)` opens the partial run. `run.steps` lists the steps done, from `validate` to `prepare_solver`, and `run_solver` is not in it. The run has no seal yet.
+The steps are `site` (the terrain, the streams and the catchment), `data` (the records and the
+maps), `mesh` (the ground and the cells) and `model` (what the solver reads). `until` stops after
+one of them, and the default is `model`. Nothing is solved and no run folder is written.
 
-`run.read("topography")` then reads the ground of every cell, before any solve. This works for a backend that builds a cell column. The heads do not exist yet, so reading them is refused.
+This script runs in a folder made with `hmp init`:
 
-## Draw a figure at that step
+```python
+import hydromodpy as hmp
 
-A figure of the `[[display.figure]]` table says when it is drawn with `when`. The value `"after:prepare_solver"` draws it as soon as that step is done. A figure whose data comes at `extract`, such as the heads, cannot be drawn there. `hmp.check` refuses it and names the step.
+project = hmp.config.load("project.toml")
+prepared = hmp.prepare(project, until="mesh")
+print(prepared.grid.n_cells)
 
-```toml
-[display]
-enabled = true
-
-[[display.figure]]
-variable = "topography"
-when = "after:prepare_solver"
+prepared = hmp.prepare(project)
+model = prepared.model
+print(model.grid.shape, model.K.shape, model.recharge.shape)
+print(model.ground.min(), model.ground.max())
 ```
 
-## Continue and seal
+`prepared.site` holds the DEM and the catchment, `prepared.step` what the sources loaded,
+`prepared.grid` the mesh and `prepared.model` the {class}`hydromodpy.Model`. From a terminal,
+`hmp run project.toml --until mesh` plays the same steps and prints how many cells there are.
 
-`hmp.run(project, name="demo")` with the same name continues the run in place. It plays the steps that are missing and seals the run. Nothing is played twice.
+## Change the model, then run it
 
-Each window is one attempt on the same run folder, and the sealed run records the number of the last attempt.
+The `Model` is a frozen dataclass in SI units with read-only arrays. You state a hypothesis with
+`dataclasses.replace` and give the new model to `hmp.run`:
 
-## Play it again
+```python
+import dataclasses
 
-If I play the same calls again with no change, each window gives back the run already done. No new version such as `demo_v2` appears. This holds when I do not pass `from_step`, `resume` or `force`.
+import hydromodpy as hmp
 
-## An example
+project = hmp.config.load("project.toml")
+model = hmp.prepare(project).model
+wetter = dataclasses.replace(model, recharge=1.2 * model.recharge)
 
-The lines below come from a test that runs on every change.
-
-```{literalinclude} /../../tests/scenarios/test_a_run_stops_resumes_and_chains.py
-:start-after: "# [windows-walkthrough]"
-:end-before: "# [/windows-walkthrough]"
-:language: python
+base = hmp.run(project)
+more = hmp.run(project, model=wetter)
+print(more.name, more.series("discharge").mean() / base.series("discharge").mean())
 ```
+
+The run writes what you changed in `edits.zarr`, and `provenance.json` says it came from a
+script, so `hmp replay` can play it again. The second run takes the next version of the name.
+
+A change that no array states, such as adding a well where there was none, is better written in
+the project, with `--set` or an overlay file. Then the run can be replayed from the file alone.
+
+## Draw a site before the solve
+
+`hmp overview project.toml` writes one page with the maps, the records and the stations of a site
+without solving anything. {doc}`../get-started/calibrate-k` and
+{doc}`change-a-forcing-during-a-run` use the same `Model`.

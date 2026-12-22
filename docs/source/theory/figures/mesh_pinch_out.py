@@ -10,17 +10,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Rectangle
 
-from hydromodpy.model.domain.layering import base_interfaces, pinch_out
-from hydromodpy.model.domain.layers_config import SurfaceLayerConfig
+from hydromodpy.model.layers import SurfaceLayer, base_interfaces, pinch_out
 
 x = np.arange(14, dtype=float)
 top = 100.0 - 1.2 * x
 bottom = np.full_like(x, 45.0)
 raster = top - 15.0 - np.minimum(18.0, 1.6 * np.abs(x - 6.5) ** 1.6) + 1.0
 layers = [
-    SurfaceLayerConfig(name="weathered", depth=15.0),
-    SurfaceLayerConfig(name="fissured", surface="fissured_base", min_thickness=4.0),
-    SurfaceLayerConfig(name="fresh"),
+    SurfaceLayer(name="weathered", depth=15.0),
+    SurfaceLayer(name="fissured", map="fissured_base", min_thickness=4.0),
+    SurfaceLayer(name="fresh"),
 ]
 interfaces = base_interfaces(top=top, bottom=bottom, layers=layers, bases={"fissured_base": raster})
 

@@ -1,0 +1,18 @@
+# Conda environment for HydroModPy developers, from a checkout of this repository.
+#
+#   conda env create -f install/environment-dev.yml
+#   conda activate hydromodpy-dev
+#   pip install -e ".[test,docs,dev,calibration,mesh,sftp]"
+#   hmp install-binaries
+#   python install/verify_dev_env.py --require-docs --require-tests
+#
+# gmsh comes from conda-forge here; the pip wheel of the mesh extra works too.
+# For PETSc (the `engine = "petsc"` of the Boussinesq solver, run under the
+# hmp_petsc environment of nightly.yml), add petsc, petsc4py and mpi4py.
+name: hydromodpy-dev
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.11,<3.14
+  - pip
+  - gmsh

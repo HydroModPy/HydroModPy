@@ -1,43 +1,50 @@
 # Contribute
 
-This part is for people who change HydroModPy itself. If you only write TOML
-files, the {doc}`user guide <../user-guide/index>` and the
-{doc}`Reference <../reference/index>` are for you.
+This part is for who changes the code of HydroModPy. It assumes you know Python and the
+library as a user, and it does not assume an AI assistant. Each concept lives in one file
+that reads from top to bottom, and each family of things you can add is a dict at the end
+of its file.
 
-## I want to
-
-| Task | Start here |
-|---|---|
-| Set up an environment and run my first test | {doc}`quick-start` |
-| Open an issue, branch, commit, open a pull request | {doc}`handbook` |
-| Add a config field | {doc}`architecture/how-to/add-a-config-field` |
-| Add a solver, a process or a data source | {doc}`architecture/how-to/add-a-solver`, {doc}`architecture/how-to/add-a-process`, {doc}`architecture/how-to/add-a-data-source` |
-| Add a figure, an exporter or a `hmp` command | {doc}`architecture/how-to/add-a-figure`, {doc}`architecture/how-to/add-an-exporter`, {doc}`architecture/how-to/add-a-cli-command` |
-| Add a test, or read a failing check | {doc}`architecture/how-to/add-a-test`, {doc}`project/ci-workflows` |
-| Fix an import the architecture gate refuses | {doc}`architecture/how-to/fix-an-architecture-gate` |
-| Cut a release | {doc}`architecture/how-to/cut-a-release` |
-| Change this documentation | {doc}`documentation/index` |
-| Understand how the code is organized | {doc}`architecture/mental-model` |
-
-## The four blocks
-
-- **Recipes** ({doc}`architecture/how-to/index`): one page per extension, with
-  the files to touch, the contract to honor and the test to add.
-- **Architecture** ({doc}`architecture/index`): the layers and their allowed
-  imports, the packages, the storage layout and the subsystems.
-- **Documentation** ({doc}`documentation/index`): how this site is built, and
-  how to write a field or a theory page.
-- **Project** ({doc}`project/index`): CI, tests, the release contract, the
-  environment variables and the roadmap.
+Start with {doc}`quick-start`, then read {doc}`architecture` once. The `add-*` pages each show
+one addition written and run for real.
 
 ```{toctree}
 :maxdepth: 1
-:hidden:
+:caption: Start
 
-handbook
 quick-start
-architecture/how-to/index
-architecture/index
-documentation/index
-project/index
+architecture
+tests
 ```
+
+```{toctree}
+:maxdepth: 1
+:caption: Add something
+
+add-a-metric
+add-a-solver
+add-a-data-source
+add-a-boundary-condition
+add-a-figure
+add-a-calibration-method
+add-an-export
+add-a-validation-case
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Reference for contributors
+
+the-run-folder
+serve-hydromodpy
+write-the-docs
+write-a-theory-page
+release
+```
+
+Report bugs and ask for features in the
+[issues](https://github.com/HydroModPy/HydroModPy/issues) of the repository. A commit is one
+line in the form of [Conventional Commits](https://www.conventionalcommits.org/), at most 72
+characters, with the types `feat`, `fix`, `refactor`, `tests`, `docs`, `examples` and `chore`.
+Contributions are released under the
+[Eclipse Public License 2.0](https://opensource.org/licenses/EPL-2.0).

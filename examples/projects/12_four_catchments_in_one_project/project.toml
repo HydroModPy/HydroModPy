@@ -1,24 +1,144 @@
 # Example 12: four catchments of Brittany in one project.
 #
-# A [sites] project crosses a table of catchments with the model of model.toml: each row of
-# catchments.csv is a catchment, and each pair of the model with a row is a case run in its
-# own process.
+#   CACHE=$(python -c "from hydromodpy.platform import cache_dir; print(cache_dir())")
+#   hmp check project.toml
+#   hmp campaign project.toml --data-root "$CACHE"    # one run per catchment
+#   hmp calibrate project.toml --dry-run --data-root "$CACHE"
+#   hmp calibrate project.toml --data-root "$CACHE"    # K then Sy on each one
 #
-#   hmp calibrate calibration.toml --dry-run     # the plan, nothing solved
-#   hmp calibrate calibration.toml                # the 4 calibrations, one session
-#   hmp run simulation.toml                       # one run per catchment
+# A [sites] project crosses this file with the table catchments.csv: each row is a
+# catchment, played as a case named after it under runs/<site>/, in a process of its
+# own. `hmp run` refuses a [sites] project, `hmp campaign` plays it, and `hmp calibrate`
+# fits every row of the table in one session. The downloads land in the data root of the
+# call, the project folder when --data-root is unset: pass the shared cache of the
+# library ($CACHE) so the example keeps no data/ folder of its own.
 #
-# This file adds the table and the machine. model.toml holds the model, calibration.toml the
-# search, simulation.toml the run of the values the search found.
+# This file names no catchment: the table gives the name, the gauge and the outlet of
+# each one, and its model.K / model.Sy columns the values a former calibration found,
+# copied there once the session has written them.
 
-base = "model.toml"
+[run]
+# 2015 settles the aquifer; the scores at the gauge are read on 2016 to 2020, which
+# [calibration] period writes.
+name = "four_catchments"
+start = 2015-01-01
+end = 2020-12-31
+step = "1 month"
+# The first month is solved in steady state under the mean recharge of 2015-2020.
+first_period = "steady"
+
+[study]
+title = "Four catchments of Brittany, one model, K and Sy calibrated on each."
+
+[site]
+# Only what the four catchments share; the table binds name, gauge and outlet per row.
+crs = "EPSG:2154"
+# The catchment is drawn upstream of the outlet of each row, after the depressions of
+# the DEM are breached.
+conditioning = "breach"
+# The 25 m DEM is averaged to 75 m first, and the regular mesh takes the pixel of the
+# DEM as its cell.
+resolution = "75 m"
+snap_window = "150 m"
+buffer = "10 %"
 
 [sites]
 table = "catchments.csv"
-# Eight solves side by side, a calibration counting its trials.
-parallel = 8
-# The columns site, gauge, x_outlet and y_outlet bind by their name. The label column is the
-# name of the place as people write it, and model.K / model.Sy hold the values a former
-# calibration found, copied into the table.
+# The four cases at once, one process each.
+parallel = 4
+# place is the name of the site as people write it. model.K and model.Sy bind by their name; an empty cell leaves the value of [model].
 [sites.bind]
-label = "study.site"
+place = "study.site"
+
+[data]
+# Every input comes from a public service at the first run and from the data cache after
+# it: the 25 m DEM of the IGN, the mapped streams of the BD Topage, the daily mean
+# discharge QmnJ of the Hub'Eau gauge of each row, and the SIM2 climate grid as the
+# recharge of the aquifer and the runoff added to its discharge.
+dem = "bdalti"
+hydrography = "bdtopage"
+discharge = "hubeau"
+recharge = "sim2"
+runoff = "sim2"
+# The recharge and the runoff are multiplied by one factor, the gauged discharge over
+# their sum on 2015-2020, so the model starts from the volume the gauge measured.
+closure = "gauge"
+
+[model]
+# A 30 m aquifer in one layer, drained at the ground surface of every cell, the
+# conductance of the drains following K.
+thickness = "30 m"
+K = "1e-5 m/s"
+Sy = 0.01
+Ss = 1e-5
+drain = true
+# The recharge is the record of [data.recharge] averaged over the catchment; a steady
+# period takes its mean.
+recharge = { spread = "uniform" }
+
+[calibration]
+# Four trials side by side per site.
+parallel = 4
+seed = 1
+# The discharge is scored on 2016-2020; 2015 only settles the aquifer.
+period = [2016-01-01, 2020-12-31]
+
+[calibration.parameters.K]
+bounds = ["1e-6 m/s", "1e-3 m/s"]
+scale = "log"
+
+# A Sy under 1e-3 makes the solver slow, for a storage few fractured rocks have.
+[calibration.parameters.Sy]
+bounds = [1e-3, 0.5]
+scale = "log"
+
+# The simulated network against every mapped reach of the catchment.
+[calibration.targets.network]
+observed = "data.hydrography"
+metric = "distance_mean"
+
+# The discharge at the gauge of the catchment, [site] gauge.
+[calibration.targets.discharge]
+observed = "data.discharge"
+metric = "nse_log"
+
+# K first, in steady state under the mean recharge of 2015-2020, on the network: a Latin
+# hypercube of 8 points over the bounds, then 6 in the zone the trials within 5 % of the
+# best one left.
+[[calibration.phases]]
+name = "k"
+parameters = ["K"]
+targets = ["network"]
+regime = "steady"
+method = { name = "lhs_zoom", levels = [8, 6] }
+max_trials = "auto"
+
+# Then Sy, month by month with the K of the first phase, on the discharge of 2016-2020.
+[[calibration.phases]]
+name = "sy"
+parameters = ["Sy"]
+targets = ["discharge"]
+method = { name = "lhs_zoom", levels = [8, 6] }
+max_trials = "auto"
+after = "k"
+
+# What lands in runs/<site>/exports/: the simulated discharge and the records as CSV, the
+# catchment and the mapped streams as GeoPackage.
+[[export]]
+variable = "discharge"
+
+[[export]]
+variable = "records"
+
+[[export]]
+variable = ["catchment", "stream_network_observed"]
+
+[figures.draw]
+# Drawn in runs/<site>/figures/ at the end of each case: the card of the catchment, the
+# gauge against the model, and the simulated streams against the mapped ones.
+id_card = {}
+hydrograph = { scale = "log" }
+network = {}
+# Drawn in campaigns/four_catchments/ at the end of the campaign, on the table of the
+# cases: one symbol per catchment, coloured by the K its row holds.
+sites_k = { figure = "sites_map", variable = "model.K" }

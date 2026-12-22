@@ -52,7 +52,7 @@ flooded to their spill level like any depression, so the lake drains through its
 outlet and the cells below a dam keep draining downstream. The role of a sink
 belongs to the walks that read $D$: they stop at the first lake cell.
 
-In the code: `build_descent`.
+The code is in `hydromodpy/terrain/descent.py`.
 
 (routing-receivers)=
 ## The receivers
@@ -105,14 +105,14 @@ center is below the flood level, so it takes $4 + 0.001$ m.
 (routing-channel)=
 ## The channel tree
 
-When the run generates a stream network (see {doc}`streams-and-mover`), $D$
-follows it. That network was traced on the D8 pointer of the DEM routing. On the
+When the run traces a stream network from the DEM ({toml}`site.streams`,
+{doc}`streams-and-mover`), $D$ follows it. That network was traced on the D8 pointer of the DEM routing. On the
 mesh, a cell that holds a pixel of it is a channel cell, and it is pinned to the
 next channel cell along the network. A pinned cell drains to its pin, adjacent or
 not, even where the top climbs along the channel. Without the pins, $D$ would
 descend its own flats by flood order and run beside the channel. A cell outside
-the channel keeps its steepest descent. A run with
-{toml}`geographic.river_network.enabled` off has no pinned cell.
+the channel keeps its steepest descent. A run with no {toml}`site.streams` table has no
+pinned cell.
 
 (routing-uses)=
 ## What D is used for
@@ -122,10 +122,9 @@ the channel keeps its steepest descent. A run with
 - The flow direction figure, and the foot of each dam read by the heads rule of
   the stream criterion.
 
-Both MODFLOW solvers build it at every run and store it with the mesh. A run
-stored without it gets one rebuilt on read from the stored top, without pins,
-fixed-head seeds or lakes, and the log says so. MODFLOW-NWT seeds $D$ on the cells
-it writes as a fixed head, and builds no stream head and no lake.
+Every run builds it with the model and stores its receivers and its filled surface with the
+fields. MODFLOW-NWT seeds $D$ on the cells it writes as a fixed head, and builds no stream head
+and no lake.
 
 (routing-criterion-graph)=
 ## The graph of the stream criterion
@@ -142,7 +141,7 @@ these ways.
 | Lakes | crossed, flooded to their spill level | part of the graph, removed from the supports of the means |
 | Channel | pinned to the generated network | free |
 | Raised cells | below the flood level, or within $\eta$ above it | below the flood level |
-| Neighbors | D8 on a quad mesh | D8 on a quad mesh unless {toml}`neighbours\|calibration.outputs.<name>.model.neighbours` is "D4" |
+| Neighbors | D8 on a quad mesh | D8 on a quad mesh unless {toml}`neighbours\|calibration.targets.<name>.neighbours` is "D4" |
 
 Both use the step $\epsilon$ of 1 mm off a channel. The flood and the receivers
 always read the same neighbor graph: a flood that walked eight neighbors while
@@ -157,38 +156,5 @@ receivers cannot take.
 
 ## Limits
 
-- **Meshes without diagonals.** On a mesh whose faces are not all quadrilaterals,
-  the neighbors are the cells sharing a face, whatever the key asks.
-- **A run stored before $D$ was kept** routes on a $D$ rebuilt without pins,
-  fixed-head seeds or lakes.
-
-## Parameters of this page
-
-```{hmp-params}
-geographic.river_network.enabled
-calibration.outputs.<name>.model.neighbours
-```
-
-## Checked by
-
-The tests that import the code of this page. The box is generated: a new test
-appears here on the next build.
-
-```{hmp-tested-by}
-hydromodpy.catchment.drainage.descent
-hydromodpy.catchment.drainage.filling
-hydromodpy.catchment.drainage.channel_tree
-hydromodpy.catchment.drainage.routing
-hydromodpy.solver.modflow_common.flow_directions
-```
-
-## In the code
-
-| What | Where |
-|---|---|
-| The flood, the receivers, the pins | `hydromodpy/catchment/drainage/descent.py` |
-| The flood of the criterion | `hydromodpy/catchment/drainage/filling.py` |
-| $D$ on a solver mesh | `hydromodpy/solver/modflow_common/flow_directions.py` |
-| The channel tree $A$, read on the cells, and its pins | `hydromodpy/catchment/drainage/channel_tree.py` |
-| The release and the area routed down $D$ | `hydromodpy/catchment/drainage/routing.py` |
-| $D$ in the run store | `hydromodpy/solver/modflow_common/descent_store.py` |
+- **Meshes without diagonals.** On a mesh whose faces are not all quadrilaterals, the neighbors
+  are the cells sharing a face, whatever the key asks.

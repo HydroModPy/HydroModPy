@@ -1,50 +1,52 @@
 # Example 01: the Canut catchment, the case of the paper
 
-The Canut catchment (Ille-et-Vilaine), 25 km² cut out of a regional 75 m DEM. Steady state under
-350 mm/year of recharge, a 50 m aquifer in five layers that thicken with depth, K and Sy that
-fall as exp(-depth / 20 m), seepage at the ground surface, and particles that show where the
-seepage water comes from. MODFLOW 6 solves the flow and its particle tracking PRT follows the
-water. A run takes about a minute.
+The Canut catchment (Ille-et-Vilaine), 24.9 km2 cut out of the regional 75 m DEM. Steady state under
+350 mm/year of recharge, a 50 m aquifer in five layers that thicken with depth, K and Sy that fall
+as exp(-depth / 20 m), seepage at the ground surface, and particles that show where the seepage
+water comes from. MODFLOW 6 solves the flow and its PRT tracks the particles. A run takes about
+three minutes.
 
-## The files
+## The files and the commands
 
 - `project.toml`: the model, its figures and its exports.
-- `py1_run_and_plot.py`: plays `project.toml` step by step in a `hmp.Lab`. After `load_data` it
-  draws the regime of the Canut from the gauge, 1990 to 2019. After `prepare_solver` it draws the
-  mesh on the relief and prints, for each of the five layers, its thickness and the K and Sy
-  that MODFLOW 6 will read, each taken at the top of the layer. It then solves, keeps the model
-  as a run and asks the run for two more figures: K from north to south, and the water-table
-  depth under the particle tracks.
+- `py1_run_and_plot.py`: prepares the project, reads the record of the gauge, prints the five layers
+  and their K, solves half the recharge in memory, then keeps the run, reads it and asks it two
+  figures and the travel times.
+- `py2_without_a_toml.py`: the same model in Python only, no TOML (last section).
 
-The DEM, the mapped streams and the gauge are read from the shared `data/` folder of the
-workspace. The model reads only the DEM. The streams and the gauge are drawn and exported.
+The DEM, the mapped streams and the gauge come from the shared `data/` folder; the model reads only
+the DEM. From this folder: `hmp check project.toml`, `hmp run project.toml`, `python
+py1_run_and_plot.py`, `python py2_without_a_toml.py`.
 
-## Commands
+`py1` also draws the gauge record and two figures of the run into `summary/figures/`. The run writes
+its figures under `runs/canut_example_01/figures/` (catchment card, relief under the mesh, K and Sy
+sections, water table, depth with seepage, north-south section, drain flow and its accumulation,
+particle tracks, residence times) and its exports under `exports/` (GeoPackages, the DEM, four
+fields as GeoTIFF, one line per particle, the budget as CSV).
 
-From this folder:
+## The numbers
 
-```bash
-hmp run project.toml
-python py1_run_and_plot.py
-hmp export canut_example_01 --list
+The water table runs from 45.5 to 138.9 m, the discharge at the outlet is 24431 m3/day (0.283 m3/s),
+the water balance error is -0.0005 %, and 10 % of the catchment seeps. The gauge reads 0.72 mm/day
+on average over 1990-2019. The five layers read K from 2e-5 m/s at the top to 4.3e-6 m/s at the base;
+half the recharge lowers the top of the water table from 138.9 to 133.6 m. 9343 particles left the
+aquifer, median travel time 1.2 years.
+
+## The same model without a TOML
+
+HydroModPy 1 built this catchment with a script, through a `Watershed` object. `py2_without_a_toml.py`
+writes the same tables as one dict:
+
+```python
+project = hmp.config.from_dict(PROJECT, HERE)       # PROJECT is the dict of the tables
+prepared = hmp.prepare(project)                     # site, data, mesh, Model
+run = hmp.run(project)                              # the run under runs/
+K = model.K.copy(); K[:, cells_of_one_geology] /= 10
+run2 = hmp.run(changed, model=dataclasses.replace(model, K=K))   # the same tables, another name
+diff = run2.field("water_table_altitude") - run.field("water_table_altitude")
 ```
 
-Run the file twice and nothing is computed the second time. The script keeps a run of its own
-each time it is played, so it writes the next version, `canut_example_01_v2`.
-
-## What a run writes
-
-- `runs/canut_example_01/figures/`: the catchment card, the mesh on the topography, K from west
-  to east and Sy from north to south, the water table, its depth with the seepage cells, a
-  section from north to south, the drain flow and the flow it accumulates downstream, the
-  particle tracks alone and over the travel time to the exit, and the distribution of the
-  travel times.
-- `runs/canut_example_01/exports/`: the catchment, its box and the mapped streams as
-  GeoPackage, the DEM, the water table, its depth, the seepage cells and the drain flow as
-  GeoTIFF, the water budget as CSV, and the particle tracks as GeoPackage, one line per
-  particle with its travel time.
-- `summary/`: the figures the script draws, outside the sealed run.
-
-PRT tracks forward only. Each particle starts in a cell of the box and ends where the water
-leaves the aquifer, most often in a seepage cell, so the tracks that end in the seepage cells
-show where their water comes from.
+Under the quartzite, the geology of the catchment (7902 of the 9344 cells of the box), the water
+table rises by 5.37 m on average (4.44 m over the box): a K ten times smaller needs a steeper water
+table to carry the same recharge. The change goes from -6.57 to +19.13 m, the drops being on the
+cells beside the quartzite, which receive less water from it.

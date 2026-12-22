@@ -1,0 +1,142 @@
+# Docker image: build on every change of the Dockerfile or the package, smoke
+# it, and push it to ghcr.io on a version tag.
+#
+# The smoke plays the starter project inside the image under the uid of the
+# runner, not the one of the image, as a user who mounts their own folder with
+# --user does. The image carries its tag in HMP_IMAGE_TAG; the digest cannot be
+# inside the image, so the smoke passes it with -e HMP_IMAGE_DIGEST. Sealing
+# both in the provenance of the run is matrix line X19, tested in Python by
+# tests/unit/test_packaging.py.
+
+name: Docker
+
+on:
+  push:
+    tags: ["v*.*.*"]
+    paths:
+      - "Dockerfile"
+      - "pyproject.toml"
+      - "MANIFEST.in"
+      - "hydromodpy/**"
+      - ".github/workflows/docker.yml"
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "pyproject.toml"
+      - "MANIFEST.in"
+      - "hydromodpy/**"
+      - ".github/workflows/docker.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Docker / build and smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build image (no push)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          load: true
+          tags: hydromodpy:ci
+          build-args: |
+            HMP_IMAGE_TAG=ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke the entry points
+        run: |
+          docker run --rm hydromodpy:ci --help
+          docker run --rm hydromodpy:ci --version
+
+      # The HEALTHCHECK of the image runs the same doctor, under a uid that is
+      # not the one of the image.
+      - name: Run hmp doctor under a foreign uid
+        run: |
+          docker run --rm --user 4242:4242 hydromodpy:ci doctor -o json | tee doctor.json
+          if grep -q '"state": "ko"' doctor.json; then exit 1; fi
+
+      # The starter project: synthetic site, no network, a few seconds, solved
+      # with the MODFLOW 6 (6.8.2) binary of the image.
+      - name: Play the starter project in the image
+        env:
+          IMAGE: hydromodpy:ci
+          DIGEST: ${{ steps.build.outputs.imageid }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/project"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HMP_IMAGE_TAG=ci -e HMP_IMAGE_DIGEST="$DIGEST" \
+            -v "$RUNNER_TEMP/project:/project" -w /project "$IMAGE" init .
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HMP_IMAGE_TAG=ci -e HMP_IMAGE_DIGEST="$DIGEST" \
+            -v "$RUNNER_TEMP/project:/project" -w /project "$IMAGE" run project.toml
+          test -f "$RUNNER_TEMP/project/runs/demo/provenance.json"
+
+  publish:
+    name: Docker / push to ghcr.io
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image goes to ghcr.io under the owner of the repository, tagged with
+      # the version, plus `latest` when the tag is not a pre-release. The digest
+      # of the pushed image goes to the job summary; an operator passes it to a
+      # container with -e HMP_IMAGE_DIGEST.
+      - name: Image tags
+        id: tags
+        run: |
+          owner="${{ github.repository_owner }}"
+          image="ghcr.io/${owner,,}/hydromodpy"  # docker refuses capitals
+          version="${{ github.ref_name }}"
+          tags="${image}:${version}"
+          if [[ ! "${version}" =~ (a|b|rc)[0-9]+$ ]]; then
+            tags="${tags},${image}:latest"
+          fi
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            HMP_IMAGE_TAG=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Write the digest to the job summary
+        if: steps.push.outputs.digest
+        run: |
+          echo "digest: ${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"

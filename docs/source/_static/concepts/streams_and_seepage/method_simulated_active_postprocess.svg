@@ -69,7 +69,7 @@
 <line x1="812" y1="197" x2="865" y2="197" class="thin-flow" marker-end="url(#arrowBlue)"/>
 <rect x="886" y="118" width="346" height="158" rx="14" class="card"/>
 <text x="908" y="152" class="card-title">SOLVER OR DIAGNOSTIC OUTPUT</text>
-<text x="908" y="188" class="card-text"><tspan x="908" dy="0">accumulation_flux A_i</tspan><tspan x="908" dy="25">thresholded mask m_i</tspan><tspan x="908" dy="25">comparison to reference lines</tspan></text>
+<text x="908" y="188" class="card-text"><tspan x="908" dy="0">routed discharge A_i</tspan><tspan x="908" dy="25">thresholded mask m_i</tspan><tspan x="908" dy="25">comparison to reference lines</tspan></text>
 <rect x="58" y="315" width="495" height="285" rx="14" class="panel"/>
 <text x="86" y="350" class="label">surface seepage outflow</text>
 <line x1="92.0" y1="378" x2="92.0" y2="538" class="grid"/>

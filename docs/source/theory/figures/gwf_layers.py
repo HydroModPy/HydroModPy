@@ -3,23 +3,21 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.model.domain.layering import layer_proportions
+from hydromodpy.model.layers import Layers, layer_proportions
 
 H = 100.0
 rules = [
-    ("constant", {"genmtd_lay": "constant", "nlay": 4}),
-    ("decay\n" + r"$\rho = 2$", {"genmtd_lay": "decay", "nlay": 4, "lay_decay": 2.0}),
-    ("decay\n" + r"$\rho = 4$", {"genmtd_lay": "decay", "nlay": 4, "lay_decay": 4.0}),
-    ("list\n0.1, 0.2, 0.3, 0.4", {"genmtd_lay": "list", "lay_proportions": [0.1, 0.2, 0.3, 0.4]}),
+    ("n alone", Layers(n=4)),
+    ("growth\n" + r"$\rho = 2$", Layers(n=4, growth=2.0)),
+    ("growth\n" + r"$\rho = 4$", Layers(n=4, growth=4.0)),
+    ("shares\n0.1, 0.2, 0.3, 0.4", Layers(shares=[0.1, 0.2, 0.3, 0.4])),
 ]
 
 fig, ax = plt.subplots(figsize=(6.4, 3.8))
-for i, (_label, keys) in enumerate(rules):
-    keys = {"nlay": None, "lay_decay": None, "lay_proportions": None, **keys}
-    shares, nlay = layer_proportions(**keys)
-    bottoms = H * np.asarray(shares)
+for i, (_label, layers) in enumerate(rules):
+    bottoms = H * layer_proportions(layers)
     tops = np.concatenate(([0.0], bottoms[:-1]))
-    for j in range(nlay):
+    for j in range(len(bottoms)):
         ax.bar(
             i,
             bottoms[j] - tops[j],

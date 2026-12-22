@@ -1,120 +1,107 @@
 # Plan experiments and score them later
 
-A plan of experiments runs one model at many points of a box of parameters. This page shows how to draw the points, then how to score the stored runs again on any window, without a new solve.
+A plan of experiments runs one model at many points of a box of parameters. You draw the points
+once, play them once, then score the stored runs as many times as you want without a new solve.
 
 ## Draw the points
 
-A `[sites]` project can draw its own recipes. `[sites.design]` names a method, a number of points, a seed and the parameters that move. Each point becomes a case, named `<site>-p0001`, `<site>-p0002` and so on. For `lhs` the lot is part of the name, `b1p0001`. The drawn values go to `cases.csv` of the plan.
+A project with a `[sites]` section can draw its own cases. Here the sites table has one row, and
+`[sites.design]` draws eight pairs of K and Sy for it. Start from the starter, play it once
+before you add anything, then write the table:
+
+```bash
+hmp init plan && cd plan
+hmp run project.toml                 # runs/demo, with K = 1e-4 m/s
+printf 'site\ndemo\n' > sites.csv
+```
 
 ```toml
-# not checked: a [sites] project has no [site], so it does not load on top of example 04
 [sites]
 table = "sites.csv"
 
-[sites.recipes]
-base = "project.toml"
-
 [sites.design]
 method = "sobol"
-n = 64
+n = 8
 seed = 1
-recipe = "base"
 
-[sites.design.parameters.K]
-path = "flow.param.K.field.value"
-bounds = [1e-7, 1e-3]
-sampling = "log_uniform"
+[sites.design.parameters."model.K"]
+bounds = ["1e-6 m/s", "1e-3 m/s"]
+log = true
 
-[sites.design.parameters.Sy]
-path = "flow.param.Sy.field.value"
-bounds = [1e-4, 0.35]
-sampling = "log_uniform"
+[sites.design.parameters."model.Sy"]
+bounds = [0.01, 0.3]
+log = true
 ```
 
-`sampling` is always written, because a uniform default on a parameter that spans three decades would put almost every point in the top decade. `method` is `sobol`, `lhs` or `grid`. `seed` is required for `sobol` and `lhs`, so that two expansions give the same points and the same case names. Doubling a Sobol `n` keeps the first points, and a second lot of `lhs` (`n = [60, 60]`) keeps the first one. A run that finished is not run again. `hmp check` and `hmp run --dry-run` read the design like any other plan.
+Append these lines to `project.toml`, then:
 
-## Score one run
+```bash
+hmp check project.toml
+hmp campaign project.toml
+```
 
-A run stores its simulated and observed series. `run.score` pairs them as the seal did and gives one row per station, variable, metric and window.
+Each point is a case, a run `runs/demo-d0` to `runs/demo-d7`. The same {toml}`sites.design.seed`
+gives the same points, and a case that is done is not solved again. Set
+{toml}`sites.design.method` to `lhs`, `sobol`, `halton` or `random`. Write `log = true` for a
+parameter that spans several decades, otherwise almost every point falls in the top one.
+Change the model, not the plan, and every case is played again. The parameters and the values
+drawn are columns of `campaigns/demo.parquet`.
+
+## Score the runs
+
+`run.score` pairs a series of the run with what was measured and gives one number. The measure
+is the record the run keeps, loaded by `[data.discharge]` for a gauge, or a series that you give
+as `observed`. The starter has no gauge, so this script uses the first run, `runs/demo`, as the
+measure.
 
 ```python
 import hydromodpy as hmp
+import pandas as pd
 
-project = hmp.open("my_project")
-run = project.runs()[0]
+observed = hmp.runs.open("runs/demo").series("discharge")
 
-table = run.score(
-    windows={"dry": ("2016-06-01", "2016-10-31"), "all": (None, None)},
-    metrics=["nse", "kge"],
-)
+table = pd.read_parquet("campaigns/demo.parquet")
+windows = {"all": ("2001-01-01", "2001-12-31"), "summer": ("2001-06-01", "2001-09-30")}
+for name, period in windows.items():
+    table[f"nse_{name}"] = [
+        hmp.runs.open(f"runs/{run}").score(observed=observed, period=period)
+        for run in table["run"]
+    ]
+print(table[["run", "model.K", "model.Sy", "nse_all", "nse_summer"]].to_string(index=False))
+
+figure = hmp.figures.parameter_space(table, "model.K", "model.Sy", "nse_all")
+figure.savefig("parameter_space.png", dpi=150)
 ```
 
-`windows` maps a name to a start and an end, either one may be `None`. Without `windows` the run is scored on the window of its own `[metrics]`, and the numbers are those of its seal. Without `metrics` every metric of a series pair is computed. `station` picks one station. The columns include `value`, `n_samples` and `n_sim_nan`, the number of periods lost to a missing simulated value.
+`period` holds two days, both included. {toml}`calibration` scores its trials with the same
+functions, so the number of a run is the one a calibration would give it. `metric` takes a name
+of the metrics or your own function of the simulated and the observed values, see
+{doc}`../contribute/add-a-metric`. To score a head, give `variable="head"` and a `station`.
 
-`months` keeps the periods that fall in the given calendar months, after the pairing.
-
-```python
-summer = run.score(windows={"w": ("2010-01-01", "2018-12-31")}, months=[6, 7, 8, 9])
-```
-
-A mean period counts when all its days are in the months. A metric that needs consecutive days, such as `bfi_gap`, is refused on a masked window. `nse_seasonal` needs two full cycles in what is left.
-
-## Score a set of runs
-
-`runs.score` takes the same arguments and stacks the rows of every run, with the parameters of each run as columns. `runs.timeseries` stacks the stored series themselves.
-
-```python
-runs = project.runs()
-table = runs.score(windows={"w": ("2016-01-01", "2018-12-31")}, metrics=["nse"])
-series = runs.timeseries(station="J0014010", variable="discharge")
-```
-
-A run with no series at that station gives no row, with a warning.
+The figure `parameter_space` draws each row of the table as a point on the two parameters,
+coloured by one column. A ring marks a row with no score.
 
 ## Score the stream network
 
-`run.score_network` scores the stream network of a stored run as a calibration trial scores it, from the settings the run sealed or the defaults. The table has one row per quantity, bound and year. The numbers equal those of a trial when the run stored its fields with `[simulation.results.persistence] field_precision = "exact"`. With the default `compact` precision, a cell right at the seepage threshold can flip, so write `exact` in the plan when the network scores matter.
+A network metric compares the cells that flow with a mapped network. A run that loaded
+`[data.hydrography]` keeps the mapped lines, so it can be scored later:
 
 ```python
-network = runs.score_network(window=("2001-01-01", "2010-12-31"))
+from hydromodpy.runs.network import score_network
+
+run = hmp.runs.open("runs/nancon_intermittence_mf6")
+print(score_network(run, metric="distance_gap", period=("2001-01-01", "2002-12-31")))
 ```
 
-The network metrics `distance_gap` and `distance_mean` are given here and not by `score`, as quantities such as `J_signed` and `D_so`.
+Run this in the folder of {doc}`example 04 <../get-started/example-04>`. `metric` is
+`distance_gap` or `distance_mean`, in metres. The fields are stored in 32 bits by default, so a
+cell right at the seepage threshold can differ from the calibration. Set
+{toml}`run.precision` = `"exact"` if that matters.
 
-## Score a whole workspace
+## Ask every run at once
 
-`hmp.index` opens a workspace. Its `score` and `score_network` run the set methods on every project and add a `project` column in front.
+`hmp query` runs SQL over the tables of all completed runs:
 
-```python
-workspace = hmp.index("~/hydromodpy")
-table = workspace.score(windows={"w": ("2016-01-01", "2018-12-31")}, metrics=["nse"])
-network = workspace.score_network()
+```bash
+hmp query "SELECT r.run, b.term, avg(b.flux_out) AS mean_out FROM budgets b JOIN runs r USING (run_id) GROUP BY r.run, b.term"
 ```
-
-## Score at collect
-
-`hmp campaign collect` can do the same for every run of a `[sites]` project. Each `[[sites.summary.window]]` block names a window, and the collect writes `summary/scores.parquet` with the metrics of `[sites.summary]`.
-
-```toml
-# not checked: part of a [sites] project
-[[sites.summary.window]]
-name = "dry-summers"
-start = "2010-01-01"
-end = "2018-12-31"
-months = [6, 7, 8, 9]
-```
-
-## Look at the plane of two parameters
-
-The figure `parameter_space` draws each run as a point on log axes, coloured by one score. `variable` names the two parameters, and a third name picks the score. It is a metric of `score`, or a quantity of `score_network`. `time` gives the window. `station` picks one station, or the bound of a network quantity scored on two bounds.
-
-```python
-runs.figure("parameter_space", variable=["K", "Sy", "kge"], time=["2016-01-01", "2018-12-31"])
-runs.figure("parameter_space", variable=["K", "Sy", "J_signed"])
-```
-
-A ring marks a run whose simulated series has missing values in the window, because its score covers fewer periods. The months mask is not a figure option. Score with `months` and read the table.
-
-## Read a ridge in a calibration
-
-A calibration that runs a `lhs` or a `grid` phase writes `ridge` in the report of the phase. It takes the best fifth of the trials, at least five, and reads them in search space, each axis scaled to the width of its bounds. It gives the Spearman correlation of each pair and `axis_ratio`, the square root of the ratio of the largest to the smallest eigenvalue of their covariance. A round cloud gives a ratio near one. A narrow cloud along a diagonal gives a large ratio and a correlation near one, which says the data fix a combination of the parameters and not each one.

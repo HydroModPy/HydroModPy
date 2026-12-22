@@ -3,18 +3,14 @@
 The kernel runs on a synthetic six-year climate of a temperate oceanic site:
 904 mm of rain per year on about one day in two, more in winter, and a
 reference evapotranspiration of 698 mm per year that peaks in July. The other
-parameters keep their defaults (alpha 0.6, kc 1, no sealed share, no bypass,
+parameters keep their defaults (alpha 0.45, kc 1, no sealed share, no bypass,
 no transit time, no curve number).
 """
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.model.soil.kernel import (
-    SoilParameters,
-    run_soil_balance,
-    spinup_state,
-)
+from hydromodpy.model.soil import SoilParameters, run_soil_balance, spinup_state
 
 YEARS, RAIN, ETP = 6, 904.0, 698.0  # mm per year
 days = np.arange(YEARS * 365)

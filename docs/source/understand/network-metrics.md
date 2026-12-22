@@ -1,160 +1,81 @@
 # Scoring a simulated stream network
 
-A model makes a network of streams. A map draws another one. To say how well they agree, you
-need a number, and there are several ways to get one. This page tells what each way answers, and
-separates two uses that look alike: a {term}`diagnostic`, which you read, and a {term}`criterion`,
-which a calibration drives to a target.
-
-It has no equation and no name of a metric. The equations of the downslope method are in
-{doc}`../theory/downslope-distance`. The names of the metrics, and how to write them to a file,
-are in {doc}`../reference/cli/diff` and
-{doc}`../reference/parameters/calibration/outputs`.
+A model makes one network and a map draws another. This page says what the score between them
+measures, and what a calibration does with it. The equations are in
+{doc}`/theory/downslope-distance`.
 
 ## The two networks
 
-- The {term}`simulated network` is not computed by a river model. The model finds the cells where
-  the water table reaches the ground, and the network extends these seepage cells downstream,
-  following the slope of the ground ({doc}`what-it-computes`).
-- The {term}`mapped network` is the network drawn on a map. In example 04, it is the permanent
-  reaches of the {term}`BD TOPO`.
+The {term}`simulated network` comes from the seepage cells, followed down the slope
+({doc}`stream-network`). The {term}`mapped network` is the streams of a map, drawn on the same
+cells. A score is a distance between two drawings, and each has its errors. The map holds what
+someone chose to draw. The simulation depends on the cell size, the seepage threshold and the
+state that is read.
 
-A score never gives the truth about the model. It gives the distance between two drawings, and
-each drawing has its own errors. The mapped network holds the reaches someone chose to draw. The
-simulated one depends on the cell size, on the threshold that decides what counts as seepage and,
-in a run that changes with time, on the month you look at.
+## Downslope distance
 
-## Four ways to compare two networks
+The method is the one of {cite:p}`abherve2023`. The distance is the length of the path water
+follows downslope, so it cannot cross a ridge.
 
-| Way | What it compares | What it answers |
-|---|---|---|
-| Overlap of lines | The two networks as lines | What share of the length of each network lies near the other? |
-| Overlap of cells | The cells of the simulated network and the cells the map crosses | How many cells do the two share, miss or add? |
-| Straight-line distance | The same two sets of cells | How far apart do the two patterns sit, as the crow flies? |
-| Downslope distance | The two networks, along the paths the water takes | How far must the water walk to get from one network to the other, in each direction? |
+From each cell of the simulated network, follow the slope until the mapped network is met. The
+mean of these walks, D_so, is large when the model makes streams where the map has none. From each
+cell of the mapped network, follow the slope until the simulated network is met. The mean, D_os,
+is large when the model misses streams of the map.
 
-### Overlap of lines
+The two tell opposite stories, so they are kept apart. Two numbers summarise them.
 
-Both networks are treated as lines, with a small tolerance around each. A stretch of one network
-is *matched* when it lies inside the tolerance of the other, and *missing* or *extra* when it
-does not. The result is a set of lengths and shares, and the largest gap between the two
-drawings.
+- `distance_gap` is the difference between the two walks. It is zero when excess and deficit
+  balance.
+- `distance_mean` is their average. It says how far apart the two networks are.
 
-Use it to compare two *maps*, such as the observed network and the one derived from the relief.
-It does not read the model cells and it does not know where the water goes: a stretch near the
-map counts as matched even if the water leaves it in another valley.
-
-### Overlap of cells
-
-This way works on the cells of the model. A cell is *simulated* when the model puts water there,
-and *mapped* when the map crosses it. Then the cells are counted:
-
-- the cells in both sets (the overlap);
-- the mapped cells the model did not reach (missing);
-- the simulated cells away from the map (extra).
-
-From these counts come two shares: the *coverage*, the share of mapped cells that the model
-found, and the *precision*, the share of simulated cells that are on the map. A low coverage
-says the simulated network is under-developed. A low precision says it spreads where the map has
-nothing. Two combined scores fold the two shares into one number.
-
-One detail changes the numbers. This way marks every cell the map touches, so a line becomes a
-ribbon of cells. The downslope method draws the map one cell wide, like the simulated network. The cell counts of the two ways are
-therefore not comparable.
-
-### Straight-line distance
-
-Same cells, but now the question is *how far*. For each simulated cell, the code measures the
-straight distance to the nearest mapped line. For each mapped cell, it measures the distance to
-the nearest simulated cell. That gives two numbers, one per direction, each summarized by its
-mean, its median, its high values and its maximum.
-
-A distance gives more than a count. Two simulated cells that miss the map, one by a cell and one
-by a kilometer, count the same in the overlap and weigh very differently here. But the distance
-is straight, so it ignores the relief. It crosses a ridge as if it were not there.
-
-### Downslope distance
-
-This is the method of {cite}`abherve2023`. The distance is the length of the path the water
-follows downslope, not the straight line.
-
-- From each simulated cell, how far does the water go before it meets the mapped network? The
-  mean is the *excess side*: if the model makes too much stream, simulated water travels far to
-  reach a map that has no stream near it.
-- From each mapped cell, how far does the water go before it meets the simulated network? The
-  mean is the *deficit side*: if the model makes too little stream, mapped streams have no
-  simulated stream to flow into.
-
-The two directions are kept apart on purpose, because they tell opposite stories. The calibration
-uses the gap between them, in absolute value, as its cost. It also keeps their average as a
-diagnostic, and the three classes of cells that the confusion map draws: {term}`valid`,
-{term}`excess` and {term}`missing`. The maps are explained on {ref}`reading-network`.
-
-The average walk has a validity length. When it is longer than that length, the two networks are
-further apart than the map can be trusted to place them, and the score says little about the
-hydrogeology. By default the length is two cells, widened by the positional accuracy you declare
-for the map. A violation is a warning
-unless you ask for an error with
-{toml}`on_invalid|calibration.outputs.<name>.verdict.on_invalid`.
+The figures of {ref}`reading-network` colour the cells of the three classes, {term}`valid`,
+{term}`excess` and {term}`missing`, and map each walk.
 
 ## Diagnostic or criterion
 
-The same number can be read, or it can be minimized. The two uses have different needs.
+A {term}`diagnostic` is read. A {term}`criterion` is driven to a target by a calibration.
+The calibration of K searches the value where the gap crosses zero, and it uses the sign of the
+gap to know which way to go.
 
-A **diagnostic** describes. You read it, put it in a report, compare two runs with it. It has no
-need to be symmetric or monotonic. The four ways above all work as diagnostics, and the overlap
-and straight-line ways are only diagnostics.
+```{figure} /_static/concepts/results/root_search.webp
+:alt: Two panels against K over the mean recharge. Left, the signed gap crossing zero at the kept value. Right, the two mean walks, one falling and one rising, crossing near the same value.
+:width: 90%
 
-A **criterion** is a cost that a search drives to a target, over many {term}`trials <trial>`. It
-must behave well along that search. For the downslope method, the cost is the gap between the
-excess side and the deficit side, and its target is zero. Zero does not mean that the two
-networks coincide. It means that the simulated network has as much excess as deficit. A model can
-reach it with a large excess and a large deficit that cancel, which is why the confusion map and
-the average walk stay on the table next to it.
+`hmp.figures.root_search(session)` on example 13. The gap changes sign once, and the two walks
+cross at the kept value.
+```
 
-Why not use a straight-line distance as the criterion?
+A zero gap does not mean that the networks coincide. A large excess and a large deficit can cancel,
+so look at the average walk and at the map beside it. The average is large at both ends of a sweep
+of K, but nothing places its minimum where the two walks balance, so it is a different estimator.
+Use the average to compare two structures that are both balanced.
 
-- A straight-line distance crosses divides. A seepage cell on the far side of a ridge counts as
-  close to the map, when its water leaves into the other valley. The downslope distance follows
-  the water, so it cannot cheat that way.
-- A mean straight-line distance has no sign. It cannot say whether the model has too much stream
-  or too little, and a search needs that sign to know which way to move the parameter.
-- A count of cells moves in steps, and its best value depends on how the map is drawn on the
-  grid.
+A straight distance would not do the job. It crosses divides, and a count of cells moves in steps
+and has no sign.
 
-Why not minimize the average walk, then? It is large at both ends of a parameter sweep, so it
-does have a minimum in the middle. But nothing puts that minimum at the point where excess and
-deficit balance. They are two different estimators. Use the average walk to compare two
-structures that are both balanced, and the gap to find the parameter inside one structure.
+## How accurate the score can be
+
+The map is only known to some accuracy, so a walk shorter than that says nothing about the
+hydrogeology. The limit is twice the larger of the cell size and the accuracy of the map
+({toml}`calibration.targets.<name>.position_accuracy`), unless
+{toml}`calibration.targets.<name>.valid_length` sets it. When the average walk is longer than this
+limit, the score says so in words. The same length is the accuracy that the width of K is read
+against ({doc}`how-sure`).
 
 ## What moves a score
 
-Before you compare two scores, check that they were computed the same way.
+Check that two scores were computed the same way before you compare them.
 
-- **The seepage threshold.** A cell counts as seepage only above a share of the mean basin recharge over its own area
-  ({term}`seepage threshold`). Another threshold changes the simulated network, and so every
-  score.
-- **The way the map is drawn on the grid.** The rule for the mapped network
-  ({toml}`calibration.outputs.<name>.map.drawn_by`) moves the number of mapped cells
-  and where they sit. A one-cell gap can come from this rule and not from the model.
-- **The cell size.** Distances are in meters, but they are measured from cell to cell. A coarse
-  grid cannot place a stream closer than about a cell.
-- **The state that is read.** A steady run gives one network. A run that changes with time gives
-  one network per time step. A calibration can score one state, or two bounds: the complete
-  network and the permanent one. A cell is counted
-  as flowing above a {term}`visible flow`.
-- **The map.** The permanent network of a map does not hold the temporary streams. An "excess"
-  can be a real stream the map ignores.
-- **The cells that are scored.** Only the cells inside the catchment, active, and off open water
-  enter a score. The share of the minimal map outside the maximal one
-  (`frac_minimal_outside_maximal` in the trial journal) is read on these cells too.
+- The seepage threshold changes the simulated network.
+- The way the map is drawn, {toml}`calibration.targets.<name>.drawn_by`, moves the mapped cells.
+- The cell size sets the steps of the distances.
+- A run through time gives one network per period, and the state that is scored matters
+  ({toml}`calibration.targets.<name>.state`).
+- The permanent streams of a map do not hold the temporary ones.
+- Only the cells inside the catchment, active and outside open water enter a score.
 
-A figure redrawn from a sealed run takes the same inputs as the trial, as {doc}`stream-network` says.
+The weights of the mean walks are one per cell, or the cell area
+({toml}`calibration.targets.<name>.weighting`), which matters on a mesh of uneven cells.
 
-## Where to go next
-
-- {doc}`reading-results`: the maps that show these scores for example 04.
-- {doc}`stream-network`: how the model makes a network.
-- {doc}`../theory/downslope-distance`: the equations, the assumptions and the limits of the
-  downslope method.
-- {doc}`../reference/parameters/calibration/outputs`: the network criterion of a calibration.
-- {doc}`../reference/cli/diff`: `hmp diff`, the overlap and distance scores of several runs.
+The network figure draws one period. The score of a calibration reads the state asked by
+{toml}`calibration.targets.<name>.state`, so the two numbers can differ.

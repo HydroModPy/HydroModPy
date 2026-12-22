@@ -1,36 +1,12 @@
 @ECHO OFF
-
+REM The documentation site, on Windows: make.bat [html|linkcheck|clean]
 pushd %~dp0
-
-REM Command file for Sphinx documentation
-
-if "%SPHINXBUILD%" == "" (
-	set SPHINXBUILD=python -m sphinx
+if "%1" == "clean" (
+	rmdir /s /q build
+) else if "%1" == "linkcheck" (
+	python -m sphinx -b linkcheck source build\linkcheck
+) else (
+	python -m sphinx -j auto -b html source build\html
+	python -m pagefind --site build\html --quiet
 )
-set SOURCEDIR=source
-set BUILDDIR=build
-set SPHINXPROJ=HydroModPy
-
-if "%1" == "" goto help
-
-%SPHINXBUILD% >NUL 2>NUL
-if errorlevel 9009 (
-echo.
-echo.The Sphinx build command was not found. Make sure you have Sphinx
-echo.installed, then set the SPHINXBUILD environment variable to a working
-echo.command such as "python -m sphinx" or the full path to
-echo.the 'sphinx-build' executable.
-	echo.
-	echo.If you don't have Sphinx installed, grab it from
-	echo.http://sphinx-doc.org/
-	exit /b 1
-)
-
-%SPHINXBUILD% -M %1 %SOURCEDIR% %BUILDDIR% %SPHINXOPTS%
-goto end
-
-:help
-%SPHINXBUILD% -M help %SOURCEDIR% %BUILDDIR% %SPHINXOPTS%
-
-:end
 popd

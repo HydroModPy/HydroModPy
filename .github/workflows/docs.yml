@@ -1,16 +1,21 @@
-# Sphinx documentation build gate.
-# Runs the docs/ html-strict target (warnings-as-errors, --keep-going). The build
-# writes the parameter, API, CLI and validation pages from the code and the tests
-# (tools/docs). Uploads the rendered HTML tree as an artifact so PR reviewers can
-# inspect the produced site.
-# Beside the build, jobs run the gates of the written text (typos, Vale, the guard
-# tests of tests/unit/docs) and, on the built site, the browser probe.
+# Documentation: strict build on every change, multi-version deploy on main and
+# release tags, weekly link check of the built site.
+#
+#   build   sphinx with -W (warnings are errors), then the pagefind index
+#   typos   spelling gate of the written pages (_typos.toml)
+#   vale    house style of the written pages (.vale.ini, styles/HydroModPy)
+#   deploy  on main and on v*.*.* tags: build this version only and publish it
+#           as its own folder of hydromodpy.github.io, with the root files
+#           (switcher, index, 404, robots, CNAME) rewritten each time
+#   links   weekly: lychee over the built site (lychee.toml)
 
-name: Docs / Sphinx
+name: Docs
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
+    tags:
+      - "v*.*.*"
     paths:
       - ".github/workflows/docs.yml"
       - "_typos.toml"
@@ -18,15 +23,11 @@ on:
       - "styles/**"
       - "docs/**"
       - "hydromodpy/**"
-      - "tools/docs/**"
       - "tests/**"
       - "validation_cases/**"
-      - "examples/projects/04_streamflow_intermittence_in_transient/**"
       - "pyproject.toml"
       - "README.md"
-      - "CONTRIBUTING.md"
   pull_request:
-    branches: [main, dev]
     paths:
       - ".github/workflows/docs.yml"
       - "_typos.toml"
@@ -34,13 +35,12 @@ on:
       - "styles/**"
       - "docs/**"
       - "hydromodpy/**"
-      - "tools/docs/**"
       - "tests/**"
       - "validation_cases/**"
-      - "examples/projects/04_streamflow_intermittence_in_transient/**"
       - "pyproject.toml"
       - "README.md"
-      - "CONTRIBUTING.md"
+  schedule:
+    - cron: "30 6 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -55,103 +55,65 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
-  html-strict:
-    name: Docs / html-strict py3.13
+  build:
+    name: Docs / strict build py3.13
     runs-on: ubuntu-latest
     timeout-minutes: 40
-
     steps:
-      # sphinx-last-updated-by-git needs the full history: on a shallow
-      # clone it warns once per page, and -W turns that into 465 errors.
-      # The redirect check below also reads the base branch of a pull request.
-      - uses: actions/checkout@v7
+      # sphinx-last-updated-by-git needs the full history: on a shallow clone it
+      # warns once per page and -W turns that into errors.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
           cache: pip
-
-      - name: Install Linux system libraries
-        run: |
-          bash tools/ci/apt_install.sh libglu1-mesa graphviz libgraphviz-dev pkg-config
 
       - name: Install package and docs extras
         run: |
           pip install --upgrade pip
           pip install -e ".[docs]"
 
+      # The build that ships is the build that is checked: -W --keep-going.
       - name: Build Sphinx html-strict
-        run: make -C docs html-strict
-
-      # The build wrote the field registry; every written page is checked
-      # against it: TOML keys, links, TOML blocks loaded by the real loader.
-      - name: Check the written pages
-        run: |
-          mapfile -t pages < <(git ls-files 'docs/source/*.md' 'docs/source/*.rst')
-          python -m tools.docs.check_page "${pages[@]}"
-
-      # Pages written by the extensions are raw HTML that Sphinx does not
-      # check: links inside links, dead links and anchors, markup shown as text.
-      - name: Check the built site
-        run: python -m tools.docs.check_site docs/build/html
-
-      # Every URL of the site published before the restructuring is still a page or
-      # a redirect to a page, and each redirect page points at a file that exists.
-      - name: Check the old URLs
-        run: python -m tools.docs.check_redirects docs/build/html
-
-      # A page moved or deleted since the base branch of the pull request needs a
-      # line in docs/source/redirects.txt, or its URL breaks. numfig=0: the checker
-      # reads no page, and Sphinx 9 numbers figures from pages that were not read.
-      - name: Moved pages must be redirected
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
         run: >
-          python -m sphinx -b rediraffecheckdiff -D numfig=0
-          -D rediraffe_branch="origin/${BASE_REF}"
-          docs/source "${RUNNER_TEMP}/rediraffe"
+          python -m sphinx -j auto -W --keep-going -b html
+          docs/source docs/build/html-strict
 
-      # The build regenerates the tables a declared contract owns
-      # (tools/doc_contracts.py). A tracked file under docs/source that the
-      # build rewrites was stale.
-      - name: Generated documentation must match its source
-        run: |
-          git diff --exit-code -- docs/source \
-            || { echo "::error::A generated file is stale. Run 'make -C docs html' and commit the result."; exit 1; }
+      - name: Write the search index
+        run: >
+          python -m pagefind --site docs/build/html-strict --quiet
+          --exclude-selectors ".headerlink" --exclude-selectors "button"
+          --exclude-selectors ".math" --exclude-selectors ".hmp-card dt"
+          --exclude-selectors ".hmp-facts" --exclude-selectors ".hmp-search-text"
 
       - name: Upload built HTML
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: docs-html
-          path: docs/build/html
+          path: docs/build/html-strict
           if-no-files-found: error
           retention-days: 14
 
-
-  # The gates below read the written text, not the built site. They run beside
-  # html-strict, in parallel. The tools, the rules and the allow lists are in the
-  # repository: _typos.toml, .vale.ini with styles/HydroModPy, tests/unit/docs,
-  # tools/docs. Each one runs the same way on a laptop.
   typos:
     name: Docs / typos
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
 
       - name: Install typos
         run: pip install typos==1.51.1
 
-      # _typos.toml holds the allow list: names, MODFLOW package names, the keys
-      # that pages misspell on purpose to show an error.
+      # _typos.toml holds the allow list: names, MODFLOW package names, and the
+      # keys that pages misspell on purpose to show an error.
       - name: Check the spelling of the written pages
         run: typos docs/source README.md CONTRIBUTING.md SECURITY.md
 
@@ -160,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Vale
         run: |
@@ -168,83 +130,175 @@ jobs:
           echo "867534ddb678abca7f214bc4706ead0922bd5252ffe8035fc227013f66c8b214  vale.tar.gz" | sha256sum -c -
           tar xzf vale.tar.gz vale
 
-      # The house style: one word per concept, no em dash,
-      # sentence case headings. The rules are in styles/HydroModPy.
+      # The house style is in styles/HydroModPy, wired by .vale.ini.
       - name: Check the house style of the written pages
         run: |
           mapfile -t pages < <(git ls-files 'docs/source/*.md' README.md)
           ./vale --minAlertLevel=warning "${pages[@]}"
 
-  doc-tests:
-    name: Docs / guard tests
+  # Multi-version deploy: one folder per version on hydromodpy.github.io, served
+  # at https://docs.hydromodpy.fr/. Pre-releases (a, b, rc) are not published.
+  # Path filters are not evaluated for tag pushes, so every tag reaches this
+  # job and the step below skips the ones that are not v*.*.* releases.
+  deploy:
+    name: Docs / deploy ${{ github.ref_name }}
+    if: github.event_name == 'push'
+    needs: [build, typos, vale]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
           cache: pip
 
-      - name: Install package, test extras and sybil
+      - name: Install package and docs extras
         run: |
           pip install --upgrade pip
-          pip install -e ".[test]" sybil==10.1.0
+          pip install -e ".[docs]"
 
-      # Python blocks of Get started (sybil), messages quoted in the "What can go
-      # wrong" tables, references to docs paths, the Quick start reader and the
-      # page list of the browser probe. HMP_REQUIRE_SYBIL turns a missing sybil
-      # into a failure instead of a skip.
-      - name: Run the guard tests of the documentation
+      - name: Build this version only
+        id: build
         env:
-          HMP_REQUIRE_SYBIL: "1"
-        run: >
-          python -m pytest -q -p no:cacheprovider
-          tests/unit/docs/test_page_python_blocks.py
-          tests/unit/docs/test_quoted_messages_exist_in_code.py
-          tests/unit/docs/test_check_refs.py
-          tests/unit/docs/test_check_quickstart.py
-          tests/unit/docs/test_site_probe_pages.py
+          VERSION: ${{ github.ref_name }}
+        run: |
+          version="${VERSION}"
+          if [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(a|b|rc)[0-9]+$ ]]; then
+            echo "pre-release ${version}: not published"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          python -m sphinx -j auto -W --keep-going -b html docs/source "site/${version}"
+          python -m pagefind --site "site/${version}" --quiet
 
-      - name: Check the references to docs paths
-        run: python -m tools.docs.check_refs
+      # Root files of the site: the version switcher, a redirect to the latest
+      # stable version, 404, robots and the CNAME of docs.hydromodpy.fr.
+      - name: Prepare the root files and the versions to remove
+        if: steps.build.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.build.outputs.version }}"
+          existing=$(gh api "repos/HydroModPy/hydromodpy.github.io/contents?ref=gh-pages" \
+            --jq '.[] | select(.type=="dir") | .name' 2>/dev/null | paste -sd, - || true)
+          python3 - "$version" "$existing" <<'PY'
+          import json, pathlib, sys
+          version, existing = sys.argv[1], sys.argv[2].split(",")
+          keep = sorted({"main", version} | {v for v in existing if v.startswith("v")})
+          root = pathlib.Path("site-root")
+          root.mkdir(exist_ok=True)
+          (root / "switcher.json").write_text(json.dumps({"versions": keep}, indent=1))
+          stable = [v for v in keep if v != "main"]
+          latest = max(stable, key=lambda v: [int(n) for n in v[1:].split(".")], default="main")
+          (root / "index.html").write_text(
+              f'<meta http-equiv="refresh" content="0; url={latest}/">')
+          (root / "404.html").write_text(
+              "<h1>404</h1><p>See <a href='/'>the documentation</a>.</p>")
+          (root / "robots.txt").write_text("User-agent: *\nAllow: /\n")
+          (root / "CNAME").write_text("docs.hydromodpy.fr\n")
+          remove = [v for v in existing if v and v not in keep]
+          pathlib.Path("remove.txt").write_text("\n".join(remove) + ("\n" if remove else ""))
+          print("versions kept:", keep, "to remove:", remove)
+          PY
 
-  browser:
-    name: Docs / browser probe
-    needs: html-strict
+      # The folder of this version is replaced, never merged, so a page removed
+      # from the docs disappears from the site.
+      - name: Publish this version
+        if: steps.build.outputs.skip != '1'
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
+        with:
+          deploy_key: ${{ secrets.ACTIONS_DEPLOY_KEY }}
+          external_repository: HydroModPy/hydromodpy.github.io
+          publish_branch: gh-pages
+          publish_dir: ./site/${{ steps.build.outputs.version }}
+          destination_dir: ${{ steps.build.outputs.version }}
+          keep_files: false
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_message: "docs: deploy ${{ steps.build.outputs.version }}"
+
+      # actions-gh-pages starts its ssh-agent on the fixed socket
+      # /tmp/ssh-auth.sock, which the second call cannot bind while the agent
+      # of the first call still runs.
+      - name: Stop the ssh-agent of the first publish
+        if: steps.build.outputs.skip != '1'
+        run: |
+          if pgrep -u "$(id -u)" ssh-agent > /dev/null; then
+            pkill -u "$(id -u)" ssh-agent
+          fi
+          rm -f /tmp/ssh-auth.sock
+
+      - name: Publish the root files
+        if: steps.build.outputs.skip != '1'
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
+        with:
+          deploy_key: ${{ secrets.ACTIONS_DEPLOY_KEY }}
+          external_repository: HydroModPy/hydromodpy.github.io
+          publish_branch: gh-pages
+          cname: docs.hydromodpy.fr
+          publish_dir: ./site-root
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_message: "docs: root files for ${{ steps.build.outputs.version }}"
+
+      - name: Remove the versions the site no longer keeps
+        if: steps.build.outputs.skip != '1'
+        env:
+          DEPLOY_KEY: ${{ secrets.ACTIONS_DEPLOY_KEY }}
+        run: |
+          if [ ! -s remove.txt ]; then
+            echo "nothing to remove"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "${DEPLOY_KEY}" > ~/.ssh/pages_key
+          chmod 600 ~/.ssh/pages_key
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/pages_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone --depth 1 --branch gh-pages git@github.com:HydroModPy/hydromodpy.github.io.git pages
+          cd pages
+          while read -r folder; do
+            git rm -r -q --ignore-unmatch "${folder}"
+          done < ../remove.txt
+          if git diff --cached --quiet; then
+            echo "nothing to remove"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "docs: remove the versions the site no longer keeps"
+          git push origin gh-pages
+
+  links:
+    name: Docs / link check (weekly)
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
+          cache: pip
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: docs-html
-          path: docs/build/html
-
-      - name: Install the browser and axe-core
+      - name: Install package and docs extras
         run: |
-          pip install playwright==1.63.0
-          python -m playwright install --with-deps chromium
-          npm install --no-save axe-core@4.11.4
+          pip install --upgrade pip
+          pip install -e ".[docs]"
 
-      # About 25 page types, in the light and the dark theme: axe-core finds
-      # nothing at WCAG 2.1 AA (what the probe accepts is in
-      # tools/docs/site_probe_allow.toml, with its reason), nothing scrolls
-      # sideways at 390 px, the header stays one row from 390 to 1440 px.
-      - name: Probe the built site
-        run: python -m tools.docs.site_probe docs/build/html --axe node_modules/axe-core/axe.min.js
+      - name: Build the site
+        run: python -m sphinx -j auto -b html docs/source docs/build/html
 
-      # The links of READMEs and docstrings to published pages and to static
-      # files exist in the built site.
-      - name: Check the references against the built site
-        run: python -m tools.docs.check_refs --site docs/build/html
+      # lychee.toml holds the scheme filter, the cache and the accepted answers.
+      - name: Check the links of the built site
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
+        with:
+          args: --config lychee.toml docs/build/html

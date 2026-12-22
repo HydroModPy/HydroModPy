@@ -16,7 +16,7 @@ import numpy as np
 
 import hydromodpy as hmp
 from hydromodpy.calibration import Parameter, Score, Search
-from hydromodpy.pipeline.prepare import prepare_model, solver_of
+from hydromodpy.pipeline.prepare import prepare_model
 from hydromodpy.runs.network import ground_of_model, prepare_network, score_release
 from hydromodpy.runs.score import outputs_of_store
 
@@ -32,7 +32,7 @@ def project_with(K: float):
 
 project = project_with(1e-5)
 prepared = hmp.prepare(project)
-solver, solver_options = solver_of(project)
+solver, solver_options = hmp.solver_of(project)
 mapped = prepared.step.loaded["hydrography"].features
 streams = prepare_network(ground_of_model(prepared.model, prepared.site), mapped, {})
 

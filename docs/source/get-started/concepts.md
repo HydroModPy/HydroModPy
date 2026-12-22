@@ -1,81 +1,66 @@
 # Concepts
 
 Six words name the things on disk. This page is the whole mental model you need before
-{doc}`example 04 <example-04>`.
+{doc}`example-04`.
 
 ```text
-~/hydromodpy/                          workspace
-├── workspace.toml
-├── data/                              inputs shared by every project
-│   ├── dem/
-│   ├── hydrometry/
-│   ├── sites/catalog.csv              the sites you declared, optional
-│   └── ...                            one folder per variable
-└── projects/
-    ├── example/                       a project: the synthetic demo
-    │   ├── project.toml               marks the root of the project
-    │   ├── run_demo.toml              a file you run
-    │   ├── runs/demo/                 a run
-    │   └── .hmp/index.duckdb          the catalog, rebuilt from runs/ and sessions/
-    └── 04_streamflow_intermittence_in_transient/
-        ├── project.toml               [site] names the catchment
-        ├── py1_run_and_plot.py        plays project.toml step by step
-        ├── runs/                      one folder per run
-        ├── sessions/                  one folder per calibration
-        └── trash/                     what you deleted, until you empty it
+demo/                                a project: a folder with a project.toml
+├── project.toml                     marks the root; every relative path is read from it
+├── runs/
+│   ├── demo/                        a run, see below
+│   └── demo_v2/                     the next run of the same name
+├── sessions/                        one folder per calibration, sessions/<name>/
+├── campaigns/                       the results of a [sites] project
+├── trash/                           the runs you put away, until you empty it
+└── .hmp/                            work folders and locks, disposable
 ```
 
-**Workspace.** A folder made by `hmp workspace init`, `~/hydromodpy` by default. It holds
-the input data in `data/`, one flat folder per variable, and your projects in `projects/`.
-Several projects share the same `data/`. A workspace is optional: a project folder alone
-also works, with its input data in a `data/` folder next to `project.toml`. HydroModPy takes
-the first of: {toml}`workspace.root` or {toml}`workspace.data_dir` in the file, the
-`HMP_WORKSPACE` environment variable, the workspace that holds the project under
-`projects/`, and the project folder itself.
+**Project.** A folder that holds a `project.toml`. `hmp init` writes one to start from, and
+`hmp init --example <name>` copies one of the examples into it. The TOML file holds the
+arguments of the functions a script calls, one section per options class: {toml}`run`,
+{toml}`site`, {toml}`data`, {toml}`mesh`, {toml}`model`, {toml}`solver`, {toml}`transport`,
+{toml}`calibration`, {toml}`figures`, {toml}`export`, {toml}`sites`, {toml}`study`. A bare
+number in the file is SI (metres, seconds, m/s, m3/s); a string with a unit, such as
+`"30 m"` or `"0.8 mm/day"`, is converted on the way in.
 
-**Project.** A folder that has a `project.toml`: that file marks the root. In a workspace it
-is a subfolder of `projects/`. The project holds the TOML files you run and everything those
-runs write. Create one with `hmp project new <name>`; list them with `hmp project list`. A
-relative path written in any file of the project is read from this root.
+**Site.** The catchment a file models, declared in `[site]`. A real catchment names itself
+with {toml}`site.name`, gives its outlet with {toml}`site.outlet` and its gauge with
+{toml}`site.gauge`; the observed series and the scores read that station unless a section
+names another. A synthetic site is built without a DEM, with {toml}`site.synthetic`.
 
-**Site.** The catchment a file models: its name, and optionally a label, the gauge at its
-outlet and a stable code. A file that models a real catchment declares it in `[site]`, with
-{toml}`site.name` required. The gauge, {toml}`site.gauge`, is the station every observed
-series and every score reads unless a section names another one. A project of many
-catchments replaces `[site]` with `[sites]` and a table, one row per site
-({doc}`many-catchments`).
+**Run.** One execution of one project, in `runs/<name>/`, where {toml}`run.name` gives the
+name. The folder holds the resolved project (`config.toml`), the fields (`fields.zarr`), the
+last state (`final_state.zarr`), the tables (`tables/*.parquet`), the figures, the exports
+if there are any, the profile, the provenance, the outcome, a `README.md` and, written last, the seal
+(`manifest.json`). The sealed files of a completed run never change. Running the same project
+again gives the same run back; a changed project takes the next version of the name. A failed run keeps its
+folder and `--resume` continues it there. A command that takes a run takes its folder,
+`runs/demo`, or its name, and a name alone means the last version. {doc}`first-model` lists
+the files one by one.
 
-**Run.** One execution of one TOML file. It writes a folder `runs/<name>/`, where `<name>`
-is the {toml}`simulation.name` of the file, or the name of the file. The folder holds the
-frozen resolved config (`config.toml`), the fields (`fields.zarr`), the tables
-(`tables.parquet`), the inputs it read (`inputs.json`), its figures, exports and report, a
-generated `README.md` and, written last, `manifest.json`. These are open formats: `xarray`,
-`zarr` and `pandas` read a run without HydroModPy. Running an unchanged file again does
-nothing; an edited file, or the same file with `--set`, makes `<name>_v2`. A run that failed
-keeps its folder, with `outcome.json` saying why, and the next attempt resumes there.
+**Session.** One calibration, in `sessions/<name>/`: `session.json` (the state, the phases,
+the values found), `trials.jsonl` (one line per trial), `series/` (the simulated values of
+each trial), `found/<phase>.toml` (the values a phase found, as a project to lay over the
+file) and `report.md`. `hmp promote` makes a run of one trial, which you read like any
+other run. {doc}`calibrate-k` walks through one.
 
-**Session.** The record of one calibration, `sessions/<name>/`: its frozen configuration,
-one line per trial in `trials.jsonl`, and the best trial. That best trial is promoted to a
-run of the same name, `runs/<name>/`, which you read like any other run.
+**Campaign.** A `[sites]` project played on every row of its table: `hmp campaign` runs one
+case per site as `runs/<site>/` and writes `campaigns/<name>.parquet`, one row per case.
+{doc}`many-catchments` walks through one.
 
-**Catalog.** The index of the runs and sessions of one project, a DuckDB file at
-`.hmp/index.duckdb`. `hmp ls` lists the runs. The disk is the truth and the catalog
-is derived from it: `hmp catalog reindex` rebuilds it from `runs/` and `sessions/`, and
-deleting `.hmp/` loses nothing. Opening a project builds a missing index, and one process
-writes it at a time. {doc}`Its reference <../reference/cli/catalog>` lists the
-commands. Deleting a run moves it to `trash/`; a deleted name is never given out again.
+**Trash.** `hmp trash <run>` moves a run to `trash/`; `hmp trash --restore <name>` takes it
+back, `hmp trash --empty` deletes what it holds. A later run may take the name of a trashed
+one, and then the trashed run cannot come back under it.
 
 ## Reading a TOML file
 
-- {toml}`workflow.mode` says what `hmp run` does: `simulation`, `calibration` or `prepare`.
-  Every file that is run writes it, and a calibration file that inherits a project file
-  writes its own.
-- Each section is a request: what to model or produce, when, where. The
-  {doc}`parameter reference <../reference/parameters/index>` groups the sections by the
-  question they answer, and marks each key for the user, the developer or the expert (the
-  [profiles](../reference/parameters/grammar.md#profiles)).
-- A file names a parent with `base_config` and writes only what changes. The merge rules are
-  in the {doc}`grammar <../reference/parameters/grammar>`.
+- Each section is a request: what to model, when, where, what to draw and write at the end.
+  `hmp config project.toml` prints the file with the origin of each key, and `hmp schema`
+  gives its JSON schema for an editor.
+- A file may name files to lay over it, and the command line adds `--overlay <file>` and
+  `--set key.path=value`, both repeatable. The last one wins.
+- {doc}`The parameter reference <../reference/parameters/index>` has one card per key,
+  generated from the options classes the code reads.
 
-Next: the {doc}`quick start <index>`, or {doc}`example 04 <example-04>` if you have already run
-the demo.
+Next: {doc}`first-model` for the first run, or {doc}`example-04` if you have already run the
+starter.

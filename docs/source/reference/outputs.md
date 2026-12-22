@@ -1,17 +1,41 @@
 # Outputs of a run
 
-A run stores its field arrays in `fields.zarr` and its station series in `tables.parquet/timeseries.parquet`. Both lists below are read from the field registry of the code. A name added to the registry shows up here at the next build.
+A run is the folder `runs/<name>/` of the project. A completed run with the same solution is given
+back without solving again, unless `--force` (`force=True` in a script). A new solve under a taken
+name goes to `<name>_v2`, so nothing is overwritten.
 
-## Field arrays
+| Entry | What it holds |
+|---|---|
+| `README.md` | What is in the folder and how to read it |
+| `config.toml` | The project that was run, each option with the file it comes from |
+| `outcome.json` | `running`, `completed`, `failed` or `stopped`, and the error of a failed run |
+| `provenance.json` | Versions, the digest and licence of each input, the solver binaries |
+| `manifest.json` | The seal, one digest per file and per array. A folder that has it never changes |
+| `fields.zarr` | The fields on the mesh, with the mesh (UGRID, CF) |
+| `final_state.zarr` | The last state in full precision, to start another run |
+| `tables/` | Budgets, series, parameters and networks, one Parquet file each |
+| `profile.parquet` | The time of each step |
+| `figures/`, `exports/`, `report/` | What is drawn or written from the run. They stay outside the seal |
 
-Each group is the first folder of the path in the store. The fields under `budget/` follow one sign rule, set in the registry.
+{toml}`run.precision` sets the precision of the fields, {toml}`run.fields` which of them are kept,
+and {toml}`run.keep_solver_files` whether the files of the solver stay. In a script,
+`hmp.runs.open(path)` gives a {class}`~hydromodpy.Run`.
 
-```{hmp-outputs} fields
+## Fields
+
+A run holds the fields its solver and its options produce.
+
+```{hmp-registry} FIELDS
 ```
 
-## Time series
+## Tables
 
-Each series is one variable of the station table. It holds one value per time step of one station.
+```{hmp-registry} TABLES
+```
 
-```{hmp-outputs} series
+## Export formats
+
+A request of {toml}`export` or of `hmp export` names a variable, and a format or a file suffix.
+
+```{hmp-registry} EXPORTS
 ```

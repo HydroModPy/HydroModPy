@@ -19,10 +19,10 @@ HydroModPy targets a **trusted single-tenant scientific desktop**:
 
 - A single researcher (or a tightly coordinated team) installs the
   package in their own conda / venv environment.
-- The workspace directory (the runs and their Zarr stores and Parquet
-  tables, the `.hmp/index.duckdb` index, the step checkpoints under
-  `runs/<run>/.hmp/checkpoints/`, the downloaded solver binaries) is owned
-  and controlled by that researcher.
+- The project folder (the run folders under `runs/`, each with its Zarr
+  fields, Parquet tables, `manifest.json` seal and `provenance.json`, and
+  the disposable `.hmp/` index beside them, plus the downloaded solver
+  binaries) is owned and controlled by that researcher.
 - Configuration TOML files, calibration inputs, and project scripts
   under `examples/projects/` are authored or reviewed by the same
   researcher.
@@ -115,12 +115,11 @@ Even within the trusted-desktop model, we recommend:
 
 - Install HydroModPy in a dedicated conda or venv environment, never as
   root / Administrator.
-- Treat a run folder obtained from another user like code: do not
-  resume its checkpoints (`runs/<run>/.hmp/checkpoints/`) or run its
-  project scripts without inspecting them first.
+- Treat a run folder obtained from another user like code: do not replay
+  it or run its project scripts without inspecting them first.
 - `hmp install-binaries` installs only a solver release whose SHA-256 is
   pinned in the package, and refuses any other bytes. Do not replace a
-  binary in `~/.cache/hydromodpy/bin/` by hand.
+  binary in the folder `hmp doctor` names (HMP_BIN) by hand.
 - Pin the HydroModPy version in your project (`pyproject.toml` or
   `requirements.txt`) and review CHANGELOG entries under `### Security`
   before upgrading.

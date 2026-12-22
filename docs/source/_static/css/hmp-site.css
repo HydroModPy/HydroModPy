@@ -1,4 +1,4 @@
-/* Site chrome on top of pydata-sphinx-theme 0.23 (loaded by _ext/hmp_site.py). */
+/* Site chrome on top of pydata-sphinx-theme 0.23 (loaded by _ext/chrome.py). */
 
 /* Fonts. Inter and JetBrains Mono ship with the site (_static/fonts, SIL OFL 1.1,
    latin subset, one variable file each). The theme itself loads no text font.
@@ -86,8 +86,7 @@ code, pre, kbd, samp { font-variant-ligatures: none; }
    doors, the search, the theme, the version and the two icons no room: the logo
    takes its own width and the links start 2rem after it, the search shows its
    icon only, the gaps close, the logo gets smaller, and under 1100 px the labels
-   too. tools/docs/site_probe.py measures the height at 390, 768, 961, 1024,
-   1100, 1200, 1280 and 1440 px. */
+   too.  */
 .bd-header .navbar-nav .nav-link { white-space: nowrap; }
 html { scroll-padding-top: calc(var(--pst-header-height) + 1rem); }
 @media (min-width: 960px) and (max-width: 1439.98px) {
@@ -135,14 +134,11 @@ html:root[data-theme="light"] { --pst-color-primary: #097083; }
 .bd-article :is(p, li, dd) code .pre { white-space: normal; overflow-wrap: anywhere; }
 
 /* Code pills in table cells wrap instead of cutting the column. */
-.bd-article table:not(.api-t) td :is(code, .pre) { white-space: normal; overflow-wrap: anywhere; }
+.bd-article table td :is(code, .pre) { white-space: normal; overflow-wrap: anywhere; }
 
 /* Tables written by the extensions scroll inside the article on a phone. */
 @media (max-width: 760px) {
   .bd-article table.hmp-cat,
-  .bd-article table.api-t,
-  .bd-article table.hmp-val-matrix,
-  .bd-article table.hmp-qt,
   .bd-article table.indextable { display: block; overflow-x: auto; max-width: 100%; }
 }
 
@@ -152,15 +148,6 @@ html:root[data-theme="light"] { --pst-color-primary: #097083; }
   .bd-article .admonition > :not(.admonition-title) { margin-left: .2rem; margin-right: .2rem; }
 }
 
-/* Small labels never fall under 0.8 rem. */
-.tc, .hmp-b { font-size: max(.72em, .8rem); }
-
-/* Names in the sidebars: lighter than bold monospace. */
-.bd-sidebar-primary code, .bd-sidebar-secondary code { font-weight: 500; font-size: .88em; }
-
-/* Long dotted names of the page contents break after a dot (hmp-site.js). */
-.bd-sidebar-secondary .toc-entry :is(code, .pre) { white-space: normal; overflow-wrap: break-word; }
-
 /* One card look across the site, aligned with the text column. */
 .bd-article .sd-container-fluid { padding-left: 0; padding-right: 0; }
 .bd-article .sd-row { margin-left: 0; margin-right: 0; }
@@ -168,23 +155,17 @@ html:root[data-theme="light"] { --pst-color-primary: #097083; }
 .bd-article .sd-card:hover { border-color: var(--pst-color-primary); }
 .bd-article .sd-card ul { list-style: none; padding-left: 0; }
 
-/* Images keep their ratio: hmp_site.py gives each one its intrinsic width and height. */
+/* Images keep their ratio: _ext/chrome.py gives each one its intrinsic width and height. */
 .bd-article img { height: auto; }
 
 /* Figures are white images: dim them in dark mode. An image with a dark twin
-   (hmp_site.py adds class dark-light) is not dimmed: the twin is drawn dark. */
+   (_ext/chrome.py adds class dark-light) is not dimmed: the twin is drawn dark. */
 html[data-theme="dark"] .bd-article figure img:not(.dark-light) { filter: brightness(.88); }
 
 /* One of the two images of a pair is shown, by theme. Without script the page
    is light. */
 html[data-theme="dark"] .bd-article :is(img, a).hmp-light { display: none; }
 html:not([data-theme="dark"]) .bd-article :is(img, a).hmp-dark { display: none; }
-
-/* Glossary terms: a dotted underline says a definition is one hover or tap away. */
-.bd-article a.reference.internal[href*="#term-"] {
-  text-decoration: underline dotted;
-  text-underline-offset: .2em;
-}
 
 /* Zoomable figures say so. */
 .bd-article figure img.hmp-zoomable { cursor: zoom-in; }
@@ -199,35 +180,7 @@ ul.navbar-icon-links i.fa-solid { font-size: var(--pst-font-size-icon); vertical
 #pst-search-dialog[open] form.bd-search i { font-size: var(--pst-font-size-icon); }
 form.bd-search i.fa-solid.fa-magnifying-glass { position: static; }
 
-/* The box that opens a step (hmp-task): Task, Time, Needs, Gives. */
-.bd-article .hmp-task {
-  border: 1px solid var(--pst-color-border);
-  border-left: 4px solid var(--pst-color-primary);
-  border-radius: .4rem;
-  padding: .6rem 1rem;
-  margin: 1rem 0 1.5rem;
-  background: var(--pst-color-surface);
-}
-.bd-article .hmp-task dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  column-gap: 1rem;
-  row-gap: .3rem;
-  margin: 0;
-}
-.bd-article .hmp-task dt { font-weight: 600; margin: 0; }
-.bd-article .hmp-task dd { margin: 0; }
-.bd-article .hmp-task dd p { margin: 0; }
-@media (max-width: 600px) {
-  .bd-article .hmp-task dl { grid-template-columns: 1fr; row-gap: 0; }
-  .bd-article .hmp-task dd { margin-bottom: .4rem; }
-}
-
-/* Line numbers of a TOML block, the gap marks of the validation page: text colors
-   that reach 4.5:1 on their own background, in both themes. */
-.bd-article pre.hmp-toml .ln { opacity: 1; color: #6b7280; }
-.bd-article .hmp-vs-gap { color: #a33d00; }
-.bd-article .hmp-val-gapmark { color: #8a3600; }
-html[data-theme="dark"] .bd-article pre.hmp-toml .ln { color: #9aa3af; }
-html[data-theme="dark"] .bd-article .hmp-vs-gap { color: #ff9245; }
-html[data-theme="dark"] .bd-article .hmp-val-gapmark { color: #ffb070; }
+/* The validation matrix: case names stay on one line, the table scrolls. */
+.bd-article table.hmp-val-matrix { display: block; overflow-x: auto; font-size: .85rem; }
+.bd-article table.hmp-val-matrix td code,
+.bd-article table.hmp-val-matrix td .pre { white-space: nowrap; overflow-wrap: normal; }

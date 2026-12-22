@@ -1,0 +1,67 @@
+# Security gates: secret scanning with gitleaks on every push and pull request
+# that touches the code or the dependency files, dependency vulnerability audit
+# with pip-audit on dependency changes, and a weekly refresh of both.
+
+name: Security
+
+on:
+  push:
+  pull_request:
+    paths:
+      - ".github/workflows/security.yml"
+      - ".gitleaks.toml"
+      - "pyproject.toml"
+      - "install/**"
+      - "Dockerfile"
+      - "hydromodpy/**"
+  schedule:
+    - cron: "20 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Security / gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # the whole history: a secret added then removed is still in it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      # The allow lists are in .gitleaks.toml.
+      - name: Scan for secrets
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --volume "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            detect --no-banner --redact --verbose \
+              --config /repo/.gitleaks.toml \
+              --source /repo
+
+  pip-audit:
+    name: Security / pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install pip-audit
+        run: pip install "pip-audit>=2.7"
+
+      - name: Audit the declared dependencies
+        # PYSEC-2024-277: joblib transitive dep, no fixed release yet.
+        run: pip-audit --strict --vulnerability-service osv --ignore-vuln PYSEC-2024-277 .

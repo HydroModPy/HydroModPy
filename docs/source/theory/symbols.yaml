@@ -56,14 +56,14 @@ symbols:
     symbol: t
     meaning: time; on the soil page, the day
     unit: s
-    set_by: ":toml:`start_datetime|simulation.time.start_datetime` and :toml:`end_datetime|simulation.time.end_datetime` bound the run"
+    set_by: ":toml:`start|run.start` and :toml:`end|run.end` bound the run"
     group: space
     pages: [notation, soil-reservoir]
   - id: period
     symbol: \Delta t
     meaning: length of a stress period, the stretch of time that gets one forcing value
     unit: s
-    set_by: ":toml:`step_value|simulation.time.step_value`"
+    set_by: ":toml:`step|run.step`"
     group: space
     pages: [notation, groundwater-flow, solvers, boussinesq, forcing, time-alignment]
   - id: step
@@ -77,7 +77,7 @@ symbols:
     symbol: n_\mathrm{sub}
     meaning: number of solver time steps in a stress period
     unit: "-"
-    set_by: ":toml:`substeps_per_period|simulation.time.substeps_per_period`"
+    set_by: ":toml:`substeps|run.substeps`"
     group: space
     pages: [notation, groundwater-flow, solvers]
   - id: head
@@ -91,7 +91,7 @@ symbols:
     symbol: h_0
     meaning: head at the start of the run
     unit: m
-    set_by: ":toml:`kind|flow.ic.h.kind`"
+    set_by: ":toml:`model.initial`"
     group: space
     pages: [notation, groundwater-flow]
   - id: ztop
@@ -112,21 +112,21 @@ symbols:
     symbol: z_\mathrm{bot}
     meaning: bottom of the aquifer
     unit: m
-    set_by: ":toml:`kind|domain.depth_model.kind`"
+    set_by: ":toml:`model.thickness` or :toml:`model.bottom`"
     group: space
     pages: [notation, groundwater-flow]
   - id: thickness
     symbol: H
     meaning: "aquifer thickness, :math:`H = z_\\mathrm{top} - z_\\mathrm{bot}`"
     unit: m
-    set_by: ":toml:`kind|domain.depth_model.kind`"
+    set_by: ":toml:`model.thickness` or :toml:`model.bottom`"
     group: space
     pages: [notation, groundwater-flow, solvers]
   - id: top-layer-thickness
     symbol: H_1
     meaning: thickness of the top layer under the ground
     unit: m
-    set_by: ":toml:`nlay|domain.layers.nlay`"
+    set_by: ":toml:`model.layers`"
     group: space
     pages: [notation, solvers]
   - id: satthick
@@ -138,7 +138,7 @@ symbols:
     pages: [notation, groundwater-flow, downslope-distance]
   - id: satthick-mean
     symbol: \bar B
-    meaning: saturated thickness averaged by area over the catchment (``d_sat_m``)
+    meaning: saturated thickness averaged by area over the catchment
     unit: m
     set_by: derived
     group: space
@@ -147,7 +147,7 @@ symbols:
     symbol: A
     meaning: catchment area
     unit: m²
-    set_by: ":toml:`geographic.catchment`"
+    set_by: ":toml:`site`"
     group: space
     pages: [notation, forcing, exits/lakes]
   - id: length-flow
@@ -163,42 +163,42 @@ symbols:
     symbol: H_c
     meaning: thickness of the constant-thickness model
     unit: m
-    set_by: ":toml:`thickness|domain.depth_model.thickness`"
+    set_by: ":toml:`value|model.thickness.value`"
     group: domain
     pages: [groundwater-flow]
   - id: zs
     symbol: z_s
     meaning: elevation of the flat substratum
     unit: m
-    set_by: ":toml:`substratum_elevation|domain.depth_model.substratum_elevation`"
+    set_by: ":toml:`value|model.bottom.value` or :toml:`map|model.bottom.map` of ``[model.bottom]``"
     group: domain
     pages: [groundwater-flow]
   - id: raster
     symbol: Z_r
     meaning: value of the substratum raster in a cell
     unit: m
-    set_by: ":toml:`path|data.substratum.sources.path`"
+    set_by: ":toml:`data.maps`, named by :toml:`map|model.bottom.map`"
     group: domain
     pages: [groundwater-flow]
   - id: offset
     symbol: \zeta
     meaning: vertical shift of the raster bottom
     unit: m
-    set_by: ":toml:`offset|domain.depth_model.offset`"
+    set_by: ":toml:`offset|model.thickness.offset`"
     group: domain
     pages: [groundwater-flow]
   - id: scale
     symbol: \lambda
     meaning: factor applied to the thickness raster
     unit: "-"
-    set_by: ":toml:`scale|domain.depth_model.scale`"
+    set_by: ":toml:`scale|model.thickness.scale`"
     group: domain
     pages: [groundwater-flow]
   - id: hmin
     symbol: H_\mathrm{min}
     meaning: smallest aquifer thickness a raster kind keeps under the top
     unit: m
-    set_by: ":toml:`min_thickness|domain.depth_model.min_thickness`"
+    set_by: ":toml:`min_thickness|model.thickness.min_thickness`"
     group: domain
     pages: [groundwater-flow]
   - id: layer
@@ -212,21 +212,21 @@ symbols:
     symbol: n_\mathrm{lay}
     meaning: number of layers
     unit: "-"
-    set_by: ":toml:`nlay|domain.layers.nlay`"
+    set_by: ":toml:`n|model.layers.n`"
     group: domain
     pages: [groundwater-flow]
   - id: layer-share
     symbol: p_j
     meaning: cumulative share of the thickness reached at the bottom of layer :math:`j`
     unit: "-"
-    set_by: ":toml:`genmtd_lay|domain.layers.genmtd_lay`"
+    set_by: ":toml:`shares|model.layers.shares`, or :toml:`growth|model.layers.growth`"
     group: domain
     pages: [groundwater-flow]
   - id: decay
     symbol: \rho
     meaning: ratio of the thicknesses of two successive layers in the ``decay`` rule
     unit: "-"
-    set_by: ":toml:`lay_decay|domain.layers.lay_decay`"
+    set_by: ":toml:`growth|model.layers.growth`"
     group: domain
     pages: [groundwater-flow]
 
@@ -235,21 +235,21 @@ symbols:
     symbol: K
     meaning: horizontal hydraulic conductivity, the same along :math:`x` and :math:`y`
     unit: m/s
-    set_by: ":toml:`flow.param.K.field.value`"
+    set_by: ":toml:`value|model.K.value`"
     group: ground
     pages: [notation, groundwater-flow, solvers/field-to-cell-parameter-transfer, solvers, exits/drains-and-et, downslope-distance]
   - id: kz
     symbol: K_z
     meaning: "vertical hydraulic conductivity, :math:`K / \\beta`, or the parameter with the id ``Kv``"
     unit: m/s
-    set_by: ":toml:`vka|solver.modflow6.process_specific.vka`"
+    set_by: ":toml:`model.Kv` or :toml:`model.K_over_Kv`"
     group: ground
     pages: [notation, groundwater-flow, solvers]
   - id: anisotropy
     symbol: \beta
     meaning: ratio :math:`K / K_z`
     unit: "-"
-    set_by: ":toml:`vka|solver.modflow6.process_specific.vka`"
+    set_by: ":toml:`model.K_over_Kv`"
     group: ground
     pages: [notation, groundwater-flow, solvers]
   - id: transmissivity
@@ -263,42 +263,42 @@ symbols:
     symbol: S_s
     meaning: specific storage
     unit: 1/m
-    set_by: ":toml:`flow.param.Ss.field.value`"
+    set_by: ":toml:`model.Ss`"
     group: ground
     pages: [notation, groundwater-flow, solvers]
   - id: sy
     symbol: S_y
     meaning: specific yield
     unit: "-"
-    set_by: ":toml:`flow.param.Sy.field.value`"
+    set_by: ":toml:`model.Sy`"
     group: ground
     pages: [notation, groundwater-flow, solvers]
   - id: porosity
     symbol: \theta
     meaning: porosity
     unit: "-"
-    set_by: ":toml:`flow.param.n.field.value`"
+    set_by: ":toml:`porosity|transport.<name>.porosity` of a transport, else :toml:`model.Sy`"
     group: ground
     pages: [notation]
   - id: depth-factor
     symbol: f(d)
     meaning: factor that scales a property with the depth :math:`d` below the top
     unit: "-"
-    set_by: ":toml:`kind|flow.param.K.field_vertical_profile.kind`"
+    set_by: ":toml:`model.K.profile`"
     group: ground
     pages: [notation, groundwater-flow, solvers/field-to-cell-parameter-transfer]
   - id: dc
     symbol: d_c
     meaning: characteristic depth of the exponential depth factor
     unit: m
-    set_by: ":toml:`characteristic_depth|flow.param.K.field_vertical_profile.characteristic_depth`"
+    set_by: ":toml:`depth|model.K.profile.depth`"
     group: ground
     pages: [notation, groundwater-flow]
   - id: fmin
     symbol: f_\mathrm{min}
     meaning: floor of the exponential depth factor, none when the key is unset
     unit: "-"
-    set_by: ":toml:`min_factor|flow.param.K.field_vertical_profile.min_factor`"
+    set_by: ":toml:`min_factor|model.K.profile.min_factor`"
     group: ground
     pages: [notation, groundwater-flow]
 
@@ -321,12 +321,12 @@ symbols:
     symbol: N
     meaning: recharge rate, positive into the aquifer
     unit: m/s
-    set_by: ":toml:`flow.sinks_sources.recharge`"
+    set_by: ":toml:`model.recharge`, or :toml:`model.soil`"
     group: fluxes
     pages: [notation, groundwater-flow, forcing, exits/drains-and-et, exits/simulated-network, soil-reservoir]
   - id: recharge-mean
     symbol: \bar N
-    meaning: recharge averaged over the catchment and a period of time (``R_mean_m_s`` on the stream-network page)
+    meaning: recharge averaged over the catchment and a period of time
     unit: m/s
     set_by: derived
     group: fluxes
@@ -335,7 +335,7 @@ symbols:
     symbol: \Phi_{n,p}
     meaning: flow into cell :math:`n` from the stress package :math:`p`, positive into the aquifer
     unit: m³/s
-    set_by: ":toml:`flow.sinks_sources`, :toml:`flow.bc`"
+    set_by: ":toml:`model.recharge`, :toml:`model.wells`, :toml:`model.boundaries`"
     group: fluxes
     pages: [groundwater-flow, exits, exits/simulated-network]
 
@@ -379,7 +379,7 @@ symbols:
     symbol: \varepsilon_h
     meaning: head tolerance of the cyclic spin-up
     unit: m
-    set_by: ":toml:`tol_head|flow.ic.h.tol_head`"
+    set_by: ":toml:`tol_head|model.initial.cycles.tol_head`"
     group: solve
     pages: [groundwater-flow]
 
@@ -388,7 +388,7 @@ symbols:
     symbol: \Omega
     meaning: the meshed domain
     unit: "-"
-    set_by: "the catchment and :toml:`domain_extent|geographic.domain_extent`"
+    set_by: "the catchment and :toml:`extent|site.extent`"
     group: mesh
     pages: [mesh]
   - id: domain-area
@@ -437,14 +437,14 @@ symbols:
     symbol: \ell_s
     meaning: cell size on a refined line, such as a river
     unit: m
-    set_by: ":toml:`river_cell_size|mesh.river_cell_size`"
+    set_by: ":toml:`cell_size|mesh.rivers.cell_size`"
     group: mesh
     pages: [mesh]
   - id: interface-distance
     symbol: \xi_s
     meaning: distance over which the size grows back to :math:`\ell_g`
     unit: m
-    set_by: ":toml:`river_band|mesh.river_band`"
+    set_by: ":toml:`band|mesh.rivers.band`"
     group: mesh
     pages: [mesh]
   - id: distance-interface
@@ -542,21 +542,21 @@ symbols:
     symbol: n_{\min}
     meaning: pixels a cell needs for a hillslope statistic
     unit: "-"
-    set_by: ":toml:`min_pixels|solver.modflow6.sgrid.top_sampling.min_pixels`"
+    set_by: ":toml:`min_pixels|model.top.min_pixels`"
     group: mesh
     pages: [mesh]
   - id: spike
     symbol: \varepsilon_z
     meaning: spike tolerance of the zonal top
     unit: m
-    set_by: ":toml:`spike_guard_tol_m|solver.modflow6.sgrid.top_sampling.spike_guard_tol_m`"
+    set_by: ":toml:`spike_guard|model.top.spike_guard`"
     group: mesh
     pages: [mesh]
   - id: bmin
     symbol: b_{\min}
     meaning: smallest thickness kept under a zonal top
     unit: m
-    set_by: ":toml:`min_thickness_m|solver.modflow6.sgrid.top_sampling.min_thickness_m`"
+    set_by: ":toml:`min_thickness|model.top.min_thickness`"
     group: mesh
     pages: [mesh]
   - id: cell-top
@@ -621,7 +621,7 @@ symbols:
     symbol: v_z
     meaning: value the parameter gives to zone :math:`z`
     unit: that of the property
-    set_by: ":toml:`values|flow.param.K.field.values`"
+    set_by: ":toml:`values|model.K.values`"
     group: transfer
     pages: [solvers/field-to-cell-parameter-transfer]
   - id: zone-fraction
@@ -635,7 +635,7 @@ symbols:
     symbol: n_s
     meaning: sample points per axis of a cell
     unit: "-"
-    set_by: ":toml:`cell_samples_per_axis|data.geology.cell_samples_per_axis`, :toml:`default_cell_samples_per_axis|domain.supports.<name>.default_cell_samples_per_axis`"
+    set_by: ":toml:`samples|data.geology.samples`, and ``samples`` of ``[model.zones.<name>]``"
     group: transfer
     pages: [solvers/field-to-cell-parameter-transfer]
   - id: cell-value
@@ -665,7 +665,7 @@ symbols:
     symbol: z_{\mathrm{top},i}, z_{\mathrm{bot},i}
     meaning: land surface and bottom of the aquifer, sampled at the centroid of the cell
     unit: m
-    set_by: ":toml:`data.dem` and :toml:`domain.depth_model`"
+    set_by: ":toml:`data.dem`, :toml:`model.thickness` and :toml:`model.bottom`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-thickness
@@ -679,14 +679,14 @@ symbols:
     symbol: K_i
     meaning: hydraulic conductivity
     unit: m/s
-    set_by: ":toml:`K|flow.param.K.field.value`"
+    set_by: ":toml:`K|model.K`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-sy
     symbol: S_{y,i}
     meaning: specific yield, the storage coefficient of the solver
     unit: "-"
-    set_by: ":toml:`Sy|flow.param.Sy.field.value`"
+    set_by: ":toml:`Sy|model.Sy`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-satthick
@@ -728,7 +728,7 @@ symbols:
     symbol: H^D_j
     meaning: imposed head of a constrained cell :math:`j`
     unit: m
-    set_by: ":toml:`flow.bc.stream.value`, and the side and ocean boundaries"
+    set_by: ":toml:`model.boundaries`, on the sides, the sea and named cells"
     group: boussinesq
     pages: [boussinesq]
   - id: b-phid
@@ -742,21 +742,21 @@ symbols:
     symbol: N_i
     meaning: recharge rate, positive into the aquifer
     unit: m/s
-    set_by: ":toml:`flow.sinks_sources.recharge.values`"
+    set_by: ":toml:`model.recharge`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-well
     symbol: \Phi^{\mathrm{well}}_i
     meaning: well rate, positive for injection
     unit: m³/s
-    set_by: ":toml:`flux|flow.sinks_sources.wells.<name>.flux`"
+    set_by: ":toml:`rate|model.wells.<name>.rate`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-drain-c
     symbol: C_i
     meaning: conductance of the top drain
     unit: m²/s
-    set_by: ":toml:`flow.bc.drainage.value`"
+    set_by: ":toml:`conductance|model.drain.conductance`"
     group: boussinesq
     pages: [boussinesq]
   - id: b-drain-q
@@ -842,70 +842,70 @@ symbols:
     symbol: E_t
     meaning: ETP of day :math:`t`, as loaded
     unit: mm/day
-    set_by: ":toml:`data.etp`"
+    set_by: ":toml:`data.pet`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: ru
     symbol: \mathrm{RU}
     meaning: capacity of the soil store
     unit: mm
-    set_by: ":toml:`ru|flow.sinks_sources.recharge.soil.ru`"
+    set_by: ":toml:`capacity|model.soil.capacity`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: soil-alpha
     symbol: \alpha
     meaning: share of RU above which evaporation is not limited
     unit: "-"
-    set_by: ":toml:`alpha|flow.sinks_sources.recharge.soil.alpha`"
+    set_by: ":toml:`alpha|model.soil.alpha`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: kc
     symbol: k_c
     meaning: factor applied to the loaded ETP
     unit: "-"
-    set_by: ":toml:`kc|flow.sinks_sources.recharge.soil.kc`"
+    set_by: ":toml:`kc|model.soil.kc`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: sealed
     symbol: f
     meaning: sealed share of the area
     unit: "-"
-    set_by: ":toml:`impervious_fraction|flow.sinks_sources.recharge.soil.impervious_fraction`"
+    set_by: ":toml:`impervious_fraction|model.soil.impervious_fraction`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: bypass
     symbol: b
     meaning: share of the rain that skips the soil
     unit: "-"
-    set_by: ":toml:`bypass_fraction|flow.sinks_sources.recharge.soil.bypass_fraction`"
+    set_by: ":toml:`bypass_fraction|model.soil.bypass_fraction`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: transit
     symbol: \tau
     meaning: time constant of the transit store
     unit: day
-    set_by: ":toml:`transit_time|flow.sinks_sources.recharge.soil.transit_time`"
+    set_by: ":toml:`transit_time|model.soil.transit_time`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: cn
     symbol: \mathrm{CN}
     meaning: SCS curve number
     unit: "-"
-    set_by: ":toml:`curve_number|flow.sinks_sources.recharge.soil.curve_number`"
+    set_by: ":toml:`curve_number|model.soil.curve_number`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: runoff-time
     symbol: \tau_q
     meaning: time constant of the curve-number runoff store
     unit: day
-    set_by: ":toml:`runoff_time|flow.sinks_sources.recharge.soil.runoff_time`"
+    set_by: ":toml:`runoff_time|model.soil.runoff_time`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: runoff-lag
     symbol: L
     meaning: pure delay of the curve-number runoff
     unit: day
-    set_by: ":toml:`runoff_lag|flow.sinks_sources.recharge.soil.runoff_lag`"
+    set_by: ":toml:`runoff_lag|model.soil.runoff_lag`"
     group: soil
     pages: [notation, soil-reservoir]
   - id: soil-stores
@@ -991,14 +991,14 @@ symbols:
     symbol: t_0, t_\mathrm{end}
     meaning: "first and last day of the run, the last day included"
     unit: "date"
-    set_by: ":toml:`start_datetime|simulation.time.start_datetime`, :toml:`end_datetime|simulation.time.end_datetime`"
+    set_by: ":toml:`start|run.start`, :toml:`end|run.end`"
     group: forcing
     pages: [forcing, time-alignment]
   - id: period-edge
     symbol: b_k
     meaning: "edge :math:`k` of the stress periods; period :math:`k` is :math:`[b_k, b_{k+1})` and is stamped :math:`b_{k+1}`"
     unit: "date"
-    set_by: "derived from :toml:`step_value|simulation.time.step_value`"
+    set_by: "derived from :toml:`step|run.step`"
     group: forcing
     pages: [forcing, time-alignment]
   - id: n-periods
@@ -1012,7 +1012,7 @@ symbols:
     symbol: x_j, t_j
     meaning: "sample :math:`j` of a forcing record, and its stamp"
     unit: "mm/day, date"
-    set_by: ":toml:`data.precipitation`, :toml:`data.etp`, :toml:`data.recharge`, :toml:`data.runoff`"
+    set_by: ":toml:`data.precipitation`, :toml:`data.pet`, :toml:`data.recharge`, :toml:`data.runoff`"
     group: forcing
     pages: [forcing]
   - id: record-step
@@ -1033,21 +1033,21 @@ symbols:
     symbol: N_k, E_k
     meaning: "recharge and ETP rate of stress period :math:`k`"
     unit: "m/s"
-    set_by: ":toml:`values|flow.sinks_sources.recharge.values`, :toml:`values|flow.sinks_sources.etp.values`"
+    set_by: ":toml:`values|model.recharge.values` of ``[model.recharge]``, :toml:`rate|model.evapotranspiration.rate` of ``[model.evapotranspiration]``"
     group: forcing
     pages: [forcing]
   - id: steady-rate
     symbol: \hat N
     meaning: "rate a steady stress period takes"
     unit: "m/s"
-    set_by: ":toml:`first_clim|flow.sinks_sources.recharge.first_clim`"
+    set_by: ":toml:`steady_rate|model.recharge.steady_rate`"
     group: forcing
     pages: [forcing]
   - id: recharge-parts
     symbol: N^+_k, N^-_k
     meaning: "recharge part and deficit part of a net recharge"
     unit: "m/s"
-    set_by: ":toml:`negative_to_evt|flow.sinks_sources.recharge.negative_to_evt`"
+    set_by: ":toml:`negative|model.recharge.negative`"
     group: forcing
     pages: [forcing]
   - id: runoff-volume
@@ -1069,14 +1069,14 @@ symbols:
     symbol: h^\mathrm{bc}
     meaning: "head a fixed-head cell holds in a period"
     unit: "m"
-    set_by: ":toml:`flow.bc.<name>.value`"
+    set_by: ":toml:`value|model.boundaries.<name>.value` of ``[model.boundaries.<place>]``"
     group: exits
     pages: [exits/head-boundaries]
   - id: sea-level
     symbol: h_\mathrm{sea}
     meaning: "sea level of a period"
     unit: "m"
-    set_by: ":toml:`flow.bc.<name>.value` of ``ocean``"
+    set_by: ":toml:`value|model.boundaries.<name>.value` or :toml:`level|model.boundaries.<name>.level` of ``ocean``"
     group: exits
     pages: [exits/head-boundaries]
   - id: sea-cells
@@ -1118,35 +1118,35 @@ symbols:
     symbol: \mathcal{N}_D(n)
     meaning: "neighbours a cell may drain to: the cells sharing a node on a quad mesh, a face on any other"
     unit: "-"
-    set_by: ":toml:`neighbours|calibration.outputs.<name>.model.neighbours` for the criterion"
+    set_by: ":toml:`neighbours|calibration.targets.<name>.neighbours` for the criterion"
     group: exits
     pages: [exits/routing-on-the-mesh, downslope-distance]
   - id: drain-conductance
     symbol: C_n
     meaning: "drain conductance of cell :math:`n`"
     unit: "m²/s"
-    set_by: ":toml:`flow.bc.<name>.value` of ``drainage``, or derived from :math:`K`"
+    set_by: ":toml:`conductance|model.drain.conductance`, or derived from :math:`K`"
     group: exits
     pages: [exits/drains-and-et, downslope-distance]
   - id: drain-floor
     symbol: C_\mathrm{min}
     meaning: "floor of every drain conductance"
     unit: "m²/s"
-    set_by: ":toml:`solver.drain_conductance_floor_m2_s`"
+    set_by: ":toml:`floor|model.drain.floor`"
     group: exits
     pages: [exits/drains-and-et]
   - id: drain-bed
     symbol: b_d
     meaning: "thickness of the drain bed in the derived conductance"
     unit: "m"
-    set_by: ":toml:`solver.drain_bed_thickness_m`"
+    set_by: ":toml:`bed_thickness|model.drain.bed_thickness`"
     group: exits
     pages: [exits/drains-and-et, downslope-distance]
   - id: drain-band
     symbol: \delta
     meaning: "depth of the sub-cell discharge band of a drain"
     unit: "m"
-    set_by: ":toml:`solver.drain_band_depth_m`"
+    set_by: ":toml:`band_depth|model.drain.band_depth`"
     group: exits
     pages: [exits/drains-and-et, exits/simulated-network]
   - id: drain-elevation
@@ -1160,7 +1160,7 @@ symbols:
     symbol: E^\mathrm{et}_n
     meaning: "evapotranspiration rate the package may draw from the water table of cell :math:`n`"
     unit: "m/s"
-    set_by: ":toml:`flow.sinks_sources.etp`, or the soil reservoir"
+    set_by: ":toml:`model.evapotranspiration`, or the soil reservoir"
     group: exits
     pages: [exits/drains-and-et]
   - id: et-surface
@@ -1174,14 +1174,14 @@ symbols:
     symbol: d_\mathrm{ext}
     meaning: "extinction depth of the evapotranspiration, below its surface"
     unit: "m"
-    set_by: ":toml:`extinction_depth|flow.sinks_sources.etp.extinction_depth`, :toml:`evt_extinction_depth|solver.modflow6.process_specific.evt_extinction_depth`"
+    set_by: ":toml:`extinction_depth|model.evapotranspiration.extinction_depth`"
     group: exits
     pages: [exits/drains-and-et, forcing]
   - id: et-offset
     symbol: o_\mathrm{et}
     meaning: "distance of the evapotranspiration surface below its reference"
     unit: "m"
-    set_by: ":toml:`surface_offset|flow.sinks_sources.etp.surface_offset`"
+    set_by: ":toml:`surface_offset|model.evapotranspiration.surface_offset`"
     group: exits
     pages: [exits/drains-and-et]
   - id: lake-stage
@@ -1202,7 +1202,7 @@ symbols:
     symbol: \lambda_b
     meaning: "leakance of a lake bed"
     unit: "1/s"
-    set_by: ":toml:`bedleak|flow.sinks_sources.lakes.<name>.bedleak`"
+    set_by: ":toml:`bed_leakance|model.lakes.<name>.bed_leakance`"
     group: exits
     pages: [exits/lakes]
   - id: lake-connection
@@ -1223,28 +1223,28 @@ symbols:
     symbol: K_b, b_s
     meaning: "conductivity and thickness of a streambed"
     unit: "m/s, m"
-    set_by: ":toml:`streambed_k|flow.sinks_sources.sfr.<name>.streambed_k`, :toml:`streambed_thickness|flow.sinks_sources.sfr.<name>.streambed_thickness`"
+    set_by: ":toml:`bed_K|model.streams.<name>.bed_K`, :toml:`bed_thickness|model.streams.<name>.bed_thickness`"
     group: exits
     pages: [exits/streams-and-mover]
   - id: reach-manning
     symbol: n_M
     meaning: "Manning roughness of a reach"
     unit: "s/m^(1/3)"
-    set_by: ":toml:`manning|flow.sinks_sources.sfr.<name>.manning`"
+    set_by: ":toml:`manning|model.streams.<name>.manning`"
     group: exits
     pages: [exits/streams-and-mover]
   - id: reach-slope-floor
     symbol: S_\mathrm{min}
     meaning: "floor of the gradient of a reach"
     unit: "-"
-    set_by: ":toml:`min_slope|flow.sinks_sources.sfr.<name>.min_slope`"
+    set_by: ":toml:`min_slope|model.streams.<name>.min_slope`"
     group: exits
     pages: [exits/streams-and-mover]
   - id: reach-incision
     symbol: \beta_\mathrm{inc}
     meaning: "depth a bed is cut below the ground of its cell"
     unit: "m"
-    set_by: ":toml:`bed_incision|flow.sinks_sources.sfr.<name>.bed_incision`"
+    set_by: ":toml:`bed_incision|model.streams.<name>.bed_incision`"
     group: exits
     pages: [exits/streams-and-mover]
   - id: seepage-mask
@@ -1256,21 +1256,21 @@ symbols:
     pages: [exits/simulated-network]
   - id: drain-outflow
     symbol: q^\mathrm{drn}_n
-    meaning: "drain outflow of cell :math:`n`, with the part handed to the mover (``outflow_drain``)"
+    meaning: "drain outflow of cell :math:`n`, with the part handed to the mover (``drain_outflow``)"
     unit: "m³/s"
     set_by: derived
     group: exits
     pages: [exits/simulated-network]
   - id: release-flux
     symbol: q^\mathrm{rel}_n
-    meaning: "water the aquifer releases to the surface in cell :math:`n` (``release_flux``)"
+    meaning: "water the aquifer releases to the surface in cell :math:`n` (``groundwater_release``)"
     unit: "m³/s"
     set_by: derived
     group: exits
     pages: [exits/simulated-network, downslope-distance]
   - id: accumulated-flux
     symbol: F_n
-    meaning: "drain outflow routed downstream on :math:`D` (``drain_accumulation_flux``); not a budget"
+    meaning: "drain outflow routed downstream on :math:`D` (``drain_outflow_accumulated``); not a budget"
     unit: "m³/s"
     set_by: derived
     group: exits
@@ -1279,7 +1279,7 @@ symbols:
     symbol: \tau_\mathrm{s}
     meaning: "share of the mean basin recharge, over its own area, a cell must release to count as a source"
     unit: "-"
-    set_by: ":toml:`seepage_threshold|calibration.outputs.<name>.model.seepage_threshold`"
+    set_by: ":toml:`seepage_threshold|calibration.targets.<name>.seepage_threshold`"
     group: exits
     pages: [exits/simulated-network, downslope-distance]
   - id: routed-discharge
@@ -1293,7 +1293,7 @@ symbols:
     symbol: \Phi_\mathrm{vis}
     meaning: "routed discharge a cell must carry to flow"
     unit: "m³/s"
-    set_by: ":toml:`visible_flow|calibration.outputs.<name>.model.extent.visible_flow`"
+    set_by: ":toml:`visible_flow|calibration.targets.<name>.visible_flow`"
     group: exits
     pages: [exits/simulated-network]
   - id: sources
@@ -1343,7 +1343,7 @@ symbols:
     symbol: J
     meaning: ":math:`\\lvert D_{so} - D_{os}\\rvert`, the cost of the ``distance_gap`` metric (``J``)"
     unit: m
-    set_by: ":toml:`calibration.objective_blocks.metric`"
+    set_by: ":toml:`metric|calibration.targets.<name>.metric`"
     group: descent
     pages: [notation, downslope-distance]
   - id: doptim
@@ -1371,7 +1371,7 @@ symbols:
     symbol: V
     meaning: the length :math:`D_{optim}` must stay under for the result to be valid (``validity_length_m``)
     unit: m
-    set_by: ":toml:`validity_length|calibration.outputs.<name>.verdict.validity_length`, :toml:`position_accuracy|calibration.outputs.<name>.map.position_accuracy`"
+    set_by: ":toml:`valid_length|calibration.targets.<name>.valid_length`, :toml:`position_accuracy|calibration.targets.<name>.position_accuracy`"
     group: descent
     pages: [notation, downslope-distance]
   - id: lcap
@@ -1385,19 +1385,19 @@ symbols:
     symbol: \alpha_o
     meaning: share of the mapped network in its own downslope closure, inside the catchment (``alpha_obs_closure_catchment``). A low value means the map and the model top disagree.
     unit: "-"
-    set_by: "warning level: :toml:`alpha_warning_threshold|calibration.outputs.<name>.verdict.alpha_warning_threshold`"
+    set_by: "warns below a constant of the code"
     group: descent
     pages: [notation, downslope-distance]
   - id: k-over-r
     symbol: K/\bar N
-    meaning: conductivity over mean recharge (``k_over_r``)
+    meaning: conductivity over mean recharge
     unit: "-"
     set_by: derived
     group: descent
     pages: [notation, downslope-distance]
   - id: t-over-r
     symbol: T/\bar N
-    meaning: ":math:`K\\,\\bar B / \\bar N`, transmissivity over recharge (``t_over_r_m``)"
+    meaning: ":math:`K\\,\\bar B / \\bar N`, transmissivity over recharge"
     unit: m
     set_by: derived
     group: descent
@@ -1406,7 +1406,7 @@ symbols:
     symbol: \mathcal{O}
     meaning: "the mapped network, drawn on the cells"
     unit: "-"
-    set_by: ":toml:`drawn_by|calibration.outputs.<name>.map.drawn_by`"
+    set_by: ":toml:`drawn_by|calibration.targets.<name>.drawn_by`"
     group: descent
     pages: [downslope-distance]
   - id: distance-to-set
@@ -1455,7 +1455,7 @@ symbols:
     symbol: \mu(n)
     meaning: "weight of a cell in a mean: 1, or its area"
     unit: "1 or m²"
-    set_by: ":toml:`weighting|calibration.outputs.<name>.model.weighting`"
+    set_by: ":toml:`weighting|calibration.targets.<name>.weighting`"
     group: descent
     pages: [downslope-distance]
   - id: unreachable
@@ -1469,21 +1469,21 @@ symbols:
     symbol: \sigma_o
     meaning: "positional accuracy of the mapped network"
     unit: "m"
-    set_by: ":toml:`position_accuracy|calibration.outputs.<name>.map.position_accuracy`"
+    set_by: ":toml:`position_accuracy|calibration.targets.<name>.position_accuracy`"
     group: descent
     pages: [downslope-distance]
   - id: snap-radius
     symbol: r_s
     meaning: "largest distance between a stream head and the cell it lands on"
     unit: "m"
-    set_by: ":toml:`heads.radius|calibration.outputs.<name>.map.heads.radius`"
+    set_by: ":toml:`heads_radius|calibration.targets.<name>.heads_radius`"
     group: descent
     pages: [downslope-distance]
   - id: head-area
     symbol: A_{d,\min}
     meaning: "drained area a cell needs before a head may land on it"
     unit: "km²"
-    set_by: ":toml:`heads.min_drained_area|calibration.outputs.<name>.map.heads.min_drained_area`"
+    set_by: ":toml:`heads_min_area|calibration.targets.<name>.heads_min_area`"
     group: descent
     pages: [downslope-distance]
 

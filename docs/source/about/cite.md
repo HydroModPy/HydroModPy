@@ -1,7 +1,7 @@
 # Cite
 
 If HydroModPy supports your work, cite the technical note. If you also cite the software,
-give the version you ran: `hmp --version` prints it with the Git commit.
+give the version you ran, which `hmp --version` prints.
 
 The note is the preferred citation of the project. It is published in *Hydrology and Earth
 System Sciences* (2026, volume 30, pages 5571 to 5592),
@@ -18,7 +18,8 @@ GitHub reads behind "Cite this repository". The software entry is for version {{
 the version this site documents, with its DOI when Zenodo has archived it.
 
 When you cite a result, add the solver that computed it (MODFLOW 6, MODFLOW-NWT or the
-Boussinesq solver) and the version of its executable.
+Boussinesq solver) and the version of its executable. The file `provenance.json` of a run records
+them ({doc}`/understand/can-i-check-what-was-run`).
 
 ## BibTeX
 

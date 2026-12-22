@@ -1,12 +1,10 @@
 """Two triangles of the Boussinesq solver and the flux through their edge."""
 
-from types import SimpleNamespace
-
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
 
-from hydromodpy.solver.boussinesq.assembly.fluxes import internal_edge_flux_from_head
+from hydromodpy.solvers._boussinesq_jacobian import Mesh, lateral_outflow
 
 tri_a = np.array([[0.0, 0.0], [2.0, 0.0], [0.6, 1.6]])
 tri_b = np.array([[2.0, 0.0], [2.4, 1.7], [0.6, 1.6]])
@@ -33,17 +31,18 @@ plan.set_title("Centroids and the shared edge", fontsize=10)
 # Cell b sits higher on a sloping bottom and drains into a. Its head goes down
 # to its bottom; the head of a stays 5 m above its own bottom.
 heads_b = np.linspace(6.0, 9.0, 61)
-mesh = SimpleNamespace(
-    n_edges=1,
-    z_bottom_m=np.array([0.0, 6.0]),
-    z_top_m=np.array([10.0, 16.0]),
-    hydraulic_conductivity_m_s=np.array([1e-5, 1e-5]),
-    edge_cell_a=np.array([0]),
-    edge_cell_b=np.array([1]),
-    edge_length_m=np.array([L_e * 50.0]),
-    edge_distance_m=np.array([d_e * 50.0]),
+mesh = Mesh(
+    area=np.array([50.0, 50.0]),
+    z_top=np.array([10.0, 16.0]),
+    z_bot=np.array([0.0, 6.0]),
+    K=np.array([1e-5, 1e-5]),
+    Sy=np.zeros(2),
+    ea=np.array([0]),
+    eb=np.array([1]),
+    length=np.array([L_e * 50.0]),
+    dist=np.array([d_e * 50.0]),
 )
-code = np.array([-internal_edge_flux_from_head(mesh, [5.0, h])[0] for h in heads_b])
+code = np.array([-lateral_outflow(mesh, np.array([5.0, h]))[1][0] for h in heads_b])
 B_b = heads_b - 6.0
 donor = 1e-5 * B_b * (L_e / d_e) * (heads_b - 5.0)
 flux.plot(B_b, code * 1e3, color="C1", lw=2.0, label=r"the code: $\bar B_e = (B_a + B_b)/2$")

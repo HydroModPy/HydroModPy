@@ -3,11 +3,6 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.solver.base.drain_conductance import (
-    drain_discharge_band,
-    hk_fallback_drain_conductance,
-)
-
 AREA = 25.0 * 25.0  # m2
 K = 1.0e-7  # m/s
 RECHARGE = 0.439 / (365.25 * 86400.0)  # 439 mm per year, in m/s
@@ -22,12 +17,11 @@ CASES = (  # bed thickness b_d (m), band depth delta (m)
 head = np.linspace(-0.40, 0.25, 400)  # head minus model top, m
 fig, ax = plt.subplots(figsize=(6.4, 3.6))
 for bed, band in CASES:
-    conductance = hk_fallback_drain_conductance(
-        hk=K, cell_area=AREA, bed_thickness=bed, floor_m2_s=FLOOR
-    )
-    elevation, conductance = drain_discharge_band(
-        top=0.0, conductance=conductance, bed_thickness=bed, band_depth=band
-    )
+    # the law of the drain rows: C = K a / b, then a band lowers the drain and scales C
+    conductance = max(K * AREA / bed, FLOOR)
+    elevation = 0.0 - 0.5 * band
+    if band:
+        conductance *= bed / band
     discharge = conductance * np.maximum(head - elevation, 0.0)
     label = f"$b_d$ = {bed:g} m" + (f", band $\\delta$ = {band:g} m" if band else "")
     ax.plot(head, discharge / (RECHARGE * AREA), label=label)

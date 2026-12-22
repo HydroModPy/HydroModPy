@@ -1,0 +1,93 @@
+# Architecture
+
+HydroModPy is a set of functions a scientist calls in a script. The TOML file only holds the
+arguments of these functions, one section for each options class, so `hmp run project.toml`
+does `run(load("project.toml"))`.
+
+## The layers
+
+The order of the tree is the order of the layers. An entry reads only the entries above it
+and the members of its own row. The facade `hydromodpy/__init__.py` and `__main__.py` read
+anything.
+
+```text
+hydromodpy/
+  __init__.py   the facade: the names a script uses
+  errors units time platform io budget call fields store scoring registry options
+  grid          cells, faces, centres, areas, location
+  terrain/      DEM, synthetic sites, D8, delineation
+  mesh/         mesh engines that return a Grid
+  data/         data sources, one function per source
+  model/        Model (frozen, read-only arrays, SI units) and its options
+  solvers/      the contract, solve, and one module per solver
+  runs/         the run folder: record, Zarr fields, Parquet tables, DuckDB index
+  calibration/  figures/
+  config/       load, schema and checks of a project file
+  pipeline/     the steps of a run, as plain functions
+  campaign/  api/  cli/
+```
+
+The order keeps the science readable from the bottom up. A solver can use the Model and the
+grid, but never a run folder, so it works on a Model you built by hand. It also removes
+import cycles. `tests/architecture/test_layers.py` reads every import, including the ones
+inside functions, and its failure names the import to move.
+
+## The rules
+
+1. A file holds one concept and reads from top to bottom. No file goes over 1 500 lines.
+2. An entry reads only the entries above it in the tree.
+3. A concept has one definition, in the file that computes it: the function, its Pydantic
+   options class with units and bounds in `Field`, and its line in the dict at the end of the
+   file. The TOML schema, the docs, the command line and the refusals read that class.
+4. The `Model` is what every solver reads. It is a frozen dataclass in SI units, with
+   read-only arrays and no method. A hypothesis is
+   `dataclasses.replace(model, K=...)`.
+5. A registry is a dict literal at the end of the file of its concept, such as `METRICS`,
+   `SOLVERS` or `FIGURES`. The `__init__.py` of the folder gathers the dicts in one line, and
+   `registry.with_plugins` adds the entry points. Nothing registers at import.
+6. A science module imports numpy, the standard library and a neighbour of its folder.
+   flopy, scipy, matplotlib, gmsh and xarray are imported inside the function that needs
+   them, so `import hydromodpy` stays fast.
+7. No global state: no `global`, no module-level value written after import, no environment
+   variable written during a run.
+8. No re-export. The root `__init__.py` is the facade. The `__init__.py` of a folder may
+   expose names of its own modules, never of another folder.
+9. No `Protocol` or `ABC` with one implementation.
+10. At most ten `if TYPE_CHECKING:` blocks in the whole tree.
+11. A name is written in one place: a metric name is its key in `METRICS`, a solver name its
+    key in `SOLVERS`. Code reads the dict.
+12. No module `__getattr__` outside the root.
+13. No module, class or function named with manager, handler, provider, service or helper.
+14. Only input and output takes a `Call`: a data source, a solve, the record of a run.
+    Science never does. `Call` bounds or observes a run and holds no science value.
+15. Two runs may run in two threads of one process. A run writes no environment variable,
+    and changes neither the working directory, the matplotlib state, the warning filters, the
+    loggers nor the signal handlers.
+16. No `_private` name is read from another entry of the tree.
+17. A solver name appears only in `solvers/` and in the TOML. `whitebox_workflows` is
+    imported only in `terrain/whitebox.py`.
+18. A function receives its typed section, never the whole configuration, outside `config/`,
+    `pipeline/`, `campaign/`, `api/` and `cli/`.
+
+## The path of one run
+
+`pipeline/run.py` holds the whole order, and reading `run` then `_play` in it is the fastest
+way into the library.
+
+1. `config.load` lays the files and the `--set` values over one another and validates them
+   with the options classes. The result is a project.
+2. A run folder of `runs/` is claimed, so two processes never write in the same one, and the
+   project is written in it.
+3. The site is built (DEM, outlet, catchment), then the data of `[data]` are loaded, and the
+   mesh is made.
+4. The solution key is computed from what the numbers depend on. When a completed run has the
+   same key, the new folder goes away and that run is returned.
+5. The Model is built. The flow is solved, then each transport on that flow.
+6. The results are written, the profile and the README, and the run is sealed. A sealed run
+   does not change.
+
+`[run] chunk` cuts the time in windows, and each window is a run of its own that starts from
+the last state of the one before. A run made by a calibration trial goes through the same
+function, with the Model already built.
+
+{doc}`the-run-folder` describes what step 6 leaves on disk.

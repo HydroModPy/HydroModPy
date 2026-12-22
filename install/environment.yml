@@ -1,0 +1,18 @@
+# Conda environment for HydroModPy users: Python, then the package from PyPI
+# with every functional extra (calibration, mesh, sftp).
+#
+#   conda env create -f install/environment.yml
+#   conda activate hydromodpy
+#   hmp install-binaries    # the USGS solver executables, downloaded once
+#   hmp doctor               # one line per check of the installation
+#
+# For PETSc (the `engine = "petsc"` of the Boussinesq solver), install petsc,
+# petsc4py and mpi4py from conda-forge in this environment as well.
+name: hydromodpy
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.11,<3.14
+  - pip
+  - pip:
+      - hydromodpy[all]

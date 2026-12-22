@@ -1,32 +1,13 @@
-![logo](https://raw.githubusercontent.com/HydroModPy/HydroModPy/main/docs/source/_static/logoHydroModPy_long.png)
+# HydroModPy
 
-**HydroModPy** is a Python toolbox for deploying catchment-scale shallow
-groundwater models. One TOML config drives MODFLOW 6, MODFLOW-NWT and
-Boussinesq on the same hydrology, with reproducible inputs and ML-friendly
-outputs.
+Catchment-scale shallow groundwater modelling. One TOML project file drives MODFLOW 6,
+MODFLOW-NWT and the in-process Boussinesq solver on the same catchment hydrology, and every
+run writes plain files that pandas, xarray and zarr read without HydroModPy installed.
 
 [![PyPI](https://img.shields.io/pypi/v/hydromodpy.svg)](https://pypi.org/project/hydromodpy/)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-green.svg)](https://opensource.org/licenses/EPL-2.0)
-[![CI](https://github.com/HydroModPy/HydroModPy/actions/workflows/main-ci.yml/badge.svg?branch=main)](https://github.com/HydroModPy/HydroModPy/actions/workflows/main-ci.yml?query=branch%3Amain)
-[![Documentation](https://github.com/HydroModPy/HydroModPy/actions/workflows/docs-deploy-pages.yml/badge.svg?branch=main)](https://docs.hydromodpy.fr/main/)
-[![Codecov](https://codecov.io/gh/HydroModPy/HydroModPy/branch/main/graph/badge.svg)](https://codecov.io/gh/HydroModPy/HydroModPy/tree/main)
-[![Paper](https://img.shields.io/badge/HESS-10.5194%2Fhess--30--5571--2026-f59e0b.svg)](https://doi.org/10.5194/hess-30-5571-2026)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22141925.svg)](https://doi.org/10.5281/zenodo.22141925)
-
-## What you get
-
-- **One config, three solvers.** A single `HydroModPyConfig` (Pydantic v2)
-  drives MODFLOW 6, MODFLOW-NWT and Boussinesq on the same catchment.
-- **Disk is the truth.** Every run is one plain directory under `runs/`,
-  named after the run. The DuckDB file in `.hmp/` is only an index over
-  those directories: delete it and `hmp catalog reindex` rebuilds it.
-- **Standard formats, no container.** Field arrays in Zarr, tables in
-  Parquet, the frozen config in TOML, the seal and the provenance in JSON.
-  `pandas`, `xarray` and `zarr` read a run without HydroModPy installed.
-- **Reproducibility.** A frozen `hydromodpy.lock` pins the input data, and
-  each run stores its own `provenance.json`: Python version, package
-  versions, git commit, host, solver binary and its SHA-256.
+[![Documentation](https://img.shields.io/badge/docs-docs.hydromodpy.fr-blue.svg)](https://docs.hydromodpy.fr/)
 
 ## Install
 
@@ -34,137 +15,82 @@ outputs.
 pip install hydromodpy
 ```
 
-Optional extras: `[calibration]` (CMA-ES), `[mesh]` (gmsh), `[mf6api]`
-(the MODFLOW 6 API), `[metrics]`, `[sftp]`, and `[all]` for every
-one of them. Solver binaries
-(MODFLOW 6, MODFLOW-NWT, MODPATH, MT3D-USGS) are downloaded on demand into
-`~/.cache/hydromodpy/bin/` on first solver run, or eagerly with
-`hmp install-binaries`.
+or with conda, from a checkout or a clone, `conda env create -f install/environment.yml`.
+The functional extras are `[calibration]` (CMA and CMA-ES), `[mesh]` (gmsh),
+`[petsc]` (the PETSc Boussinesq engine),
+`[sftp]` (delivery of a run), and `[all]` for all of them.
 
-For developer install, conda recipes, Windows + WSL setup and the PETSc
-backend, see the [installation guide](https://docs.hydromodpy.fr/main/get-started/install.html).
+The solver executables are not in the wheel. `hmp install-binaries` downloads the USGS
+release (MODFLOW 6.8.2) once into the folder that `hmp doctor` names, checking each
+archive against the SHA-256 pinned in the package. `hmp doctor` then prints one line
+per check of the installation: packages, executables, projections, disk, runs.
 
-## Quickstart
+## First run
 
-Scaffold a workspace, create a project, run it. `hmp project new` writes
-both a `project.toml` with the shared settings and a ready-to-run
-`run_demo.toml` on a small synthetic catchment.
+`hmp init .` writes a `project.toml` that starts from: a synthetic catchment, one steady
+period then a year of monthly recharge, solved offline in a few seconds. Then:
 
 ```bash
-hmp workspace init .
-hmp project new getting_started --workspace .
-hmp run projects/getting_started/run_demo.toml
+hmp run project.toml
 ```
 
-The run lands in its own directory inside the project:
+The run lands in its own folder under `runs/`, named after the run:
 
 ```text
-projects/getting_started/
-├── project.toml                  shared settings, and the marker of the project root
-├── run_demo.toml                 the run you launched
-├── hydromodpy.lock               frozen input data
-├── runs/
-│   └── demo/                     one directory per run, named after the run
-│       ├── config.toml           frozen resolved configuration
-│       ├── fields.zarr/          field arrays (head, mesh, forcings, ...)
-│       ├── tables.parquet/       metrics, parameters, budgets, timeseries
-│       ├── figures/              figures rendered for this run
-│       ├── manifest.json         seal, written last
-│       └── provenance.json       versions, git commit, solver binary
-└── .hmp/                         internals: index.duckdb, logs, checkpoints
+runs/demo/
+├── config.toml        the project as it was played
+├── fields.zarr/       field arrays (head, water_table_depth, ...)
+├── tables/            Parquet tables (budgets, metrics, ...)
+├── figures/           the figures drawn at the end of the run
+├── provenance.json    versions, inputs, solver binaries, image
+├── manifest.json      the seal, one digest per file, written last
+└── outcome.json       status, dates, error
 ```
 
-`figures/` appears once a figure is rendered, and a tagged run also carries
-an `annotations.json`. On-demand exports go to `runs/<run>/exports/`, the tables and
-figures of a campaign to `summary/`, calibration sessions to `sessions/`.
-
-Browse it from the command line:
-
-```bash
-hmp ls                    # every run of the project
-hmp show demo --detail    # metadata, metrics, parameters, store layout
-hmp show demo --figure watertable_elevation # draw one figure into runs/demo/figures/
-```
-
-Or read it from Python:
+Browse it from the command line with `hmp status`, `hmp show runs/demo` and
+`hmp show runs/demo water_table_depth`, or read it from a script:
 
 ```python
 import hydromodpy as hmp
 
-proj = hmp.open("projects/getting_started")
-run = proj.store.latest()
-
-head = run.read("head")  # lazy xarray.DataArray
-water_table = run.read("watertable_elevation", time=-1)  # one period, a DataArray too
+run = hmp.run(hmp.config.load("project.toml"))
+run.field("water_table_depth").isel(time=-1)  # an xarray.DataArray, in metres
+run.table("budgets")  # a pandas.DataFrame
 ```
 
-The tables are plain Parquet, so `pandas.read_parquet` on
-`runs/demo/tables.parquet/metrics.parquet` works too. See
-[Reading the results](https://docs.hydromodpy.fr/main/understand/reading-results.html)
-and the [Python API](https://docs.hydromodpy.fr/main/reference/python/index.html)
-for the full reading and export path.
+A run whose inputs and options give an already completed run is not solved again: the
+existing run comes back. `hmp run project.toml --force` computes it again.
+
+## Examples
+
+`hmp example` lists the example projects, and `hmp init myfolder --example NAME` copies
+one into a folder you can play. The examples live in `examples/projects/` of the
+repository; the release archive of your version carries them.
 
 ## Documentation
 
-Full documentation lives at
-**[docs.hydromodpy.fr](https://docs.hydromodpy.fr/main/)**.
-
-| Section | What it covers |
-|---------|----------------|
-| [User guide](https://docs.hydromodpy.fr/main/user-guide/index.html) | Install, then example 04 file by file. One page per task. How to read the maps and how far to trust them. |
-| [Reference](https://docs.hydromodpy.fr/main/reference/index.html) | Every TOML parameter, every `hmp` command and the Python API, generated from the code. |
-| [Theory](https://docs.hydromodpy.fr/main/theory/index.html) | The equations, their assumptions and limits, and the validation against references. |
-| [Contribute](https://docs.hydromodpy.fr/main/contribute/index.html) | Contributor handbook, layer matrix, storage layout, one page per package with its modules. |
-
-## Contributing
-
-Bug reports, feature requests and pull requests are welcome. See
-[CONTRIBUTING.md](https://github.com/HydroModPy/HydroModPy/blob/main/CONTRIBUTING.md) for the short version and the
-[contributor guide](https://docs.hydromodpy.fr/main/contribute/handbook.html)
-for the full reference. Released versions are listed in
-[CHANGELOG.md](https://github.com/HydroModPy/HydroModPy/blob/main/CHANGELOG.md).
-
-Security issues: please follow [SECURITY.md](https://github.com/HydroModPy/HydroModPy/blob/main/SECURITY.md) and use a private
-advisory rather than a public issue.
+The full documentation is at [docs.hydromodpy.fr](https://docs.hydromodpy.fr/): the
+parameter reference generated from the code, every `hmp` command, the theory pages with
+their validation against analytical solutions, and the contributor handbook.
 
 ## How to cite
 
-If HydroModPy supports your work, please cite the technical note below. If you
-also cite the software, give the version you ran and its Zenodo DOI. The concept
-DOI [10.5281/zenodo.22141925](https://doi.org/10.5281/zenodo.22141925) names
-every version and resolves to the latest archive; each archived version has its
-own DOI on that page. Full BibTeX, RIS and plain-text entries are on the
-[citation page](https://docs.hydromodpy.fr/main/about/cite.html);
-GitHub renders the "Cite this repository" button from
-[`CITATION.cff`](https://github.com/HydroModPy/HydroModPy/blob/main/CITATION.cff).
+If HydroModPy supports your work, cite the technical note below; the BibTeX entry is in
+[`CITATION.cff`](CITATION.cff), and the concept DOI
+[10.5281/zenodo.22141925](https://doi.org/10.5281/zenodo.22141925) names every version.
 
-<!-- The dash belongs to the published title. -->
-<!-- vale off -->
-> Gauvain, A., Abhervé, R., Boivin, B., Coche, A., Le Mesnil, M., Babey, T.,
-> Maugan, E., Touzeau, T., Issolah, I., Roques, C., Bouchez, C., Marçais, J.,
-> Leray, S., Marti, E., Bresciani, E., Figueroa, R., Pélissier, M., Carlier, S.,
-> Guillaumot, L., Bagagnan, R. S., Vautier, C., Longuevergne, L., Sallou, J.,
-> Bourcier, J., Combemale, B., Brunner, P., Aquilina, L., & de Dreuzy, J.-R.
-> (2026). Technical note: HydroModPy (v1.0) – a Python toolbox for deploying
-> catchment-scale shallow groundwater models. *Hydrology and Earth System
-> Sciences*, 30(17), 5571–5592. <https://doi.org/10.5194/hess-30-5571-2026>
-<!-- vale on -->
+Gauvain, A., Abhervé, R., Boivin, B., and co-authors (2026). Technical note: HydroModPy
+(v1.0), a Python toolbox for deploying catchment-scale shallow groundwater models.
+Hydrology and Earth System Sciences, 30(17), 5571-5592. https://doi.org/10.5194/hess-30-5571-2026
 
-## Authors and contact
+## Contributing and security
 
-HydroModPy is developed by Geosciences Rennes (Université de Rennes, CNRS)
-together with collaborators at CHYN Neuchâtel, INRAE, Pontificia Universidad
-Católica de Chile, Universidad de O'Higgins, BRGM, WUR, Université de Pau et
-des Pays de l'Adour, Inria/IRISA and CNRS-LMD. The complete author list is
-maintained in
-[`CITATION.cff`](https://github.com/HydroModPy/HydroModPy/blob/main/CITATION.cff);
-the affiliations are on the
-[citation page](https://docs.hydromodpy.fr/main/about/cite.html).
-
-For questions or collaboration: <alexandre.gauvain.ag@gmail.com> or
-<ronan.abherve@inrae.fr>.
+Bug reports and pull requests are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md). Released versions are listed in
+[CHANGELOG.md](CHANGELOG.md). Security issues go to a private advisory, as
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 
-HydroModPy is released under the [Eclipse Public License 2.0](https://opensource.org/licenses/EPL-2.0).
-See [LICENSE](https://github.com/HydroModPy/HydroModPy/blob/main/LICENSE).
+HydroModPy is released under the [Eclipse Public License 2.0](https://opensource.org/licenses/EPL-2.0),
+see [LICENSE](LICENSE).

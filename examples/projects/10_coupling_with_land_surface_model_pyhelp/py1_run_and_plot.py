@@ -1,8 +1,7 @@
-"""Play project.toml in the lab, one step at a time, on the Urse catchment. The recharge comes
-from a grid that the land surface model PyHELP computed, so the script first looks at that grid
-(daily, monthly and yearly totals), then at the mesh on the relief and at the recharge the solver
-reads in each cell. It solves, tries three values of K to see how the seepage follows the ratio of
-K to the recharge, keeps the model as a run and asks the run for more figures.
+"""Play project.toml one step at a time on the Urse catchment. The recharge comes from a grid
+that the land surface model PyHELP computed, so the script first reads that grid with the annex
+`hydromodpy_annex.pyhelp` (daily, monthly, yearly totals), then the site, the mesh and the
+recharge on each cell. It solves with the K of the file, then ten times smaller and larger.
 
     python py1_run_and_plot.py
 """
@@ -11,56 +10,42 @@ K to the recharge, keeps the model as a run and asks the run for more figures.
 
 from pathlib import Path
 
-import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import shapely
 
 import hydromodpy as hmp
+from hydromodpy_annex import pyhelp
 
 HERE = Path(__file__).resolve().parent
+PROJECT = HERE / "project.toml"
 FIGURES = HERE / "summary" / "figures"
 FIGURES.mkdir(parents=True, exist_ok=True)
 K_FILE = 3.11338e-6  # the K of project.toml, in m/s
 SECONDS_PER_YEAR = 365 * 86400
-
-# %% Open the lab
-
-# A lab holds the model in memory and plays the steps of a run one at a time. Nothing is
-# built yet: each row of `lab.steps` is a step with its status.
-lab = hmp.Lab(HERE / "project.toml")
-print(lab.steps[["step", "status"]].to_string(index=False))
-
-# %% The catchment
-
-# The catchment is the polygon of the file. The DEM is cut to the box around it.
-state = lab.advance("build_geographic")
-print(state.geographic)
+LINE = [[2795210.0, 1133790.0], [2798885.0, 1133790.0]]  # the section, west to east
+OVER = ["outline", "streams", "seepage"]
 
 # %% The recharge that PyHELP computed
 
-# `load_data` reads the files of [data]. The recharge is a grid of 40 by 40 cells of 250 m
-# with one value per day over 2021-2023, in mm/day. PyHELP is a column model with no lateral
-# flow, run here with one rain series, one temperature series and one soil, so every cell of the
-# grid holds the same series.
-state = lab.advance("load_data")
-print(state.data)
-grid = state.data.recharge.fields[0].data["recharge"]
-daily = grid.mean(["x", "y"]).to_series()
-per_cell = grid.mean("time") * 365
-print(f"{grid.sizes['x']} x {grid.sizes['y']} cells of 250 m, {grid.sizes['time']} days")
-print(f"mean over the three years: {per_cell.mean().item():.1f} mm/year")
-print(f"from {per_cell.min().item():.1f} to {per_cell.max().item():.1f} mm/year between the cells")
+# [data.recharge] reads ../../data/recharge/recharge_pyhelp_urse.nc, the file that
+# `pyhelp.write_recharge` wrote after `pyhelp.run` ran the HELP column model on every cell of
+# the catchment. The grid holds the daily percolation below the root zone, in mm/day, over
+# 2021-2023. PyHELP ran with one rain series and one soil, so every cell holds the same series.
+project = hmp.config.load(PROJECT)
+step = hmp.prepare(project, until="data").step
+field = step.loaded["recharge"].fields[0]
+grid = field["recharge"]
+daily = grid.mean(["y", "x"]).to_series()
+print(f"{grid.sizes['x']} x {grid.sizes['y']} cells of 250 m, {grid.sizes['time']} days, in mm/day")
+print(pyhelp.yearly(field)["recharge"].mean(["y", "x"]).to_series().round(0).to_string())
 
-monthly = daily.resample("MS").sum()
-yearly = daily.resample("YS").sum()
-print(yearly.round(0).rename(lambda d: d.year).to_string())
-
-# The groundwater model is steady, so it keeps only the mean of this series.
+# The groundwater model is steady, so it keeps only the mean of this series. The daily series
+# and its monthly totals, as the annex reads them.
 fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
 top.plot(daily.index, daily.to_numpy(), color="navy", lw=0.8)
 top.set_ylabel("Recharge (mm/day)")
+monthly = pyhelp.monthly(field)["recharge"].mean(["y", "x"]).to_series()
 bottom.bar(monthly.index, monthly.to_numpy(), width=25, color="dodgerblue")
 bottom.set_ylabel("Recharge (mm/month)")
 for ax in (top, bottom):
@@ -68,119 +53,68 @@ for ax in (top, bottom):
 fig.suptitle("Recharge computed by PyHELP over the Urse catchment")
 fig.savefig(FIGURES / "pyhelp_recharge.png", dpi=150, bbox_inches="tight")
 
-# %% The mesh on the relief, before the solve
+# %% The site, the mesh and the Model
 
-# One cell per pixel of the DEM in the box. `prepare_solver` freezes the model the solver reads,
-# and a run stopped there already stores the ground of every cell, so it draws the mesh on the
-# relief. The last row and the last column of the box lie outside the DEM. They hold no ground,
-# so their cells are not active, and `limits` keeps them out of the colour scale.
-state = lab.advance("prepare_solver")
-print(state.mesh)
-print(state.model)
-before = lab.run(until_step="prepare_solver")
+site = hmp.prepare(project, until="site").site
+prepared = hmp.prepare(project)
+model, mesh = prepared.model, prepared.grid
+print(f"site {site.name}: {site.shape[1]} x {site.shape[0]} cells of {site.dx:g} m, CRS {site.crs}")
+print(f"mesh {mesh.shape}, aquifer {model.thickness:g} m thick, K {np.unique(model.K)} m/s")
+rate = model.recharge[0] * SECONDS_PER_YEAR * 1000.0  # mm/year on the cells
 print(
-    before.figure(
-        "topography",
-        overlays=["mesh", "outline", "outlet", "network"],
-        limits=[1700.0, 3400.0],
-        save=FIGURES / "mesh_on_relief.png",
-    )
+    f"recharge on {rate.size} cells: {rate.min():.0f} to {rate.max():.0f} mm/yr, mean {rate.mean():.1f}"
 )
 
-# %% The recharge in each cell
+# %% The run of project.toml, then two more values of K
 
-# `solve(build_only=True)` writes the MODFLOW 6 model without solving it. Its recharge package
-# holds the rate of each cell in m/s, here the mean of the daily grid over the three years.
-built = lab.solve(build_only=True)
-mf6 = built["flow_main::modflow6"].solver_model
-active = np.asarray(mf6.dis.idomain.array).ravel() > 0
-rate = np.asarray(mf6.rch.recharge.array).ravel()[active] * SECONDS_PER_YEAR * 1000
-print(f"{active.sum()} active cells, recharge from {rate.min():.1f} to {rate.max():.1f} mm/year")
-
-# %% Solve and read the water table
-
-# `lab.read` solves, then reads a variable of the solve: one row per period, one column per
-# cell. Nothing is written to runs/ yet. The water table is seepage where it reaches the ground,
-# and only the cells of the catchment are counted.
-ground = np.asarray(state.model.geometry.column.top).ravel()
-centres = state.mesh.cell_centers()
-polygon = gpd.read_file(state.model.geometry.catchment.watershed_shp).union_all()
-inside = shapely.contains_xy(polygon, centres[:, 0], centres[:, 1])
-recharge_ms = float(np.asarray(mf6.rch.recharge.array).ravel()[inside].mean())
+# The seepage cells the water table sustains are as long or as short as K / recharge says. The
+# drain conductance follows K, so a new K rebuilds the Model: the change goes through the
+# project, not through the Model alone.
 
 
-def describe(k):
-    """Solve with K = k and give the numbers of the catchment."""
-    lab.set(K=k)
-    head = lab.read("head").to_numpy().ravel()
+def describe(k: float) -> dict:
+    keys = {"run.name": f"urse_k_{k:.3g}", "model.K": f"{k} m/s"}
+    run = hmp.run(hmp.config.load(PROJECT, set=keys))
+    head = run.field("water_table_altitude").values.reshape(-1)
+    inside = run.field("catchment_fraction").values > 0
+    seep = (run.field("seepage_mask").values > 0).reshape(-1)
+    q = run.series("discharge")
     return {
-        "K/R": k / recharge_ms,
         "K (m/s)": k,
-        "water table (m)": np.nanmean(head[inside]),
-        "depth (m)": np.nanmean((ground - head)[inside]),
-        "seepage (%)": (head[inside] >= ground[inside]).mean() * 100,
-        "discharge (m3/day)": float(lab.read("discharge").squeeze()) * 86400,
+        "K / R": k / model.recharge[0].mean(),
+        "depth (m)": (run.field("ground_altitude").values - head)[inside].mean(),
+        "seepage (%)": seep[inside].mean() * 100,
+        "discharge (m3/day)": float(q.iloc[-1]) * 86400.0,
     }
 
 
-reference = describe(K_FILE)
-print(pd.Series(reference).to_string(float_format="{:.4g}".format))
-# The discharge is larger than the recharge over the catchment, which is 13600 m3/day, because the
-# aquifer of the box also feeds the catchment from the buffer around it.
-print(f"recharge over the catchment: {recharge_ms * 86400 * inside.sum() * 624.853:.0f} m3/day")
-
-# %% Three more values of K
-
-# The mapped network is a few kilometres of stream. The seepage cells that the water table
-# sustains are as long or as short as K / recharge says. A K ten times larger than the file's
-# carries the water under the ground, and a K ten times smaller lets it come up everywhere.
-# `lab.set(K=...)` makes the solver steps stale and `lab.read` solves again, in about five seconds.
-rows = [describe(k) for k in (K_FILE / 10, K_FILE * 10)] + [reference]
-sweep = pd.DataFrame(rows).sort_values("K/R").set_index("K/R")
+sweep = pd.DataFrame([describe(K_FILE / 10), describe(K_FILE), describe(K_FILE * 10)])
+sweep = sweep.set_index("K / R").sort_index()
 print(sweep.to_string(float_format="{:.4g}".format))
-lab.set(K=K_FILE)  # back to the file: the lab forgets the change
 
 fig, ax = plt.subplots(figsize=(6, 4))
 ax.semilogx(sweep.index, sweep["seepage (%)"], "o-", color="navy", lw=2)
-ax.set_xlabel("K / recharge")
-ax.set_ylabel("Seepage cells (% of the catchment)")
-ax.set_title("The seepage follows K / recharge")
+ax.set(xlabel="K / recharge", ylabel="Seepage cells (%)", title="The seepage follows K / recharge")
 ax.grid(alpha=0.3, which="both")
 fig.savefig(FIGURES / "seepage_against_k_over_recharge.png", dpi=150, bbox_inches="tight")
 
-# %% Keep the run
+# %% The run of project.toml: figures and exports
 
-# The run takes the solve of the lab, then draws the figures and writes the files that
-# project.toml asks for.
-run = lab.run()
-lab.close()
-print(run.name)
-for path in run.figures:
-    print(path)
+run = hmp.run(project)
+print(run.path.name, run.status)
+for folder in ("figures", "exports"):
+    for path in sorted((run.path / folder).rglob("*")):
+        if path.is_file():
+            print(path.relative_to(run.path))
 
-# %% More figures, asked from Python
+# %% Two more figures, asked from Python, drawn from the sealed run
 
-# `run.figure` takes the keys of a [[display.figure]] table and draws from the sealed run, so
-# nothing is solved again. The depth of the water table with the mapped streams over it, then
-# the water table from south to north along the catchment.
-print(
-    run.figure(
-        "watertable_depth",
-        overlays=["outline", "network", "seepage"],
-        limits=[0.0, 60.0],
-        save=FIGURES / "watertable_depth_and_network.png",
-    )
-)
-print(
-    run.figure(
-        "watertable_elevation",
-        type="section",
-        line=[[2797000.0, 1132000.0], [2797000.0, 1136600.0]],
-        save=FIGURES / "section_south_north.png",
-    )
-)
-
-# %% The files for QGIS
-
-for path in run.exports:
-    print(path)
+maps = {
+    "depth_and_network": hmp.figures.map(
+        run, "water_table_depth", overlays=OVER, limits=[0.0, 60.0]
+    ),
+    "section_west_east": hmp.figures.section(run, "water_table_altitude", line=LINE),
+}
+for name, figure in maps.items():
+    figure.savefig(FIGURES / f"{name}.png", dpi=150)
+print(FIGURES)

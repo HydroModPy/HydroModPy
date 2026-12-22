@@ -1,52 +1,54 @@
-"""A zone map sampled by the cells, and the mean that FieldParam.to_mesh_field takes."""
+"""A zone map sampled by the cells, and the mean the property mapping takes."""
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.data.variables.geology.config import GeologyConfig
-from hydromodpy.model.properties.cell_sampling import sample_points_in_cell
-from hydromodpy.model.properties.field_param import FieldParam
-from hydromodpy.model.properties.mesh_cells import mesh_cells
-from hydromodpy.model.properties.two_zone_field import FieldSquare
-from hydromodpy.model.properties.unit_square_mesh import FieldMeshSquare
+from hydromodpy.grid import Grid
+from hydromodpy.mesh.regular import quad_grid
+from hydromodpy.model.column import Column
+from hydromodpy.model.properties import PropertyValue, map_properties
+from hydromodpy.model import supports
 
-V_A, V_B = 1e-5, 1e-7
-N_S = GeologyConfig.model_fields["cell_samples_per_axis"].default
-mesh = FieldMeshSquare.from_unit_square(target_n_cells=9, mesh_kind="structured")
-zones = FieldSquare(line="axis_vertical", zone1_side="negative", zone1_name="A", zone2_name="B")
-support = zones.on_mesh(mesh, cell_samples_per_axis=N_S)
-K = FieldParam(
-    identifier="K",
-    kind="heterogeneous",
-    values_by_key={"A": V_A, "B": V_B},
-    field_spatial_id=zones.identifier,
+V_A, V_B, N_S = 1e-5, 1e-7, 8  # N_S: the default of [model.zones.<name>] samples
+vertices, cells = quad_grid(3, 3, 1.0 / 3.0, 1.0 / 3.0, 0.0, 1.0)  # 3 x 3 over the unit square
+mesh = Grid(
+    vertices=vertices,
+    cells=cells,
+    centres=vertices[cells].mean(axis=1),
+    engine="regular",
+    shape=(3, 3),
+    crs="EPSG:2154",
 )
-u_c = np.asarray(K.to_mesh_field(support).cell_values, dtype=float).ravel()
-F_A = np.asarray(support.fractions_by_zone["A"], dtype=float).ravel()
-
-cells = mesh_cells(mesh)
+bands = supports.build_support("bands", supports.ZoneOptions(x=[0.5], names=["A", "B"]), (0.0, 0.0, 1.0, 1.0))
+F_A = supports.zone_fractions(mesh, bands).values[:, 0]
+column = Column(
+    ground=np.ones(9),
+    top=np.ones(9),
+    botm=np.zeros((1, 9)),
+    idomain=np.ones((1, 9), dtype=np.int32),
+)
+mapped = map_properties(
+    {"K": PropertyValue(zones="bands", values={"A": V_A, "B": V_B})},
+    mesh,
+    column,
+    supports={"bands": bands},
+)
+u_c = mapped["K"][0]
+index, xs, ys = supports.grid_points(mesh, np.arange(9), N_S)
+zone = supports.zone_locator(bands)(xs, ys)
 
 fig, (plan, means) = plt.subplots(1, 2, figsize=(6.4, 3.3), gridspec_kw={"width_ratios": [1, 1.25]})
 plan.fill([0, 0.5, 0.5, 0], [0, 0, 1, 1], fc=("C5", 0.3), lw=0)
 plan.fill([0.5, 1, 1, 0.5], [0, 0, 1, 1], fc=("C4", 0.3), lw=0)
-for cell in cells:
-    plan.fill(*np.asarray(cell.vertices).T, fc="none", ec="C6", lw=1.0)
-    x, y = sample_points_in_cell(cell, n_sub_per_axis=N_S)
-    in_a = zones.zone_id(x, y) == "A"
-    plan.plot(x[in_a], y[in_a], ".", color="C0", ms=2)
-    plan.plot(x[~in_a], y[~in_a], ".", color="C1", ms=2)
-for cell, share in zip(cells, F_A, strict=True):
-    if cell.vertices[0][1] == 0.0:
-        cx = float(np.mean(np.asarray(cell.vertices)[:, 0]))
-        plan.text(cx, -0.1, f"{share:g}", ha="center", va="top", fontsize=9)
-plan.text(-0.02, -0.1, r"$F_{c,A}$:", ha="right", va="top", fontsize=9)
+for cell in range(9):
+    plan.fill(*vertices[cells[cell]].T, fc="none", ec="C6", lw=1.0)
+    in_a = zone[index == cell] == 0
+    plan.plot(xs[index == cell][in_a], ys[index == cell][in_a], ".", color="C0", ms=2)
+    plan.plot(xs[index == cell][~in_a], ys[index == cell][~in_a], ".", color="C1", ms=2)
 plan.plot([0.5, 0.5], [0.0, 1.0], color="C6", lw=2.0)
 plan.text(0.25, 1.04, "zone A", ha="center", fontsize=9)
 plan.text(0.75, 1.04, "zone B", ha="center", fontsize=9)
-plan.set_xlim(-0.2, 1.02)
-plan.set_ylim(-0.25, 1.12)
-plan.set_aspect("equal")
-plan.axis("off")
+plan.set(xlim=(-0.05, 1.02), ylim=(-0.05, 1.12), aspect="equal", xticks=[], yticks=[])
 
 share = np.linspace(0.0, 1.0, 201)
 means.semilogy(
@@ -54,7 +56,7 @@ means.semilogy(
 )
 means.semilogy(
     share,
-    1.0 / (share / V_A + (1 - share) / V_B),
+    1 / (share / V_A + (1 - share) / V_B),
     color="C6",
     lw=1.2,
     ls="--",
@@ -62,7 +64,7 @@ means.semilogy(
 )
 means.plot(F_A, u_c, "o", color="C0", ms=6, label=r"$u_c$ of the nine cells")
 middle = float(u_c[np.argmin(np.abs(F_A - 0.5))])
-harmonic = 1.0 / (0.5 / V_A + 0.5 / V_B)
+harmonic = 1 / (0.5 / V_A + 0.5 / V_B)
 means.plot(0.5, harmonic, "o", mfc="white", mec="C6", ms=6)
 means.annotate(
     f"{middle:.3g} m/s", (0.5, middle), xytext=(6, -14), textcoords="offset points", fontsize=9

@@ -4,24 +4,25 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Circle
 
-from hydromodpy.catchment.algorithms.network_heads import HeadCandidates
-from hydromodpy.catchment.drainage.distance import build_downslope_metric, shared_node_adjacency
-from hydromodpy.catchment.drainage.filling import fill_depressions_on_graph
-from hydromodpy.catchment.drainage.graph import domain_edge_cells
-from hydromodpy.catchment.stream_network.heads import HeadsSettings, trace_from_heads
+from hydromodpy.terrain.descent import fill_depressions_on_graph
+from hydromodpy.terrain.network_heads import HeadCandidates, HeadsSettings, trace_from_heads
+from hydromodpy.terrain.routing import (
+    build_downslope_metric,
+    domain_edge_cells,
+    shared_node_adjacency,
+)
+
 
 N, SIZE = 20, 25.0
 BLUE, ORANGE, GREEN = "#0072B2", "#D55E00", "#009E73"
 
 
-def quad_mesh(n, size):
+def quad_faces(n):
     corner = (np.arange(n)[:, None] * (n + 1) + np.arange(n)[None, :]).ravel()
-    faces = np.column_stack([corner, corner + 1, corner + n + 2, corner + n + 1])
-    xx, yy = np.meshgrid(np.arange(n + 1) * size, np.arange(n + 1) * size)
-    return np.column_stack([xx.ravel(), yy.ravel(), np.zeros(xx.size)]), faces
+    return np.column_stack([corner, corner + 1, corner + n + 2, corner + n + 1])
 
 
-vertices, faces = quad_mesh(N, SIZE)
+faces = quad_faces(N)
 rows, cols = np.divmod(np.arange(N * N), N)
 x, y = (cols + 0.5) * SIZE, (rows + 0.5) * SIZE
 centres = np.column_stack([x, y])
@@ -33,11 +34,8 @@ top = 30.0 + 0.03 * y + 0.04 * np.minimum(np.abs(x - 250.0), tributary)
 active = np.ones(N * N, dtype=bool)
 adjacency = shared_node_adjacency(faces, n_cells=N * N)
 filled = fill_depressions_on_graph(top, adjacency, domain_edge_cells(faces, active)).surface
-metric = build_downslope_metric(
-    filled, faces, vertices=vertices, centroids=centres, adjacency=adjacency
-)
+metric = build_downslope_metric(filled, faces, centroids=centres, adjacency=adjacency)
 
-# The mapped lines run beside the talweg, as a ditched stream does.
 main_line = np.array([[268.0, 470.0], [283.0, 380.0], [262.0, 300.0], [279.0, 210.0]])
 lower_line = np.array([[279.0, 210.0], [266.0, 120.0], [281.0, 15.0]])
 side_line = np.array([[438.0, 440.0], [370.0, 340.0], [279.0, 210.0]])

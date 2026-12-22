@@ -1,54 +1,53 @@
-# A first run
+# Quick start
 
-Install HydroModPy, run a first model in under a minute, then run example 04 from its file and
-from Python.
-
-## Quick start
-
-Six commands. Run them in a terminal where Python 3.11 to 3.13 is available, and in a
-virtual environment if you keep one ({doc}`install` has the variants for Windows and conda).
+Install HydroModPy, write a first project, run it in a few seconds, then read what the run
+wrote. After the two lines that install it, everything below runs offline on a synthetic
+catchment.
 
 ```bash
 pip install hydromodpy
-hmp workspace init
-cd ~/hydromodpy
-hmp run projects/example/run_demo.toml
-hmp example add 04
-hmp run projects/04_streamflow_intermittence_in_transient/project.toml
+hmp install-binaries          # the MODFLOW 6.8.2 executables, once
+mkdir demo && cd demo
+hmp init .                    # writes a starter project.toml
+hmp run project.toml          # solves it and writes runs/demo/
+hmp status                    # the runs of the project
+hmp show demo                 # what the run is
+hmp show demo water_table_depth
 ```
 
-What each command does, and how long it took on a clean machine (a 2-core laptop, fast
-connection):
+`hmp init` writes a starter {toml}`run.name` = `demo`: a synthetic 1 km square of 10 by 10
+cells, a 30 m aquifer drained at the ground, one steady month then a year of monthly
+recharge, solved by MODFLOW 6. {doc}`first-model` walks through the file, the run folder and
+a ten-line Python script that does the same without a TOML file.
 
-| Command | What it does | Time |
-|---|---|---|
-| `pip install hydromodpy` | Installs the package and its geospatial wheels, 1.3 GB in a clean environment. | about 2 min |
-| `hmp workspace init` | Makes `~/hydromodpy`, with 27 data folders and the project `example`. | 8 s |
-| `cd ~/hydromodpy` | Enters the workspace. `hmp example add` looks for a workspace at or above the current folder and has no default. Elsewhere, add `-w ~/hydromodpy`. | instant |
-| `hmp run projects/example/run_demo.toml` | Solves a synthetic 1 km square under a steady recharge with MODFLOW-NWT. No download, except the solver itself the very first time. | 9 to 15 s |
-| `hmp example add 04` | Fetches the Nançon catchment, 92 MiB, most of it a regional DEM. Cached by content: a second workspace costs nothing. | 20 s |
-| `hmp run projects/04_.../project.toml` | Solves the real catchment month by month from 2000 to 2002 with MODFLOW 6, draws eight figures and writes four groups of files. | about 1.5 min |
+`hmp run project.toml` prints one line per fact of the run: its folder, its id, its status,
+its label, when it started and ended. The run is sealed when it ends: `manifest.json` holds
+one digest per file, and the files it names do not change after that.
 
-The clock on the last line of a run, `Run completed`, is shorter than what you wait: Python
-starts, imports the geospatial stack and reads the configuration first. Count 15 to 30 s
-more than the figure. The numbers above are measured, on a machine that was sometimes busy
-with other work.
-
-A run ends with this, the name and the first eight characters of the run id being yours:
-
-```text
-Run completed: nancon_intermittence_mf6 [b9716f06] 86s nse=0.97
-next: hmp show nancon_intermittence_mf6 | hmp publish nancon_intermittence_mf6 --to <folder> | hmp export nancon_intermittence_mf6 --list
-```
-
-The figures of that run are in `runs/nancon_intermittence_mf6/figures/`, among them the depth of
-the water table in October 2002 with the cells where it reaches the ground. The run prints one
-`WARNING` line on the way, about the outlet. {doc}`example-04` says what it means.
+Run it again unchanged and nothing is computed: the run already there is given back. Change
+one key, with an edit or with `--set model.K=2e-4`, and the run is written beside it as
+`demo_v2`.
 
 ## Then
 
-{doc}`concepts` gives the six words that name the things on disk, in two minutes. Then
-{doc}`example-04` walks through the file of example 04 and the script that plays it step by step.
-{doc}`install` has the variants of the installation and what to do when it fails.
+- {doc}`install` for conda, Windows, Docker and what to do when something fails.
+- {doc}`concepts` for the words the rest of this guide uses: project, site, run, session.
+- {doc}`example-04` for a real catchment, the Nançon, month by month from 2000 to 2002.
+- {doc}`../reference/parameters/index` for one key: `hmp explain model.K` answers in a terminal.
+- {doc}`from-v2` or {doc}`from-v1` if you have projects written for an earlier version.
 
-Looking for one parameter? Go to the {doc}`reference <../reference/parameters/index>`.
+```{toctree}
+:maxdepth: 1
+:hidden:
+
+install
+first-model
+concepts
+example-04
+calibrate-k
+many-catchments
+share-a-simulation
+cluster
+from-v2
+from-v1
+```

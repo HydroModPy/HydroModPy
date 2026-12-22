@@ -24,33 +24,20 @@ coverage:
         threshold: 5%
         if_ci_failed: error
 
-# One flag per test tier that uploads its coverage, so the dashboard can
-# report them side by side. The fast regression job uploads none.
+# One flag per family that uploads its coverage, so the dashboard reports them
+# side by side, both from ci.yml.
 flags:
   unit:
     paths:
       - hydromodpy/
     carryforward: true
-  regression-extensive:
-    paths:
-      - hydromodpy/
-    carryforward: true
-  validation:
-    paths:
-      - hydromodpy/
-    carryforward: true
-  integration:
-    paths:
-      - hydromodpy/
-    carryforward: true
-  e2e:
+  scenarios:
     paths:
       - hydromodpy/
     carryforward: true
 
 ignore:
   - "tests/"
-  - "tools/"
   - "docs/"
   - "examples/"
   - "validation_cases/"

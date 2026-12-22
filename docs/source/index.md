@@ -4,15 +4,15 @@ html_theme.sidebar_secondary.remove: true
 
 # HydroModPy
 
-A Python toolbox for automated, reproducible, catchment-scale modeling of shallow
-groundwater. One TOML file takes a catchment from its digital elevation model to a
-calibrated model: where the water table sits, where it reaches the ground, which streams
-it keeps flowing, and how all of it changes with the seasons.
+A Python toolbox for reproducible, catchment-scale modeling of shallow groundwater. One TOML
+file, or one script, takes a catchment from its digital elevation model to a calibrated model:
+where the water table sits, where it reaches the ground, which streams it keeps flowing, and how
+all of it changes with the seasons.
 
 :::{div} hmp-badges
 {{ version_badge }} [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-EPL--2.0-2563eb?style=flat-square)](https://github.com/HydroModPy/HydroModPy/blob/main/LICENSE)
-[![Docs](https://img.shields.io/github/actions/workflow/status/HydroModPy/HydroModPy/docs-deploy-pages.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=docs)](https://docs.hydromodpy.fr/main/)
+[![Docs](https://img.shields.io/github/actions/workflow/status/HydroModPy/HydroModPy/docs.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=docs)](https://docs.hydromodpy.fr/main/)
 [![Ruff](https://img.shields.io/badge/code%20style-ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![DOI](https://img.shields.io/badge/DOI-10.5194%2Fhess--30--5571--2026-f59e0b?style=flat-square&logo=doi&logoColor=white)](https://doi.org/10.5194/hess-30-5571-2026)
 [![Zenodo](https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.22141925-1682D4?style=flat-square&logo=zenodo&logoColor=white)](https://doi.org/10.5281/zenodo.22141925)
@@ -33,8 +33,7 @@ to an exact tag such as `v1.0.0`.
 :link-type: doc
 :class-card: hmp-door
 
-Install, run a first model in under a minute, then climb example 04 in six files, from the
-shortest file that runs to the soil reservoir.
+Install, run a first model on a synthetic catchment, then follow example 04 on a real one.
 +++
 User guide, getting started
 :::::
@@ -55,7 +54,7 @@ User guide
 :link-type: doc
 :class-card: hmp-door
 
-Every TOML parameter, every `hmp` command, the Python API and the outputs of a run, generated
+Every key of a project file, every `hmp` command, the Python API and the outputs of a run, read
 from the code.
 +++
 Reference
@@ -74,16 +73,39 @@ Theory
 
 ::::::
 
-Looking for one parameter? {doc}`The whole file as a tree <reference/parameters/explorer>`
-filters every key by name, value or word. You read a report made with HydroModPy and you do
-not run it yourself? Start with {doc}`understand/what-it-computes`, then
-{doc}`understand/reading-results`.
+The same run from a script, without a file:
+
+```python
+import hydromodpy as hmp
+
+project = hmp.config.from_dict(
+    {
+        "site": {
+            "crs": "EPSG:2154",
+            "synthetic": {
+                "size": [1000, 1000],
+                "cells": [10, 10],
+                "shape": "linear",
+                "base_elevation": 20,
+                "right_to_left_amplitude": 5,
+            },
+        },
+        "model": {"thickness": "30 m", "K": "1e-5 m/s", "drain": True, "recharge": "0.8 mm/day"},
+    },
+    root=".",
+)
+run = hmp.run(project)
+run.field("water_table_depth")
+```
+
+Looking for one key? {doc}`reference/parameters/index` has one page per section of the file. You
+read a report made with HydroModPy and you do not run it yourself? Start with
+{doc}`understand/what-it-computes`, then {doc}`understand/reading-results`.
 
 ## What's new
 
-Every notable change is recorded in the {doc}`changelog <about/changelog>`. The keys
-added, removed or changed in the TOML file since the last release are listed, from the
-models, in {doc}`reference/changes`.
+Every notable change is recorded in the {doc}`changelog <about/changelog>`. If you come from
+HydroModPy 2, {doc}`reference/changes` says what to rewrite in a project file.
 
 ## How to cite
 

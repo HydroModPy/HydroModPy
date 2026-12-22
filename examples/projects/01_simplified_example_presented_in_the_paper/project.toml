@@ -1,204 +1,108 @@
 # Example 01: the Canut catchment (Ille-et-Vilaine), the case of the HydroModPy paper.
 #
-# Steady state, 350 mm/year of recharge, a 50 m aquifer in five layers that
-# thicken with depth, K and Sy that fall with depth, seepage at the ground
-# surface, and particles that show where the seepage water comes from.
-# MODFLOW 6 solves the flow and its PRT tracks the particles.
-#
 #   hmp run project.toml
+#   python py1_run_and_plot.py
+#   python py2_without_a_toml.py
+#
+# Steady state under 350 mm/year of recharge, a 50 m aquifer in five layers that thicken with
+# depth, K and Sy that fall with depth, seepage at the ground surface, and particles that
+# show where the seepage water comes from. MODFLOW 6 solves the flow and its PRT tracks the
+# particles.
+
+[run]
+name = "canut_example_01"
+# No dates: one steady state, undated.
 
 [site]
 name = "canut"
 gauge = "CANUT"
+crs = "EPSG:2154"
+conditioning = "breach"
+outlet = [327816.965, 6777886.670]
+snap_window = "150 m"
+buffer = "10 %"
 
-[workflow]
-mode = "simulation"
-
-[simulation]
-name = "canut_example_01"
-description = "Canut catchment, steady state, five layers, K and Sy falling with depth, particle tracking."
-
-[[simulation.process]]
-id = "flow_main"
-kind = "flow"
-solvers = ["modflow6"]
-
-[[simulation.process]]
-id = "particles"
-kind = "transport"
-solvers = ["modflow6_prt"]
-
-# The catchment is cut out of a regional 75 m DEM, upstream of the outlet,
-# after the depressions of the DEM are breached. The domain is the box around
-# the catchment widened by 10 % of the square root of its area.
-[geographic]
-crs_project = "EPSG:2154"
-dem_correc_type = "breach"
-
-[geographic.catchment]
-kind = "from_outlet_coord"
-x_outlet = 327816.965
-y_outlet = 6777886.670
-snap_dist = "150 m"
-buff_area = "10% of sqrt(area)"
-
-# 50 m under the ground surface, in five layers. Each layer is 1.5 times
-# thicker than the one above it.
-[domain.depth_model]
-kind = "constant_thickness"
-thickness = "50 m"
-
-[domain.layers]
-genmtd_lay = "decay"
-nlay = 5
-lay_decay = 1.5
-
-# The mapped streams and the gauge are drawn on the figures and exported. The
-# model reads neither.
 [data]
-types = ["dem", "hydrography", "hydrometry"]
+dem = { sources = [{ source = "file", path = "../../data/dem/DEM_armorican_massif.tif" }] }
 
-[[data.dem.sources]]
-source = "file"
-path = "workspace:DEM_armorican_massif.tif"
-
+# The mapped streams and the gauge are drawn on the figures and exported. The model reads
+# neither.
 [[data.hydrography.sources]]
 source = "file"
-path = "workspace:canut_stream_network.gpkg"
+path = "../../data/hydrography/canut_stream_network.gpkg"
 
-[[data.hydrometry.sources]]
+[[data.discharge.sources]]
 source = "file"
-path = "workspace:."
+path = "../../data/hydrometry"
+stations = ["CANUT"]
 
-[flow]
-flow_regime = "steady"
-param_list = ["K", "Sy"]
-
-# A weathered and fractured bedrock: K and Sy fall as exp(-depth / 20 m), so
-# they halve every 14 m. Each layer reads them at the depth of its top.
-[flow.param.K.field]
-kind = "homogeneous"
-unit = "m/s"
-value = 2e-5
-
-[flow.param.K.field_vertical_profile]
-kind = "exponential"
-characteristic_depth = "20 m"
-depth_at = "top"
-
-[flow.param.Sy.field]
-kind = "homogeneous"
-unit = "-"
-value = 0.01
-
-[flow.param.Sy.field_vertical_profile]
-kind = "exponential"
-characteristic_depth = "20 m"
-depth_at = "top"
-
+[model]
+thickness = "50 m"
+# Five layers, each one 1.5 times thicker than the one above it.
+layers = { n = 5, growth = 1.5 }
 # Every cell drains at the ground surface. The conductance follows K,
 # C = K * cell area / 1 m.
-[flow.bc.drainage]
-enabled = true
-
+drain = true
 # 350 mm/year.
-[flow.sinks_sources.recharge]
-enabled = true
-units = "mm/day"
-values = [0.9589041096]
+recharge = "0.9589041096 mm/day"
 
-# One particle in each cell of the box, carried by the flow until it leaves
-# the aquifer, most of them in a seepage cell. The porosity is Sy at the top.
-[transport.modflow6_prt]
-release_zone = "domain"
+# A weathered and fractured bedrock: K and Sy fall as exp(-depth / 20 m), so they halve every
+# 14 m. Each layer reads them at the depth of its top.
+[model.K]
+value = "2e-5 m/s"
+profile = { depth = "20 m", read_at = "top" }
+
+[model.Sy]
+value = 0.01
+profile = { depth = "20 m", read_at = "top" }
+
+# One particle in each cell of the box, carried by the flow until it leaves the aquifer, most
+# of them in a seepage cell. The porosity is Sy at the top.
+[transport.particles]
+solver = "modflow6_prt"
 porosity = 0.01
-release_times = [0.0]
 stop_time = "1000 years"
 
-# The figures land in runs/canut_example_01/figures/. Each one that applies
-# and fails stops the run, so a broken figure cannot go unseen.
-[display]
+[figures]
 on_error = "raise"
 
-[[display.figure]]
-preset = "watershed_id_card"
-
-[[display.figure]]
-variable = "topography"
-overlays = ["mesh", "outline", "network", "outlet", "stations"]
-
-# K from west to east through the middle of the box, and Sy from north to
-# south. Both fall with depth.
-[[display.figure]]
-variable = "hydraulic_conductivity"
-type = "section"
-name = "conductivity_west_east"
-line = [[318900.0, 6776625.0], [328600.0, 6776625.0]]
-scale = "log"
-
-[[display.figure]]
-variable = "specific_yield"
-type = "section"
-name = "specific_yield_north_south"
-line = [[323775.0, 6779400.0], [323775.0, 6773850.0]]
-scale = "log"
-
-[[display.figure]]
-variable = "watertable_elevation"
-overlays = ["outline", "network"]
-
-[[display.figure]]
-variable = "watertable_depth"
-overlays = ["seepage", "outline"]
-limits = [0.0, 10.0]
-line = [[323850.0, 6779400.0], [323850.0, 6773850.0]]
-
+[figures.draw]
+id_card = {}
+topography = { figure = "map", variable = "ground_altitude", overlays = ["mesh", "outline", "streams", "outlet", "stations"] }
+# K from west to east through the middle of the box, and Sy from north to south. Both fall
+# with depth.
+conductivity_west_east = { figure = "section", variable = "hydraulic_conductivity", line = [[318900.0, 6776625.0], [328600.0, 6776625.0]], scale = "log" }
+specific_yield_north_south = { figure = "section", variable = "specific_yield", line = [[323775.0, 6779400.0], [323775.0, 6773850.0]], scale = "log" }
+water_table = { figure = "map", variable = "water_table_altitude", overlays = ["outline", "streams"] }
+water_table_depth = { figure = "map", variable = "water_table_depth", overlays = ["seepage", "outline"], limits = [0.0, 10.0], line = [[323850.0, 6779400.0], [323850.0, 6773850.0]] }
 # North to south through the catchment, on the dashed line of the map above.
-[[display.figure]]
-variable = "watertable_elevation"
-type = "section"
-name = "section_north_south"
-line = [[323850.0, 6779400.0], [323850.0, 6773850.0]]
-
-[[display.figure]]
-variable = "outflow_drain"
-overlays = ["outline", "network"]
-
-[[display.figure]]
-variable = "drain_accumulation_flux"
-scale = "log"
-overlays = ["outline"]
-
-[[display.figure]]
-preset = "particle_tracks"
-
-[[display.figure]]
-preset = "particle_tracks"
-name = "particle_tracks_over_travel_time"
-variable = "travel_time_to_exit"
-
-[[display.figure]]
-preset = "residence_time_distribution"
+section_north_south = { figure = "section", variable = "water_table_altitude", line = [[323850.0, 6779400.0], [323850.0, 6773850.0]] }
+drain_outflow = { figure = "map", variable = "drain_outflow", overlays = ["outline", "streams"] }
+drain_outflow_accumulated = { figure = "map", variable = "drain_outflow_accumulated", scale = "log", overlays = ["outline"] }
+particle_tracks = {}
+particle_tracks_over_travel_time = { figure = "travel_time" }
+residence_times = {}
 
 # What lands in runs/canut_example_01/exports/, ready for QGIS or a spreadsheet.
 
 # The catchment, its box and the mapped streams: GeoPackage.
 [[export]]
-variable = ["watershed", "watershed_box_buff", "hydrographic_network_reference"]
+variable = ["catchment", "catchment_box", "stream_network_observed"]
 
 # The DEM of the model: GeoTIFF.
 [[export]]
-variable = "watershed_dem"
+variable = "terrain/watershed_dem"
 
 # The water table, its depth, the seepage cells and the drain flow: one GeoTIFF each.
 [[export]]
-variable = ["watertable_elevation", "watertable_depth", "seepage_mask", "outflow_drain"]
+variable = ["water_table_altitude", "water_table_depth", "seepage_mask", "drain_outflow"]
 time = "first"
+format = "geotiff"
 
 # The water budget: CSV.
 [[export]]
-variable = "budget"
+variable = "budgets"
 
-# The particle tracks, one line per particle with its travel time in years: GeoPackage.
+# The particle tracks, one line per particle with its travel time in seconds: GeoPackage.
 [[export]]
 variable = "pathlines"

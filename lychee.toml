@@ -1,8 +1,8 @@
-# External link check of the built documentation (workflow docs-links.yml, weekly).
+# External link check of the built documentation (the `links` job of docs.yml, weekly).
 # Run it locally on a build:
 #   lychee --config lychee.toml docs/build/html
 
-# Only the web: the local links and anchors are checked by tools.docs.check_site.
+# Only the web: Sphinx checks the local links and anchors with -W.
 scheme = ["https", "http"]
 no_progress = true
 # One answer is kept for a week, so a weekly run asks each address once.
