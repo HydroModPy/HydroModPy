@@ -1,0 +1,56 @@
+# Steady Boussinesq on a strip: the oracle case `projects/regression_fast_boussinesq`
+# (v2 at 74654eb1d). The synthetic site needs no terrain engine; the mesh is the precomputed
+# triangle bundle kept beside the project, so the cells are the ones the v2 solved.
+#
+#   played by tests/regression/test_signatures.py
+
+[run]
+name = "boussinesq_steady"
+start = 2000-01-01
+end = 2000-01-01
+step = "1 day"
+outside_record = "ignore"
+precision = "exact"
+regime = "steady"
+
+[study]
+title = "Fast steady Boussinesq regression on a precomputed strip bundle"
+
+[site]
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+
+[site.synthetic]
+size = [400.0, 30.0]
+cells = [40, 3]
+corner = [0.0, 0.0]
+shape = "flat"
+base_elevation = 20.0
+
+[mesh]
+engine = "triangle"
+path = "mesh_bundle/mesh_2d.msh"
+
+[model]
+thickness = 20.0
+initial = { head = "6.0 m" }
+recharge = { steady_rate = "mean", value = 3.472222222222222e-08, unit = "m/s" }
+
+[model.zones]
+k_bands = { names = ["zone_1", "zone_2", "zone_3"], x = ["30.0 %", "70.0 %"] }
+
+[model.K]
+zones = "k_bands"
+values = { zone_1 = "0.0002 m/s", zone_2 = "5e-05 m/s", zone_3 = "0.0001 m/s" }
+
+[model.boundaries]
+west = { value = 5.0, unit = "m" }
+east = { value = 5.0, unit = "m" }
+
+[solver]
+name = "boussinesq"
+engine = "scipy_sparse"
+surface = "regularized_partition"
+
+[transport]

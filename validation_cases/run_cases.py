@@ -1,318 +1,151 @@
-"""Batch runner for analytical validation-case ``run_case.py`` scripts."""
+"""Play the validation cases and print their errors against their limits.
+
+    python -m validation_cases.run_cases                          # everything
+    python -m validation_cases.run_cases --case dupuit_fixed_head_1d --label modflow6
+    python -m validation_cases.run_cases --jobs 8 --write         # and update results.json
+
+`results.json` is what the validation page of the documentation reads. The exit code is 1 when a
+case passes a limit, 0 otherwise. A solver this machine lacks is skipped and named. `--write` keeps
+the rows of the pairs that were not played.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import multiprocessing
+import os
+import shutil
 import sys
-import time
-from dataclasses import dataclass
-from datetime import UTC, datetime, timezone
+import uuid
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from validation_cases.shared.case_records import SOLVER_ORDER
-from validation_cases.shared.loaders import load_case_metadata
+import numpy as np
 
-PACKAGE_ROOT = Path(__file__).resolve().parent
-ANALYTICAL_ROOT = PACKAGE_ROOT / "analytical"
-REPO_ROOT = PACKAGE_ROOT.parent
+from hydromodpy.errors import HmpError
+from hydromodpy.platform import bin_dir, binary_name, binary_version
+from validation_cases.cases import CASES
+from validation_cases.grid import Variant, binaries_of, play, variants
 
+RESULTS = Path(__file__).with_name("results.json")
 
-@dataclass(frozen=True)
-class ValidationCaseRun:
-    """One runnable analytical validation case."""
-
-    module_name: str
-    run_case_path: Path
-    regime: str
-    supported_solvers: tuple[str, ...]
+CURVE_POINTS = 60
+"""Most points of a curve kept in results.json: enough for a figure as wide as a page."""
 
 
-@dataclass(frozen=True)
-class ValidationCaseExecution:
-    """Outcome recorded for one executed validation case."""
+def main(arguments: list[str] | None = None) -> int:
+    """Play the cases the arguments ask for and return the exit code."""
+    labels = sorted({label for case in CASES.values() for label in case.limits})
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("--case", nargs="*", choices=sorted(CASES), help="the cases, default all")
+    parser.add_argument(
+        "--label", nargs="*", choices=labels, help="the solver columns, default all"
+    )
+    parser.add_argument("--jobs", type=int, default=1, help="cases played at the same time")
+    parser.add_argument("--no-order", action="store_true", help="play the cell size h alone")
+    parser.add_argument("--folder", type=Path, default=Path.home() / ".cache" / "hmp-validation")
+    parser.add_argument("--write", action="store_true", help="write results.json")
+    asked = parser.parse_args(arguments)
 
-    case: ValidationCaseRun
-    command: tuple[str, ...]
-    returncode: int
-    duration_seconds: float
-
-
-def _normalize_solver_names(metadata: dict) -> tuple[str, ...]:
-    """Extract supported solver names from one case metadata mapping."""
-    config_files = metadata.get("config_files")
-    if isinstance(config_files, dict) and config_files:
-        solvers = sorted({str(key).strip().lower() for key in config_files if str(key).strip()})
-        if solvers:
-            return tuple(solvers)
-
-    default_solver = str(metadata.get("default_solver", "modflow_nwt")).strip().lower()
-    return (default_solver,) if default_solver else ("modflow_nwt",)
-
-
-def discover_validation_cases(package_root: Path = PACKAGE_ROOT) -> list[ValidationCaseRun]:
-    """Discover launcher-backed analytical validation cases."""
-    analytical_root = package_root / "analytical"
-    repo_root = package_root.parent
-    discovered: list[ValidationCaseRun] = []
-
-    for run_case_path in sorted(analytical_root.rglob("run_case.py")):
-        case_dir = run_case_path.parent
-        metadata = load_case_metadata(case_dir)
-        regime = str(metadata.get("regime", "")).strip().lower()
-        if regime not in {"steady", "transient"}:
-            continue
-
-        module_name = ".".join(run_case_path.relative_to(repo_root).with_suffix("").parts)
-        discovered.append(
-            ValidationCaseRun(
-                module_name=module_name,
-                run_case_path=run_case_path,
-                regime=regime,
-                supported_solvers=_normalize_solver_names(metadata),
-            )
-        )
-
-    return discovered
-
-
-def filter_validation_cases(
-    cases: list[ValidationCaseRun],
-    *,
-    solver: str,
-    regime: str,
-) -> list[ValidationCaseRun]:
-    """Filter discovered cases by solver support and regime."""
-    normalized_solver = str(solver).strip().lower()
-    normalized_regime = str(regime).strip().lower()
-
-    if normalized_regime not in {"steady", "transient", "both"}:
-        raise ValueError(f"Unsupported regime: {regime}")
-
-    filtered = [
-        case
-        for case in cases
-        if normalized_solver in case.supported_solvers
-        and (normalized_regime == "both" or case.regime == normalized_regime)
+    folder = asked.folder / uuid.uuid4().hex[:8]
+    pairs = [
+        (case_id, variant, folder / f"{case_id}__{variant.label}", not asked.no_order)
+        for case_id in asked.case or sorted(CASES)
+        for variant in variants(CASES[case_id])
+        if not asked.label or variant.label in asked.label
     ]
-    return sorted(filtered, key=lambda case: case.module_name)
+    rows = []
+    # numpy reads the number of threads when it loads, so each worker is a new Python
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    fresh = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(asked.jobs, mp_context=fresh) as pool:
+        for row in pool.map(play_one, pairs):
+            print(sentence(row), flush=True)
+            rows.append(row)
+    shutil.rmtree(folder, ignore_errors=True)
+    if asked.write:
+        write(rows)
+    failed = [row for row in rows if row.get("faults")]
+    print(f"{len(rows)} played or skipped, {len(failed)} failed")
+    return 1 if failed else 0
 
 
-def build_run_command(
-    case: ValidationCaseRun,
-    *,
-    python_executable: Path,
-    solver: str,
-    timeout: int,
-    show_plot: bool,
-) -> list[str]:
-    """Build the subprocess command for one validation case."""
-    return [
-        str(python_executable),
-        str(case.run_case_path),
-        "--solver",
-        str(solver),
-        "--timeout",
-        str(int(timeout)),
-        "--show" if show_plot else "--no-show",
-    ]
+def play_one(pair: tuple[str, Variant, Path, bool]) -> dict:
+    """Play one case on one solver, and remove what it wrote. An error of the solver is a fault."""
+    case_id, variant, folder, order = pair
+    head = {"case": case_id, "label": variant.label}
+    if variant.missing:
+        return head | {"skipped": variant.missing}
+    try:
+        return play(CASES[case_id], variant, folder, order)
+    except HmpError as error:
+        return head | {"faults": [str(error)]}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI parser for the validation batch runner."""
-    parser = argparse.ArgumentParser(
-        description="Run analytical validation cases sequentially through their run_case.py scripts."
-    )
-    parser.add_argument(
-        "--solver",
-        choices=SOLVER_ORDER,
-        required=True,
-        help="Solver variant to pass to each compatible validation case.",
-    )
-    parser.add_argument(
-        "--regime",
-        choices=("steady", "transient", "both"),
-        default="both",
-        help="Subset of validation cases to run.",
-    )
-    parser.add_argument(
-        "--python",
-        type=Path,
-        default=Path(sys.executable),
-        help="Python executable used to launch each case.",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=int,
-        default=1800,
-        help="Per-case launcher timeout forwarded to run_case.py.",
-    )
-    parser.add_argument(
-        "--list",
-        action="store_true",
-        help="List the selected cases without executing them.",
-    )
-    parser.add_argument(
-        "--report-json",
-        type=Path,
-        default=None,
-        help="Optional JSON report path written after execution.",
-    )
-    parser.set_defaults(show_plot=True, continue_on_error=True)
-    parser.add_argument(
-        "--show",
-        dest="show_plot",
-        action="store_true",
-        help="Open the matplotlib window for each case.",
-    )
-    parser.add_argument(
-        "--no-show",
-        dest="show_plot",
-        action="store_false",
-        help="Disable interactive figure display.",
-    )
-    parser.add_argument(
-        "--stop-on-error",
-        dest="continue_on_error",
-        action="store_false",
-        help="Stop the batch as soon as one case fails.",
-    )
-    return parser
+def sentence(row: dict) -> str:
+    """One line per case: its errors, its order and what failed."""
+    name = f"{row['case']} on {row['label']}"
+    if "skipped" in row:
+        return f"skip {name}: {row['skipped']}"
+    state = "FAIL" if row["faults"] else "ok  "
+    if "errors" not in row:
+        return f"{state} {name}: {row['faults'][0]}"
+    errors = ", ".join(f"{k} {v:.3g}" for k, v in row["errors"].items())
+    order = "" if row["order"] is None else f", order {row['order']:.2f}"
+    faults = "".join(f"\n       {fault}" for fault in row["faults"])
+    return f"{state} {name}: {errors}{order} ({row['seconds']:.0f} s){faults}"
 
 
-def _print_case_list(cases: list[ValidationCaseRun]) -> None:
-    """Print one concise case inventory."""
-    for case in cases:
-        solvers = ",".join(case.supported_solvers)
-        print(f"{case.regime:<9} {solvers:<20} {case.module_name}")
+def write(rows: list[dict]) -> None:
+    """Put the played rows in results.json, over the ones of the same case and solver.
+
+    A case that raised is kept with its fault, so the page never shows the result of an older run.
+    """
+    old = json.loads(RESULTS.read_text(encoding="utf-8"))["rows"] if RESULTS.is_file() else []
+    kept = {(row["case"], row["label"]): row for row in old if row["label"] in limits_of(row)}
+    for row in rows:
+        if "skipped" not in row:
+            kept[row["case"], row["label"]] = shortened(row) if "errors" in row else row
+    lines = ",\n".join(json.dumps(kept[key]) for key in sorted(kept))  # one row, one line of a diff
+    RESULTS.write_text(f'{{"rows": [\n{lines}\n]}}\n', encoding="utf-8")
 
 
-def build_execution_report(
-    *,
-    solver: str,
-    regime: str,
-    show_plot: bool,
-    selected_cases: list[ValidationCaseRun],
-    executions: list[ValidationCaseExecution],
-) -> dict[str, object]:
-    """Build one JSON-serializable summary for one batch execution."""
-    failures = [item for item in executions if int(item.returncode) != 0]
-    total_duration_seconds = float(sum(float(item.duration_seconds) for item in executions))
+def limits_of(row: dict) -> dict:
+    """The limits of the case of a row by solver, empty for a case that is gone."""
+    return CASES[row["case"]].limits if row["case"] in CASES else {}
+
+
+def shortened(row: dict) -> dict:
+    """A row with four digits per number, a short curve and the version of its programs."""
+    points = len(row["curve"]["x"])
+    kept = np.unique(np.linspace(0, points - 1, min(points, CURVE_POINTS)).astype(int))
+    curve = {
+        key: values if key == "axes" else [float(f"{values[i]:.6g}") for i in kept]
+        for key, values in row["curve"].items()
+    }
+    rounded = {
+        key: {k: float(f"{v:.4g}") for k, v in row[key].items()}
+        for key in ("errors", "errors_h2")
+        if row[key] is not None
+    }
+    order = None if row["order"] is None else round(row["order"], 2)
+    programs = {
+        stem: binary_version(bin_dir() / binary_name(stem))
+        for stem in binaries_of(row["solver"], CASES[row["case"]])
+        if not stem.startswith("lib")
+    }
     return {
-        "schema_version": "validation_batch_report_v1",
-        "generated_at_utc": datetime.now(UTC).isoformat(),
-        "solver": str(solver),
-        "regime": str(regime),
-        "show_plot": bool(show_plot),
-        "selected_case_count": len(selected_cases),
-        "executed_case_count": len(executions),
-        "completed_case_count": len(executions) - len(failures),
-        "failed_case_count": len(failures),
-        "all_passed": len(failures) == 0 and len(executions) == len(selected_cases),
-        "total_duration_seconds": total_duration_seconds,
-        "cases": [
-            {
-                "module_name": item.case.module_name,
-                "run_case_path": str(item.case.run_case_path),
-                "regime": item.case.regime,
-                "supported_solvers": list(item.case.supported_solvers),
-                "returncode": int(item.returncode),
-                "duration_seconds": round(float(item.duration_seconds), 6),
-                "command": list(item.command),
-            }
-            for item in executions
-        ],
+        **row,
+        **rounded,
+        "order": order,
+        "curve": curve,
+        "programs": programs,
+        "seconds": round(row["seconds"]),
     }
 
 
-def write_execution_report(path: Path, report: dict[str, object]) -> None:
-    """Serialize one batch execution report to disk."""
-    resolved = Path(path).expanduser().resolve()
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    resolved.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
-
-
-def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for sequential validation-case execution."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    selected_cases = filter_validation_cases(
-        discover_validation_cases(),
-        solver=str(args.solver),
-        regime=str(args.regime),
-    )
-    if not selected_cases:
-        parser.error("No validation cases matched the selected solver/regime.")
-
-    print(
-        f"Selected {len(selected_cases)} case(s) for solver={args.solver} "
-        f"regime={args.regime} show={bool(args.show_plot)}"
-    )
-    if args.list:
-        _print_case_list(selected_cases)
-        return 0
-
-    executions: list[ValidationCaseExecution] = []
-    for index, case in enumerate(selected_cases, start=1):
-        print("")
-        print(f"[{index}/{len(selected_cases)}] {case.module_name}")
-        command = build_run_command(
-            case,
-            python_executable=Path(args.python),
-            solver=str(args.solver),
-            timeout=int(args.timeout),
-            show_plot=bool(args.show_plot),
-        )
-        start_time = time.perf_counter()
-        completed = subprocess.run(command, cwd=REPO_ROOT, check=False)
-        duration_seconds = float(time.perf_counter() - start_time)
-        executions.append(
-            ValidationCaseExecution(
-                case=case,
-                command=tuple(command),
-                returncode=int(completed.returncode),
-                duration_seconds=duration_seconds,
-            )
-        )
-        if completed.returncode != 0:
-            print(f"Case failed with exit code {completed.returncode}: {case.module_name}")
-            if args.report_json is not None:
-                report = build_execution_report(
-                    solver=str(args.solver),
-                    regime=str(args.regime),
-                    show_plot=bool(args.show_plot),
-                    selected_cases=selected_cases,
-                    executions=executions,
-                )
-                write_execution_report(Path(args.report_json), report)
-            if not bool(args.continue_on_error):
-                break
-
-    report = build_execution_report(
-        solver=str(args.solver),
-        regime=str(args.regime),
-        show_plot=bool(args.show_plot),
-        selected_cases=selected_cases,
-        executions=executions,
-    )
-    failures = [item for item in executions if int(item.returncode) != 0]
-    if args.report_json is not None:
-        write_execution_report(Path(args.report_json), report)
-
-    print("")
-    print(
-        f"Completed {len(executions) - len(failures)}/{len(selected_cases)} case(s) "
-        f"for solver={args.solver}"
-    )
-    if failures:
-        print("Failed cases:")
-        for execution in failures:
-            print(execution.case.module_name)
-        return 1
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

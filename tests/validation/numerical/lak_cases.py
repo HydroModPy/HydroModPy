@@ -29,7 +29,7 @@ from hydromodpy.model.transfers import Transfer
 from hydromodpy.solvers import mf6, solve
 from hydromodpy.time import TimeAxis
 
-DATA_ROOT = Path(__file__).parents[3] / "validation_cases/numerical/transient"
+DATA_ROOT = Path(__file__).with_name("data")
 """Folder of the case data files: the Plainfield abacus and the two p02 lake maps."""
 
 FEET_TO_M = 0.3048
@@ -610,7 +610,7 @@ GRID_EQUIVALENCE_TOLERANCES = {
 
 def pleasant_abacus() -> list[tuple[float, float, float]]:
     """The Plainfield stage/volume/area table, thinned every 10 rows."""
-    path = DATA_ROOT / "lak_pleasant_transient/data/stage_area_volume.csv"
+    path = DATA_ROOT / "stage_area_volume.csv"
     with path.open("r", encoding="utf-8", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["name"] == "Plainfield"]
     rows.sort(key=lambda r: float(r["stage"]))
@@ -1012,7 +1012,7 @@ P02_TOLERANCES = {
 
 def p02_lake_maps() -> tuple[np.ndarray, np.ndarray]:
     """The two lake maps of layers 0 and 1, 0-based lake numbers, -1 outside."""
-    data = DATA_ROOT / "sfr_lak_mvr/data"
+    data = DATA_ROOT
     a = np.loadtxt(data / "lakes-01.txt", dtype=int)
     b = np.loadtxt(data / "lakes-02.txt", dtype=int)
     return a - 1, b - 1

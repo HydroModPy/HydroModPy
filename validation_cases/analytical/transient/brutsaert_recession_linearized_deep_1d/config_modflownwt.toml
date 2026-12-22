@@ -1,9 +1,0 @@
-
-[workflow]
-mode = "simulation"
-
-[[simulation.process]]
-solvers = ["modflow_nwt"]
-
-[domain.layers]
-nlay = 1

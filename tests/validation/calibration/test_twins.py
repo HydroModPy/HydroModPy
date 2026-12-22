@@ -22,11 +22,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from twins import CASES, build_brutsaert, calibrate, check, errors_of  # noqa: E402
-
-from hydromodpy.calibration import Parameter, search  # noqa: E402
+from hydromodpy.calibration import Parameter, search
+from tests.validation.calibration.twins import CASES, build_brutsaert, calibrate, check, errors_of
 
 NOISE_FREE = (
     "dupuit",
@@ -181,7 +178,7 @@ def test_a_search_started_at_the_truth_stays_there(scratch) -> None:
     The cost at the truth is the round-off of the solver, so after three evaluations of the
     simplex the best cost and the error on K are at machine precision.
     """
-    from twins import build_dupuit
+    from tests.validation.calibration.twins import build_dupuit
 
     twin = CASES["dupuit"]
     built = build_dupuit(scratch / "closure")

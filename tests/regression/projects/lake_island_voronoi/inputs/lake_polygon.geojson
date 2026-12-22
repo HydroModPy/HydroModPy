@@ -1,0 +1,44 @@
+{
+ "type": "FeatureCollection",
+ "crs": {
+  "type": "name",
+  "properties": {
+   "name": "urn:ogc:def:crs:EPSG::2154"
+  }
+ },
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "lake_id": "reservoir"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       260.0,
+       260.0
+      ],
+      [
+       360.0,
+       260.0
+      ],
+      [
+       360.0,
+       340.0
+      ],
+      [
+       260.0,
+       340.0
+      ],
+      [
+       260.0,
+       260.0
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

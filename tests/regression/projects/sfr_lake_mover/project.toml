@@ -1,0 +1,82 @@
+# Streams with a mover into a lake: the oracle case `projects/sfr_cheze_e2e/sfr_cheze_e2e_`
+# (v2 at 74654eb1d), where the SFR network of the Cheze valley feeds the reservoir res0
+# through a mover. The river network is drawn from the DEM, which drives the Whitebox native
+# binding, so this project is marked whitebox and runs alone, never under xdist.
+#
+#   played by tests/regression/test_signatures.py
+
+[run]
+name = "sfr_lake_mover"
+start = 2003-01-01
+end = 2003-12-26
+step = "30 day"
+outside_record = "ignore"
+regime = "transient"
+
+[site]
+name = "cheze"
+crs = "EPSG:2154"
+terrain_engine = "whitebox_workflows"
+conditioning = "fill"
+extent = "box"
+outlet = [300037.5, 6701262.5]
+snap_window = 60.0
+snap_to = "largest_accumulation"
+buffer = "10 % of area"
+streams = { threshold = "0.1 km2" }
+
+[[data.dem.sources]]
+source = "file"
+path = "inputs/dem_valley.tif"
+
+[[data.lake_abacus.sources]]
+source = "file"
+path = "inputs/lake_abacus.csv"
+lake_id = "res0"
+
+[[data.lake_geometry.sources]]
+source = "file"
+path = "inputs/lake_geometry.gpkg"
+
+[[data.recharge.sources]]
+source = "synthetic"
+values = [2.0, 2.0, 2.0, 1.5, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0]
+freq = "MS"
+
+[mesh]
+engine = "regular"
+shape = [30, 30]
+
+[model]
+thickness = 30.0
+layers = 2
+K = { value = 5e-05 }
+Ss = { value = 1e-06 }
+Sy = { value = 0.05 }
+initial = "top"
+drain = {}
+recharge = { steady_rate = "mean" }
+
+[model.lakes.res0]
+bed_leakance = 1e-10
+initial_stage = "93.0 m"
+withdrawal = 0.0004
+
+[[model.lakes.res0.outlets]]
+type = "weir"
+crest = "94.0 m"
+width = "5.0 m"
+
+[model.streams.net0]
+bed_K = 1e-05
+bed_thickness = "1.0 m"
+outflow_to_lake = "res0"
+width = "2.0 m"
+manning = 0.035
+outlet_keepout = "100.0 m"
+runoff = 0.002
+
+[solver]
+name = "modflow6"
+
+[transport]

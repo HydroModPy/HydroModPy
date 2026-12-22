@@ -22,10 +22,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from hydromodpy.config.load import load  # noqa: E402
-from tests.small_project import TEXT, small, small_file  # noqa: E402
+from hydromodpy.config.load import load
+from tests.small_project import TEXT, small, small_file
 
 K_TRUE_M_S = 6.0e-6
 """The conductivity of the truth run the map is drawn from."""

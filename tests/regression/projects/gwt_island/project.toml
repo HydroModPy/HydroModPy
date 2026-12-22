@@ -1,0 +1,59 @@
+# Solute transport (GWT) on the synthetic island: the oracle case
+# `projects/island_gwt/gwt` (v2 at 74654eb1d), MODFLOW 6 flow with a GWT NO3 transport,
+# first-order decay. The site is synthetic, so no terrain engine runs.
+#
+#   played by tests/regression/test_signatures.py
+
+[run]
+name = "gwt_island"
+start = 2003-01-01
+end = 2003-03-31
+step = "1 month"
+outside_record = "ignore"
+precision = "exact"
+regime = "transient"
+first_period = "steady"
+
+[site]
+name = "island"
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+
+[site.synthetic]
+size = [610.0, 610.0]
+cells = [31, 31]
+corner = [0.0, 0.0]
+shape = "radial_island"
+base_elevation = -1.0
+island_radius = 200.0
+crest_elevation = 12.0
+
+[data]
+sea_level = { sources = [{ source = "constant", value = 0.0 }] }
+
+[mesh]
+engine = "regular"
+
+[model]
+bottom = -5.0
+layers = 1
+K = { value = 5e-06 }
+Sy = { value = 0.1 }
+Ss = { value = 1e-05 }
+drain = {}
+recharge = { values = [1.0, 4.0, 2.0], unit = "mm/day" }
+
+[model.boundaries]
+ocean = { level = "mean" }
+
+[solver]
+name = "modflow6"
+
+[transport.NO3]
+solver = "modflow6_gwt"
+initial_concentration = 0.1
+recharge_concentration = [0.0, 0.05, 0.05]
+diffusion = 1e-10
+react_order = 1
+decay_rate = "1.585489599e-08 1/s"

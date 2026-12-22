@@ -8,16 +8,10 @@ in log-log space. The slope of that regression is the empirical order.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from flow_helpers import assert_metric_below  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -68,8 +62,4 @@ def run_mms_convergence(
 
 def assert_order(result: ConvergenceResult, expected: float, half_width: float, label: str) -> None:
     """Assert ``|p - expected| < half_width``."""
-    assert_metric_below(
-        f"Distance of the observed order from {expected:g}",
-        abs(result.order - expected),
-        half_width,
-    )
+    assert abs(result.order - expected) < half_width, f"{label}: order {result.order:.3f}"

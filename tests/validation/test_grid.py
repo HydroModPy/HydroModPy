@@ -1,66 +1,33 @@
-"""Validation grid pytest entry: every declared case on every compatible solver and mesh.
+"""Every validation case, on every solver and mesh its limits name.
 
-One test per ``(case, solver, mesh)`` pair. Each pair runs at its reference cell size ``h``
-and at ``h / 2`` through the public API (``Model``, ``hydromodpy.solvers.solve``), writes
-its errors against the closed-form solution of the case to
-``HMP_TEST_SCRATCH_ROOT/validation_grid/<case>__<label>.json``, and checks that the
-convergence order ``log2(e_h / e_{h/2})`` is positive whenever the error lies above
-solver closure. Pairs whose binary or engine is missing are skipped explicitly.
+The case is played at its cell size h and at h / 2 (`validation_cases/grid.py`). It fails when an
+error at h passes its limit, when the water balance does not close, or when the error does not
+fall fast enough with the cell size.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from cases import CASES  # noqa: E402
-from grid import play, variants  # noqa: E402
+from validation_cases.cases import CASES
+from validation_cases.grid import PETSC_LABEL, play, variants
 
 
-def _params() -> list:
-    """Build parametrized ``(case_id, variant)`` test items with fast/slow/petsc markers."""
-    params = []
-    for case_id in sorted(CASES):
-        case = CASES[case_id]
+def rows() -> list:
+    """One test per case and solver column."""
+    out = []
+    for case_id, case in sorted(CASES.items()):
         for variant in variants(case):
             marks = [pytest.mark.slow if case.slow else pytest.mark.fast]
-            if variant.label == "boussinesq":
-                marks.append(pytest.mark.petsc)
-            params.append(
-                pytest.param(case_id, variant, id=f"{case_id}__{variant.label}", marks=marks)
-            )
-    return params
+            marks += [pytest.mark.petsc] * (variant.label == PETSC_LABEL)
+            out.append(pytest.param(case, variant, id=f"{case_id}-{variant.label}", marks=marks))
+    return out
 
 
-@pytest.mark.validation
 @pytest.mark.analytical
-@pytest.mark.parametrize(("case_id", "variant"), _params())
-def test_case_converges_on_one_solver_and_mesh(case_id: str, variant, scratch) -> None:
-    """Error at h stays within its declared tolerance and decreases when h is halved."""
+@pytest.mark.parametrize(("case", "variant"), rows())
+def test_the_error_stays_under_its_limit(case, variant, scratch) -> None:
     if variant.missing:
         pytest.skip(variant.missing)
-    case = CASES[case_id]
-    payload = play(case, variant, scratch)
-    errors_h = payload["errors"]
-    errors_h2 = payload["errors_h2"]
-    order = payload["order"]
-    order_str = "exact" if order is None else f"{order:.3f}"
-    print(
-        f"{case_id} {variant.label} h={payload['h']:g}: "
-        + ", ".join(f"{k}={v:.6g}" for k, v in sorted(errors_h.items()))
-        + " | h/2: "
-        + ", ".join(f"{k}={v:.6g}" for k, v in sorted(errors_h2.items()))
-        + f" | order {order_str}"
-    )
-    for name, value in sorted(errors_h.items()):
-        assert np.isfinite(value), f"{case_id}__{variant.label}: {name} is not finite"
-    if order is not None:
-        assert order > 0.0, (
-            f"{case_id}__{variant.label}: order {order:.3f} on {case.primary} "
-            f"is not positive ({errors_h[case.primary]:.6g} at h, {errors_h2[case.primary]:.6g} at h/2)"
-        )
+    result = play(case, variant, scratch)
+    assert result["faults"] == [], f"{result['errors']}, order {result['order']}"

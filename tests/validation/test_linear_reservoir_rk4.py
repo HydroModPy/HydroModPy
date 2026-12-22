@@ -19,6 +19,8 @@ from hydromodpy.call import Call
 from hydromodpy.solvers import Sim, reservoir
 from hydromodpy.solvers.reservoir import integrate
 
+pytestmark = pytest.mark.fast
+
 DAY_S = 86400.0
 TAU_S = 30.0 * DAY_S
 RK4_TOLERANCE = 1.0e-4

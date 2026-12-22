@@ -1,0 +1,73 @@
+# A Voronoi mesh with a lake, a cutoff wall (barrier) and a well on the synthetic island:
+# the oracle case `projects/lake_island/a6_lake_and_wall` (v2 at 74654eb1d, solved there on
+# a triangle mesh), meshed here by the voronoi engine with the lake refinement. The input
+# files beside the project are the ones the v2 case read.
+#
+#   played by tests/regression/test_signatures.py
+
+[run]
+name = "lake_island_voronoi"
+start = 2003-01-01
+end = 2003-03-31
+step = "1 month"
+outside_record = "ignore"
+regime = "transient"
+first_period = "steady"
+
+[site]
+name = "island"
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+
+[site.synthetic]
+size = [610.0, 610.0]
+cells = [31, 31]
+corner = [0.0, 0.0]
+shape = "radial_island"
+base_elevation = -1.0
+island_radius = 200.0
+crest_elevation = 12.0
+
+[data]
+lake_bathymetry = { sources = [{ source = "file", path = "inputs/lake_bathymetry.tif" }] }
+lake_geometry = { sources = [{ source = "file", path = "inputs/lake_polygon.geojson" }] }
+sea_level = { sources = [{ source = "constant", value = 0.0 }] }
+
+[[data.lake_abacus.sources]]
+source = "file"
+path = "inputs/lake_abacus.csv"
+lake_id = "reservoir"
+
+[mesh]
+engine = "voronoi"
+cell_size = 60.0
+lakes = { cell_size = 30.0, dam_cell_size = 15.0, dam_buffer = 60.0 }
+
+[model]
+layers = 2
+K = { value = 5e-06 }
+Sy = { value = 0.1 }
+Ss = { value = 1e-05 }
+drain = {}
+recharge = { values = [1.0, 4.0, 2.0], unit = "mm/day" }
+
+[model.boundaries]
+ocean = { level = "mean" }
+
+[model.wells.W1]
+at = [180.0, 300.0]
+rate = { value = -0.0001, unit = "m3/s" }
+
+[model.lakes.reservoir]
+bed_leakance = 1e-06
+cutoff_wall = { line = "inputs/cutoff_wall.csv", depth = [2.0], K = 1e-12, thickness = 1.0 }
+initial_stage = "10.0 m"
+
+[model.barriers]
+dam = { line = "inputs/barrier.gpkg", depth = [2.0], K = 1e-12, thickness = 1.0 }
+
+[solver]
+name = "modflow6"
+
+[transport]

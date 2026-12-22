@@ -1,0 +1,675 @@
+{
+ "projects": {
+  "boussinesq_steady": {
+   "numbers": {
+    "budget_constant_head": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.00040625048976434814
+    },
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.00040624999999999993
+    },
+    "budget_surface_excess": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -9.065529128471861e-138
+    },
+    "budget_well": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 240.0
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 9.065529128471861e-138
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 6.140780949696356
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 5.656105126366858
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 5.0
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 1.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 13.865253341442154
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 14.334442379258107
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 14.929829557880595
+    }
+   },
+   "oracle_case": "projects/regression_fast_boussinesq/simulation_regression_fast_boussinesq"
+  },
+  "gwt_island": {
+   "numbers": {
+    "budget_constant_head": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.003614592893784818
+    },
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0040188186540155236
+    },
+    "budget_storage_elastic": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -3.8646929236243573e-07
+    },
+    "budget_storage_yield": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.0004038945787850628
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 961.0
+    },
+    "concentration_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "kg/m3",
+     "value": 0.08860942260001875
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 6.9593915953133685
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 1.370116159808653
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 4.9860183130880005
+    }
+   },
+   "oracle_case": "projects/island_gwt/gwt"
+  },
+  "lake_island_voronoi": {
+   "numbers": {
+    "budget_constant_head": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": -0.0038513163576485375
+    },
+    "budget_drain": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": -3.923020144754721e-05
+    },
+    "budget_lake": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": -8.163679554415772e-05
+    },
+    "budget_recharge": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": 0.004224680365929532
+    },
+    "budget_storage_elastic": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": -6.198815715147707e-07
+    },
+    "budget_storage_yield": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": -0.00015197582077353298
+    },
+    "budget_well": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.0001
+    },
+    "cells": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "1",
+     "value": 423.0
+    },
+    "discharge_mean": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m3/s",
+     "value": 3.923020144754721e-05
+    },
+    "head_max": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m",
+     "value": 1.69091796875
+    },
+    "head_mean": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m",
+     "value": 0.5721747619219315
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "stage_mean": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m",
+     "value": 1.2900893245334517
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p50": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m",
+     "value": 5.022800396080084
+    },
+    "wtd_p95": {
+     "from": "target",
+     "note": "voronoi mesh: the v2 case ran a triangle mesh, the numbers are the target's",
+     "unit": "m",
+     "value": 10.21720625014525
+    }
+   },
+   "oracle_case": "projects/lake_island/a6_lake_and_wall"
+  },
+  "mf6_transient": {
+   "numbers": {
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.05137146819237263
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.060011574074074085
+    },
+    "budget_storage_elastic": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 7.614463184221927e-11
+    },
+    "budget_storage_yield": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.00023101292207245938
+    },
+    "budget_well": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.008873456790123453
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3600.0
+    },
+    "concentration_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "kg/m3",
+     "value": 0.08029913157224655
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.03538113549202023
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 127.177734375
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 117.54573822021484
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 91.0361328125
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.027430818256727562
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 4.291264391459627
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 7.962738075656017
+    }
+   },
+   "oracle_case": "projects/regression_fast_mf6/example_12_launcher_fast"
+  },
+  "nwt_transient": {
+   "numbers": {
+    "budget_constant_head": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.05138014120529988
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.06001157817081548
+    },
+    "budget_storage": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0003495231581607766
+    },
+    "budget_well": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.008873456545795003
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3600.0
+    },
+    "concentration_mean": {
+     "from": "target",
+     "note": "MT3DMS mean concentration is the target's: decay is per day as the v2 MT3DMS clock was days, and the v2 wrote its own prsity array (the Sy profile) as porosity while the target takes porosity from the TOML (DECISIONS.md, Solutes); v2 mean 0.0249 kg/m3, reported in REPORT.md",
+     "unit": "kg/m3",
+     "value": 0.07855601851586942
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.03538659602903257
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 127.1806640625
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 117.546630859375
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 91.0361328125
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.02738952636718764
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 4.2905426025390625
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 7.961083602905268
+    }
+   },
+   "oracle_case": "projects/regression_fast_nwt/example_12_launcher_fast"
+  },
+  "prt_island": {
+   "numbers": {
+    "budget_constant_head": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.003614592893784818
+    },
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0040188186540155236
+    },
+    "budget_storage_elastic": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -3.8646929236243573e-07
+    },
+    "budget_storage_yield": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.0004038945787850628
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 961.0
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 6.9593915953133685
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 1.370116159808653
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 3.0
+    },
+    "travel_time_median": {
+     "from": "target",
+     "note": "median travel time is the target's: the v2 released 3 particles per cell (2883), the target one per cell (961)",
+     "unit": "s",
+     "value": 17873774.14491415
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 4.9860183130880005
+    }
+   },
+   "oracle_case": "projects/transport_mf6_prt/mf6_prt"
+  },
+  "sfr_lake_mover": {
+   "numbers": {
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -4.667632982056392e-10
+    },
+    "budget_drain_to_mover": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.034209940869992836
+    },
+    "budget_lake": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -3.980786146631984e-05
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.07154537108481705
+    },
+    "budget_storage_elastic": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 9.862822158704966e-07
+    },
+    "budget_storage_yield": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.002924388401131931
+    },
+    "budget_stream": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.04022111468412689
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 900.0
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.07610187800670702
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 130.98046875
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 115.85585021972656
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 94.8642578125
+    },
+    "stage_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 94.04133606638838
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 12.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 7.640770755597181
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 21.619967083938693
+    }
+   },
+   "oracle_case": "projects/sfr_cheze_e2e/sfr_cheze_e2e_"
+  },
+  "soil_basin": {
+   "numbers": {
+    "budget_drain": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": -0.021044324952236057
+    },
+    "budget_evapotranspiration": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.0
+    },
+    "budget_recharge": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.020949767355334433
+    },
+    "budget_storage_elastic": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 2.0578291390037444e-07
+    },
+    "budget_storage_yield": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 9.435006147045216e-05
+    },
+    "cells": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 400.0
+    },
+    "discharge_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m3/s",
+     "value": 0.021044325562481276
+    },
+    "head_max": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 25.006103515625
+    },
+    "head_mean": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 22.49810218811035
+    },
+    "head_min": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 20.002197265625
+    },
+    "steps": {
+     "from": "v2 74654eb1d",
+     "unit": "1",
+     "value": 100.0
+    },
+    "wtd_p05": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p50": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0
+    },
+    "wtd_p95": {
+     "from": "v2 74654eb1d",
+     "unit": "m",
+     "value": 0.0107421875
+    }
+   },
+   "oracle_case": "projects/soil_e2e/soil_replay"
+  }
+ },
+ "schema": "1.0",
+ "tolerances": {
+  "count": "exact",
+  "flow": "1e-3 relative",
+  "head": "1 cm or 1e-3 of the head range of the project"
+ }
+}

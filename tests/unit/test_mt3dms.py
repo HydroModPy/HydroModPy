@@ -12,41 +12,29 @@ MXSTRN is refused.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
-
-from flow_helpers import (  # noqa: E402
-    boundary_sides,
-    box_grid,
-    fixed_head_bc,
-    one_layer_model,
-    solver_binary,
-    steady_time,
-    stepped_time,
-)
-
-from hydromodpy.call import Call  # noqa: E402
-from hydromodpy.errors import SolverError  # noqa: E402
-from hydromodpy.model.boundaries import Drain  # noqa: E402
-from hydromodpy.model.initial import HeadRule  # noqa: E402
-from hydromodpy.model.wells import Well  # noqa: E402
-from hydromodpy.solvers import (  # noqa: E402
-    mt3dms,  # noqa: E402
+from hydromodpy.call import Call
+from hydromodpy.errors import SolverError
+from hydromodpy.model.boundaries import Drain
+from hydromodpy.model.initial import HeadRule
+from hydromodpy.model.wells import Well
+from hydromodpy.platform import bin_dir, binary_name
+from hydromodpy.solvers import (
+    mt3dms,
     nwt,
     read,
     solve,
 )
-from hydromodpy.store import MemoryStore  # noqa: E402
-from hydromodpy.time import lengths  # noqa: E402
-from tests.unit.test_mf6_build import time_axis  # noqa: E402
+from hydromodpy.store import MemoryStore
+from hydromodpy.time import lengths
+from tests.unit.test_mf6_build import time_axis
+from validation_cases.meshes import boundary_sides, box_grid
+from validation_cases.models import fixed_head, one_layer_model, steady_time, stepped_time
 
 needs_binaries = pytest.mark.skipif(
-    not (solver_binary("mfnwt").is_file() and solver_binary("mt3dusgs").is_file()),
+    not all((bin_dir() / binary_name(stem)).is_file() for stem in ("mfnwt", "mt3dusgs")),
     reason="mfnwt or mt3dusgs binary is missing",
 )
 
@@ -272,8 +260,8 @@ def test_a_front_in_a_1d_column_moves_at_q_over_n(scratch):
         sy=POROSITY,
         time=steady_time(days),
         boundaries=(
-            fixed_head_bc("west", "west", np.array([0]), hw),
-            fixed_head_bc("east", "east", np.array([39]), he),
+            fixed_head("west", np.array([0]), hw),
+            fixed_head("east", np.array([39]), he),
         ),
     )
     flow, sim, store = run_transport(scratch, model, initial_concentration=1.0)
@@ -304,8 +292,8 @@ def test_every_scheme_runs(scratch, scheme):
         ground=20.0,
         time=steady_time(100.0),
         boundaries=(
-            fixed_head_bc("west", "west", np.array([0]), 10.0),
-            fixed_head_bc("east", "east", np.array([39]), 5.0),
+            fixed_head("west", np.array([0]), 10.0),
+            fixed_head("east", np.array([39]), 5.0),
         ),
     )
     flow, sim, store = run_transport(scratch, model, initial_concentration=1.0, scheme=scheme)
@@ -326,8 +314,8 @@ def test_tvd_is_sharper_than_upstream(scratch):
             ground=20.0,
             time=steady_time(100.0),
             boundaries=(
-                fixed_head_bc("west", "west", np.array([0]), 10.0),
-                fixed_head_bc("east", "east", np.array([39]), 5.0),
+                fixed_head("west", np.array([0]), 10.0),
+                fixed_head("east", np.array([39]), 5.0),
             ),
         )
         flow, sim, store = run_transport(
@@ -349,8 +337,8 @@ def test_a_cell_dried_by_nwt_is_nan_and_keeps_its_mass(scratch):
         sy=0.1,
         time=stepped_time(30 * 86400.0, 2),
         boundaries=(
-            fixed_head_bc("west", "west", np.array([0, 20, 40]), 1.0, nper=2),
-            fixed_head_bc("east", "east", np.array([19, 39, 59]), 0.5, nper=2),
+            fixed_head("west", np.array([0, 20, 40]), 1.0, nper=2),
+            fixed_head("east", np.array([19, 39, 59]), 0.5, nper=2),
         ),
         wells=(Well("pump", 0, well_cell, np.array([-0.05, -0.05])),),
     )
@@ -379,8 +367,8 @@ def test_a_run_that_stops_at_mxstrn_is_refused(scratch, monkeypatch):
         recharge=np.full((2, 60), 1.0e-8),
         time=stepped_time(10 * 86400.0, 2),
         boundaries=(
-            fixed_head_bc("west", "west", np.array([0, 20, 40]), 9.0, nper=2),
-            fixed_head_bc("east", "east", np.array([19, 39, 59]), 6.0, nper=2),
+            fixed_head("west", np.array([0, 20, 40]), 9.0, nper=2),
+            fixed_head("east", np.array([19, 39, 59]), 6.0, nper=2),
         ),
     )
     flow = solve(
@@ -407,8 +395,8 @@ def test_read_refuses_a_transport_that_did_not_run(scratch):
     model = strip_model(
         time=steady_time(10.0),
         boundaries=(
-            fixed_head_bc("west", "west", np.array([0, 20, 40]), 9.0),
-            fixed_head_bc("east", "east", np.array([19, 39, 59]), 6.0),
+            fixed_head("west", np.array([0, 20, 40]), 9.0),
+            fixed_head("east", np.array([19, 39, 59]), 6.0),
         ),
     )
     flow = solve(

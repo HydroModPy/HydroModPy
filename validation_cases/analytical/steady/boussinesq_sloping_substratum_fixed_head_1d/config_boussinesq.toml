@@ -1,8 +1,0 @@
-[workflow]
-mode = "simulation"
-
-[flow]
-
-[solver.boussinesq]
-backend = "petsc"
-surface_interaction_model = "vi_obstacle"

@@ -1,0 +1,88 @@
+# Flow MODFLOW 6 transient on a regular grid, with a GWT transport: the Naizin demo of the
+# oracle case `projects/regression_fast_mf6` (v2 at 74654eb1d). The DEM and the well rates
+# come from examples/data through the data root, the terrain runs on numpy_d8 so the project
+# plays under xdist (Whitebox is only marked whitebox, see sfr_lake_mover).
+#
+#   played by tests/regression/test_signatures.py with data_root = examples/data
+
+[run]
+name = "mf6_transient"
+start = 2003-01-01
+end = 2003-03-31
+step = "30 day"
+outside_record = "ignore"
+regime = "transient"
+
+[site]
+name = "naizin"
+crs = "EPSG:2154"
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+outlet = [265611.933, 6784182.776]
+snap_window = 50.0
+snap_to = "largest_accumulation"
+buffer = "20 % of area"
+
+[data]
+recharge = { sources = [{ source = "synthetic", values = [2.0, 2.0, 2.0], freq = "MS" }] }
+
+[[data.dem.sources]]
+source = "file"
+path = "data:dem/regional_dem_naizin.tif"
+
+[mesh]
+engine = "regular"
+shape = [60, 60]
+
+[model]
+thickness = 50.0
+layers = { n = 2, growth = 1.2 }
+Ss = { value = 1e-10 }
+initial = "top"
+drain = {}
+recharge = { steady_rate = "mean" }
+
+[model.K]
+value = 5e-05
+profile = { depth = 15.0, min_factor = 0.0002 }
+
+[model.Sy]
+value = 0.02
+profile = { depth = 30.0, min_factor = 0.05 }
+
+[model.boundaries]
+ocean = { value = 1.0, unit = "m" }
+
+[model.wells.W1]
+at = [265611.933, 6784182.776]
+
+[model.wells.W1.rate]
+path = "inputs/normal_wells_2003.csv"
+date_column = "date"
+date_format = "%Y-%m-%d"
+value_column = "W1_m3_day"
+on_period = "mean"
+unit = "m3/day"
+
+[model.wells.W2]
+share = [0.33, 0.33]
+
+[model.wells.W2.rate]
+path = "inputs/normal_wells_2003.csv"
+date_column = "date"
+date_format = "%Y-%m-%d"
+value_column = "W2_m3_day"
+on_period = "mean"
+unit = "m3/day"
+
+[solver]
+name = "modflow6"
+
+[transport.NO3]
+solver = "modflow6_gwt"
+initial_concentration = 0.1
+recharge_concentration = [0.0, 0.05, 0.05]
+diffusion = 1e-10
+react_order = 1
+decay_rate = "1.585489599e-08 1/s"

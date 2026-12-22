@@ -1,0 +1,88 @@
+# Flow MODFLOW-NWT transient on the same Naizin grid as mf6_transient, with an MT3DMS
+# transport: the oracle case `projects/regression_fast_nwt` (v2 at 74654eb1d). The terrain
+# runs on numpy_d8 so the project plays under xdist.
+#
+#   played by tests/regression/test_signatures.py with data_root = examples/data
+
+[run]
+name = "nwt_transient"
+start = 2003-01-01
+end = 2003-03-31
+step = "30 day"
+outside_record = "ignore"
+regime = "transient"
+
+[site]
+name = "naizin"
+crs = "EPSG:2154"
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+outlet = [265611.933, 6784182.776]
+snap_window = 50.0
+snap_to = "largest_accumulation"
+buffer = "20 % of area"
+
+[data]
+recharge = { sources = [{ source = "synthetic", values = [2.0, 2.0, 2.0], freq = "MS" }] }
+
+[[data.dem.sources]]
+source = "file"
+path = "data:dem/regional_dem_naizin.tif"
+
+[mesh]
+engine = "regular"
+shape = [60, 60]
+
+[model]
+thickness = 50.0
+layers = { n = 2, growth = 1.2 }
+Ss = { value = 1e-10 }
+initial = "top"
+drain = {}
+recharge = { steady_rate = "mean" }
+
+[model.K]
+value = 5e-05
+profile = { depth = 15.0, min_factor = 0.0002 }
+
+[model.Sy]
+value = 0.02
+profile = { depth = 30.0, min_factor = 0.05 }
+
+[model.boundaries]
+ocean = { value = 1.0, unit = "m" }
+
+[model.wells.W1]
+at = [265611.933, 6784182.776]
+
+[model.wells.W1.rate]
+path = "inputs/normal_wells_2003.csv"
+date_column = "date"
+date_format = "%Y-%m-%d"
+value_column = "W1_m3_day"
+on_period = "mean"
+unit = "m3/day"
+
+[model.wells.W2]
+share = [0.33, 0.33]
+
+[model.wells.W2.rate]
+path = "inputs/normal_wells_2003.csv"
+date_column = "date"
+date_format = "%Y-%m-%d"
+value_column = "W2_m3_day"
+on_period = "mean"
+unit = "m3/day"
+
+[solver]
+name = "modflow_nwt"
+link = "mt3d_link.ftl"
+
+[transport.NO3]
+solver = "mt3dms"
+initial_concentration = 0.1
+recharge_concentration = [0.0, 0.05, 0.05]
+diffusion = 8.64e-06
+react_order = 1
+decay_rate = "0.00136986301369863 1/day"  # the v2 MT3DMS clock was days

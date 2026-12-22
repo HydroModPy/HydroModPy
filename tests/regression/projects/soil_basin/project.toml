@@ -1,0 +1,52 @@
+# The soil reservoir on a synthetic plane: the oracle case `projects/soil_e2e/soil_replay`
+# (v2 at 74654eb1d), daily 2001 with a precipitation and a PET read from the NetCDF files
+# kept beside the project, a soil reservoir of 150 mm and 5 days transit, and an EVTA sink.
+# The site is synthetic, so no terrain engine runs.
+#
+#   played by tests/regression/test_signatures.py
+
+[run]
+name = "soil_basin"
+start = 2001-01-01
+end = 2001-04-10
+step = "1 day"
+outside_record = "ignore"
+regime = "transient"
+first_period = "transient"
+
+[site]
+terrain_engine = "numpy_d8"
+conditioning = "fill"
+extent = "box"
+
+[site.synthetic]
+size = [1000.0, 1000.0]
+cells = [20, 20]
+corner = [0.0, 0.0]
+shape = "linear"
+base_elevation = 20.0
+right_to_left_amplitude = 5.0
+
+[data]
+precipitation = { sources = [{ source = "file", path = "data/precipitation/precipitation.nc" }] }
+pet = { sources = [{ source = "file", path = "data/etp/etp.nc", variable = "etp" }] }
+
+[mesh]
+engine = "regular"
+
+[model]
+thickness = 20.0
+K = { value = 1e-05 }
+Sy = { value = 0.1 }
+Ss = { value = 1e-05 }
+drain = {}
+soil = { capacity = "150.0 mm", transit_time = "5.0 days", spinup = "none" }
+evapotranspiration = { extinction_depth = 2.0 }
+
+[model.initial]
+steady = { boundaries = "first_period" }
+
+[solver]
+name = "modflow6"
+
+[transport]

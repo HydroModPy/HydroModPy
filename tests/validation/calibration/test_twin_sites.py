@@ -15,10 +15,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from hydromodpy.config.load import load  # noqa: E402
-from tests.small_project import TEXT, small  # noqa: E402
+from hydromodpy.config.load import load
+from tests.small_project import TEXT, small
 
 MODES = ("independent", "shared", "classes", "along")
 """The four ways sites share a parameter."""
