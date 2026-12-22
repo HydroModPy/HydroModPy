@@ -1,0 +1,102 @@
+# Example 13: the hydraulic conductivity of the Nançon catchment (Ille-et-Vilaine) from its mapped
+# streams, then its specific yield from its discharge.
+#
+#   hmp calibrate project.toml --dry-run     # what each phase looks for, nothing is solved
+#   hmp calibrate project.toml --parallel 4
+#   hmp run project.toml                     # one run with the values written in [model]
+#
+# In a steady state, how far up the valleys the streams reach depends on K / R, the conductivity over
+# the recharge: a small K brings the water table to the ground, and the streams climb. The recharge is
+# known, so the mapped streams give K. The storage plays no part in a steady state. It shapes how the
+# discharge falls between two winters, so the gauge gives Sy once K is fixed.
+
+[run]
+name = "nancon"
+start = 2000-01-01
+end = 2002-12-31
+step = "1 month"
+first_period = "steady"
+
+[site]
+name = "nancon"
+gauge = "NANCON"
+crs = "EPSG:2154"
+conditioning = "breach"
+outlet = [389285.910, 6816518.749]
+snap_window = "150 m"
+buffer = "10 %"
+
+[data]
+dem = { sources = [{ source = "file", path = "../../data/dem/DEM_armorican_massif.tif" }] }
+
+# The mapped streams and the gauge are what the model is compared with. The model does not read them.
+[[data.hydrography.sources]]
+source = "file"
+path = "../../data/hydrography/nancon_stream_network.gpkg"
+
+[[data.discharge.sources]]
+source = "file"
+path = "../../data/hydrometry/hydrometry_custom_NANCON_19820201_20220125_D.csv"
+stations = ["NANCON"]
+
+# Monthly recharge and runoff of the catchment, mm/day.
+[[data.recharge.sources]]
+source = "file"
+path = "../../data/recharge/recharge_custom_NANCON_20000101_20021231_M.csv"
+stations = ["NANCON"]
+
+[[data.runoff.sources]]
+source = "file"
+path = "../../data/runoff/runoff_custom_NANCON_20000101_20021231_M.csv"
+stations = ["NANCON"]
+
+[mesh]
+cell_size = "150 m"
+
+[model]
+thickness = "30 m"
+K = "5e-5 m/s"
+Sy = 0.05
+Ss = 1e-5
+drain = true
+
+# The first two years fit Sy, and the third one says what the fit is worth on days it never saw.
+[calibration]
+name = "nancon_calibration"
+max_budget_error = 1.0
+
+[calibration.parameters.K]
+bounds = ["1e-6 m/s", "1e-3 m/s"]
+scale = "log"
+
+[calibration.parameters.Sy]
+bounds = [0.01, 0.15]
+
+[calibration.targets.streams]
+observed = "data.hydrography"
+metric = "distance_gap"
+
+[calibration.targets.discharge]
+observed = "data.discharge"
+metric = "nse_log"
+period = [2000-02-01, 2001-12-31]
+check_period = [2002-01-01, 2002-12-31]
+
+# K, alone on the streams, in a steady state under the mean recharge. The gap between the simulated
+# and the mapped streams has a sign, so a bisection finds where it is zero.
+[[calibration.phases]]
+name = "conductivity"
+parameters = ["K"]
+targets = ["streams"]
+regime = "steady"
+method = "bisection"
+
+# Then Sy on the discharge, month by month, with the K just found. It starts only if the first phase
+# ended by its own rule.
+[[calibration.phases]]
+name = "storage"
+after = "conductivity"
+parameters = ["Sy"]
+targets = ["discharge"]
+method = "grid"
+max_trials = 7

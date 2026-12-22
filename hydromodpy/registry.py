@@ -96,7 +96,7 @@ GROUPS = {
     "export.format": "an export format or a run view",
     "terrain.engine": "a terrain engine module",
     "mesh.engine": "a mesh engine function that returns a Grid",
-    "calibration.evaluator": "a function that turns a parameter sample into a cost",
-    "calibration.optimizer": "an optimizer (ask and tell)",
+    "calibration.evaluator": "a `Kind` of target: its options, what it gets ready, and the cost of a trial",
+    "calibration.optimizer": "a `Method` of search: a generator that yields points and gets their trials",
 }
 """The seven entry-point groups."""

@@ -24,6 +24,7 @@ import pytest
 from hydromodpy.call import Bounds, Call
 from hydromodpy.config.load import load
 from hydromodpy.data.source import INTERNAL_UNIT, input_path
+from hydromodpy.errors import ConfigError
 from hydromodpy.io import sha256_file
 from hydromodpy.pipeline.data import data_of
 from hydromodpy.pipeline.prepare import prepare
@@ -177,4 +178,38 @@ def test_an_offline_call_never_asks_the_gauge_area(scratch):
     site, config, call = build(scratch, CHRONICLE, gauge="A")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        data_of(config, site, call)
+
+
+RUNOFF = (
+    '[data.runoff]\n{station}[[data.runoff.sources]]\nsource = "file"\npath = "inputs/runoff"\n'
+)
+
+
+def write_two_runoffs(root: Path) -> None:
+    folder = root / "inputs" / "runoff"
+    folder.mkdir(parents=True)
+    (folder / "runoff_file_LOC.csv").write_text(
+        "id,x,y,unit,crs\nA,500,500,mm/day,EPSG:2154\nB,500,500,mm/day,EPSG:2154\n"
+    )
+    for name, rate in (("A", 1.0), ("B", 2.0)):
+        table = pd.DataFrame({"datetime": DAYS.strftime("%Y-%m-%d"), "value": rate})
+        table.to_csv(folder / f"runoff_file_{name}.csv", index=False)
+
+
+@pytest.mark.parametrize(
+    ("station", "read"), [("", ["A"]), ('station = "B"\n', ["B"])], ids=["gauge", "section"]
+)
+def test_a_catchment_series_reads_the_station_of_its_section_else_the_gauge(scratch, station, read):
+    write_two_runoffs(scratch)
+    site, config, call = build(scratch, CHRONICLE + RUNOFF.format(station=station), gauge="A")
+    records = data_of(config, site, call).loaded["runoff"].records
+    assert [r.station_id for r in records] == read
+
+
+def test_a_source_that_names_another_station_than_the_gauge_is_refused(scratch):
+    write_two_runoffs(scratch)
+    other = RUNOFF.format(station="") + 'stations = ["B"]\n'
+    site, config, call = build(scratch, CHRONICLE + other, gauge="A")
+    with pytest.raises(ConfigError, match=r"E101: \[site\] gauge is A and a source of .*reads B"):
         data_of(config, site, call)

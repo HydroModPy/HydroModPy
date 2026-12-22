@@ -28,7 +28,7 @@ from hydromodpy.data.climate import PetData
 from hydromodpy.data.geology import GeologyLoaded
 from hydromodpy.data.rasters import MapEntry
 from hydromodpy.data.recharge import RechargeData
-from hydromodpy.data.source import Loaded, Request, Window, over_mask
+from hydromodpy.data.source import Loaded, Request, StationSearch, Window, over_mask
 from hydromodpy.data.stations import check_gauge_area
 from hydromodpy.errors import ConfigError, DataError, HmpError
 from hydromodpy.model.climate import (
@@ -76,6 +76,12 @@ UNMASKED = frozenset(
     }
 )
 """Variables loaded without the watershed mask: lake files and user rasters are read whole."""
+
+GAUGED = ("discharge", "recharge", "runoff")
+"""Variables whose station is the one of the catchment."""
+
+GRIDS = (".nc", ".tif", ".tiff")
+"""Suffixes of the files that hold a grid."""
 
 HUBEAU_HOST = "hubeau.eaufrance.fr"
 """The host the gauge-area check asks for the published catchment area."""
@@ -125,7 +131,8 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             recharge_window if variable == "recharge" else window,
             grid,
         )
-        answer = _load_variable(variable, section, request, call, sources)
+        entries = _at_the_station(variable, section, config.site.gauge)
+        answer = _load_variable(variable, entries, request, call, sources)
         if isinstance(answer, GeologyLoaded):
             answer = replace(answer, samples=section.samples)
         empty = not (
@@ -318,12 +325,46 @@ def _request_of(variable: str, section, site: Site, call: Call, window, grid: Ra
     return request if mask is None else over_mask(request, mask, call)
 
 
-def _load_variable(variable: str, section, request: Request, call: Call, sources) -> Loaded:
-    """Call every source of the section and merge their answers."""
-    if not section.sources:
+def _at_the_station(variable: str, section, gauge: str | None) -> list:
+    """The sources of a section, those of a catchment series reading its one station alone.
+
+    The station is `station` of the section, else [site] gauge. A source that names other stations
+    is refused, and one that reads a grid has none.
+    """
+    if variable not in GAUGED:
+        return section.sources
+    key, station = f"[data.{variable}] station", getattr(section, "station", None)
+    if station is None:
+        key, station = "[site] gauge", gauge
+    entries = []
+    for entry in section.sources:
+        if station is None or not _reads_stations(entry):
+            entries.append(entry)
+        elif entry.stations and station not in entry.stations:
+            raise ConfigError(
+                f"{key} is {station} and a source of [data.{variable}] reads "
+                f"{', '.join(entry.stations)}: remove its stations, or write {station} in them",
+                code="E101",
+            )
+        else:
+            entries.append(entry.model_copy(update={"stations": [station]}))
+    return entries
+
+
+def _reads_stations(entry) -> bool:
+    """Whether a source reads chronicles by station, and not a grid."""
+    if isinstance(entry, StationSearch):
+        return True
+    file = str(getattr(entry, "path", None) or getattr(entry, "url", None) or "")
+    return entry.source in ("file", "url") and not file.lower().endswith(GRIDS)
+
+
+def _load_variable(variable: str, entries: list, request: Request, call: Call, sources) -> Loaded:
+    """Call every source of a section and merge their answers."""
+    if not entries:
         return Loaded(variable)
     parts = []
-    for entry in section.sources:
+    for entry in entries:
         key = f"{variable}_{entry.source}"
         if key not in sources:
             raise ConfigError(

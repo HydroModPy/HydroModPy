@@ -65,7 +65,14 @@ def _from_calibration(run: Run) -> Label:
     The fact `calibration` of the seal reads `{session, status, windows: [[first, last]...], cost,
     at_bounds: [names]}`, with ISO dates.
     """
-    made = run.manifest()["facts"].get("calibration")
+    facts = run.manifest()["facts"]
+    made = facts.get("calibration")
+    if made is None and "trial" in facts:
+        one = facts["trial"]
+        return Label(
+            "exploratory",
+            f"trial {one['trial']} of the calibration {one['session']}, promoted by hand",
+        )
     if made is None:
         return Label("exploratory", "its parameters come from no calibration")
     session = made["session"]

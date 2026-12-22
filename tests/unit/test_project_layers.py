@@ -45,6 +45,9 @@ def laid(folder, above: str, *assignments: str):
         ("[model]\nSy = 0.1", ("model.Sy=0.2",), "model.Sy", {"value": 0.2}),
         # another way of the table drops the former one
         ('[model]\nK = { map = "k" }', (), "model.K", {"map": "k"}),
+        # a text with its unit replaces the unit that was written for the other numbers
+        ('[model.recharge]\nvalues = [1.0, 2.0]\nunit = "mm/day"',
+         ("model.recharge='0.8 mm/day'",), "model.recharge", {"value": "0.8 mm/day"}),
         # a relative path is read from the folder of the file that writes it
         ("", (), "data.dem.sources", [{"source": "file", "path": "../dem.tif"}]),
         ('[data.dem]\nsources = [{ source = "file", path = "own.tif" }]', (), "data.dem.sources",

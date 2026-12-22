@@ -15,10 +15,11 @@ from typing import Annotated, Any
 
 import pandas as pd
 
+from hydromodpy.calibration.journal import Session, open_session
 from hydromodpy.call import Call, request_stop
 from hydromodpy.config.load import load, read_assignments
 from hydromodpy.config.schema import ProjectBase
-from hydromodpy.errors import NotFoundError, PipelineError, UsageError
+from hydromodpy.errors import CalibrationError, NotFoundError, PipelineError, UsageError
 from hydromodpy.platform import host_name
 from hydromodpy.runs import run as reader
 from hydromodpy.runs.folder import now
@@ -164,6 +165,78 @@ def campaign(
     return frame.drop(columns="geometry")
 
 
+def calibrate(
+    project: Project,
+    *,
+    overlay: Overlays = (),
+    set: Sets = (),  # noqa: A002
+    phase: Annotated[str | None, "end after this phase, the ones before are read back"] = None,
+    method: Annotated[str | None, "search method, instead of the ones of the project"] = None,
+    max_trials: Annotated[int | None, "largest number of trials of each phase"] = None,
+    seed: Annotated[int | None, "seed of the draws"] = None,
+    parallel: Annotated[int | None, "trials played at once"] = None,
+    keep: Annotated[str | None, "trials kept as runs: best, all, none or a number"] = None,
+    force: Annotated[bool, "solve every point again, in a new session"] = False,
+    list_phases: Annotated[bool, "play nothing, list the phases"] = False,
+    dry_run: Annotated[bool, "solve nothing, prepare every phase and say what it does"] = False,
+    call: Call | None = None,
+) -> Any:
+    """Fit the parameters of [calibration], on one site or on every site of [sites].
+
+    A session that stopped goes on with the same command.
+    """
+    from hydromodpy.campaign.calibrate import site_projects
+    from hydromodpy.pipeline.calibrate import calibrate as play
+    from hydromodpy.pipeline.calibrate import plan
+
+    loaded = project_of(project, overlay, set)
+    call = call or Call.local(loaded.root)
+    sites = None if loaded.sites is None else site_projects(loaded, call)
+    asked = {
+        "until": phase,
+        "method": method,
+        "max_trials": max_trials,
+        "seed": seed,
+        "parallel": parallel,
+        "keep": int(keep) if keep is not None and keep.isdigit() else keep,
+    }
+    if list_phases or dry_run:
+        return plan(loaded, call, sites=sites, prepare=dry_run, **asked)
+    session = play(loaded, call, sites=sites, force=force, **asked)
+    if session.status != "completed":
+        raise CalibrationError(
+            f"{session.name} did NOT converge, what it found is in {session.path / 'report.md'}",
+            code="E600",
+        )
+    return session_described(session)
+
+
+def session_described(session: Session) -> dict[str, Any]:
+    """What a session found, in one flat table."""
+    best = session.document["best"]
+    return {
+        "session": str(session.path),
+        "status": session.status,
+        "cost": best["cost"],
+        **best["values"],
+        "runs": list(session.runs()),
+    }
+
+
+def promote(
+    session: Annotated[str, "folder of a session"],
+    trial: Annotated[int, "number of the trial"],
+    *,
+    phase: Annotated[str | None, "phase of the trial, the last one by default"] = None,
+    site: Annotated[str | None, "site, when the session has several"] = None,
+    call: Call | None = None,
+) -> dict[str, Any]:
+    """Make a run of one trial of a calibration."""
+    from hydromodpy.pipeline.calibrate import promote as play
+
+    return described(play(open_session(session), trial, phase=phase, site=site, call=call))
+
+
 def replay(run: RunPath, *, call: Call | None = None) -> dict[str, Any]:
     """Compute a run again from what its folder keeps, and compare the two."""
     from hydromodpy.pipeline.replay import replay as play
@@ -172,8 +245,14 @@ def replay(run: RunPath, *, call: Call | None = None) -> dict[str, Any]:
     return {"run": str(again.path), "largest_gap": gaps}
 
 
-def stop(run: RunPath) -> dict[str, Any]:
-    """Ask a run that is being solved to stop at its next step."""
+def stop(run: Annotated[str, "run or calibration session"]) -> dict[str, Any]:
+    """Ask a run or a calibration that is being solved to stop at its next step."""
+    if (Path(run) / "session.json").is_file():
+        session = open_session(run)
+        if session.status != "running":
+            raise UsageError(f"{session.name} is {session.status}, nothing to stop", code="E001")
+        request_stop(session.path, at=now(), host=host_name())
+        return {"session": str(session.path), "asked": "stop"}
     found = run_of(run)
     if found.status != "running":
         raise UsageError(f"{found.name} is {found.status}, there is nothing to stop", code="E001")
@@ -501,6 +580,8 @@ VERBS = {
     "run": run,
     "check": check,
     "campaign": campaign,
+    "calibrate": calibrate,
+    "promote": promote,
     "spinup": spinup,
     "replay": replay,
     "stop": stop,

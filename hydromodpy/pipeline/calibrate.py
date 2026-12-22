@@ -1,0 +1,656 @@
+"""Play the [calibration] of a project: its phases, one after the other, on one site or on many.
+
+    session = calibrate(load("project.toml"))
+    session.values                      # {"K": 2.1e-05, "Sy": 0.04}
+
+A phase looks for some parameters on some targets (`calibration/options.py`). Its trials run in
+processes that stay alive (`calibration/workers.py`), `pipeline/trial.py` plays one, and the method
+that proposes them knows nothing of a model (`calibration/method.py`). The values a phase finds are
+fixed in the next ones. Its best trial becomes an ordinary run without a new solve.
+
+On several sites, the ones that share no parameter are searched one by one, side by side. When they
+share one, a trial is played on all of them and its cost is the weighted mean of their costs. One
+site that fails makes the trial fail: a mean over the sites that are left would favour the values that
+break the hard ones.
+
+Everything is in the session folder (`calibration/journal.py`): a session that stopped goes on, and a
+point already solved is never solved again.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from hydromodpy.calibration.journal import (
+    Journal,
+    Session,
+    lines_of,
+    open_journal,
+    open_session,
+)
+from hydromodpy.calibration.methods import method_named
+from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions, method_of
+from hydromodpy.calibration.parameters import Parameter, Space
+from hydromodpy.calibration.report import report_of
+from hydromodpy.calibration.search import Search
+from hydromodpy.calibration.sharing import is_shared, shared
+from hydromodpy.calibration.targets import MEAN_RECHARGE
+from hydromodpy.calibration.workers import Workers
+from hydromodpy.call import Call, Clock, StopRequested, profile_table, stop_flag_of
+from hydromodpy.config.load import laid_over, project_of, read
+from hydromodpy.config.schema import Document, ProjectBase
+from hydromodpy.config.write import project_text, tables_of
+from hydromodpy.errors import ConfigError, NotFoundError, UsageError
+from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
+from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
+from hydromodpy.pipeline.run import parents_named, record_solved
+from hydromodpy.pipeline.search import Group, Stage, search_group
+from hydromodpy.pipeline.trial import (
+    Brief,
+    bounds_in_si,
+    fixed_values,
+    forget_case,
+    open_bench,
+    phase_document,
+    prepare_case,
+    with_values,
+)
+from hydromodpy.runs.folder import now, stem_of
+from hydromodpy.runs.identity import packages, source_digest
+from hydromodpy.runs.run import Run
+from hydromodpy.scoring import source_of_metric
+
+
+@dataclass(frozen=True)
+class SiteProject:
+    """One site of a calibration: its project, and its row in the table of the sites."""
+
+    project: ProjectBase
+    columns: Mapping[str, Any] = field(default_factory=dict)
+
+
+def calibrate(
+    project: ProjectBase,
+    call: Call | None = None,
+    *,
+    sites: Mapping[str, SiteProject] | None = None,
+    until: str | None = None,
+    method: str | dict | None = None,
+    max_trials: int | None = None,
+    seed: int | None = None,
+    parallel: int | None = None,
+    keep: str | int | None = None,
+    force: bool = False,
+    on_trial: Callable[[dict], None] | None = None,
+) -> Session:
+    """Play the calibration of a project and give its session, under `sessions/` of `call.root`.
+
+    The same question asked twice gives the completed session back, unless `force`. A session that
+    stopped goes on. `until` ends after this phase. `method`, `max_trials`, `seed`, `parallel` and
+    `keep` replace the ones of [calibration], and of each of its phases. `on_trial` sees the line
+    of each trial as it ends. `sites` are the projects of several sites, see `campaign`.
+    """
+    call = call or Call.local(project.root)
+    options = options_of(project)
+    if project.sites is not None and sites is None:
+        raise ConfigError(
+            "the project has a [sites] table, use campaign.calibrate or `hmp calibrate`",
+            code="E101",
+        )
+    given = {
+        "method": method,
+        "max_trials": max_trials,
+        "seed": seed,
+        "parallel": parallel,
+        "keep": keep,
+    }
+    given = {name: value for name, value in given.items() if value is not None}
+    options, steps = asked_of(project, until, given)
+    cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
+    name = options.name or f"{project.run.name}_calibration"
+    question = _asked(options, steps, cases, Path(call.root))
+    journal = open_journal(Path(call.root), name, question, force=force)
+    if isinstance(journal, Session):
+        if _same_files(journal.document):
+            return journal
+        journal = open_journal(Path(call.root), name, question, force=True)
+    call = dataclasses.replace(call, stop_flag=call.stop_flag or stop_flag_of(journal.path))
+    stop_flag_of(journal.path).unlink(missing_ok=True)
+    atomic_write_text(journal.path / "config.toml", project_text(project))
+    atomic_write_text(journal.path / ".gitignore", ".hmp/\n")
+    clock = Clock()
+    try:
+        with Workers(options.parallel, call, open_bench) as workers:
+            stage = Stage(journal, call, options, tuple(cases), workers, clock, on_trial)
+            _Play(stage, cases).phases(steps)
+    except BaseException as error:
+        stopped = isinstance(error, KeyboardInterrupt | StopRequested)
+        words = " ".join(str(error).split()) or type(error).__name__
+        journal.write(status="aborted" if stopped else "failed", error=words, ended_at=now())
+        _write_report(journal)
+        raise
+    finally:
+        if clock.totals:
+            profile_table(clock).to_parquet(journal.path / "profile.parquet")
+            call.clock.merge(clock)
+    return open_session(journal.path)
+
+
+def options_of(project: ProjectBase) -> CalibrationOptions:
+    """The [calibration] of a project, refused when there is none."""
+    if project.calibration is None:
+        raise ConfigError(
+            "the project has no [calibration], write its parameters and its targets", code="E102"
+        )
+    return project.calibration
+
+
+def asked_of(
+    project: ProjectBase, until: str | None, given: Mapping[str, Any]
+) -> tuple[CalibrationOptions, list[PhaseOptions]]:
+    """The [calibration] of a project and the phases to play, with what the caller replaces."""
+    written = options_of(project)
+    # only what is replaced is read again: a duration once read is no longer a text with its unit
+    about = {"parameters": written.parameters, "targets": written.targets}
+    read_again = CalibrationOptions.model_validate(about | dict(given))
+    options = written.model_copy(update={name: getattr(read_again, name) for name in given})
+    return options, _steps_until(options, until, given)
+
+
+def _steps_until(
+    options: CalibrationOptions, until: str | None, given: Mapping[str, Any]
+) -> list[PhaseOptions]:
+    """The phases to play, with what the caller replaces."""
+    over = {k: v for k, v in given.items() if k in ("method", "max_trials")}
+    steps = [phase.model_copy(update=over) for phase in options.steps()]
+    if "keep" in given:  # of the last phase, and of the others that keep some
+        steps = [
+            phase if phase.keep is None else phase.model_copy(update={"keep": given["keep"]})
+            for phase in steps
+        ]
+    if until is None:
+        return steps
+    names = [phase.name for phase in steps]
+    if until not in names:
+        raise ConfigError(f"no phase {until}, there is {', '.join(names)}", code="E101")
+    return steps[: names.index(until) + 1]
+
+
+def _asked(
+    options: CalibrationOptions,
+    steps: list[PhaseOptions],
+    cases: Mapping[str, SiteProject],
+    root: Path,
+) -> str:
+    """The digest of what is asked: how it is played changes nothing, unless a method streams."""
+    streams = any(_method_streams(options, phase) for phase in steps)
+    how = {"parallel", "trial_limit"} - ({"parallel"} if streams else set())
+    return sha256_value(
+        {
+            "options": options.model_dump(mode="json", exclude=how),
+            "phases": [phase.model_dump(mode="json") for phase in steps],
+            "metrics": [source_of_metric(target.metric) for target in options.targets.values()],
+            "sites": {
+                name: [_alone(case.project), {k: str(v) for k, v in case.columns.items()}]
+                for name, case in cases.items()
+            },
+            "parents": {n: parents_named(case.project, root) for n, case in cases.items()},
+            "code": source_digest(),
+            "packages": packages(),
+        }
+    )
+
+
+def _method_streams(options: CalibrationOptions, phase: PhaseOptions) -> bool:
+    name, _ = method_of(phase.method or options.method)
+    return name is not None and method_named(name)[1].streams
+
+
+def _alone(project: ProjectBase) -> dict:
+    tables = tables_of(project)
+    return {k: v for k, v in tables.items() if k not in ("calibration", "figures", "sites")}
+
+
+def _same_files(document: Mapping[str, Any]) -> bool:
+    """Whether the data files a completed session read are still the same."""
+    for row in document.get("sources", []):
+        file = Path(row["file"])
+        if file.is_file() and sha256_file(file) != row["sha256"]:
+            return False
+    return True
+
+
+# -- the phases -----------------------------------------------------------------------------------
+
+
+@dataclass
+class _Play:
+    """A session being played."""
+
+    stage: Stage
+    cases: dict[str, SiteProject]
+    found: dict[str, dict[str, float]] = field(default_factory=dict)  # site -> key -> SI value
+    answer: dict[str, dict[str, float]] = field(default_factory=dict)  # the same, with the values
+    # that the next phases do not read
+    runs: dict[str, str] = field(default_factory=dict)  # site -> the run of the last answer
+    doubts: list[str] = field(default_factory=list)  # about the measurements
+
+    @property
+    def options(self) -> CalibrationOptions:
+        """The [calibration] of the session."""
+        return self.stage.options
+
+    @property
+    def journal(self) -> Journal:
+        """The folder of the session."""
+        return self.stage.journal
+
+    def phases(self, steps: list[PhaseOptions]) -> None:
+        """Play the phases in their order, and write what each one found."""
+        self.found = {site: {} for site in self.cases}
+        self.answer = {site: {} for site in self.cases}
+        ended: dict[str, str] = {}
+        rows: list[dict] = []
+        self.journal.write(
+            phases=rows, runs={}, sources=[], warnings=[], sites=list(self.cases), keys=self.keys
+        )
+        for rank, phase in enumerate(steps):
+            if phase.after is not None and ended[phase.after] != "completed":
+                rows.append(
+                    {
+                        "name": phase.name,
+                        "status": "skipped",
+                        "says": f"{phase.after} did not end by its own rule",
+                    }
+                )
+                self.journal.write(phases=rows)
+                ended[phase.name] = "skipped"
+                continue
+            row = self._phase(phase, last=rank == len(steps) - 1)
+            ended[phase.name] = row["status"]
+            rows.append(row)
+            self.journal.write(phases=rows, best=self._best(rows))
+        # a run that could not be made is tried again by the next call
+        lost = _unrecorded(rows)
+        whole = all(status == "completed" for status in ended.values()) and not lost
+        fitted = {_key_of(self.options, name) for name in self.options.parameters}
+        self.journal.write(
+            status="completed" if whole else "partial",
+            ended_at=now(),
+            warnings=[
+                *(f"the run {name} could not be made: {why}" for name, why in lost.items()),
+                *double_uses(self.options, self.journal.document["sources"]),
+                *self.doubts,
+                *moved_recharge(lines_of(self.journal.path)),
+                *far_streams(rows, lines_of(self.journal.path)),
+            ],
+            fixed=fixed_values(next(iter(self.cases.values())).project, fitted),
+        )
+        _write_report(self.journal)
+
+    def _best(self, rows: list[dict]) -> dict:
+        """The answer of the session so far: every value found, by site."""
+        names = {key: name for name, key in self.keys.items()}
+        cases = {
+            site: {
+                "values": {names[key]: value for key, value in values.items()},
+                "run": self.runs.get(site),
+            }
+            for site, values in self.answer.items()
+        }
+        done = [row for row in rows if row["status"] != "skipped"]
+        return {
+            "values": next(iter(cases.values()))["values"]
+            if len(cases) == 1
+            else done[-1]["best"]["values"],
+            "cost": done[-1]["best"]["cost"],
+            "trial": done[-1]["best"]["trial"],
+            "cases": cases,
+        }
+
+    @property
+    def keys(self) -> dict[str, str]:
+        """The key of the project each parameter writes."""
+        return {name: _key_of(self.options, name) for name in self.options.parameters}
+
+    def _phase(self, phase: PhaseOptions, last: bool) -> dict:
+        """Play one phase, on all the sites together or on each one."""
+        pooled = [is_shared(self.options.parameters[name]) for name in phase.parameters]
+        together = len(self.cases) == 1 or any(pooled)
+        if len(self.cases) > 1 and any(pooled) and not all(pooled):
+            alone = [n for n, one in zip(phase.parameters, pooled, strict=True) if not one]
+            raise ConfigError(
+                f"the phase {phase.name} looks for {', '.join(alone)} on each site beside a value "
+                "the sites share: put them in two phases",
+                code="E101",
+            )
+        briefs, places, parameters, ranges = self._ready(phase)
+        chosen = {name: self.options.parameters[name] for name in phase.parameters}
+        columns = {site: case.columns for site, case in self.cases.items()}
+        weights = {s: options_of(case.project).weight for s, case in self.cases.items()}
+        parts = [list(self.cases)] if together else [[site] for site in self.cases]
+        groups = [
+            Group(
+                phase,
+                None if together else sites[0],
+                {s: places[s] for s in sites},
+                {s: briefs[s] for s in sites},
+                shared(chosen, {s: parameters[s] for s in sites}, {s: columns[s] for s in sites}),
+                {s: weights[s] for s in sites},
+                ranges,
+            )
+            for sites in parts
+        ]
+        at_once = max(1, self.options.parallel // len(groups))
+        keep = phase.keep or (self.options.keep if last else "none")
+        results = self.stage.each_of(
+            groups, lambda group: search_group(self.stage, group, at_once, keep, last)
+        )
+        for group in groups:
+            for place in group.places.values():
+                self.stage.workers.each(forget_case, place)
+        rows = [row for _, row in results]
+        self.runs = {site: run for row in rows for site, run in row["best"]["runs"].items()}
+        for group, (result, _) in zip(groups, results, strict=True):
+            for site in group.places:
+                values = group.shared.on(site, result.values)
+                values = {self.keys[name]: value for name, value in values.items()}
+                self._write_found(phase, site, values)
+                self.answer[site] |= values
+                if phase.keep_fixed:
+                    self.found[site] |= values
+        if len(rows) == 1:
+            return rows[0]
+        whole = all(row["status"] == "completed" for row in rows)
+        return {
+            "name": phase.name,
+            "status": "completed" if whole else "partial",
+            "says": "",
+            "best": {
+                "values": {},
+                "trial": None,
+                "cost": float(np.mean([row["best"]["cost"] for row in rows])),
+            },
+            "sites": {group.site: row for group, row in zip(groups, rows, strict=True)},
+        }
+
+    def _write_found(self, phase: PhaseOptions, site: str, values: Mapping[str, float]) -> None:
+        """The project of the phase with the values found, a file `hmp run` plays."""
+        document = phase_document(self.cases[site].project, phase, self.found[site])
+        name = phase.name if len(self.cases) == 1 else f"{phase.name}-{site}"
+        path = self.journal.path / "found" / f"{name}.toml"
+        path.parent.mkdir(exist_ok=True)
+        atomic_write_text(path, project_text(project_of(with_values(document, values))))
+
+    def _ready(self, phase: PhaseOptions) -> tuple[dict, dict, dict, dict]:
+        """Prepare every site for a phase, and read the bounds of the parameters in SI."""
+        folder = self.journal.path / ".hmp" / "phases" / phase.name
+        keys = {name: self.keys[name] for name in phase.parameters}
+
+        def one(site: str) -> tuple[Brief, dict[str, Parameter]]:
+            document = phase_document(self.cases[site].project, phase, self.found[site])
+            parameters = parameters_of(site, self.cases[site].project, phase, document, keys)
+            brief = self.stage.workers.call(
+                prepare_case,
+                folder / f"{site}.pkl",
+                document,
+                keys,
+                options_of(self.cases[site].project),
+                phase,
+                self.stage.call,
+                near=site,
+            )
+            return brief, parameters
+
+        found = dict(zip(self.cases, self.stage.each_of(list(self.cases), one), strict=True))
+        first = next(iter(self.cases))
+        document = phase_document(self.cases[first].project, phase, self.found[first])
+        ranges = {
+            key: bounds_in_si(document, key, ends)
+            for key, ends in self.options.fixed_range.items()
+            if key not in keys.values()
+        }
+        rows = [{"site": site} | row for site, (brief, _) in found.items() for row in brief.sources]
+        old = self.journal.document["sources"]
+        self.journal.write(sources=old + [row for row in rows if row not in old])
+        said = [f"{site}, {text}" for site, (brief, _) in found.items() for text in brief.doubts]
+        self.doubts += [text for text in said if text not in self.doubts]
+        return (
+            {site: brief for site, (brief, _) in found.items()},
+            {site: folder / f"{site}.pkl" for site in found},
+            {site: parameters for site, (_, parameters) in found.items()},
+            ranges,
+        )
+
+
+def parameters_of(
+    site: str,
+    project: ProjectBase,
+    phase: PhaseOptions,
+    document: Document,
+    keys: Mapping[str, str],
+) -> dict[str, Parameter]:
+    """The parameters of a phase on a site, in SI. `document` is the project of the phase."""
+    own = options_of(project).parameters
+    out = {}
+    for name, key in keys.items():
+        bounds = phase.bounds.get(name) or own[name].bounds
+        if bounds is None:
+            raise ConfigError(
+                f"[calibration.parameters.{name}] has no bounds on {site}, write bounds or the "
+                f"columns {name}_min and {name}_max",
+                code="E101",
+            )
+        low, high = bounds_in_si(document, key, bounds)
+        start = own[name].start
+        if start is not None:
+            start = bounds_in_si(document, key, (start, start))[0]
+        out[name] = Parameter(low, high, own[name].scale, own[name].prior, start)
+    return out
+
+
+def _unrecorded(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """The runs that could not be made, with the reason."""
+    played = [row for row in rows if row["status"] != "skipped"]
+    each = [one for row in played for one in (row.get("sites") or {None: row}).values()]
+    return {name: why for one in each for name, why in one["unrecorded"].items()}
+
+
+def _key_of(options: CalibrationOptions, name: str) -> str:
+    """The key of the project a parameter writes."""
+    return options.parameters[name].key or f"model.{name}"
+
+
+def plan(
+    project: ProjectBase,
+    call: Call | None = None,
+    *,
+    sites: Mapping[str, SiteProject] | None = None,
+    until: str | None = None,
+    prepare: bool = True,
+    **given: Any,
+) -> list[dict]:
+    """What a calibration would do, one row per phase and site, without a solve.
+
+    With `prepare`, the site, the data, the mesh and the targets of every phase are made, so a
+    missing record or a wrong bound is refused now. The values of a phase that is not played yet
+    are the ones of the project.
+    """
+    call = call or Call.local(project.root)
+    options, steps = asked_of(project, until, {k: v for k, v in given.items() if v is not None})
+    cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
+    rows = []
+    folder = Path(call.root) / ".hmp" / "work"
+    with Workers(1, call, open_bench) as workers:
+        for phase in steps:
+            for site, case in cases.items():
+                name, chosen = method_of(phase.method or options.method)
+                row = {
+                    "phase": phase.name,
+                    "site": site,
+                    "parameters": list(phase.parameters),
+                    "targets": list(phase.targets),
+                    "method": name,
+                    "after": phase.after,
+                }
+                rows.append(row)
+                if not prepare:
+                    continue
+                document = phase_document(case.project, phase, {})
+                keys = {one: _key_of(options, one) for one in phase.parameters}
+                space = Space(parameters_of(site, case.project, phase, document, keys))
+                place = folder / f"plan-{phase.name}.pkl"
+                asked = options_of(case.project)
+                brief = workers.call(prepare_case, place, document, keys, asked, phase, call)
+                place.unlink()
+                seeking = Search(
+                    space,
+                    name,
+                    max_trials=phase.max_trials or options.max_trials,
+                    signed=brief.signed,
+                    **chosen,
+                )
+                row |= {
+                    "parameters": {n: [p.low, p.high] for n, p in space.parameters.items()},
+                    "targets": brief.sizes,
+                    "method": seeking.name,
+                    "max_trials": seeking.max_trials,
+                    "cells": brief.cells,
+                }
+    return rows
+
+
+def promote(
+    session: Session,
+    trial: int,
+    *,
+    phase: str | None = None,
+    site: str | None = None,
+    call: Call | None = None,
+) -> Run:
+    """Make a run of any trial of a session. It is solved, unless a run has the same solution.
+
+    `phase` is the last one by default, and `site` has to be named when there are several.
+    """
+    played = [row["name"] for row in session.document["phases"]]
+    phase = phase or (played[-1] if played else None)
+    line = next(
+        (
+            line
+            for line in reversed(list(lines_of(session.path)))
+            if (line["phase"], line["trial"]) == (phase, trial)
+            and (site or "") in ("", *line["cases"])
+        ),
+        None,
+    )
+    if line is None:
+        raise NotFoundError(f"{session.name} has no trial {trial} in {phase}", code="E002")
+    sites = session.document["sites"]
+    if site is None and len(sites) > 1:
+        raise UsageError(f"the session has {len(sites)} sites, name one", code="E001")
+    site = site or sites[0]
+    values = {
+        session.document["keys"][name]: value
+        for name, value in line["cases"][site]["values"].items()
+    }
+    label = phase if len(sites) == 1 else f"{phase}-{site}"
+    stem = stem_of(session.name) if len(sites) == 1 else f"{stem_of(session.name)}-{site}"
+    found = session.path / "found" / f"{label}.toml"
+    if not found.is_file():
+        raise UsageError(
+            f"the phase {phase} did not end, calibrate again and the session goes on", code="E001"
+        )
+    document = read(found)
+    document = laid_over(with_values(document, values), set={"run.name": f"{stem}-t{trial:04d}"})
+    project = project_of(document)
+    prepared = prepare_model(prepare_inputs(project, call or Call.local(project.root)))
+    about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
+    return record_solved(prepared, None, {"trial": about})
+
+
+def double_uses(options: CalibrationOptions, sources: list[Mapping[str, Any]]) -> list[str]:
+    """One sentence per measurement that the model reads and that a target compares it with.
+
+    The score is then no proof: the model was given a part of the answer. Two uses are one when the
+    files have the same content, whatever their names.
+    """
+    out = []
+    for name, target in options.targets.items():
+        if not isinstance(target.observed, str):
+            continue
+        section = f"[{'.'.join(target.observed.split('.')[:2])}]"
+        read = {row["sha256"]: row["file"] for row in sources if row["use"] == section}
+        for row in sources:
+            if row["sha256"] in read and row["use"] != section:
+                out.append(
+                    f"{Path(read[row['sha256']]).name} is what the target {name} compares the model "
+                    f"with and what {row['use']} gives to the model: a good fit there does not show "
+                    "that the model is right"
+                )
+    return list(dict.fromkeys(out))
+
+
+SAME_RECHARGE = 1e-6
+"""Relative change of the mean recharge under which two trials have the same one: the order of a
+sum changes its last digits."""
+
+
+def moved_recharge(lines: Iterable[Mapping[str, Any]]) -> list[str]:
+    """A sentence for each phase whose streams were compared under several recharges.
+
+    Where the streams start depends on K / R alone, so the K of such a phase holds for the recharge
+    of its trial and for no other.
+    """
+    seen: dict[tuple[str, str], list[float]] = {}
+    for line in lines:
+        for site, case in line["cases"].items():
+            for part, value in (case["parts"] or {}).items():
+                if part.endswith(f".{MEAN_RECHARGE}"):
+                    seen.setdefault((line["phase"], site), []).append(value)
+    return [
+        f"the mean recharge went from {min(rates):.4g} to {max(rates):.4g} m/s between the trials "
+        f"of {phase} at {site}, and the streams tell the ratio K / R: read the K found with the "
+        "recharge of its trial"
+        for (phase, site), rates in seen.items()
+        if max(rates) - min(rates) > SAME_RECHARGE * max(rates)
+    ]
+
+
+def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]) -> list[str]:
+    """A sentence for each answer whose streams lie further from the map than the map can tell.
+
+    The rule is the Eq. 4 of Abherve et al. (2023), read at the answer alone: a trial on the way
+    there may be anywhere.
+    """
+    answers = {
+        (row["name"], site): one["best"]["trial"]
+        for row in rows
+        if row["status"] != "skipped"
+        for site, one in (row.get("sites") or {None: row}).items()
+    }
+    out = {}
+    for line in lines:
+        if line["trial"] is None or answers.get((line["phase"], line["site"])) != line["trial"]:
+            continue
+        for site, case in line["cases"].items():
+            parts = case["parts"] or {}
+            for name in [part.removesuffix(".D_optim") for part in parts if ".D_optim" in part]:
+                apart, told = parts[f"{name}.D_optim"], parts[f"{name}.validity_length_m"]
+                if apart is not None and apart > told:
+                    out[line["phase"], site, name] = (
+                        f"at the answer of {line['phase']} at {site}, the streams of {name} lie "
+                        f"{apart:.0f} m from the mapped ones, more than the {told:.0f} m the map "
+                        "can tell: the value may hold for a network that is not the real one"
+                    )
+    return list(out.values())
+
+
+def _write_report(journal: Journal) -> None:
+    """report.md, from what session.json says."""
+    atomic_write_text(journal.path / "report.md", report_of(journal.document))

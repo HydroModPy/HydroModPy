@@ -14,7 +14,7 @@ A solver is a module with eight names and three to five functions:
     def build(model, options, call, upstream=()) -> Sim
     def run(sim, on_step=None) -> Sim
     def read(sim, store, keep) -> None
-    def rerun(sim, model, call) -> Sim | None              # optional
+    def rerun(sim, model, call) -> Sim | None              # optional; None = build again
     def observe(sim, requests) -> dict[str, np.ndarray]     # optional, one batch per run
     def locate(sim, x, y) -> tuple[int, int, int] | None    # optional, (layer, row, col)
     def top_active_layer(sim, row, col) -> int | None       # optional
@@ -35,7 +35,9 @@ A flow with `FORCINGS` takes `run(sim, on_step=None, forcing=None)`, see `solver
 `solve` takes a name of `SOLVERS`, or of `TRANSPORTS` when it gets an `upstream`, or a module,
 so a solver written next to a notebook runs without being registered; it reads the entry
 points once per call and sets the module itself on the Sim it returns, so `read` takes it
-directly. `check(module)` lists what a module lacks of the contract.
+directly. `check(module)` lists what a module lacks of the contract. A rerun is tried when the
+fields that moved are within `MUTABLE` once `LABEL_FIELDS`, the fields that carry no number
+for a solver, are left out.
 
 A module that runs a program or a library declares `BINARIES`, their stems (a library starts
 with `lib`), so their digests enter the solution key of a run.
@@ -69,6 +71,12 @@ NAMES = ("KIND", "REQUIRES", "SUPPORTS", "MESHES", "COLUMN", "MUTABLE", "WRITES"
 FUNCTIONS = ("build", "run", "read")
 OPTIONAL = ("rerun", "observe", "locate", "top_active_layer", "flow_options", "foresee")
 KINDS = ("flow", "transport")
+
+LABEL_FIELDS = frozenset({"params", "etp", "runoff", "thickness"})
+"""Model fields that carry no number for a solver, so `solve` leaves them out of `changed`:
+`params` holds the declared values as a label, and `etp`, `runoff` and `thickness` are
+inputs of the Model build, already spread on `evaporation`, the lakes and rivers, and
+`column`; no solver reads them, a rebuild that moves them moves those fields too."""
 
 
 @dataclass
@@ -200,7 +208,8 @@ def execute(
 @contextmanager
 def work_folder(call: Call, name: str) -> Iterator[Path]:
     """A folder no other run uses, where a build writes; it goes when the build fails."""
-    folder = Path(call.root) / ".hmp" / "work" / uuid.uuid4().hex[:12] / name
+    base = call.work or Path(call.root) / ".hmp" / "work"
+    folder = base / uuid.uuid4().hex[:12] / name
     folder.mkdir(parents=True)
     try:
         yield folder
@@ -356,6 +365,9 @@ def solve(
     A transport takes the Sim of its flow in `upstream`. `on_step` sees each step as it ends,
     and `forcing` sets forcings at the start of each step (`solvers/forcing.py`). `label` is
     the name of the [transport.<label>] table: the solute or the particles in the store.
+    `previous` is rerun only with its own options, when the fields that moved are within
+    `MUTABLE` once the `LABEL_FIELDS` are left out; the solver's `rerun` refuses (None) any finer case it
+    cannot serve, and `solve` builds then.
     """
     known = known_solvers("transport" if upstream else "flow")
     if not upstream and isinstance(name, str) and name not in known and name in TRANSPORTS:
@@ -366,7 +378,12 @@ def solve(
     if "properties" in s.SUPPORTS:
         check_storage(model)
     sim = None
-    if previous is not None and s.MUTABLE and changed(previous.model, model) <= s.MUTABLE:
+    if (
+        previous is not None
+        and previous.options == options
+        and s.MUTABLE
+        and changed(previous.model, model) - LABEL_FIELDS <= s.MUTABLE
+    ):
         sim = s.rerun(previous, model, call)
     if sim is None:
         with call.clock.span("build"):

@@ -1,0 +1,785 @@
+"""The targets: what a trial is compared with, and what it costs to miss it.
+
+A target is a kind (`KINDS`), its options, and two functions. `prepare` runs once per phase, on the
+Model of the project: it finds the cells of the stations, puts the records on the steps of the run,
+draws the mapped streams on the mesh. `score` runs at each trial on what the solver gave and returns
+a `Misfit`. A kind says which fields it needs, so a trial reads nothing else.
+
+- `series`: a discharge, a head, a lake, the flow of a boundary, against a record or written values;
+- `network`: the simulated streams against mapped ones (`runs/network.py`);
+- `balance`: the water that leaves the soil, recharge and runoff, against a gauge over whole years.
+  It reads the Model and needs no solve, so it fits the soil before the aquifer.
+
+Several targets make one cost, their weighted mean:
+
+    cost = sum_i w_i c_i / sum_i w_i
+
+An efficiency and a length do not add, so when a phase has several targets each cost that has a unit
+is divided by the accuracy of its measurement. Without `accuracy`, it is the standard deviation of
+the record, or one cell for a mapped stream.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date
+from typing import Any, Literal
+
+import numpy as np
+from pydantic import Field, model_validator
+
+from hydromodpy.budget import RELEASE_TERMS
+from hydromodpy.data.source import Loaded
+from hydromodpy.errors import CalibrationError
+from hydromodpy.model import Model
+from hydromodpy.model.descent import catchment_cells
+from hydromodpy.options import Options
+from hydromodpy.registry import with_plugins
+from hydromodpy.runs.network import ground_of_model as network_ground
+from hydromodpy.runs.network import prepare_network, score_release, under_recharge
+from hydromodpy.runs.network_options import NetworkOptions
+from hydromodpy.runs.score import (
+    Observed,
+    Outputs,
+    Pairs,
+    Place,
+    ground_of_model,
+    observed_on,
+    place_of,
+    refuse_metric,
+    score_pairs,
+    simulated,
+    unit_kind,
+)
+from hydromodpy.scoring import METRICS, cost_of, log_floor, outside_metric
+from hydromodpy.terrain.dem import Site
+from hydromodpy.time import starts
+from hydromodpy.units import Length, read_si, to_si
+
+from .method import Score
+
+RELEASE = frozenset(RELEASE_TERMS)
+"""The fields the release of the aquifer is summed from."""
+
+POOLED = ("rmse", "mae")
+"""Metrics whose residuals of several stations go together. The others are averaged by station."""
+
+MEAN_RECHARGE = "mean_recharge"
+"""The part of a network score that holds the recharge of the trial, m/s. The streams tell K / R, so
+a K found while R moves is not one number."""
+
+GAUGED_SHARE_OF_A_YEAR = 0.9
+"""Share of a year a gauge has to cover for its water balance to count."""
+
+
+Period = tuple[date | str, date | str]
+"""Two days, both included."""
+
+
+@dataclass(frozen=True)
+class Scene:
+    """What a target gets ready on, once per phase."""
+
+    model: Model
+    site: Site
+    loaded: Mapping[str, Loaded]
+    period: tuple | None = None  # days compared, both included
+    check_period: tuple | None = None  # days scored beside
+
+
+@dataclass(frozen=True)
+class Misfit:
+    """What a trial misses on one target."""
+
+    cost: float  # NaN when nothing can be scored
+    signed: float | None = None
+    simulated: np.ndarray = field(default_factory=lambda: np.empty(0))  # at the observations
+    parts: dict[str, float] = field(default_factory=dict)
+    log_likelihood: float | None = None
+
+
+class TargetOptions(Options):
+    """[calibration.targets.<name>] what every kind of target has."""
+
+    metric: str = Field(
+        description="How a miss is counted: a name of the metrics, or module:function, a function "
+        "of the simulated and the observed values that gives a cost."
+    )
+    weight: float = Field(
+        1.0, gt=0, description="Share in the cost when there are several targets."
+    )
+    period: Period | None = Field(None, description="Days compared. Unset: the ones above.")
+    check_period: Period | None = Field(None, description="Days scored and not fitted.")
+
+
+# -- a series ---------------------------------------------------------------------------------------
+
+
+OBSERVED = {"discharge": "discharge", "groundwater_level": "head", "lake_level": "stage"}
+"""The kinds of [data] that observe a variable of the model."""
+
+
+class SeriesTarget(TargetOptions):
+    """A series of the model against a record of [data], or against values written here."""
+
+    choices = ({"stations": (), "at": (), "cell": (), "lake": (), "boundary": ()},)
+
+    kind: Literal["series"] = "series"
+    observed: str | list[float | str] = Field(
+        description='A record, "data.discharge", or values in the order of the steps of the run.'
+    )
+    variable: str | None = Field(
+        None, description="What the model gives. Unset: what the record observes."
+    )
+    stations: list[str] | None = Field(
+        None, description="Stations of the record. Unset: all of them, or the gauge of [site]."
+    )
+    at: tuple[Length, Length] | None = Field(None, description="Easting and northing, m.")
+    cell: tuple[int, int, int] | None = Field(None, description="Layer, row and column, from 0.")
+    lake: str | None = Field(None, description="Lake of the model.")
+    boundary: str | None = Field(None, description="Fixed-head boundary, for what leaves there.")
+    layer: int | None = Field(None, ge=0, description="Layer of a head. Unset: the first active.")
+    snap: Length | None = Field(
+        None,
+        gt=0,
+        description="Distance a gauge inside the catchment may move to reach its stream, m. "
+        "Written, the discharge is the one of the cells that drain there.",
+    )
+    when: Literal["all", "first", "last", "mean", "sum"] = Field(
+        "all", description="Steps the written values stand for."
+    )
+    accuracy: float | str | None = Field(
+        None, description='Standard error of one measurement, "0.1 m".'
+    )
+
+    @model_validator(mode="after")
+    def _one_thing_to_compare(self) -> SeriesTarget:
+        if isinstance(self.observed, str):
+            if not self.observed.startswith("data."):
+                raise ValueError(f'observed = "{self.observed}" is no record, write "data.<kind>"')
+            if self.when != "all":
+                raise ValueError("when goes with written values, a record has its own dates")
+            if self.variable is None and self.observed[5:] not in OBSERVED:
+                raise ValueError(f"write the variable that {self.observed} observes")
+        elif self.variable is None:
+            raise ValueError("written values need the variable they measure")
+        elif self.stations is not None:
+            raise ValueError("written values have no stations, give at, cell, lake or boundary")
+        if metric_row(self.metric) is None:
+            outside_metric(self.metric)
+        elif METRICS[self.metric].network:
+            raise ValueError(f"{self.metric} compares stream networks, not a series")
+        return self
+
+
+@dataclass(frozen=True)
+class ReadySeries:
+    """A series target on the mesh and the steps of the project."""
+
+    options: SeriesTarget
+    variable: str
+    places: list[Place]
+    observed: list[Observed]  # one per place
+    checked: list[Observed] | None
+    written: bool
+    accuracy: float  # SI, the one of the options or the spread of the record
+    known_accuracy: bool
+    needs: frozenset[str]
+    solves: bool = True
+
+    @property
+    def size(self) -> int:
+        """The number of observations."""
+        return sum(int(np.isfinite(one.values).sum()) for one in self.observed)
+
+    def table(self) -> Any:
+        """One row per observation: its station, its day and its value in SI."""
+        import pandas as pd
+
+        parts = []
+        for place, one in zip(self.places, self.observed, strict=True):
+            known = np.isfinite(one.values)
+            days = one.days[known] if not self.written else np.full(known.sum(), np.nan)
+            days = pd.to_datetime(days, unit="D").astype("datetime64[ns]")
+            parts.append(
+                pd.DataFrame({"station": place.name, "time": days, "observed": one.values[known]})
+            )
+        return pd.concat(parts, ignore_index=True)
+
+
+def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySeries:
+    """Find the stations on the mesh, and put their records on the steps of the run."""
+    written = not isinstance(options.observed, str)
+    variable = options.variable or OBSERVED[options.observed[5:]]
+    ground = ground_of_model(scene.model)
+    checked = None
+    if written:
+        places = [_written_place(name, options, variable, ground, scene.model)]
+        values = np.array([read_si(v, unit_kind(variable)) for v in options.observed])
+        observed = [Observed(values, np.arange(values.size, dtype=float), None)]
+    else:
+        records = _records(name, options, variable, scene)
+        inside = options.snap is not None or options.at is not None or len(records) > 1
+        places, series = [], []
+        for record in records:
+            at = options.at or (record.x, record.y)
+            station = options.lake or record.station_id
+            places.append(
+                _written_place(name, options, variable, ground, scene.model)
+                if options.cell is not None or options.boundary is not None
+                else place_of(
+                    ground,
+                    variable,
+                    station,
+                    at if at[0] is not None else None,
+                    inside=inside,
+                    snap=options.snap,
+                    layer=options.layer,
+                )
+            )
+            series.append(_si_series(record, variable))
+        steps = _steps(scene.model)
+        observed = [observed_on(*steps, variable, one, scene.period) for one in series]
+        if scene.check_period is not None:
+            checked = [observed_on(*steps, variable, one, scene.check_period) for one in series]
+    refuse_metric(options.metric, variable, observed[0].step_days)
+    known = np.concatenate([one.values for one in observed])
+    _refuse_too_few(name, options.metric, int(np.isfinite(known).sum()))
+    accuracy = (
+        read_si(options.accuracy, unit_kind(variable))
+        if options.accuracy is not None
+        else _spread(known)
+    )
+    needs = {"head"} if variable == "head" else set()
+    for place in places:
+        if place.upstream is not None:
+            needs |= RELEASE
+        if place.cells is not None:
+            needs.add("budget_constant_head")
+        elif place.cell is not None:
+            needs.add(variable)
+    return ReadySeries(
+        options,
+        variable,
+        places,
+        observed,
+        checked,
+        written,
+        accuracy,
+        options.accuracy is not None,
+        frozenset(needs),
+    )
+
+
+def _refuse_too_few(name: str, metric: str, size: int) -> None:
+    """Refuse an efficiency of one observation: it compares with a spread that is zero."""
+    row = metric_row(metric)
+    if row is not None and row.dimensionless and size < 2:
+        raise CalibrationError(
+            f"target {name}: {metric} needs several observations and the run has {size} on its "
+            "steps, use rmse, or a step that keeps more of them",
+            code="E601",
+        )
+
+
+def _spread(values: np.ndarray) -> float:
+    """The standard deviation of the measurements, their mean size when there is a single one."""
+    known = values[np.isfinite(values)]
+    return float(np.std(known)) or float(np.mean(np.abs(known))) or 1.0
+
+
+def _steps(model: Model) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The start and the end of each period, None for a run without dates."""
+    if not model.time.dated:
+        return None, None
+    return starts(model.time).astype("datetime64[s]"), model.time.ends.astype("datetime64[s]")
+
+
+def _records(name: str, options: SeriesTarget, variable: str, scene: Scene) -> list:
+    """The records a target compares: the stations it names, else the ones that were loaded."""
+    kind = options.observed[5:]
+    records = scene.loaded[kind].records if kind in scene.loaded else ()
+    if not records:
+        raise CalibrationError(
+            f"target {name}: no record of {kind} was loaded, write [data.{kind}]", code="E601"
+        )
+    by_id: dict[str, Any] = {}
+    for record in records:
+        by_id.setdefault(str(record.station_id), record)
+    if options.stations is not None:
+        lost = [station for station in options.stations if station not in by_id]
+        if lost:
+            raise CalibrationError(
+                f"target {name}: no station {', '.join(lost)} in [data.{kind}], it has "
+                f"{', '.join(by_id)}",
+                code="E601",
+            )
+        return [by_id[station] for station in options.stations]
+    if options.at is None and options.lake is None and options.cell is None:
+        return list(by_id.values())
+    if len(by_id) > 1:
+        raise CalibrationError(
+            f"target {name}: one place and {len(by_id)} stations, name the station", code="E601"
+        )
+    return list(by_id.values())
+
+
+def _si_series(record: Any, variable: str) -> Any:
+    """A record as a dated series in SI."""
+    import pandas as pd
+
+    values = to_si(np.asarray(record.values, dtype=float), record.unit, unit_kind(variable))
+    return pd.Series(values, pd.DatetimeIndex(record.stamps))
+
+
+def _written_place(name: str, options: SeriesTarget, variable: str, ground: Any, model: Model):
+    """The place a target names itself: a point, a cell, a lake, a boundary, or the catchment."""
+    if options.boundary is not None:
+        return Place(options.boundary, cells=_boundary_cells(name, options.boundary, model))
+    if options.cell is not None:
+        layer, row, column = options.cell
+        width = ground.grid.shape[1] if ground.grid.shape else ground.grid.n_cells
+        face = row * width + column
+        shape = ground.active.shape
+        if not (0 <= layer < shape[0] and 0 <= face < shape[1] and ground.active[layer, face]):
+            raise CalibrationError(
+                f"target {name}: the cell {list(options.cell)} is not an active cell of the mesh",
+                code="E601",
+            )
+        return Place(name, cell=(layer, face))
+    station = options.lake if options.lake is not None else name
+    inside = options.at is not None
+    return place_of(
+        ground, variable, station, options.at, inside=inside, snap=options.snap, layer=options.layer
+    )
+
+
+def _boundary_cells(name: str, boundary: str, model: Model) -> np.ndarray:
+    """The cells a fixed-head boundary holds, (layer, face)."""
+    rows = [row for row in model.boundaries if hasattr(row, "head")]
+    mask = np.zeros(np.asarray(model.column.botm).shape, dtype=bool)
+    names: list[str] = []
+    for row in rows:
+        names += (names_of := row.name.split("+"))
+        if boundary in names_of:
+            own = slice(None) if row.boundary is None else row.boundary == names_of.index(boundary)
+            mask[row.layers[own], row.cells[own]] = True
+    if not mask.any():
+        raise CalibrationError(
+            f"target {name}: no fixed-head boundary {boundary}, the model has "
+            f"{', '.join(names) or 'none'}",
+            code="E601",
+        )
+    return mask
+
+
+def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
+    """Compare the simulated series with the records."""
+    metric = ready.options.metric
+    values = [simulated(outputs, ready.variable, place) for place in ready.places]
+    if ready.written:
+        values = [_steps_meant(ready, values[0], outputs)]
+    pairs = [o.against(v) for o, v in zip(ready.observed, values, strict=True)]
+    parts = {}
+    cost = _cost_of_pairs(metric, pairs)
+    if ready.checked is not None:
+        checks = [o.against(v) for o, v in zip(ready.checked, values, strict=True)]
+        parts["check"] = _cost_of_pairs(metric, checks)
+    if len(pairs) > 1:
+        parts |= {
+            place.name: _cost_of_pairs(metric, [pair])
+            for place, pair in zip(ready.places, pairs, strict=True)
+        }
+    likelihood = None
+    if ready.known_accuracy:
+        likelihood = sum(_log_likelihood(metric, pair, ready.accuracy) for pair in pairs)
+    return Misfit(
+        cost,
+        simulated=np.concatenate(
+            [v[np.isfinite(o.values)] for o, v in zip(ready.observed, values, strict=True)]
+        ),
+        parts=parts,
+        log_likelihood=likelihood,
+    )
+
+
+def _steps_meant(ready: ReadySeries, values: np.ndarray, outputs: Outputs) -> np.ndarray:
+    """The simulated values the written ones stand for."""
+    when, expected = ready.options.when, ready.observed[0].values.size
+    reduced = {
+        "all": values,
+        "first": values[:1],
+        "last": values[-1:],
+        "mean": np.atleast_1d(np.nanmean(values)),
+        "sum": np.atleast_1d(np.nansum(values)),
+    }[when]
+    if reduced.size != expected:
+        raise CalibrationError(
+            f"{expected} values are written and the run gives {reduced.size}: write one per step, "
+            'or use when = "last"',
+            code="E601",
+        )
+    return reduced
+
+
+def metric_row(metric: str) -> Any:
+    """The row of a metric in `METRICS`, None for a function named by its module."""
+    if ":" in metric:
+        return None
+    if metric not in METRICS or not METRICS[metric].trial:
+        names = ", ".join(name for name, row in METRICS.items() if row.trial)
+        raise ValueError(f"no metric {metric!r} to fit on, use {names}, or module:function")
+    return METRICS[metric]
+
+
+def _cost_of_pairs(metric: str, pairs: list[Pairs]) -> float:
+    """The cost of the pairs of every station, on one pool or as the mean of the stations."""
+    row = metric_row(metric)
+    if row is None:
+        return float(np.mean([score_pairs(outside_metric(metric), pair) for pair in pairs]))
+    if metric in POOLED:
+        pairs = [
+            Pairs(
+                np.concatenate([pair.simulated for pair in pairs]),
+                np.concatenate([pair.observed for pair in pairs]),
+            )
+        ]
+    return float(np.mean([cost_of(metric, score_pairs(metric, pair)) for pair in pairs]))
+
+
+def _log_likelihood(metric: str, pair: Pairs, accuracy: float) -> float:
+    """The logarithm of the probability of the measurements, for independent normal errors.
+
+        ln L = -1/2 sum ((sim - obs) / accuracy)^2, up to a constant.
+
+    A metric on logarithms takes the errors on logarithms, `accuracy` being the one at the median
+    of the measurements.
+    """
+    s, o = pair.simulated, pair.observed
+    if metric == "nse_log":
+        floor = log_floor(o)
+        accuracy = accuracy / (float(np.median(o)) + floor)
+        s, o = np.log(np.maximum(s, 0.0) + floor), np.log(np.maximum(o, 0.0) + floor)
+    return float(-0.5 * np.sum(((s - o) / accuracy) ** 2))
+
+
+# -- a stream network -------------------------------------------------------------------------------
+
+
+class NetworkTarget(NetworkOptions, TargetOptions):
+    """The simulated streams against the mapped ones, by the distance water runs between them.
+
+    `distance_gap` is zero where the two networks reach as far as each other, with a sign a
+    bisection follows. `distance_mean` is how far apart they are.
+    """
+
+    kind: Literal["network"] = "network"
+    observed: str = Field(
+        "data.hydrography",
+        description='Mapped streams: "data.hydrography", or "data.hydrography.permanent" for the '
+        "reaches that flow all year.",
+    )
+    metric: Literal["distance_gap", "distance_mean"] = Field(
+        "distance_gap", description="What is made small: the gap, with its sign, or the distance."
+    )
+
+
+@dataclass(frozen=True)
+class ReadyNetwork:
+    """A network target on the mesh of the project."""
+
+    options: NetworkTarget
+    prepared: Any  # runs.network.PreparedNetwork
+    accuracy: float  # m
+    needs: frozenset[str] = RELEASE
+    solves: bool = True
+    size: int = 1
+
+    @property
+    def doubts(self) -> tuple[str, ...]:
+        """What is wrong with the map once it is drawn on the mesh."""
+        return self.prepared.verdict
+
+    def table(self) -> Any:
+        """The one number to reach: a gap of zero."""
+        return _one_number("network", 0.0)
+
+
+def _one_number(station: str, value: float) -> Any:
+    import pandas as pd
+
+    undated = np.array(["NaT"], dtype="datetime64[ns]")
+    return pd.DataFrame({"station": [station], "time": undated, "observed": [value]})
+
+
+def prepare_network_target(name: str, options: NetworkTarget, scene: Scene) -> ReadyNetwork:
+    """Draw the mapped streams on the mesh and keep the ground they are compared on."""
+    from hydromodpy.data.hydrography import permanent_reaches
+
+    source, _, part = options.observed.removeprefix("data.").partition(".")
+    loaded = scene.loaded.get(source)
+    if loaded is None or loaded.features is None or part not in ("", "permanent"):
+        raise CalibrationError(
+            f"target {name}: {options.observed} holds no mapped streams, write [data.hydrography]",
+            code="E601",
+        )
+    lines = permanent_reaches(loaded.features) if part else loaded.features
+    prepared = prepare_network(
+        network_ground(scene.model, scene.site), lines, options, period=scene.period
+    )
+    return ReadyNetwork(options, prepared, prepared.accuracy_m)
+
+
+def score_network_target(ready: ReadyNetwork, model: Model, outputs: Outputs) -> Misfit:
+    """Compare the streams of a trial with the mapped ones.
+
+    A cell seeps above a share of the mean recharge, so the threshold is the one of this trial.
+    """
+    prepared = under_recharge(ready.prepared, model)
+    bounds = None
+    if outputs.starts is not None:
+        bounds = np.column_stack([outputs.starts, outputs.ends]).astype(np.int64)
+    release = np.asarray(outputs.field("groundwater_release"), dtype=float)
+    found = score_release(prepared, release, bounds)
+    cost = found.gap if ready.options.metric == "distance_gap" else found.mean
+    return Misfit(
+        cost,
+        signed=found.signed if ready.options.metric == "distance_gap" else None,
+        simulated=np.array([found.signed]),
+        parts={k: v for k, v in found.components.items() if np.isscalar(v)}
+        | {MEAN_RECHARGE: prepared.geometry.mean_recharge_m_s},
+        log_likelihood=-0.5 * (found.signed / ready.accuracy) ** 2,
+    )
+
+
+# -- a water balance --------------------------------------------------------------------------------
+
+
+class BalanceTarget(TargetOptions):
+    """The water that leaves the soil against the discharge of a gauge, over whole years.
+
+    Over several years what recharges the aquifer and what runs off end at the gauge, give or take
+    the change of storage. No solve is needed, so this fits the soil capacity before the aquifer.
+    The value found absorbs the error of the rain and of the gauge.
+    """
+
+    kind: Literal["balance"] = "balance"
+    observed: str = Field("data.discharge", description="Record of the gauge.")
+    stations: list[str] | None = Field(None, description="The gauge, when several were loaded.")
+    metric: Literal["mean_gap"] = Field("mean_gap", description="Gap between the two means, m3/s.")
+    accuracy: float | str | None = Field(None, description="Standard error of the mean discharge.")
+
+
+@dataclass(frozen=True)
+class ReadyBalance:
+    """The gauged discharge on the periods of the whole years it covers."""
+
+    options: BalanceTarget
+    observed: Observed
+    seconds: np.ndarray  # length of each period
+    accuracy: float
+    needs: frozenset[str] = frozenset()
+    solves: bool = False
+    size: int = 1
+
+    def table(self) -> Any:
+        """The one number to reach: the mean discharge over the years kept."""
+        kept = np.isfinite(self.observed.values)
+        mean = np.average(self.observed.values[kept], weights=self.seconds[kept])
+        return _one_number("catchment", float(mean))
+
+
+def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBalance:
+    """Keep the calendar years a gauge covers."""
+    as_series = SeriesTarget(observed=options.observed, metric="rmse", stations=options.stations)
+    records = _records(name, as_series, "discharge", scene)
+    if len(records) != 1:
+        raise CalibrationError(
+            f"target {name}: a balance takes one gauge, name it with stations", code="E601"
+        )
+    begins, ends = _steps(scene.model)
+    if ends is None or np.all(scene.model.time.steady):
+        raise CalibrationError(
+            f"target {name}: a balance compares calendar years, give [run] start and end and "
+            'regime = "transient" to its phase',
+            code="E601",
+        )
+    observed = observed_on(
+        begins, ends, "discharge", _si_series(records[0], "discharge"), scene.period
+    )
+    seconds = (ends - begins).astype(np.int64).astype(float)
+    middle = begins + (ends - begins) // 2
+    years = middle.astype("datetime64[Y]").astype(int) + 1970
+    kept = np.zeros(years.size, dtype=bool)
+    for year in np.unique(years):
+        days = 365 + (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0))
+        gauged = seconds[(years == year) & np.isfinite(observed.values)].sum() / 86400.0
+        kept |= (years == year) & (gauged >= GAUGED_SHARE_OF_A_YEAR * days)
+    if not kept.any():
+        raise CalibrationError(
+            f"target {name}: the gauge covers no calendar year of the run at 90 %", code="E601"
+        )
+    values = np.where(kept, observed.values, np.nan)
+    accuracy = (
+        read_si(options.accuracy, "discharge")
+        if options.accuracy is not None
+        else 0.05 * float(np.nanmean(values))  # the usual error of a gauged volume
+    )
+    return ReadyBalance(
+        options, Observed(values, observed.days, observed.step_days), seconds, accuracy
+    )
+
+
+def score_balance(ready: ReadyBalance, model: Model, outputs: Outputs | None) -> Misfit:
+    """The mean of recharge and runoff over the years kept, minus the one of the gauge."""
+    inside = catchment_cells(model.descent)
+    area = np.asarray(model.grid.area) * (1.0 if inside is None else inside)
+    water = np.asarray(model.recharge) @ area
+    if model.runoff is not None:
+        water = water + model.runoff
+    kept = np.isfinite(ready.observed.values)
+    weights = ready.seconds[kept]
+    signed = float(np.average((water - ready.observed.values)[kept], weights=weights))
+    return Misfit(
+        abs(signed),
+        signed=signed,
+        simulated=np.array([float(np.average(water[kept], weights=weights))]),
+        log_likelihood=-0.5 * (signed / ready.accuracy) ** 2,
+    )
+
+
+# -- every target together --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One kind of target: its options, what it gets ready, and its score.
+
+    What `prepare` gives holds `options`, `accuracy` (SI), `needs` (the fields the score reads),
+    `solves`, `size` and `table()`. It may hold `known_accuracy`, False when nobody measured it, and
+    `doubts`, sentences on what is wrong with the measurements.
+    """
+
+    Options: type[TargetOptions]
+    prepare: Callable[[str, Any, Scene], Any]
+    score: Callable[[Any, Model, Any], Misfit]  # what is ready, the Model and what it gave
+    has_unit: Callable[[str], bool]  # of its metric, whether the cost is in the unit of the record
+    signed: Callable[[str], bool] = lambda metric: False  # whether the misfit is one signed number
+
+
+KINDS = {
+    "series": Kind(
+        SeriesTarget,
+        prepare_series,
+        score_series,
+        lambda metric: metric_row(metric) is not None and not METRICS[metric].dimensionless,
+    ),
+    "network": Kind(
+        NetworkTarget,
+        prepare_network_target,
+        score_network_target,
+        lambda metric: True,
+        lambda metric: metric == "distance_gap",
+    ),
+    "balance": Kind(
+        BalanceTarget, prepare_balance, score_balance, lambda metric: True, lambda metric: True
+    ),
+}
+KINDS = with_plugins("calibration.evaluator", KINDS)
+"""The kinds of target. A plugin adds a `Kind`, whose options carry `kind: Literal["<its name>"]`."""
+
+
+def kind_of(table: Any) -> str:
+    """The kind of a target table: the one it writes, else the one its other keys imply."""
+    if not isinstance(table, Mapping):
+        return "series"
+    if "kind" in table:
+        return str(table["kind"])
+    if str(table.get("observed", "")).startswith("data.hydrography"):
+        return "network"
+    return "balance" if table.get("metric") == "mean_gap" else "series"
+
+
+@dataclass(frozen=True)
+class Ready:
+    """The targets of a phase, ready to score its trials."""
+
+    targets: dict[str, Any]  # name -> what its kind got ready
+    weights: dict[str, float]  # shares of the cost, their sum is one
+    scales: dict[str, float]  # what each cost is divided by
+
+    @property
+    def solves(self) -> bool:
+        """Whether a trial needs the solver."""
+        return any(target.solves for target in self.targets.values())
+
+    @property
+    def needs(self) -> frozenset[str]:
+        """The fields a trial reads."""
+        return frozenset().union(*(target.needs for target in self.targets.values()))
+
+    @property
+    def signed(self) -> bool:
+        """Whether every target gives a signed misfit, which a bisection needs."""
+        return all(is_signed(target.options) for target in self.targets.values())
+
+
+def is_signed(options: TargetOptions) -> bool:
+    """Whether the misfit of a target has a sign."""
+    return KINDS[options.kind].signed(options.metric)
+
+
+def prepare(
+    targets: Mapping[str, TargetOptions],
+    weights: Mapping[str, float],
+    scene: Scene,
+    phase: tuple[tuple | None, tuple | None] = (None, None),
+) -> Ready:
+    """Get the targets of a phase ready on the Model of the project.
+
+    The days of a target are the ones of the phase, else its own, else the ones of the scene.
+    `phase` holds the days compared and the days scored beside.
+    """
+    ready = {}
+    for name, target in targets.items():
+        days = phase[0] or target.period or scene.period
+        beside = phase[1] or target.check_period or scene.check_period
+        ready[name] = KINDS[target.kind].prepare(
+            name, target, replace(scene, period=days, check_period=beside)
+        )
+    total = sum(weights.values())
+    scales = {
+        name: one.accuracy
+        if len(ready) > 1 and KINDS[one.options.kind].has_unit(one.options.metric)
+        else 1.0
+        for name, one in ready.items()
+    }
+    return Ready(ready, {name: weights[name] / total for name in ready}, scales)
+
+
+def score(ready: Ready, model: Model, outputs: Outputs | None) -> Score:
+    """The score of a trial: the weighted mean of the costs of its targets."""
+    misfits = {
+        name: KINDS[one.options.kind].score(one, model, outputs)
+        for name, one in ready.targets.items()
+    }
+    cost = sum(
+        ready.weights[name] * misfit.cost / ready.scales[name] for name, misfit in misfits.items()
+    )
+    signed = None
+    if all(misfit.signed is not None for misfit in misfits.values()):
+        signed = sum(
+            ready.weights[name] * misfit.signed / ready.scales[name]
+            for name, misfit in misfits.items()
+        )
+    likelihoods = [misfit.log_likelihood for misfit in misfits.values()]
+    return Score(
+        cost if math.isfinite(cost) else math.inf,
+        signed,
+        {name: misfit.cost for name, misfit in misfits.items()}
+        | {f"{name}.{k}": v for name, misfit in misfits.items() for k, v in misfit.parts.items()},
+        {name: misfit.simulated for name, misfit in misfits.items()},
+        None if None in likelihoods else sum(likelihoods),
+    )

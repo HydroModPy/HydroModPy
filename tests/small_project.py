@@ -47,3 +47,19 @@ def small(folder: Path, *sets: str) -> ProjectBase:
     """The project of `folder`, with `key.path=value` laid over it."""
     file = folder / "project.toml"
     return load(file if file.is_file() else small_file(folder), set=read_assignments(sets))
+
+
+def write_record(folder: Path, kind: str, unit: str, stations: dict) -> str:
+    """A folder of chronicles, `{station: (x, y, series)}`, and the `--set` that loads it.
+
+    `series` is a pandas Series with its dates.
+    """
+    place = folder / kind
+    place.mkdir(parents=True, exist_ok=True)
+    rows = ["id,x,y,crs"]
+    for name, (x, y, series) in stations.items():
+        rows.append(f"{name},{x},{y},EPSG:2154")
+        table = series.rename("value").rename_axis("datetime").reset_index()
+        table.to_csv(place / f"{kind}_file_{name}.csv", index=False)
+    (place / f"{kind}_file_LOC.csv").write_text("\n".join(rows) + "\n")
+    return f'data.{kind}.sources=[{{ source = "file", path = "{kind}", unit = "{unit}" }}]'

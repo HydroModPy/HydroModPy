@@ -60,10 +60,8 @@ def test_every_source_that_declares_a_mask_is_asked_over_it(scratch):
     site = Request(
         "geology", scratch, bbox=(0.0, 0.0, 9.0, 9.0), crs="EPSG:2154", mask=box(0, 0, 9, 9)
     )
-    section = SimpleNamespace(
-        sources=[Spec(), Spec(mask=str(mask_file(scratch))), Spec(stations=["S1"])]
-    )
-    _load_variable("geology", section, site, Call.local(scratch), {"geology_toy": toy})
+    entries = [Spec(), Spec(mask=str(mask_file(scratch))), Spec(stations=["S1"])]
+    _load_variable("geology", entries, site, Call.local(scratch), {"geology_toy": toy})
     watershed, masked, named = seen
     assert watershed.bbox == (0.0, 0.0, 9.0, 9.0)
     assert masked.bbox == TRIANGLE.bounds and masked.mask.equals(TRIANGLE)

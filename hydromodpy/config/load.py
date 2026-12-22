@@ -37,6 +37,7 @@ from hydromodpy.options import (
     reads_path,
     reads_text,
 )
+from hydromodpy.units import parse
 
 OLD_SECTIONS = {
     "base_config": "base",
@@ -134,7 +135,18 @@ def _drop_the_other_ways(cls: type[Options], below: dict, above: dict) -> list[s
         kept = {written[0], *ways[written[0]]}
         for way, keys in ways.items():
             dropped += [key for key in (way, *keys) if key not in kept and key in below]
+    value = above.get("value")
+    if isinstance(value, str) and "unit" in below and "unit" not in above and _with_unit(value):
+        dropped.append("unit")  # "0.8 mm/day" brings its own, the one below was for other numbers
     return list(dict.fromkeys(dropped))  # two ways may share a key, `unit`
+
+
+def _with_unit(text: str) -> bool:
+    """Whether a text is a number followed by its unit."""
+    try:
+        return bool(parse(text)[1])
+    except ValueError:
+        return False
 
 
 def _lay(laid: _Laid, below: dict, above: dict, annotation: Any, path: Path_, layer: _Layer):
@@ -208,10 +220,13 @@ def read_toml(path: Path) -> dict:
 def root_of(path: Path) -> Path:
     """The folder the relative paths of a project file start from: its own.
 
-    The `config.toml` of a run was written for the project the run is in, `<root>/runs/<run>/`.
+    A run and a calibration session keep project files in their folders, `<root>/runs/<run>/` and
+    `<root>/sessions/<session>/found/`: these were written for the project they are in.
     """
     folder = Path(path).resolve().parent
-    return folder.parent.parent if (folder / "outcome.json").is_file() else folder
+    if (folder / "outcome.json").is_file() or (folder / "session.json").is_file():
+        return folder.parent.parent
+    return folder.parents[2] if (folder.parent / "session.json").is_file() else folder
 
 
 def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_Layer]:

@@ -88,12 +88,18 @@ def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
     if until == "mesh":
         return prepared
     check_stop(call)
+    return model_step(prepared)
+
+
+def model_step(prepared: Prepared) -> Prepared:
+    """The last step: the soil and the Model, on a mesh that is there."""
+    project, call, step, site = prepared.project, prepared.call, prepared.step, prepared.site
     with call.clock.span("model"):
         options = project.model.soil
         soil = None
         if options is not None:
             soil = soil_of(step.loaded, options, time_of(project.run), site)
-        model = model_of(project, call, model_site_of(site, ground), grid, step)
+        model = model_of(project, call, model_site_of(site, prepared.ground), prepared.grid, step)
         for label, transport, chosen in transports_of(project):
             if hasattr(transport, "foresee"):
                 transport.foresee(model, chosen, label)
@@ -137,7 +143,7 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
     other raster is warped bilinearly.
     """
     from rasterio.enums import Resampling
-    from rasterio.transform import from_bounds
+    from rasterio.transform import Affine
     from rasterio.warp import reproject
 
     values = np.asarray(raster.values, dtype=float)
@@ -159,13 +165,18 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
         (src_bounds[2] - src_bounds[0]) * (src_bounds[3] - src_bounds[1]) / (nrows * ncols)
         < (dst_bounds[2] - dst_bounds[0]) * (dst_bounds[3] - dst_bounds[1]) / (drows * dcols)
     )
+
+    def over(bounds: tuple[float, float, float, float], rows: int, cols: int) -> Affine:
+        xmin, ymin, xmax, ymax = bounds
+        return Affine((xmax - xmin) / cols, 0.0, xmin, 0.0, (ymin - ymax) / rows, ymax)
+
     out = np.full((drows, dcols), np.nan, dtype=float)
     reproject(
         source=values,
         destination=out,
-        src_transform=from_bounds(*src_bounds, ncols, nrows),
+        src_transform=over(src_bounds, nrows, ncols),
         src_crs=raster.crs,
-        dst_transform=from_bounds(*dst_bounds, dcols, drows),
+        dst_transform=over(dst_bounds, drows, dcols),
         dst_crs=site.crs,
         src_nodata=np.nan,
         dst_nodata=np.nan,
@@ -194,8 +205,18 @@ def model_site_of(site: Site, ground: Ground) -> Site:
     return dataclasses.replace(site, dem=dem, routed=ground.bed)
 
 
-def model_of(project: ProjectBase, call: Call, site: Site, grid: Grid, step: DataStep) -> Model:
-    """The Model of the run, on the column rule of the solver and the data the run loaded."""
+def model_of(
+    project: ProjectBase,
+    call: Call,
+    site: Site,
+    grid: Grid,
+    step: DataStep,
+    before: Model | None = None,
+) -> Model:
+    """The Model of the run, on the column rule of the solver and the data the run loaded.
+
+    `before` is a Model of this site and this mesh, for what does not depend on its properties.
+    """
     options = project.model
     prior = None
     if options.initial.run is not None:
@@ -213,6 +234,7 @@ def model_of(project: ProjectBase, call: Call, site: Site, grid: Grid, step: Dat
         prior=prior,
         extent=project.site.extent,
         coverage_policy=project.run.outside_record,
+        before=before,
     )
     if prior is not None:
         # a restart head that does not fit the cells of this run is refused here

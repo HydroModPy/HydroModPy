@@ -18,10 +18,11 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.schema import ProjectBase
@@ -69,7 +70,7 @@ from hydromodpy.runs.readme import write_readme
 from hydromodpy.runs.restart import run_named, state_of
 from hydromodpy.runs.run import Run, refuse_unfinished
 from hydromodpy.runs.run import open as open_folder
-from hydromodpy.solvers import StepView, module_of, play, read, solve
+from hydromodpy.solvers import Sim, StepView, module_of, play, read, solve
 from hydromodpy.solvers.forcing import APPLIED_FORCING
 
 SOLUTION_SECTIONS = ("site", "data", "mesh", "model", "solver", "transport")
@@ -88,8 +89,10 @@ class Asked:
     model: Model | None
     force: bool
     resume: bool
-    on_step: Callable[[StepView], None] | None
-    forcing: Callable | None
+    on_step: Callable[[StepView], None] | None = None
+    forcing: Callable | None = None
+    solved: Sim | None = None  # the flow, when it is solved already
+    facts: Mapping[str, Any] = field(default_factory=dict)  # added to the ones of the seal
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,23 @@ def run(
     return done
 
 
+def record_solved(
+    prepared: Prepared, solved: Sim | None, facts: Mapping[str, Any], *, force: bool = False
+) -> Run:
+    """The run of a project whose Model is built and whose flow is solved, a trial for instance.
+
+    Everything but the solve is the one of `run`: the claim, the key, the results, the transports,
+    the seal. `facts` go in the seal. Without `solved`, the flow is solved.
+    """
+    project = prepared.project
+    asked = Asked(None, force, resume=False, solved=solved, facts=facts)
+    done, _ = _play(project, prepared.call, asked, project.run.name, prepared=prepared)
+    for request in project.export:
+        if reaches(done, request):
+            export(done, request, prepared.call)
+    return done
+
+
 def shared_time(call: Call) -> Call:
     """The call with an end: the site, the data and every solve of the run share its seconds."""
     if call.bounds.seconds is None or call.deadline is not None:
@@ -174,7 +194,7 @@ def play_window(
     cuts = windows(time_of(project.run), project.run.chunk)
     chain = None if previous is None else previous.provenance()["chain"]["id"]
     window = Window(index, len(cuts), cuts[index - 1], chain, previous)
-    asked = Asked(model, force=True, resume=False, on_step=None, forcing=None)
+    asked = Asked(model, force=True, resume=False)
     return _play(project, call, asked, project.run.name, window)[0]
 
 
@@ -212,7 +232,8 @@ def _play(
             write_outcome(folder, "running")
             twin = None
         else:
-            twin = same_solution(folder, project.run.keep_solver_files)
+            answer = asked.facts.get("calibration")
+            twin = same_solution(folder, project.run.keep_solver_files, answer)
         if twin is not None and not asked.resume:
             withdraw(folder)
             return open_folder(twin), prepared
@@ -222,6 +243,7 @@ def _play(
         _solve_and_record(folder, solved, works, asked)
         write_readme(folder.path, folder.name, project.study)
         write_profile(folder, call.clock)
+        folder.facts |= asked.facts
         seal(folder)
     except BaseException as error:
         for work, label in works:
@@ -275,11 +297,7 @@ class Identity:
             chain = {"id": window.chain, "index": window.index, "count": window.count}
         if window is not None and window.previous is not None:
             parents = [parent_row(window.previous)]
-        elif project.model.initial.run is not None:
-            parents = [parent_row(run_named(project.model.initial.run, root))]
-        for zone in project.mesh.zones:
-            if zone.run is not None:
-                parents.append(parent_row(run_named(zone.run, root, "[[mesh.zones]] run")))
+        parents += parents_named(project, root, start=not parents)
         return cls(
             options,
             input_rows([*brought, *named], root),
@@ -320,6 +338,18 @@ class Identity:
 def binaries_of(module: ModuleType) -> list[str]:
     """The file names of the programs and the libraries a solver runs."""
     return [binary_name(b, library=b.startswith("lib")) for b in getattr(module, "BINARIES", ())]
+
+
+def parents_named(project: ProjectBase, root: Path, *, start: bool = True) -> list[dict]:
+    """The runs a project names: the one of its start state, with `start`, and the ones that
+    refine its mesh."""
+    parents = []
+    if start and project.model.initial.run is not None:
+        parents.append(parent_row(run_named(project.model.initial.run, root)))
+    for zone in project.mesh.zones:
+        if zone.run is not None:
+            parents.append(parent_row(run_named(zone.run, root, "[[mesh.zones]] run")))
+    return parents
 
 
 def parent_row(parent: Run) -> dict:
@@ -367,10 +397,10 @@ def _solve_and_record(folder: RunFolder, prepared: Prepared, works: list, asked:
     """
     project, call, model = prepared.project, prepared.call, prepared.model
     solver, options = solver_of(project)
-    built = solve(model, solver, options, _time_left(call), build_only=True)
+    built = asked.solved or solve(model, solver, options, _time_left(call), build_only=True)
     works.append((built.folder, ""))
     try:
-        flow = play(built, asked.on_step, asked.forcing)
+        flow = asked.solved or play(built, asked.on_step, asked.forcing)
     finally:
         # what a function set is part of the run, also when the solver then fails
         applied = None if built.folder is None else built.folder / APPLIED_FORCING

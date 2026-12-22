@@ -1,56 +1,209 @@
-"""The comparison of the simulated stream network with the mapped one, read from a run.
+"""The comparison of the simulated stream network with the mapped one, from arrays or a run.
 
 A groundwater model releases water at seepage cells rather than drawing a river network.
-The simulated network is the downslope closure of those cells on the priority-flooded
-model top (`terrain/network.py`); the mapped network is the hydrography table the run
-stores (`terrain/streams.py`), drawn on the mesh cells. The criterion of Abherve et al.
-(2023) compares them through two mean descent lengths, D_so from the simulated to the
-mapped network and D_os the other way, and the metrics `distance_gap` and `distance_mean`
-of `scoring.py` reduce the pair. A transient run is scored through its yearly extent masks
-(`terrain/network_extent.py`): a cell flows in a year when it carries the visible discharge
-in enough of its steps, and the frequency of flow over the periods is the share of steps
-each cell flows.
+The comparison of Abherve et al. (2023) runs in three steps, so a trial of a calibration and
+a sealed run go through the same lines:
 
-`network_criterion` reads everything from the run folder: the mesh, the ground, the cell
-activity, the stored budget terms (summed into the release), the mean recharge, the open water,
-the descent outlet and the mapped lines. Units: fluxes in m3/s, lengths in m, areas in m2.
+    ground    what the geometry reads, SI, one value per face: `ground_of_run` reads it from
+              a run folder, `ground_of_model` from the Model and the Site a solve holds;
+    prepare   `prepare_network` draws the mapped lines on the mesh, cuts them to the catchment,
+              refuses, warns and applies the catchment veto, once per geometry;
+    score     `score_release` scores one release (time, face) in m3/s against it, with the
+              timestep bounds in seconds since 1970, no disk and no xarray.
+
+`score_network` is what a user calls on a run beside the score on a gauge, and
+`network_criterion` keeps its rich dict as a thin reader over the same three functions. The
+simulated network is the downslope closure of the seeping cells on the priority-flooded model
+top (`terrain/network.py`); a transient run is scored through its yearly extent masks
+(`terrain/network_extent.py`). Units: fluxes in m3/s, lengths in m, areas in m2.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
+from typing import Any
+
 import numpy as np
 
-from hydromodpy.errors import NotFoundError
+from hydromodpy.budget import mean_rate
+from hydromodpy.errors import NotFoundError, TerrainError
+from hydromodpy.grid import Grid
 from hydromodpy.mesh.cells import line_crossing_cell_mask, vector_cell_mask
+from hydromodpy.model import Model
+from hydromodpy.runs.network_options import NetworkOptions, parse_visible_flow
 from hydromodpy.runs.run import Run
-from hydromodpy.scoring import distance_gap, distance_mean
+from hydromodpy.scoring import METRICS, distance_gap, distance_mean
+from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.network import (
+    NetworkGeometry,
+    SeepageDistanceResult,
+    ValidityLength,
     build_network_geometry,
     build_simulated_network,
+    geometry_validity_length,
     score_on_geometry,
+    specific_seepage_threshold,
     weighted_pair,
 )
 from hydromodpy.terrain.network_extent import (
+    CalendarYears,
     calendar_years,
+    dry_steps,
     extent_masks,
     extent_network,
     flowing_cells,
+    flowing_steps,
     yearly_flow_counts,
 )
+from hydromodpy.terrain.network_heads import HeadsSettings, network_head_candidates
 from hydromodpy.terrain.streams import cut_network, table_name
-
-DEFAULT_TAU_SPECIFIC_RATIO = 1.0e-4
-"""Default fraction of the mean basin recharge a releasing cell must exceed to seed a
-stream: tau_s(n) = ratio * R_mean * a_n, a specific flux in m3/s."""
+from hydromodpy.time import lengths
 
 VISIBLE_FLOW_M3_S = 1.0e-3
 """1 L/s: the routed discharge a cell must carry to count as flowing in a yearly extent
 mask. The low end of the field zero-flow thresholds in use (1 to 3 L/s) and of the
 simulated discharges compared in the literature (10 L/s)."""
 
-DEFAULT_YEAR_QUORUM = 0.5
-"""Share of the scored years a cell must meet the extent rule in, to enter the
-climatological mask."""
+ALPHA_CLOSURE_WARNING = 0.90
+"""Agreement of the mapped network with its own downslope closure inside the catchment, below
+which the distances carry a map-versus-top disagreement."""
+
+CLIPPING_WARNING_SHARE = 0.10
+"""Share of the mapped cells outside the scored catchment above which the whole-mesh closure
+ratio is reported as unreadable."""
+
+CLIPPING_WARNING_GAP = 0.05
+"""Minimum move of the closure ratio by the clipping for the report to fire."""
+
+SECONDS_PER_DAY = 86_400.0
+
+
+# -- the ground: what the geometry reads ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class NetworkGround:
+    """What the network geometry reads, SI, one value per face.
+
+    `altitude` is the ground in m, `area` in m2, `active` the cells with an active layer,
+    `open_water` the surface-water cells (None when there are none), `outlet_face` the cell
+    the descent closes on (None without one), `catchment` the delineated polygon in the grid
+    CRS (None without one) and `mean_recharge` in m/s (NaN when unknown).
+    """
+
+    grid: Grid
+    altitude: np.ndarray
+    area: np.ndarray
+    active: np.ndarray
+    open_water: np.ndarray | None
+    outlet_face: int | None
+    catchment: object | None
+    mean_recharge: float
+
+
+def ground_of_run(run: Run) -> NetworkGround:
+    """The ground of a sealed run, read from its fields, tables and attributes."""
+    data = run.dataset()
+    grid = run.grid()
+    altitude = np.asarray(run.field("ground_altitude").values, dtype="float64").reshape(-1)
+    area = np.asarray(run.field("cell_area").values, dtype="float64").reshape(-1)
+    activity = np.asarray(run.field("cell_activity").values)
+    active = (activity > 0).any(axis=0)
+    open_water = (
+        np.asarray(data["open_water"].values, dtype=bool).reshape(-1)
+        if "open_water" in data
+        else None
+    )
+    outlet_face = (
+        int(data["descent_receiver"].attrs["outlet_face"])
+        if "descent_receiver" in data and "outlet_face" in data["descent_receiver"].attrs
+        else None
+    )
+    # A basin closed by the largest-basin rule (a synthetic domain) is no delineated
+    # catchment, so its polygon neither cuts the map nor vetoes the comparison.
+    rule = data["descent_basin"].attrs.get("basin_rule") if "descent_basin" in data else None
+    catchment = (
+        run.table("catchment").geometry.union_all()
+        if "catchment" in run.tables() and rule not in (None, "largest_basin")
+        else None
+    )
+    recharge = (
+        float(data.attrs["mean_recharge_m_s"])
+        if "mean_recharge_m_s" in data.attrs
+        else float("nan")
+    )
+    return NetworkGround(
+        grid=grid,
+        altitude=altitude,
+        area=area,
+        active=active,
+        open_water=open_water,
+        outlet_face=outlet_face,
+        catchment=catchment,
+        mean_recharge=recharge,
+    )
+
+
+def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
+    """The ground of the run a Model gives, equal to `ground_of_run` of that run.
+
+    `site` brings the CRS and the delineated watershed polygon; without one the grid CRS and
+    no catchment are read, as a run without a geographic step holds them.
+    """
+    grid = model.grid
+    if grid.crs is None and site is not None and site.crs is not None:
+        grid = replace(grid, crs=site.crs)
+    altitude = np.asarray(model.ground, dtype="float64").reshape(-1)
+    area = np.asarray(grid.area, dtype="float64")
+    active = (np.atleast_2d(np.asarray(model.column.idomain)) > 0).any(axis=0)
+    descent = model.descent
+    if descent is not None:
+        open_water = np.asarray(descent.lake_of) >= 0
+        outlet_face = None if descent.basin_outlet is None else int(descent.basin_outlet)
+    else:
+        open_water = np.zeros(grid.n_cells, dtype=bool)
+        for lake in model.lakes:
+            open_water[np.asarray(lake.cells, dtype=np.int64)] = True
+        outlet_face = None
+    delineated = (
+        descent is not None and descent.basin is not None and descent.basin_rule != "largest_basin"
+    )
+    catchment = site.polygons.get("watershed") if delineated and site is not None else None
+    recharge = float("nan")
+    if model.recharge is not None and model.time is not None:
+        recharge = mean_rate(model.recharge, area, lengths(model.time), active & ~open_water)
+    return NetworkGround(
+        grid=grid,
+        altitude=altitude,
+        area=area,
+        active=active,
+        open_water=open_water,
+        outlet_face=outlet_face,
+        catchment=catchment,
+        mean_recharge=recharge,
+    )
+
+
+# -- the preparation: draw, cut, refuse, warn, veto ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PreparedNetwork:
+    """A drawn and checked comparison, ready to score any release of its ground.
+
+    `geometry` is the static criterion geometry (`terrain/network.py`), `options` the options
+    it was drawn with, `period` the scoring window, `validity` the Eq. 4 length, `accuracy_m`
+    that length in m (what a distance is read against), `catchment_polygon` the delineated
+    polygon in the grid CRS and `verdict` the geometry-level warnings in words.
+    """
+
+    geometry: NetworkGeometry
+    options: NetworkOptions
+    period: tuple | None
+    validity: ValidityLength
+    accuracy_m: float
+    catchment_polygon: object | None
+    verdict: tuple[str, ...]
 
 
 def observed_cells(grid, lines, *, geometry_crs, rule: str = "crossing") -> np.ndarray:
@@ -64,147 +217,434 @@ def observed_cells(grid, lines, *, geometry_crs, rule: str = "crossing") -> np.n
     raise NotFoundError(f"rasterization rule {rule!r}, use 'crossing' or 'touch'", code="E002")
 
 
+def prepare_network(
+    ground: NetworkGround,
+    observed,
+    options: NetworkOptions | dict,
+    period: tuple | None = None,
+) -> PreparedNetwork:
+    """Draw the mapped network `observed` on the mesh of `ground`, once.
+
+    `observed` is a GeoDataFrame of lines (reprojected to the grid CRS) or a boolean cell
+    mask. The lines are cut to the catchment when `clip_to_catchment`, drawn by `drawn_by`,
+    and the catchment veto of `max_catchment_mismatch` is applied. `period` is the scoring
+    window `(start, end)` the yearly extents are read in, None for all of them.
+    """
+    if not isinstance(options, NetworkOptions):
+        options = NetworkOptions(**options)
+    grid = ground.grid
+    polygon = ground.catchment
+    frame = observed if hasattr(observed, "geometry") else None
+    if frame is not None and polygon is not None and options.clip_to_catchment:
+        frame = cut_network(frame, polygon, grid.crs)
+        if len(frame) == 0:
+            raise TerrainError(
+                "the mapped network has no line inside the catchment; check its geometry and "
+                "the catchment polygon, or set clip_to_catchment = false",
+                code="E1002",
+            )
+    if not np.isfinite(ground.mean_recharge):
+        raise NotFoundError(
+            "the ground carries no mean recharge, which scales the threshold of a stream",
+            code="E002",
+        )
+    catchment_mask = (
+        vector_cell_mask(grid, [polygon], geometry_crs=grid.crs, rule="centroid")
+        if polygon is not None
+        else None
+    )
+    outlet_xy = (
+        (
+            float(grid.centres[int(ground.outlet_face)][0]),
+            float(grid.centres[int(ground.outlet_face)][1]),
+        )
+        if ground.outlet_face is not None
+        else None
+    )
+    common = dict(
+        topography=ground.altitude,
+        face_node_connectivity=grid.cells,
+        cell_centroids=grid.centres,
+        cell_area_m2=ground.area,
+        mean_recharge_m_s=ground.mean_recharge,
+        tau_specific_ratio=options.seepage_threshold,
+        inactive_mask=~ground.active,
+        excluded=ground.open_water,
+        delineated_catchment=catchment_mask,
+        delineated_outlet_xy=outlet_xy,
+        diagonal_neighbors=options.neighbours == "D8",
+        observed_position_accuracy_m=options.position_accuracy,
+    )
+    if options.drawn_by == "heads":
+        if frame is None:
+            raise TerrainError(
+                "drawn_by = 'heads' needs a GeoDataFrame of lines to take the free ends of, "
+                "not a cell mask",
+                code="E1003",
+            )
+        crs = frame.crs if frame.crs is not None else grid.crs
+        candidates = network_head_candidates(
+            list(frame.geometry),
+            mesh_crs=grid.crs,
+            geometry_crs=crs,
+            cut_outline=polygon if polygon is not None and options.clip_to_catchment else None,
+            cut_crs=grid.crs,
+            forced_cells=(
+                np.asarray([int(ground.outlet_face)], dtype=np.int64)
+                if ground.outlet_face is not None
+                else None
+            ),
+        )
+        settings = HeadsSettings(
+            snap_radius_m=options.heads_radius, min_drained_area_m2=options.heads_min_area
+        )
+        geometry = build_network_geometry(heads=(candidates, settings), **common)
+    else:
+        if frame is not None:
+            crs = frame.crs if frame.crs is not None else grid.crs
+            mask = observed_cells(
+                grid, list(frame.geometry), geometry_crs=crs, rule=options.drawn_by
+            )
+        else:
+            mask = np.asarray(observed, dtype=bool).reshape(-1)
+        geometry = build_network_geometry(observed=mask, **common)
+
+    limit = options.max_catchment_mismatch
+    mismatch = geometry.catchment_mismatch
+    if limit is not False and np.isfinite(mismatch) and mismatch > limit:
+        raise TerrainError(
+            f"the scored catchment differs from the delineated polygon by "
+            f"{100.0 * mismatch:.1f}% of its area, above max_catchment_mismatch = {limit}; "
+            "move the outlet or coarsen the mesh, or set max_catchment_mismatch = false",
+            code="E1002",
+        )
+    validity = geometry_validity_length(geometry, options.valid_length)
+    return PreparedNetwork(
+        geometry=geometry,
+        options=options,
+        period=period,
+        validity=validity,
+        accuracy_m=validity.length_m,
+        catchment_polygon=polygon,
+        verdict=_geometry_verdict(geometry),
+    )
+
+
+def under_recharge(prepared: PreparedNetwork, model: Model) -> PreparedNetwork:
+    """The same comparison with the seepage threshold of the recharge of another Model.
+
+    The mapped streams and the ground do not move, only the flux above which a cell seeps.
+    """
+    geometry = prepared.geometry
+    recharge = ground_of_model(model).mean_recharge
+    if recharge == geometry.mean_recharge_m_s:
+        return prepared
+    threshold = specific_seepage_threshold(
+        geometry.cell_area_m2, recharge, ratio=prepared.options.seepage_threshold
+    )
+    moved = replace(geometry, threshold_m3_s=threshold, mean_recharge_m_s=recharge)
+    return replace(prepared, geometry=moved)
+
+
+def _geometry_verdict(geometry: NetworkGeometry) -> tuple[str, ...]:
+    """The warnings of the drawn map, in words: its closure and how much of it was clipped."""
+    verdict: list[str] = []
+    alpha = geometry.alpha_obs_closure
+    alpha_catchment = geometry.alpha_obs_closure_catchment
+    outside = geometry.frac_obs_outside_catchment
+    if np.isfinite(alpha_catchment) and alpha_catchment < ALPHA_CLOSURE_WARNING:
+        verdict.append(
+            f"the mapped network closes on {alpha_catchment:.2f} of its cells inside the "
+            f"catchment, below {ALPHA_CLOSURE_WARNING:.2f}, so the distances carry a "
+            "map-versus-top disagreement on top of the hydrogeology"
+        )
+    gap = (
+        abs(alpha_catchment - alpha)
+        if np.isfinite(alpha_catchment) and np.isfinite(alpha)
+        else float("nan")
+    )
+    if np.isfinite(gap) and outside > CLIPPING_WARNING_SHARE and gap > CLIPPING_WARNING_GAP:
+        verdict.append(
+            f"{100.0 * outside:.0f}% of the mapped cells sit outside the scored catchment and "
+            f"move the closure ratio by {gap:.3f} ({alpha:.3f} on the mesh against "
+            f"{alpha_catchment:.3f} on the scored support); read the catchment one or clip the map"
+        )
+    return tuple(verdict)
+
+
+# -- the score: one release against the prepared map -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class NetworkScore:
+    """The score of one release against the prepared mapped network.
+
+    `signed` is D_so - D_os in m, negative or positive as `terrain/network.py` has it, and
+    minus the longest descent when the simulated network is empty, where `gap` and `mean`
+    are not finite. `gap` and `mean` are the `distance_gap` and `distance_mean` of
+    `scoring.py`, `verdict` the warnings in words, `components` the trial components, `years`
+    the scored complete calendar years and `frequency` the share of the timesteps each face
+    flows, (face,).
+    """
+
+    signed: float
+    gap: float
+    mean: float
+    verdict: tuple[str, ...]
+    components: dict[str, float]
+    years: tuple[int, ...]
+    frequency: np.ndarray
+
+
+def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
+    """Score one release (face,) or (time, face) in m3/s, cheap: no disk, no xarray.
+
+    `bounds` is the (time, 2) timestep bounds in seconds since 1970 (datetime64 reads as
+    such), or None when the release carries no dates. The simulated network is the one
+    `options.state` names: 'auto' takes the maximal yearly extent of a transient release with
+    complete calendar years and the last state otherwise.
+    """
+    geometry = prepared.geometry
+    options = prepared.options
+    flux = np.asarray(release, dtype="float64")
+    if flux.ndim == 1:
+        stack = flux.reshape(1, -1)
+    elif flux.ndim == 2:
+        stack = flux
+    else:
+        raise TerrainError(
+            f"release has shape {flux.shape}, expected (face,) or (time, face)", code="E1003"
+        )
+    n_cells = int(geometry.metric.graph.active.size)
+    if stack.shape[1] != n_cells:
+        raise TerrainError(
+            f"release holds {stack.shape[1]} cells, expected {n_cells} for the mesh", code="E1003"
+        )
+    threshold = geometry.threshold_m3_s
+    visible_discharge_m3_s, outlet_share = parse_visible_flow(options.visible_flow)
+    edges = _edges_of(bounds, stack.shape[0])
+    years = calendar_years(edges, window=prepared.period) if edges is not None else None
+
+    state = options.state
+    if state == "auto":
+        state = "maximal" if (stack.shape[0] > 1 and years is not None and years.years) else "last"
+    if state in ("maximal", "minimal"):
+        if years is None or not years.years:
+            raise TerrainError(
+                f"state = {state!r} needs complete calendar years and the period holds none; "
+                "widen the period or use state = 'last'",
+                code="E1002",
+            )
+        counts = yearly_flow_counts(
+            stack,
+            years=years,
+            threshold_m3_s=threshold,
+            metric=geometry.metric,
+            visible_discharge_m3_s=visible_discharge_m3_s,
+            outlet_share=outlet_share,
+            outlet=geometry.outlet,
+        )
+        step_days = _step_days(edges, years)
+        masks = extent_masks(
+            counts,
+            maximal_flowing_steps=flowing_steps(options.flowing_at_least, step_days),
+            minimal_dry_steps=dry_steps(options.dry_at_most, step_days),
+            year_quorum=options.year_quorum,
+        )
+        simulated = extent_network(masks, state, threshold_m3_s=threshold)
+        scored_years = tuple(years.years)
+    elif state == "last":
+        simulated = build_simulated_network(stack, threshold_m3_s=threshold, metric=geometry.metric)
+        scored_years = ()
+    else:
+        if edges is None:
+            raise TerrainError(
+                f"state = {state!r} is a date but the release carries no time bounds", code="E1003"
+            )
+        instant = np.datetime64(state, "ns")
+        if instant < edges[0] or instant > edges[-1]:
+            raise TerrainError(
+                f"state {state} is outside the record {edges[0]} to {edges[-1]}", code="E1003"
+            )
+        index = max(int(edges.searchsorted(instant, side="left")) - 1, 0)
+        simulated = build_simulated_network(
+            stack[index], threshold_m3_s=threshold, metric=geometry.metric
+        )
+        scored_years = ()
+
+    scored = score_on_geometry(
+        simulated, geometry, weighting=options.weighting, validity_length_m=options.valid_length
+    )
+    pair = weighted_pair(scored)
+    frequency = flowing_cells(
+        stack,
+        threshold_m3_s=threshold,
+        metric=geometry.metric,
+        visible_discharge_m3_s=visible_discharge_m3_s,
+        outlet_share=outlet_share,
+        outlet=geometry.outlet,
+    ).flowing.mean(axis=0)
+    return NetworkScore(
+        signed=float(scored.signed_gap),
+        gap=distance_gap(pair),
+        mean=distance_mean(pair),
+        verdict=prepared.verdict + _score_verdict(scored, prepared.validity),
+        components={key: float(value) for key, value in scored.components.items()},
+        years=scored_years,
+        frequency=np.asarray(frequency, dtype="float64"),
+    )
+
+
+def _edges_of(bounds, n_times: int) -> np.ndarray | None:
+    """The (n_times + 1,) datetime64[ns] edges of the (time, 2) bounds, seconds since 1970."""
+    if bounds is None:
+        return None
+    raw = np.asarray(bounds)
+    if raw.dtype.kind == "M":
+        raw = raw.astype("datetime64[s]").astype("int64")
+    if raw.ndim != 2 or raw.shape != (n_times, 2):
+        raise TerrainError(
+            f"time bounds have shape {raw.shape}, expected ({n_times}, 2) in seconds since 1970",
+            code="E1003",
+        )
+    seconds = raw.astype("int64")
+    edges = seconds.astype("datetime64[s]").astype("datetime64[ns]")
+    span = np.concatenate([edges[:, 0], edges[-1:, 1]])
+    if np.any(np.diff(span) <= np.timedelta64(0, "ns")):
+        raise TerrainError("time bounds do not increase; check the time axis", code="E1003")
+    return span
+
+
+def _step_days(edges: np.ndarray, years: CalendarYears) -> float:
+    """The mean timestep length of the scored years, in days."""
+    steps = np.concatenate(years.steps) if years.steps else np.arange(edges.size - 1)
+    lengths_s = np.diff(edges)[steps] / np.timedelta64(1, "s")
+    return float(np.mean(lengths_s)) / SECONDS_PER_DAY
+
+
+def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> tuple[str, ...]:
+    """The warning of one score, in words: an empty network, or a mean distance over the
+    valid length."""
+    components = scored.components
+    if scored.status == "empty_network":
+        return (
+            "the simulated network is empty, its signed gap is minus the longest descent "
+            f"({components['L_cap']:.1f} m)",
+        )
+    optimal = float(components["D_optim"])
+    if np.isfinite(optimal) and optimal > validity.length_m:
+        return (
+            f"the simulated network lies {optimal:.0f} m from the mapped one, more than the "
+            f"{validity.length_m:.0f} m the map can tell",
+        )
+    return ()
+
+
 def flow_frequency(
     release: np.ndarray,
     *,
     threshold_m3_s: np.ndarray,
     metric,
     visible_discharge_m3_s: float = VISIBLE_FLOW_M3_S,
+    outlet_share: float = 0.0,
     outlet: int | None = None,
 ) -> np.ndarray:
     """The share of the timesteps each cell flows, (n_cells,): the mean of the flowing mask
     over the time axis of `release` (m3/s). A cell seeps above `threshold_m3_s` and flows
-    when its routed discharge reaches `visible_discharge_m3_s`."""
+    when its routed discharge reaches `visible_discharge_m3_s` or `outlet_share` of the
+    outlet."""
     state = flowing_cells(
         release,
         threshold_m3_s=threshold_m3_s,
         metric=metric,
         visible_discharge_m3_s=visible_discharge_m3_s,
+        outlet_share=outlet_share,
         outlet=outlet,
     )
     return state.flowing.mean(axis=0)
+
+
+# -- the readers on a sealed run --------------------------------------------------------------------
+
+
+def _release_and_bounds(run: Run) -> tuple[np.ndarray, np.ndarray | None]:
+    """The stored release (time, face) in m3/s and the timestep bounds of a run."""
+    data = run.dataset()
+    release = np.asarray(run.field("groundwater_release").values, dtype="float64")
+    bounds = np.asarray(data["time_bounds"].values) if "time_bounds" in data else None
+    return release, bounds
+
+
+def _observed_of_run(run: Run, observed: Any):
+    """A hydrography role of the run as the table of lines it stores, or `observed` itself."""
+    return run.table(table_name(observed)) if isinstance(observed, str) else observed
+
+
+def score_network(
+    run: Run,
+    observed="reference",
+    metric: str = "distance_gap",
+    period: tuple | None = None,
+    **options,
+) -> float:
+    """The score of one metric on the stream network a run simulates, a plain float.
+
+    `observed` is a hydrography role stored in the run ("reference" by default), a
+    GeoDataFrame of lines, or a boolean cell mask. `metric` is one of the network metrics of
+    `scoring.METRICS` ("distance_gap" by default), `period` the scoring window, `options` the
+    fields of `NetworkOptions`.
+    """
+    row = METRICS.get(str(metric))
+    if row is None or not row.network:
+        names = ", ".join(name for name, item in METRICS.items() if item.network)
+        raise NotFoundError(
+            f"metric {metric!r} does not score a network, use one of {names}", code="E002"
+        )
+    prepared = prepare_network(
+        ground_of_run(run),
+        _observed_of_run(run, observed),
+        NetworkOptions(**options),
+        period=period,
+    )
+    release, bounds = _release_and_bounds(run)
+    score = score_release(prepared, release, bounds)
+    d_os = score.components["D_os"]
+    return float(row.fn([d_os + score.signed, d_os]))
 
 
 def network_criterion(
     run: Run,
     observed="reference",
     *,
-    tau_specific_ratio: float = DEFAULT_TAU_SPECIFIC_RATIO,
-    weighting: str = "cell",
-    rasterization: str = "crossing",
-    visible_discharge_m3_s: float = VISIBLE_FLOW_M3_S,
-    window: tuple | None = None,
+    period: tuple | None = None,
+    **options,
 ) -> dict:
     """Score the stream network a run simulates against the mapped network `observed`.
 
     `observed` is a hydrography role stored in the run ("reference" by default, the table
-    `stream_network_observed`), a GeoDataFrame of lines, or a boolean
-    cell mask. A transient run is scored on the maximal yearly extent mask of its complete
-    calendar years (`window`, all of them by default); a one-step run on its single state.
-    The returned dict holds `distance_gap` and `distance_mean` of `scoring.py`, the
-    components of the score (D_so, D_os, J, D_optim, r_optim, ...), the scored years and the
-    `flow_frequency` per cell as a DataArray on the face axis.
+    `stream_network_observed`), a GeoDataFrame of lines, or a boolean cell mask. `period` is
+    the scoring window `(start, end)` of the yearly extents, all of them by default; the
+    options are the fields of `NetworkOptions`. The returned dict holds `distance_gap` and
+    `distance_mean` of `scoring.py`, the components of the score (D_so, D_os, J, D_optim,
+    r_optim, ...), the verdict in words, the scored years and the `flow_frequency` per cell
+    as a DataArray on the face axis.
     """
     import xarray as xr
 
-    data = run.dataset()
-    grid = run.grid()
-    ground = np.asarray(run.field("ground_altitude").values, dtype="float64")
-    areas = np.asarray(run.field("cell_area").values, dtype="float64")
-    activity = np.asarray(run.field("cell_activity").values)
-    inactive = ~((activity > 0).any(axis=0))
-    release = np.asarray(run.field("groundwater_release").values, dtype="float64")
-
-    edges = None
-    if "time_bounds" in data:
-        bounds = np.asarray(data["time_bounds"].values)
-        edges = np.concatenate([bounds[:, 0], bounds[-1:, 1]])
-    if "mean_recharge_m_s" not in data.attrs:
-        raise NotFoundError(
-            f"{run.name} has no recharge, which scales the threshold of a stream", code="E002"
-        )
-    recharge = float(data.attrs["mean_recharge_m_s"])
-
-    catchment = None
-    if "catchment" in run.tables():
-        polygon = run.table("catchment").geometry.union_all()
-        catchment = vector_cell_mask(grid, [polygon], geometry_crs=grid.crs, rule="centroid")
-    if isinstance(observed, str):
-        frame = run.table(table_name(observed))
-        if catchment is not None:
-            frame = cut_network(frame, polygon, grid.crs)
-        lines = list(frame.geometry)
-        observed_mask = observed_cells(grid, lines, geometry_crs=grid.crs, rule=rasterization)
-    elif hasattr(observed, "geometry"):
-        observed_mask = observed_cells(
-            grid, list(observed.geometry), geometry_crs=grid.crs, rule=rasterization
-        )
-    else:
-        observed_mask = np.asarray(observed, dtype=bool).reshape(-1)
-
-    outlet_face = (
-        data["descent_receiver"].attrs.get("outlet_face") if "descent_receiver" in data else None
+    prepared = prepare_network(
+        ground_of_run(run),
+        _observed_of_run(run, observed),
+        NetworkOptions(**options),
+        period=period,
     )
-    outlet_xy = (
-        (float(grid.centres[int(outlet_face)][0]), float(grid.centres[int(outlet_face)][1]))
-        if outlet_face is not None
-        else None
-    )
-    excluded = (
-        np.asarray(data["open_water"].values, dtype=bool).reshape(-1)
-        if "open_water" in data
-        else None
-    )
-    geometry = build_network_geometry(
-        topography=ground,
-        face_node_connectivity=grid.cells,
-        cell_centroids=grid.centres,
-        cell_area_m2=areas,
-        mean_recharge_m_s=recharge,
-        tau_specific_ratio=tau_specific_ratio,
-        observed=observed_mask,
-        inactive_mask=inactive,
-        excluded=excluded,
-        delineated_catchment=catchment,
-        delineated_outlet_xy=outlet_xy,
-    )
-    threshold = geometry.threshold_m3_s
-
-    years = calendar_years(edges, window=window) if edges is not None else None
-    if release.shape[0] > 1 and years is not None and years.years:
-        counts = yearly_flow_counts(
-            release,
-            years=years,
-            threshold_m3_s=threshold,
-            metric=geometry.metric,
-            visible_discharge_m3_s=visible_discharge_m3_s,
-            outlet=geometry.outlet,
-        )
-        masks = extent_masks(counts, year_quorum=DEFAULT_YEAR_QUORUM)
-        simulated = extent_network(masks, "maximal", threshold_m3_s=threshold)
-        mode = "extent"
-    else:
-        simulated = build_simulated_network(
-            release, threshold_m3_s=threshold, metric=geometry.metric
-        )
-        mode = "one_state"
-    scored = score_on_geometry(simulated, geometry, weighting=weighting)
-    pair = weighted_pair(scored)
-
-    frequency = flow_frequency(
-        release,
-        threshold_m3_s=threshold,
-        metric=geometry.metric,
-        visible_discharge_m3_s=visible_discharge_m3_s,
-        outlet=geometry.outlet,
-    )
+    release, bounds = _release_and_bounds(run)
+    score = score_release(prepared, release, bounds)
     return {
-        "mode": mode,
-        "distance_gap": distance_gap(pair),
-        "distance_mean": distance_mean(pair),
-        **scored.components,
-        "years": tuple(years.years) if years is not None else (),
-        "flow_frequency": xr.DataArray(
-            np.asarray(frequency, dtype="float64"), dims=("face",), name="flow_frequency"
-        ),
+        "mode": "extent" if score.years else "one_state",
+        "distance_gap": score.gap,
+        "distance_mean": score.mean,
+        **score.components,
+        "verdict": score.verdict,
+        "years": score.years,
+        "flow_frequency": xr.DataArray(score.frequency, dims=("face",), name="flow_frequency"),
     }

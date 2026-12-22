@@ -53,6 +53,8 @@ def _add_argument(parser: argparse.ArgumentParser, parameter: inspect.Parameter,
         needed = default is inspect.Parameter.empty
         nargs = {(True, True): "+", (True, False): "*", (False, False): "?"}.get((several, needed))
         given = {} if needed else {"default": None if several else default}
+        if kind is int:
+            given["type"] = int
         parser.add_argument(name, nargs=nargs, help=text, **given)
         return
     flag = f"--{name.replace('_', '-')}"
@@ -126,6 +128,8 @@ def _root_of(args: argparse.Namespace) -> Path:
         from hydromodpy.api.verbs import run_of
 
         return run_of(args.run).path.parent.parent
+    if getattr(args, "session", None):
+        return Path(args.session).expanduser().resolve().parent.parent
     return Path(getattr(args, "root", None) or ".")
 
 

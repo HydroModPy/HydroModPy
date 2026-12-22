@@ -14,14 +14,19 @@ opposite of Moriasi et al. (2007).
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import math
 import re
+import sys
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
+
+from hydromodpy.io import sha256_file
 
 METRIC_RULE_VERSION = "2"  # bump it when a score stops being comparable
 LOG_FLOOR_FRACTION = 0.01  # share of the median positive observation the log offset takes
@@ -596,6 +601,32 @@ def cost_of(name: str, score: float) -> float:
     A metric best at a target (``zero`` or ``one``) has no cost as it stands.
     """
     return 1.0 - score if _flips(name) else score
+
+
+def outside_metric(name: str) -> Callable[[np.ndarray, np.ndarray], float]:
+    """The function of a metric written ``module:function``: it gives the cost of (sim, obs)."""
+    module, _, function = name.partition(":")
+    try:
+        found = getattr(importlib.import_module(module), function)
+    except (ImportError, AttributeError) as error:
+        raise ValueError(
+            f"no metric {name!r} ({error}): write module:function, with the folder of the module "
+            "in PYTHONPATH"
+        ) from None
+    if not callable(found):
+        raise ValueError(f"the metric {name!r} is no function")
+    return found
+
+
+def source_of_metric(name: str) -> str | None:
+    """The SHA-256 of the file of a metric written ``module:function``, None for one of METRICS.
+
+    Its name stays when its body changes, and a score depends on the body.
+    """
+    if ":" not in name:
+        return None
+    file = inspect.getsourcefile(sys.modules[outside_metric(name).__module__])
+    return None if file is None else sha256_file(file)
 
 
 def _flips(name: str) -> bool:

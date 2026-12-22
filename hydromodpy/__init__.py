@@ -21,6 +21,7 @@ from importlib import import_module
 FACADE = {
     "run": "hydromodpy.pipeline.run",
     "prepare": "hydromodpy.pipeline.prepare",
+    "calibrate": "hydromodpy.pipeline.calibrate",
     "spinup": "hydromodpy.pipeline.spinup",
     "replay": "hydromodpy.pipeline.replay",
     "Run": "hydromodpy.runs.run",
@@ -53,6 +54,7 @@ FOLDERS = {
     "runs": "hydromodpy.runs",
     "sites": "hydromodpy.campaign.sites",
     "campaign": "hydromodpy.campaign",
+    "calibration": "hydromodpy.calibration",
 }
 """Public name -> the module it is: `hmp.runs.find`, `hmp.sites.read`."""
 

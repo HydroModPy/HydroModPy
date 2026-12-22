@@ -18,10 +18,11 @@ FIELDS = {
     "clock": "Clock",
     "pulse": "Callable[[], None] | None",
     "deadline": "float | None",
+    "work": "Path | None",
 }
 
 
-def test_the_call_has_its_eight_fields_and_no_more():
+def test_the_call_has_its_fields_and_no_more():
     found = {f.name: f.type for f in dataclasses.fields(Call)}
     assert found == FIELDS
 

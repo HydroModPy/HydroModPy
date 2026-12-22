@@ -1,137 +1,96 @@
 # Example 12: the model the four catchments share.
 #
-# A 30 m aquifer in one layer under the 25 m BD ALTI averaged to 75 m cells,
-# drained at the ground surface of every cell, K, Sy and Ss uniform, monthly
-# from 2015 to 2020. The recharge and the runoff are those of SIM2, multiplied
-# by one factor so that their mean matches the gauged discharge. Every input
-# comes from a public API at the first run and from the cache after it.
+# A 30 m aquifer in one layer under the 25 m DEM averaged to 75 m cells, drained at the
+# ground surface of every cell, K, Sy and Ss uniform, monthly from 2015 to 2020. The
+# recharge and the runoff come from a national climate grid, multiplied by one factor so
+# that their mean matches the gauged discharge. Every input comes from a public service at
+# the first run and from the cache after it.
 #
-# This file names no catchment. project.toml lays it on each row of
-# catchments.csv, which gives the name, the gauge and the outlet. Alone it is
-# not a run: launch project.toml.
+# This file names no catchment: project.toml lays it on each row of catchments.csv, which
+# gives the name, the gauge and the outlet of the catchment. Alone it is not a run, launch
+# project.toml, simulation.toml or calibration.toml.
 
-[workflow]
-mode = "simulation"
+[run]
+# 2015 settles the aquifer. The scores at the gauge are read on 2016 to 2020, which
+# calibration.toml writes as its period.
+start = "2015-01-01"
+end = "2020-12-31"
+step = "1 month"
+regime = "transient"
+# The first month is solved in steady state under the mean recharge of 2015-2020.
+first_period = "steady"
 
-# 2015 settles the aquifer. The scores at the gauge are read on 2016 to 2020.
-[metrics]
-window = { start = "2016-01-01", end = "2020-12-31" }
+[study]
+title = "Four catchments of Brittany, one model, K and Sy calibrated on each."
 
-# Seventy-two monthly stress periods.
-[simulation.time]
-start_datetime = "2015-01-01"
-end_datetime = "2020-12-31"
-step_value = "1 month"
-
-[[simulation.process]]
-id = "flow_main"
-kind = "flow"
-solvers = ["modflow6"]
-
-# The catchment is drawn upstream of the outlet of each row, after the
+[site]
+crs = "EPSG:2154"
+# The catchment is drawn upstream of the outlet of each row of catchments.csv, after the
 # depressions of the DEM are breached. The 25 m DEM is averaged to 75 m.
-[geographic]
-crs_project = "EPSG:2154"
-dem_correc_type = "breach"
+conditioning = "breach"
+resolution = "75 m"
+snap_window = "150 m"
+buffer = "10 %"
 
-[geographic.catchment]
-kind = "from_outlet_coord"
-snap_dist = "150 m"
-buff_area = "10% of sqrt(area)"
-dem_resolution = "75 m"
-
-[domain.depth_model]
-kind = "constant_thickness"
-thickness = "30 m"
-
-# Every source below is an API. No station is named: the Hub'Eau source reads
-# [site] gauge, which each row of catchments.csv fills.
 [data]
-types = ["dem", "hydrography", "hydrometry", "recharge", "runoff"]
+# The 25 m DEM of the whole massif, cut to the box of the catchment.
+dem = { sources = [{ source = "bdalti" }] }
+# The mapped streams the calibration of K is scored on.
+hydrography = { sources = [{ source = "bdtopage" }] }
+# The daily mean discharge of the gauge of each row, read from [site] gauge.
+discharge = { sources = [{ source = "hubeau", product = "QmnJ" }] }
+# The drainage of the climate grid, as the recharge of the aquifer, and the surface runoff
+# added to the simulated discharge before it meets the gauge. Both are averaged over the
+# catchment.
+recharge = { sources = [{ source = "sim2" }] }
+runoff = { sources = [{ source = "sim2" }] }
+# The recharge and the runoff are multiplied by one factor F, the gauged discharge over
+# their sum on 2015-2020, so the model starts from the volume the gauge measured. The run
+# prints F, and its manifest keeps it under checks.
+closure = "gauge"
 
-# BD ALTI 25 m from the IGN Géoplateforme, cut to the box of the catchment.
-[[data.dem.sources]]
-source = "bdalti"
+[mesh]
+engine = "regular"
 
-# BD Topage (Sandre): the mapped streams the calibration of K is scored on.
-[[data.hydrography.sources]]
-source = "bdtopage"
-
-# Hub'Eau daily mean discharge of the gauge.
-[[data.hydrometry.sources]]
-source = "hubeau"
-product = "QmnJ"
-
-# Météo-France SIM2, 8 km grid, averaged over the catchment: the drainage as
-# the recharge of the aquifer, and the surface runoff added to the simulated
-# discharge before it meets the gauge.
-[[data.recharge.sources]]
-source = "sim2"
-extent = "watershed"
-
-[[data.runoff.sources]]
-source = "sim2"
-extent = "watershed"
-
-# The recharge and the runoff are multiplied by one factor F, the gauged
-# discharge over their sum on 2015-2020, so the model starts from the volume
-# the gauge measured. The run prints F, and its manifest keeps it under
-# checks.volume_closure. PBIAS scored on that window then says little.
-[data.volume_closure]
-factor = "gauge"
-
-# The first month is solved in steady state under the mean recharge of
-# 2015-2020, then every month is transient.
-[flow]
-flow_regime = "transient"
-first_period_steady = true
-param_list = ["K", "Sy", "Ss"]
-
-[flow.param.K.field]
-kind = "homogeneous"
-unit = "m/s"
-value = 1e-5
-
-[flow.param.Sy.field]
-kind = "homogeneous"
-unit = "-"
-value = 0.01
-
-[flow.param.Ss.field]
-kind = "homogeneous"
-unit = "m-1"
-value = 1e-5
-
+[model]
+thickness = "30 m"
+K = "1e-5 m/s"
+Sy = 0.01
+Ss = "1e-5 m-1"
 # Every cell drains at the ground surface. The conductance follows K.
-[flow.bc.drainage]
-enabled = true
+drain = {}
+# The recharge is the record of [data.recharge], averaged over the catchment; a steady
+# period takes its mean.
+recharge = { spread = "uniform", steady_rate = "mean" }
 
-[flow.sinks_sources.recharge]
-enabled = true
-first_clim = "mean"
+[solver]
+name = "modflow6"
 
-# A figure that fails is logged and the run goes on.
-[display]
+[figures]
 on_error = "warn"
 
-[[display.figure]]
+[[figures.figure]]
 preset = "watershed_id_card"
 
-# The gauge against the model, with the scores of [metrics] on the panel.
-[[display.figure]]
+# The gauge against the model, with the scores on the panel.
+[[figures.figure]]
 variable = "discharge"
 observed = true
 scores = true
 scale = "log"
 name = "discharge_scores"
 
-[[display.figure]]
-variable = "network_agreement"
+[[figures.figure]]
+variable = "stream_network_simulated"
 
 # Simulated and gauged discharge, month by month: CSV.
 [[export]]
-variable = ["discharge", "discharge_obs"]
+variable = "discharge"
+
+# The records the run compared the model with: CSV.
+[[export]]
+variable = "records"
 
 # The catchment and the mapped streams: GeoPackage.
 [[export]]
-variable = ["watershed", "hydrographic_network_reference"]
+variable = ["catchment", "stream_network_observed"]

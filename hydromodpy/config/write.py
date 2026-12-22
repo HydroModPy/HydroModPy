@@ -32,7 +32,9 @@ def _literal(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, datetime | date):
         return value.isoformat()
-    if isinstance(value, int | float):
+    if isinstance(value, float):
+        return repr(float(value))  # a number of numpy writes its type around it
+    if isinstance(value, int):
         return repr(value)
     if isinstance(value, Mapping):
         inner = ", ".join(f"{_key(k)} = {_literal(v)}" for k, v in value.items() if v is not None)

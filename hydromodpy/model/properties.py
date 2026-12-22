@@ -129,10 +129,11 @@ def declared_values(properties: Mapping[str, PropertyValue]) -> dict[str, dict[s
     declared = {}
     for pid, field in properties.items():
         if field.zones is not None:
-            declared[pid] = zone_values(pid, field)
+            zones = zone_values(pid, field)
         else:
             value = float("nan") if field.map is not None else si_value(pid, field.value)
-            declared[pid] = {CATCHMENT: value}
+            zones = {CATCHMENT: value}
+        declared[pid] = {zone: value * field.factor for zone, value in zones.items()}
     return declared
 
 
@@ -267,7 +268,7 @@ def _map_one(
     depths = None if profile is None else layer_depths(profile, interfaces)
     layers = []
     for layer in range(nlay):
-        values = base * scale
+        values = base * scale * field.factor
         if depths is not None:
             values = values * vertical_factor(profile, depths[layer])
         _bounded_cells(pid, values, covered, layer)
@@ -341,6 +342,9 @@ class PropertyValue(Options):
     key_column: str = Field("zone", description="Column of the zone names in the table.")
     value_column: str = Field("value", description="Column of the values in the table.")
     unit: str | None = Field(None, description="Unit of the map, the zone values or the table.")
+    factor: float = Field(
+        1.0, gt=0, description="Multiplies the value, the map or the zones: one number to fit."
+    )
     profile: VerticalProfile | None = Field(None, description="Factor of the depth.")
 
     @model_validator(mode="after")

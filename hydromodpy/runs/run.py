@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import tomllib
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -386,6 +387,27 @@ class Run:
                 code="E002",
             )
         return rows.set_index("time")["value"].rename(variable)
+
+    def score(
+        self,
+        variable: str = "discharge",
+        metric: str | Callable[[np.ndarray, np.ndarray], float] = "nse",
+        station: str | None = None,
+        observed: pd.Series | None = None,
+        period: tuple[str, str] | None = None,
+        at: tuple[float, float] | None = None,
+        snap: float | None = None,
+    ) -> float:
+        """How well a series of the run matches what was measured.
+
+        The observations are the record the run keeps, or `observed`, a series in SI with its dates.
+        `metric` is a name of `scoring.METRICS`, or a function of the simulated and the observed
+        values. `period` holds two days, both included. A discharge is the one of the catchment;
+        with `at`, or `snap` metres around the gauge, it is the one of the cells that drain there.
+        """
+        from hydromodpy.runs.score import score_run
+
+        return score_run(self, variable, metric, station, observed, period, at, snap)
 
     def series_names(self) -> list[str]:
         """The variables of the table `timeseries`."""

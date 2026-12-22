@@ -143,21 +143,32 @@ def saved_stamps(store: FolderStore) -> np.ndarray:
 
 def write_catchment_series(folder: RunFolder, store: FolderStore, model: Model) -> None:
     """The discharge of the catchment and the net flow of its wells, from the budgets."""
-    tables = folder.path / "tables"
-    if not (tables / "budgets.parquet").is_file():
-        return
-    file = tables / "timeseries.parquet"
-    series = pd.read_parquet(file) if file.is_file() else None
-    if series is not None and (series["station_id"] == CATCHMENT_STATION).any():
-        return  # the lumped reservoir gives its own discharge, it has no cell to sum
-    stamps = saved_stamps(store)
+    tables = {
+        name: pd.read_parquet(file)
+        for name in ("budgets", "timeseries")
+        if (file := folder.path / "tables" / f"{name}.parquet").is_file()
+    }
+    for rows in catchment_rows(tables, saved_stamps(store), model):
+        store.write_table("timeseries", rows)
+
+
+def catchment_rows(tables: dict, stamps: np.ndarray, model: Model) -> list[pd.DataFrame]:
+    """The rows of the series of the whole catchment, from the tables the solver gave."""
+    series = tables.get("timeseries")
+    if "budgets" not in tables or (
+        # the lumped reservoir gives its own discharge, it has no cell to sum
+        series is not None and (series["station_id"] == CATCHMENT_STATION).any()
+    ):
+        return []
     runoff = model.runoff
     if runoff is not None and stamps.size != runoff.size:
         # several saved steps in a period: each one carries the runoff of its period
         runoff = runoff[np.searchsorted(ends_epoch_s(model.time), stamps, side="left")]
-    budgets = pd.read_parquet(tables / "budgets.parquet")
-    for variable, values in catchment_series(budgets, series, runoff).items():
-        store.write_table("timeseries", series_rows(CATCHMENT_STATION, variable, stamps, values))
+    found = catchment_series(tables["budgets"], series, runoff)
+    return [
+        series_rows(CATCHMENT_STATION, variable, stamps, values)
+        for variable, values in found.items()
+    ]
 
 
 def _layer_of(name: str, point: PointOptions, model: Model, face: int, first: int) -> int:

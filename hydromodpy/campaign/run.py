@@ -35,21 +35,12 @@ from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.sites import SitesOptions
 from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, UsageError
-from hydromodpy.platform import group_options, kill_process_tree
+from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.folder import sealed
 from hydromodpy.runs.zarr_store import Study
 
 from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of
 from .sites import SITE, points_of, read, table, values_of, write
-
-ONE_THREAD = {
-    "OMP_NUM_THREADS": "1",
-    "OPENBLAS_NUM_THREADS": "1",
-    "MKL_NUM_THREADS": "1",
-    "NUMEXPR_NUM_THREADS": "1",
-    "VECLIB_MAXIMUM_THREADS": "1",
-}
-"""The environment of a case: the campaign already uses the CPUs."""
 
 INSIDE = "HMP_CAMPAIGN_CASE"
 """Set in the environment of a case, so a script that starts a campaign when it is loaded is refused."""
@@ -80,7 +71,8 @@ def _project_alone(document: Document) -> Document:
     return Document(document.root, values, document.origins)
 
 
-def _document_of(project: ProjectBase) -> Document:
+def document_of(project: ProjectBase) -> Document:
+    """The tables of a project, without its `[sites]`."""
     return _project_alone(Document(project.root, tables_of(project), {}))
 
 
@@ -89,7 +81,7 @@ def _case_of(case: Any) -> Case:
     if isinstance(case, str | Path):
         return Case(None, project=_project_alone(read_project(Path(case).expanduser())))
     if isinstance(case, ProjectBase):
-        return Case(None, project=_document_of(case))
+        return Case(None, project=document_of(case))
     if callable(case):
         return Case(None, function=CaseFunction.of(case))
     raise ConfigError(
@@ -101,7 +93,7 @@ def _case_of(case: Any) -> Case:
 
 def _cases_of(project: ProjectBase, options: SitesOptions) -> list[Case]:
     """The cases of `[sites]`: the project, with the files and the values of each case over it."""
-    document = _document_of(project)
+    document = document_of(project)
     if options.cases:
         return [
             Case(
@@ -132,6 +124,20 @@ def _chosen(sites, options: SitesOptions):
     if options.include:
         kept &= names.isin(options.include)
     return sites[kept].reset_index(drop=True)
+
+
+def chosen_sites(project: ProjectBase):
+    """The rows of the table of `[sites]` that are played, its columns checked."""
+    options = project.sites
+    sites = _chosen(read(project.root / options.table, project_crs=project.site.crs), options)
+    unknown = sorted(set(options.bind) - set(map(str, sites.columns)))
+    if unknown:
+        raise ConfigError(
+            f"[sites.bind] names {', '.join(unknown)}, no such column in {options.table}, it has "
+            f"{', '.join(map(str, sites.columns))}",
+            code="E101",
+        )
+    return sites
 
 
 def _jobs_of(sites, cases: list[Case], *, call: Call, name: str, bind) -> list[Job]:
@@ -207,14 +213,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
             "the project has no [sites], write [sites] table = ... to play many catchments",
             code="E102",
         )
-    sites = _chosen(read(project.root / options.table, project_crs=project.site.crs), options)
-    unknown = sorted(set(options.bind) - set(map(str, sites.columns)))
-    if unknown:
-        raise ConfigError(
-            f"[sites.bind] names {', '.join(unknown)}, no such column in {options.table}, it has "
-            f"{', '.join(map(str, sites.columns))}",
-            code="E101",
-        )
+    sites = chosen_sites(project)
     name = project.run.name
     return Campaign(
         name=name,

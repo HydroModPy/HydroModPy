@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import Field, PrivateAttr, create_model
 
+from hydromodpy.calibration.options import CalibrationOptions
 from hydromodpy.data.options import data_class
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import ModelOptions
@@ -87,7 +88,7 @@ def project_class() -> type[ProjectBase]:
             dict[FolderName, options_class("transport")],
             Field(default_factory=dict, description="Solutes and particles carried by the flow."),
         ),
-        calibration=(dict, Field(default_factory=dict, description="Parameters to fit.")),
+        calibration=(CalibrationOptions | None, Field(None, description="Parameters to fit.")),
         figures=(dict, Field(default_factory=dict, description="Figures of the run.")),
         export=(
             list[ExportOptions],

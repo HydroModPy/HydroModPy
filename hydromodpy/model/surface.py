@@ -84,11 +84,12 @@ def resample_to_shape(
 ) -> np.ndarray:
     """A raster resampled bilinearly to (nrows, ncols) over the same extent, empty cells at nodata."""
     from rasterio.enums import Resampling
-    from rasterio.transform import from_bounds
+    from rasterio.transform import Affine
     from rasterio.warp import reproject
 
     def transform(rows: int, cols: int):
-        return from_bounds(frame.xmin, frame.ymin, frame.xmax, frame.ymax, cols, rows)
+        width, height = frame.xmax - frame.xmin, frame.ymax - frame.ymin
+        return Affine(width / cols, 0.0, frame.xmin, 0.0, -height / rows, frame.ymax)
 
     out = np.full((nrows, ncols), float(nodata), dtype=float)
     reproject(

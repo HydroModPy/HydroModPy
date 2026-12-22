@@ -276,6 +276,16 @@ def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
         kernel32.CloseHandle(handle)
 
 
+ONE_THREAD = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+}
+"""The environment of a process that shares the CPUs with others like it: a case, a trial."""
+
+
 def group_options(*, windows: bool | None = None) -> dict[str, Any]:
     """The `subprocess.Popen` options that put a child in a process group of its own."""
     if _is_windows(windows):

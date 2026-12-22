@@ -20,9 +20,11 @@ import re
 import shutil
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from hydromodpy.call import stop_flag_of
 from hydromodpy.errors import PipelineError, StoreError, exit_code_for
@@ -166,20 +168,23 @@ def reopen(root: Path, name: str) -> RunFolder:
         return run
 
 
-def same_solution(run: RunFolder, solver_files: bool = False) -> Path | None:
+def same_solution(
+    run: RunFolder, solver_files: bool = False, answer: Mapping[str, Any] | None = None
+) -> Path | None:
     """Write the solution key of `run`, and give the completed run that has the same one.
 
     A completed run whose fields were purged is no answer, nor is one without its solver files when
-    `solver_files` asks for them. A run solved with this key right now is refused: the two would
+    `solver_files` asks for them. `answer` is what the seal says of the answer of a calibration: a
+    run that says something else would hide which session found these values. A run solved with this key right now is refused: the two would
     compute the same thing. One process at a time writes its key and looks, so the second sees the
     first.
     """
     with file_lock(run.path.parent.parent / ".hmp" / "claim.lock"):
         write_outcome(run, "running")
-        return _twin_of(run, solver_files)
+        return _twin_of(run, solver_files, answer)
 
 
-def _twin_of(run: RunFolder, solver_files: bool) -> Path | None:
+def _twin_of(run: RunFolder, solver_files: bool, answer: Mapping[str, Any] | None) -> Path | None:
     for outcome in sorted(run.path.parent.glob("*/outcome.json")):
         path = outcome.parent
         other = outcome_of(path)
@@ -187,7 +192,8 @@ def _twin_of(run: RunFolder, solver_files: bool) -> Path | None:
             continue
         status = status_of(path)
         if status == "completed" and _holds_all(path, solver_files):
-            return path
+            if answer is None or _answer_of(path) == json.loads(json.dumps(answer)):
+                return path
         if status == "running":
             raise PipelineError(
                 f"{path.name} is computing the same solution now, wait for it or stop it with "
@@ -195,6 +201,11 @@ def _twin_of(run: RunFolder, solver_files: bool) -> Path | None:
                 code="E507",
             )
     return None
+
+
+def _answer_of(path: Path) -> dict | None:
+    """What the seal of a run says of the calibration it answers, None when it answers none."""
+    return json.loads((path / "manifest.json").read_text())["facts"].get("calibration")
 
 
 def _holds_all(path: Path, solver_files: bool) -> bool:

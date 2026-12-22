@@ -12,6 +12,7 @@ the catchment climate on streams and lakes, flow barriers, lake records, inter-p
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 
@@ -335,6 +336,29 @@ def with_sea_level(bc: dict, oceanic: Loaded | None) -> dict:
     return {**bc, "ocean": ocean.model_copy(update={"value": level, "level": None})}
 
 
+def _fixed_heads(boundaries: Iterable[object]) -> set[tuple[int, int]]:
+    """The (layer, cell) a fixed head holds."""
+    return {
+        (int(layer), int(cell))
+        for boundary in boundaries
+        if isinstance(boundary, FixedHead)
+        for layer, cell in zip(boundary.layers, boundary.cells, strict=True)
+    }
+
+
+def _same_ground(before: Model, grid: Grid, column: Column, held: set) -> bool:
+    """Whether the water runs on the ground of `before` as on this one: the same cells, tops and
+    fixed heads, and no lake on either side."""
+    return (
+        before.descent is not None
+        and before.grid is grid
+        and not before.lakes
+        and np.array_equal(before.column.top, column.top, equal_nan=True)
+        and np.array_equal(before.column.idomain, column.idomain)
+        and _fixed_heads(before.boundaries) == held
+    )
+
+
 def build(
     options: ModelOptions,
     time: TimeAxis,
@@ -349,10 +373,12 @@ def build(
     coverage_policy: str = "refuse",
     extent: str = "box",
     traces: dict | None = None,
+    before: Model | None = None,
 ) -> Model:
     """Assemble the frozen SI `Model` from the typed `[model]` section.
 
-    `surfaces` holds the maps the column reads, on the DEM grid of the site.
+    `surfaces` holds the maps the column reads, on the DEM grid of the site. `before` is a Model of
+    the same site: the paths of the water on the ground are its own when the ground is the same.
     """
     loaded, folder, n = loaded or {}, Path(folder), grid.n_cells
     bc = with_sea_level(options.boundaries, loaded.get("sea_level"))
@@ -439,28 +465,25 @@ def build(
         coverage_policy=coverage_policy,
         dem_mask=dem_mask,
     )
-    chd_rows = [
-        (int(lay), int(c))
-        for b in heads
-        if isinstance(b, FixedHead)
-        for lay, c in zip(b.layers, b.cells, strict=True)
-    ]
+    held = _fixed_heads(heads)
     chd_cells = np.zeros(n, dtype=bool)
-    if chd_rows:
-        chd_cells[np.array([c for _, c in chd_rows], dtype=np.int64)] = True
+    chd_cells[[cell for _, cell in held]] = True
     lake_of = np.full(n, -1, dtype=np.int64)
     for num, cells in enumerate(cells_by_lake.values()):
         lake_of[np.asarray(list(cells), dtype=np.int64)] = num
     seeds = spillway_seeds(grid, column, cells_by_lake, options.lakes, lines.walls, site.outlet)
-    descent = descent_of(
-        grid,
-        column,
-        lake_of=lake_of,
-        constant_head=chd_cells,
-        site=site,
-        extent=extent,
-        spillway_seeds=seeds,
-    )
+    if before is not None and not cells_by_lake and _same_ground(before, grid, column, held):
+        descent = before.descent
+    else:
+        descent = descent_of(
+            grid,
+            column,
+            lake_of=lake_of,
+            constant_head=chd_cells,
+            site=site,
+            extent=extent,
+            spillway_seeds=seeds,
+        )
     skip_pits = options.drain is not None and options.drain.skip_depressions
     sink = closed_depressions(grid, column, covered) if skip_pits else None
 
@@ -608,7 +631,7 @@ def build(
         sealed_faces=sealed,
         series_values=lake_series,
         coverage_policy=coverage_policy,
-        chd_cells=set(chd_rows),
+        chd_cells=held,
         runoff_rate=runoff_rate,
     )
     check_wall_seal(grid, column, cells_by_lake, lines.walls, lakes, barriers)

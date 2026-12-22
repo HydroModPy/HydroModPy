@@ -172,6 +172,13 @@ class Clock:
     _local: threading.local = field(default_factory=threading.local, repr=False)
     _origin: float = field(default_factory=time.perf_counter, repr=False)
 
+    def __getstate__(self) -> dict:
+        # a thread local does not travel to another process, where the clock starts from nothing
+        return {"on": self.on, "timeline": self.timeline}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__init__(**state)
+
     def _path(self, name: str) -> tuple[list, str]:
         stack = getattr(self._local, "stack", None)
         if stack is None:
@@ -250,7 +257,7 @@ def profile_table(clock: Clock):
     ]
     columns = ["path", "depth", "count", "total_s", "max_s", "n"]
     df = pd.DataFrame(rows, columns=columns).sort_values("path", ignore_index=True)
-    parent = df["path"].str.rpartition("/")[0]
+    parent = [path.rpartition("/")[0] for path in df["path"]]
     totals = dict(zip(df["path"], df["total_s"], strict=True))
     df["share"] = [
         t / totals[p] if totals.get(p) else None for p, t in zip(parent, df["total_s"], strict=True)
@@ -274,7 +281,8 @@ class Call:
     `root` holds `runs/` and `.hmp/` (the project folder). `data_root` holds the input
     data. `lock` is the lockfile of a frozen run, where a cache miss is refused.
     `stop_flag` is read at every step: its presence stops the run. `pulse` is called at the
-    same places, so a run says it is alive.
+    same places, so a run says it is alive. `work` is the folder the solvers write in, another
+    one for each process of a calibration, so what a killed process leaves is found and deleted.
     """
 
     root: Path
@@ -285,6 +293,7 @@ class Call:
     clock: Clock = field(default_factory=off)
     pulse: Callable[[], None] | None = field(default=None, repr=False)
     deadline: float | None = None  # time.monotonic() at which `bounds.seconds` is used up
+    work: Path | None = None  # where the solvers write, `<root>/.hmp/work` when None
 
     @classmethod
     def local(

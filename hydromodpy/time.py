@@ -351,6 +351,67 @@ def mean_on_periods(axis: TimeAxis, stamps: object, values: object) -> np.ndarra
     return out
 
 
+def observed_on_periods(
+    starts: object, ends: object, stamps: object, values: object, how: Literal["mean", "point"]
+) -> np.ndarray:
+    """An observed record on the saved steps of a run, NaN where it says nothing about a step.
+
+    A step goes from its start to its end, and a sample is stamped at the start of what it averages.
+    `"mean"` is for a flux: a step takes the mean of the samples stamped in it, else the sample whose
+    own interval holds the whole step, a monthly mean on a daily run for instance. `"point"` is for a
+    state at the end of the step, a head or a stage: a record finer than the steps is averaged from
+    halfway to the step before to halfway to the next one, another one gives its nearest sample, one
+    step away at most. The samples without a value are left out first.
+    """
+    starts, ends = (np.asarray(edge, dtype="datetime64[s]") for edge in (starts, ends))
+    data = np.asarray(values, dtype=float)
+    index = pd.DatetimeIndex(stamps)
+    if index.tz is not None:
+        index = index.tz_convert("UTC").tz_localize(None)
+    kept = np.isfinite(data)
+    order = np.argsort(index[kept], kind="stable")
+    index, data = index[kept][order].as_unit("s"), data[kept][order]
+    out = np.full(ends.size, np.nan)
+    if not data.size or not ends.size:
+        return out
+    if how == "mean":
+        n = ends.size
+        steps = TimeAxis(starts[0], ends, np.zeros(n, bool), np.ones(n, np.int64), np.ones(n))
+        inside, fill, _, _ = _match(steps, index)
+        out = mean_on_periods(steps, index, data)
+        for i, taken in enumerate(inside):
+            if taken.size == 0:
+                held = index[fill[i]] <= starts[i] and _sample_end(index, fill[i]) >= ends[i]
+                out[i] = out[i] if held else np.nan
+        return out
+    at, instants = index.asi8, ends.astype(np.int64)
+    step = float(np.median((ends - starts).astype(np.int64)))
+    spacing = float(np.median(np.diff(at))) if at.size > 1 else np.inf
+    if spacing < step:
+        halves = np.diff(instants) / 2.0
+        before = instants - np.concatenate([halves[:1] if halves.size else [step / 2], halves])
+        after = instants + np.concatenate([halves, halves[-1:] if halves.size else [step / 2]])
+        first, stop = np.searchsorted(at, before), np.searchsorted(at, after)
+        for i in np.flatnonzero(stop > first):
+            out[i] = data[first[i] : stop[i]].mean()
+        return out
+    right = np.clip(np.searchsorted(at, instants), 0, at.size - 1)
+    left = np.maximum(right - 1, 0)
+    nearest = np.where(np.abs(at[left] - instants) <= np.abs(at[right] - instants), left, right)
+    close = np.abs(at[nearest] - instants) <= step
+    out[close] = data[nearest[close]]
+    return out
+
+
+def _sample_end(index: pd.DatetimeIndex, i: int) -> np.datetime64:
+    """The end of the interval a sample stands for: its month or its year, else the usual spacing."""
+    unit = _calendar_unit(index)
+    if unit is not None:
+        return np.datetime64((index[i].to_period(unit) + 1).to_timestamp().to_datetime64(), "s")
+    spacing = int(np.median(np.diff(index.asi8))) if len(index) > 1 else 0
+    return np.datetime64(index[i].to_datetime64(), "s") + np.timedelta64(spacing, "s")
+
+
 # Spellings of a step unit. "m" is a month here, as in the [run] step.
 STEP_UNITS: dict[str, str] = {
     "h": "hour",
