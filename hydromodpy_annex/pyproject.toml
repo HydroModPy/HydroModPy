@@ -1,0 +1,30 @@
+# The annex installs from a checkout, beside hydromodpy: pip install -e hydromodpy_annex
+# It has its own version and it is not on PyPI.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hydromodpy-annex"
+version = "0.1.0"
+description = "STAC and PROV views, PyHELP recharge, catchment scan and other tools around HydroModPy"
+requires-python = ">=3.11,<3.14"
+license = "EPL-2.0 AND MIT"
+license-files = ["pyhelp/LICENSE"]  # of the PyHELP code
+dependencies = ["hydromodpy", "pystac>=1.10,<2"]
+
+[project.entry-points."hydromodpy.export.format"]
+stac = "hydromodpy_annex.export.stac:STAC"
+prov = "hydromodpy_annex.export.prov:PROV"
+
+[tool.setuptools]
+package-dir = { hydromodpy_annex = "." }
+packages = [
+    "hydromodpy_annex",
+    "hydromodpy_annex.data",
+    "hydromodpy_annex.export",
+    "hydromodpy_annex.pyhelp",
+]
+
+[tool.setuptools.package-data]
+"hydromodpy_annex.data" = ["*.xlsx"]

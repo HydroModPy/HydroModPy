@@ -100,15 +100,11 @@ mf6api = [
     "modflowapi>=0.2",
     "xmipy>=1.5",
 ]
-viz = [
-    "datashader>=0.16,<1",
-    "lttb>=0.3,<1",
-]
 # pystac checks a STAC item of the annex view, so it serves only a checkout.
 fair = ["pystac>=1.10,<2"]
 sftp = ["paramiko>=3.4,<5"]
 # Every functional extra. The test, docs, ide and dev extras are for contributors.
-all = ["hydromodpy[calibration,mesh,mf6api,viz,fair,metrics,sftp]"]
+all = ["hydromodpy[calibration,mesh,mf6api,fair,metrics,sftp]"]
 test = [
     # pytest 9.2 failed the CI when it came out, on 2026-11-05.
     "pytest<9.2",
@@ -161,17 +157,11 @@ dev = [
 hmp = "hydromodpy.cli.main:main"
 hydromodpy = "hydromodpy.cli.main:main"
 
-# Seven entry-point groups are the out-of-tree plugin surface, listed in
+# Eight entry-point groups are the out-of-tree plugin surface, listed in
 # hydromodpy/registry.py GROUPS. registry.with_plugins(group, builtin) adds the
 # entry points of `hydromodpy.<group>` to a built-in registry dict and freezes it.
-# A name this build already ships is refused.
-#
-# The two entries below point at hydromodpy_annex, which the wheel does not
-# ship. They resolve from a checkout only.
-
-[project.entry-points."hydromodpy.export.format"]
-stac = "hydromodpy_annex.export.stac:StacItemView"
-prov = "hydromodpy_annex.export.prov:ProvView"
+# A name this build already ships is refused. hydromodpy_annex/pyproject.toml
+# declares two export formats this way.
 
 [project.urls]
 Homepage = "https://docs.hydromodpy.fr/"

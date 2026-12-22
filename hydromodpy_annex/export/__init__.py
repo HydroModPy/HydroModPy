@@ -1,1 +1,1 @@
-"""Export formats living in the annex (STAC and PROV views)."""
+"""Export formats living in the annex: the STAC and PROV views of a run."""

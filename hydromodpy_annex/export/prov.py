@@ -1,96 +1,134 @@
-"""W3C PROV-O JSON-LD lineage view for HydroModPy simulations.
+"""W3C PROV-O JSON-LD of a run: what it was made of, by whom, and what came out of it.
 
-Moved here from ``hydromodpy.results.export.prov`` so that the standalone PROV
-view lives in the annex and registers on the export port. RO-Crate keeps reading
-``build_prov_document`` and the PROV identifiers from the wheel.
+    hmp export <run> run --format prov    # writes <run>/exports/<run>.jsonld
+
+The document follows PROV-O (https://www.w3.org/TR/prov-o/): every input file is a
+prov:Entity the solve activity `prov:used`, with its digest and its licence; every run
+the run starts from is a prov:Entity it was derived from; the results of the run are
+prov:Entities the activity generated, with the sha256 of the seal; the solve is a
+prov:Activity with its dates, its solver binaries and the version of HydroModPy; and
+the author of the study is the prov:Agent the activity was associated with. Input
+paths stay relative to the project, so no path of the machine is written.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from pathlib import Path, PurePosixPath
+from typing import Any
 
-from hydromodpy.results.export.context import FairExportContext, to_json
-from hydromodpy.results.export.directory import context_from_directory, sealed_root_of
-from hydromodpy.results.export.prov import HYDROMODPY_NAMESPACE, build_prov_document
-from hydromodpy.results.exporters.port import RUN_VIEW
-from hydromodpy.schema.generated_views import PROV_VIEW_FILENAME
+from hydromodpy.io import atomic_write_text, canonical_json
+from hydromodpy.runs.formats import Format, WriteContext, path_of
+from hydromodpy.runs.run import Run
+from hydromodpy_annex.export.stac import seal_of, study_of
 
-if TYPE_CHECKING:
-    from hydromodpy.results.exporters.export_spec import PlannedFile
-    from hydromodpy.results.exporters.job import ExportJob
-
-PROV_CONTEXT: dict[str, str] = {
+CONTEXT = {
     "prov": "http://www.w3.org/ns/prov#",
     "schema": "http://schema.org/",
-    "hydromodpy": HYDROMODPY_NAMESPACE,
-    "xsd": "http://www.w3.org/2001/XMLSchema#",
+    "hydromodpy": "https://docs.hydromodpy.fr/schema#",
 }
+"""The JSON-LD context of the document."""
+
+ACTIVITY_ID = "#activity/solve"
+"""The id of the solve activity in the graph."""
 
 
-def serialise_prov(context: FairExportContext) -> dict[str, Any]:
-    """Return a standalone JSON-LD PROV-O document for *context*."""
-    parts = build_prov_document(context)
-    return {
-        "@context": PROV_CONTEXT,
-        "@graph": [parts["createAction"], *parts["activities"]],
+def _input_entity(index: int, row: dict) -> dict[str, Any]:
+    """One input file as a prov:Entity; an input outside the project is named by its
+    file name only, never by its absolute place on the machine."""
+    path = row.get("path")
+    name = PurePosixPath(path).name if path and PurePosixPath(path).is_absolute() else path
+    entity = {
+        "@id": f"#input/{index}",
+        "@type": "prov:Entity",
+        "name": name,
+        "sha256": row.get("sha256"),
+        "license": row.get("license"),
     }
+    return {key: value for key, value in entity.items() if value is not None}
 
 
-def write_prov(context: FairExportContext, output_path: Path | str) -> Path:
-    """Materialize the JSON-LD PROV-O document of *context*."""
-    payload = serialise_prov(context)
-    out = Path(output_path)
-    if out.is_dir() or out.suffix == "":
-        out = out / PROV_VIEW_FILENAME
-    return to_json(payload, out)
+def document_of(run: Run) -> dict[str, Any]:
+    """The PROV-O JSON-LD document of a run, as a dict ready to serialize."""
+    provenance = run.provenance()
+    outcome = run.outcome()
+    study = study_of(run)
+
+    inputs = [_input_entity(i, row) for i, row in enumerate(provenance.get("inputs", []))]
+    parents = [
+        {
+            "@id": f"#parent/{row.get('run_id') or index}",
+            "@type": "prov:Entity",
+            "name": row.get("run"),
+            "hydromodpy:seal": row.get("seal"),
+        }
+        for index, row in enumerate(provenance.get("parents", []))
+    ]
+    results = [
+        {
+            "@id": f"#result/{name}",
+            "@type": "prov:Entity",
+            "name": name,
+            "sha256": info["sha256"],
+            "prov:wasGeneratedBy": {"@id": ACTIVITY_ID},
+        }
+        for name, info in sorted(seal_of(run).items())
+        if name == "fields.zarr" or name.startswith("tables/")
+    ]
+    version = provenance.get("hydromodpy", {}).get("version")
+    agents = [
+        {
+            "@id": "#agent/hydromodpy",
+            "@type": "prov:SoftwareAgent",
+            "name": "HydroModPy",
+            "softwareVersion": version,
+        }
+    ]
+    if study.creators:
+        agents.append(
+            {
+                "@id": "#agent/author",
+                "@type": "prov:Person",
+                "name": ", ".join(study.creators),
+            }
+        )
+    activity = {
+        "@id": ACTIVITY_ID,
+        "@type": "prov:Activity",
+        "name": f"solve of {run.name}",
+        "prov:startedAtTime": outcome.get("started_at"),
+        "prov:endedAtTime": outcome.get("ended_at"),
+        "prov:used": [{"@id": entity["@id"]} for entity in inputs],
+        "prov:wasAssociatedWith": [{"@id": agent["@id"]} for agent in agents],
+        "hydromodpy:version": version,
+        "hydromodpy:binaries": provenance.get("binaries") or {},
+    }
+    run_entity = {
+        "@id": "#entity/run",
+        "@type": "prov:Entity",
+        "name": run.name,
+        "hydromodpy:runId": run.run_id,
+        "hydromodpy:solutionKey": provenance.get("solution_key"),
+        "prov:wasGeneratedBy": {"@id": ACTIVITY_ID},
+        "prov:wasDerivedFrom": [{"@id": parent["@id"]} for parent in parents],
+    }
+    graph = [activity, run_entity, *inputs, *parents, *results, *agents]
+    return {"@context": CONTEXT, "@graph": graph}
 
 
-def write_prov_view(
-    directory: Path | str,
-    *,
-    context: FairExportContext | None = None,
-) -> Path:
-    """Render the PROV-O lineage of a sealed run directory, inside it.
-
-    Written as ``prov.jsonld`` beside the seal, from the directory alone.
-    """
-    root = Path(directory)
-    ctx = context or context_from_directory(root)
-    return to_json(serialise_prov(ctx), root / PROV_VIEW_FILENAME)
+def write_prov(ctx: WriteContext) -> list[Path]:
+    """Write the PROV-O document of the run at the place of the request."""
+    out = path_of(ctx)
+    atomic_write_text(out, canonical_json(document_of(ctx.run), indent=2) + "\n")
+    return [out]
 
 
-class ProvView:
-    """W3C PROV-O JSON-LD lineage for the simulation."""
-
-    name: ClassVar[str] = "prov"
-    suffix: ClassVar[str] = ".jsonld"
-    writes: ClassVar[tuple[str, ...]] = (RUN_VIEW,)
-    natural: ClassVar[tuple[str, ...]] = ()
-    instants: ClassVar[str] = "many"
-    reprojects: ClassVar[bool] = False
-    help: ClassVar[str] = "The PROV provenance record of the run (.jsonld)."
-
-    def write(
-        self,
-        job: ExportJob | None,
-        item: PlannedFile | None,
-        dest: Path,
-    ) -> list[Path]:
-        """Write one planned PROV view file at *dest* and return the paths written."""
-        del job, item
-        out = Path(dest)
-        if out.is_dir() or out.suffix == "":
-            out = out / PROV_VIEW_FILENAME
-        root = sealed_root_of(out)
-        context = context_from_directory(root)
-        return [to_json(serialise_prov(context), out)]
-
-
-__all__ = [
-    "PROV_CONTEXT",
-    "ProvView",
-    "serialise_prov",
-    "write_prov",
-    "write_prov_view",
-]
+PROV = Format(
+    ".jsonld",
+    ("run",),
+    "many",
+    (),
+    False,
+    write_prov,
+    'The PROV-O lineage of the run itself, for `variable = "run"`.',
+)
+"""The PROV format, served by the entry point `prov` of `hydromodpy.export.format`."""

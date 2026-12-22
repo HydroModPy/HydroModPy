@@ -145,7 +145,6 @@ hydromodpy/solver/**/cases/outputs/**
 tools/cases/**/outputs/**
 **/.ipynb_checkpoints/
 examples/*.duckdb
-hydromodpy_annex/preprocess/catchment_identification_scan/outputs/
 
 # Large local provider data generated while preparing examples.
 examples/data/dem/dem_bdalti_*.tif
@@ -248,7 +247,6 @@ z/
 tools/vendor/
 scratch_*/
 validation_cases/**/.__validation_runtime_*.toml
-hydromodpy_annex/preprocess/catchment_identification_scan/._run*.toml
 
 # ──────────────────────────────────────────────
 # Reports & profiling
