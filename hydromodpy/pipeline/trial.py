@@ -23,18 +23,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from hydromodpy.calibration.journal import Mark, mark_of
 from hydromodpy.calibration.method import Score
 from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions
-from hydromodpy.calibration.targets import Ready, Scene, is_signed, prepare, score
+from hydromodpy.calibration.targets import (
+    Ready,
+    Scene,
+    TargetOptions,
+    is_signed,
+    prepare,
+    score,
+    score_rows,
+)
 from hydromodpy.call import Call, Clock
 from hydromodpy.config.load import document_at, keys_of, laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.errors import CalibrationError, ConfigError, SolverError
 from hydromodpy.io import sha256_file, sha256_value
-from hydromodpy.model import changed
+from hydromodpy.model import Model, changed
 from hydromodpy.model.properties import KINDS, PROPERTY_IDS, properties_of, zone_values
 from hydromodpy.options import Options
 from hydromodpy.pipeline.data import data_of
@@ -55,6 +64,7 @@ from hydromodpy.runs.score import outputs_of_store
 from hydromodpy.scoring import source_of_metric
 from hydromodpy.solvers import Sim, read, solve
 from hydromodpy.store import MemoryStore
+from hydromodpy.time import starts
 from hydromodpy.units import to_si
 
 TOUCHED = ("model", "data", "solver")
@@ -264,7 +274,6 @@ def prepare_case(
         if isinstance(phase.targets, dict)
         else {name: target.weight for name, target in targets.items()}
     )
-    compared_days = [phase.period or t.period or options.period for t in targets.values()]
     scene = Scene(
         prepared.model, prepared.site, prepared.step.loaded, options.period, options.check_period
     )
@@ -303,9 +312,30 @@ def prepare_case(
             for name, target in ready.targets.items()
             for text in getattr(target, "doubts", ())
         ],
-        sorted({(str(days[0]), str(days[1])) for days in compared_days if days is not None}),
+        _windows(targets, phase, options, prepared.model),
         int(prepared.grid.n_cells),
     )
+
+
+def _windows(
+    targets: Mapping[str, TargetOptions],
+    phase: PhaseOptions,
+    options: CalibrationOptions,
+    model: Model,
+) -> list[tuple[str, str]]:
+    """The days the targets were fitted on, first and last. Without a period, the whole run.
+
+    A map of the streams has no days, but its period says which ones the simulated network is of.
+    """
+    whole = None
+    if model.time.dated:
+        ends = np.array([starts(model.time)[0], model.time.ends[-1] - np.timedelta64(1, "s")])
+        whole = tuple(ends.astype("datetime64[D]"))
+    days = {
+        phase.period or one.period or options.period or (None if one.kind == "network" else whole)
+        for one in targets.values()
+    }
+    return sorted((str(first), str(last)) for first, last in days - {None})
 
 
 def _compared(ready: Ready, name: str) -> dict:
@@ -482,12 +512,14 @@ def record_trial(
     values: Mapping[str, float],
     name: str,
     facts: Mapping[str, Any],
+    parts: Mapping[str, float],
     *,
     solve_again: bool = False,
 ) -> str | None:
     """Make a run of a trial and give its name, None when this process has not kept its flow.
 
-    `solve_again` solves it when the flow is gone.
+    `parts` are the ones of its score, the run keeps them in its table `metrics`. `solve_again`
+    solves it when the flow is gone.
     """
     flow = bench.kept.pop((place, mark_of(values)), None)
     if flow is None and not solve_again:
@@ -506,7 +538,7 @@ def record_trial(
         )
     if flow is not None and bench.last.get(place) is flow:
         del bench.last[place]  # its files go with the run
-    done: Run = record_solved(prepared, flow, facts)
+    done: Run = record_solved(prepared, flow, facts, score_rows(case.ready, parts))
     return done.name
 
 

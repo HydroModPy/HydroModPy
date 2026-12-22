@@ -24,6 +24,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pandas as pd
+
 from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
@@ -93,6 +95,7 @@ class Asked:
     forcing: Callable | None = None
     solved: Sim | None = None  # the flow, when it is solved already
     facts: Mapping[str, Any] = field(default_factory=dict)  # added to the ones of the seal
+    scores: pd.DataFrame | None = None  # rows of the table `metrics`
 
 
 @dataclass(frozen=True)
@@ -139,15 +142,21 @@ def run(
 
 
 def record_solved(
-    prepared: Prepared, solved: Sim | None, facts: Mapping[str, Any], *, force: bool = False
+    prepared: Prepared,
+    solved: Sim | None,
+    facts: Mapping[str, Any],
+    scores: pd.DataFrame | None = None,
+    *,
+    force: bool = False,
 ) -> Run:
     """The run of a project whose Model is built and whose flow is solved, a trial for instance.
 
     Everything but the solve is the one of `run`: the claim, the key, the results, the transports,
-    the seal. `facts` go in the seal. Without `solved`, the flow is solved.
+    the seal. `facts` go in the seal and `scores` in the table `metrics`. Without `solved`, the flow
+    is solved.
     """
     project = prepared.project
-    asked = Asked(None, force, resume=False, solved=solved, facts=facts)
+    asked = Asked(None, force, resume=False, solved=solved, facts=facts, scores=scores)
     done, _ = _play(project, prepared.call, asked, project.run.name, prepared=prepared)
     for request in project.export:
         if reaches(done, request):
@@ -407,7 +416,10 @@ def _solve_and_record(folder: RunFolder, prepared: Prepared, works: list, asked:
         if applied is not None and applied.is_file():
             shutil.copy2(applied, folder.path / APPLIED_FORCING)
     with call.clock.span("record"):
-        store = record(folder, prepared, flow)
+        source = asked.facts.get("calibration") or asked.facts.get("trial") or {}
+        store = record(folder, prepared, flow, source.get("fitted", ()))
+        if asked.scores is not None:
+            store.write_table("metrics", asked.scores)
     for label, module, chosen in transports_of(project):
         check_stop(call)
         one = solve(

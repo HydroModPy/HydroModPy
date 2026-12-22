@@ -255,6 +255,7 @@ class _Play:
         """Play the phases in their order, and write what each one found."""
         self.found = {site: {} for site in self.cases}
         self.answer = {site: {} for site in self.cases}
+        self.seen = {site: set() for site in self.cases}  # the days the values kept were fitted on
         ended: dict[str, str] = {}
         rows: list[dict] = []
         self.journal.write(
@@ -332,6 +333,8 @@ class _Play:
             )
         briefs, places, parameters, ranges = self._ready(phase)
         chosen = {name: self.options.parameters[name] for name in phase.parameters}
+        before = next(iter(self.found.values()))  # the same keys on every site
+        fitted = sorted({*before, *(self.keys[name] for name in phase.parameters)})
         columns = {site: case.columns for site, case in self.cases.items()}
         weights = {s: options_of(case.project).weight for s, case in self.cases.items()}
         parts = [list(self.cases)] if together else [[site] for site in self.cases]
@@ -344,6 +347,7 @@ class _Play:
                 shared(chosen, {s: parameters[s] for s in sites}, {s: columns[s] for s in sites}),
                 {s: weights[s] for s in sites},
                 ranges,
+                fitted,
             )
             for sites in parts
         ]
@@ -365,8 +369,9 @@ class _Play:
                 self.answer[site] |= values
                 if phase.keep_fixed:
                     self.found[site] |= values
+                    self.seen[site] |= {*briefs[site].windows}
         if len(rows) == 1:
-            return rows[0]
+            return rows[0] | {"fitted": fitted}
         whole = all(row["status"] == "completed" for row in rows)
         return {
             "name": phase.name,
@@ -378,6 +383,7 @@ class _Play:
                 "cost": float(np.mean([row["best"]["cost"] for row in rows])),
             },
             "sites": {group.site: row for group, row in zip(groups, rows, strict=True)},
+            "fitted": fitted,
         }
 
     def _write_found(self, phase: PhaseOptions, site: str, values: Mapping[str, float]) -> None:
@@ -406,7 +412,8 @@ class _Play:
                 self.stage.call,
                 near=site,
             )
-            return brief, parameters
+            windows = sorted({*self.seen[site], *brief.windows})
+            return dataclasses.replace(brief, windows=windows), parameters
 
         found = dict(zip(self.cases, self.stage.each_of(list(self.cases), one), strict=True))
         first = next(iter(self.cases))
@@ -571,6 +578,7 @@ def promote(
     project = project_of(document)
     prepared = prepare_model(prepare_inputs(project, call or Call.local(project.root)))
     about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
+    about["fitted"] = next(r["fitted"] for r in session.document["phases"] if r["name"] == phase)
     return record_solved(prepared, None, {"trial": about})
 
 

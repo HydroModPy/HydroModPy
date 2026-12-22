@@ -9,6 +9,7 @@ run folder, so a long run can be read while it is solved.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pandas as pd
 
 from hydromodpy.budget import catchment_series
 from hydromodpy.call import Clock, profile_table
+from hydromodpy.config.load import keys_of
 from hydromodpy.errors import ConfigError
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
@@ -35,8 +37,13 @@ from hydromodpy.time import ends_epoch_s
 from hydromodpy.units import SI_SPELLING
 
 
-def record(folder: RunFolder, prepared: Prepared, sim: Sim) -> FolderStore:
-    """Write the results of the solved flow. Return the store, open for the transports."""
+def record(
+    folder: RunFolder, prepared: Prepared, sim: Sim, fitted: Collection[str] = ()
+) -> FolderStore:
+    """Write the results of the solved flow. Return the store, open for the transports.
+
+    `fitted` has the keys of the project whose values a calibration found.
+    """
     refuse_a_sealed_run(folder.path)
     project, model = prepared.project, prepared.model
     folder.facts |= {"solver": project.solver.name, "cells": int(model.grid.n_cells)}
@@ -57,7 +64,7 @@ def record(folder: RunFolder, prepared: Prepared, sim: Sim) -> FolderStore:
         band = {"drain_band_depth": project.model.drain.band_depth}
         store.root()["ground_altitude"].attrs.update(band)
     read(sim, store, kept_fields(project.run.fields, sim))
-    store.write_table("parameters", parameters(model, project.model))
+    store.write_table("parameters", parameters(model, project.model, fitted))
     if model.grid.faces is not None:
         store.write_table("line_edges", face_family_rows(model.grid))
     if model.grid.chains:
@@ -85,8 +92,11 @@ def kept_fields(asked: list[str] | None, sim: Sim) -> frozenset[str] | None:
     return frozenset(asked) | {"head", "water_table_altitude"}
 
 
-def parameters(model: Model, options: ModelOptions) -> pd.DataFrame:
-    """The declared parameters of the run in SI, one row per zone of each property."""
+def parameters(model: Model, options: ModelOptions, fitted: Collection[str] = ()) -> pd.DataFrame:
+    """The parameters of the run in SI, one row per zone of each property.
+
+    A value is calibrated when a key of `fitted` writes it: alone, for its zone, or by its factor.
+    """
     declared = properties_of(options, transient=True)
 
     def form(name: str) -> str:
@@ -101,10 +111,17 @@ def parameters(model: Model, options: ModelOptions) -> pd.DataFrame:
     if model.thickness is not None:
         rows.append(("thickness", CATCHMENT, model.thickness, SI_SPELLING["length"], "value"))
     names = ["param_name", "zone_id", "value", "unit", "parameterization"]
+    keys = {keys_of(key) for key in fitted}
+    found = [
+        not keys.isdisjoint(
+            ("model", name, *end) for end in ((), ("value",), ("factor",), ("values", zone))
+        )
+        for name, zone, *_ in rows
+    ]
     return pd.DataFrame(rows, columns=names).assign(
         valid_from=pd.Timestamp(datetime.now(UTC)),
-        origin="declared",
-        calibrated=False,
+        origin=["calibrated" if one else "declared" for one in found],
+        calibrated=found,
     )
 
 

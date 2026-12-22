@@ -52,6 +52,7 @@ class Group:
     shared: Shared
     weights: dict[str, float]  # of each site in the cost
     ranges: dict[str, tuple[float, float]]  # key that is not fitted -> its plausible range, SI
+    fitted: list[str]  # the keys found by this phase and by the ones it starts from
 
     @property
     def label(self) -> str:
@@ -399,6 +400,7 @@ class Trials:
             "phase": phase.name,
             "trial": trial.number,
             "cost": trial.cost,
+            "fitted": self.group.fitted,
         }
         if best:
             facts = {
@@ -412,12 +414,13 @@ class Trials:
         else:
             facts = {"trial": about}
         values = self.group.shared.on(site, trial.values)
+        parts = self.scores[mark_of(trial.values)][site].parts
         workers = session.workers
-        found = [n for n in workers.each(record_trial, place, values, name, facts) if n]
+        found = [n for n in workers.each(record_trial, place, values, name, facts, parts) if n]
         if found:
             return found[0]
         again = partial(record_trial, solve_again=True)
-        return workers.call(again, place, values, name, facts, near=place)
+        return workers.call(again, place, values, name, facts, parts, near=place)
 
 
 # -- how sure ---------------------------------------------------------------------------------------

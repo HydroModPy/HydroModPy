@@ -85,12 +85,20 @@ def _solves(session) -> int:
     return int(row["count"])
 
 
+def _calibrated(done) -> set[str]:
+    """The parameters a run says a calibration found."""
+    table = done.table("parameters")
+    assert (table["calibrated"] == (table["origin"] == "calibrated")).all()
+    return set(table.loc[table["calibrated"], "param_name"])
+
+
 def test_the_answer_becomes_a_run_without_a_new_solve(session, project):
     lines = list(lines_of(session.path))
     assert _solves(session) == len(lines) == 3  # the run of the answer added no solve
     assert len(session.runs()) == 1  # keep = "best" by default
     name = next(iter(session.runs()))
     done = run_of(project / "runs" / name)
+    assert _calibrated(done) == {"K"}
     assert done.score(observed=RECORD, metric="rmse") == pytest.approx(
         session.document["best"]["cost"], rel=1e-9
     )
@@ -336,6 +344,7 @@ def test_two_phases_one_after_the_other(network):
     ]
     replayed = run(load(session.path / "found" / "storage.toml"))
     kept = run_of(root / "runs" / next(iter(session.runs())))
+    assert _calibrated(kept) == {"K", "Sy"}  # each by its own phase
     np.testing.assert_allclose(replayed.field("head").values, kept.field("head").values, rtol=1e-6)
     assert replayed.score(observed=ser, metric="nse") == pytest.approx(
         kept.score(observed=ser, metric="nse")
@@ -387,6 +396,7 @@ def test_keep_all_and_keep_two(project):
 
 def test_promote_makes_a_run_of_any_trial(session, project):
     done = promote(session, 1)
+    assert _calibrated(done) == {"K"}
     line = next(line for line in lines_of(session.path) if line["trial"] == 1)
     assert done.score(observed=RECORD, metric="rmse") == pytest.approx(line["cost"], rel=1e-9)
 

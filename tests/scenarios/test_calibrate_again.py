@@ -19,6 +19,7 @@ from hydromodpy.config.load import load
 from hydromodpy.errors import CalibrationError, UsageError
 from hydromodpy.pipeline.calibrate import calibrate, promote
 from hydromodpy.pipeline.run import run
+from hydromodpy.runs.label import label
 from tests.small_project import TEXT, small_file, write_record
 
 DAYS = pd.date_range("2001-01-01", "2001-12-31")
@@ -295,3 +296,45 @@ def test_a_site_may_compare_its_own_days(tmp_path):
     session = calibrate_sites(load(tmp_path / "project.toml"))
     sizes = session.document["phases"][0]["sites"]
     assert [sizes[site]["targets"][site]["q"] for site in "ab"] == [3, 12]
+
+
+SPLIT = CAL.replace(
+    'metric="rmse"\n',
+    'metric="nse"\nperiod=["2001-01-01","2001-08-31"]\ncheck_period=["2001-09-01","2001-12-31"]\n',
+)
+
+
+def test_the_run_of_the_answer_holds_its_scores_on_both_periods(made):
+    root = made(SPLIT)
+    session = calibrate(project(root))
+    done = run_of(root / "runs" / next(iter(session.runs())))
+    rows = done.table("metrics").set_index("window_role")
+    assert list(rows.index) == ["calibration", "check"]
+    assert list(rows["n_samples"]) == [8, 4]
+    for role, period in (
+        ("calibration", ("2001-01-01", "2001-08-31")),
+        ("check", ("2001-09-01", "2001-12-31")),
+    ):
+        assert rows.loc[role, "value"] == pytest.approx(
+            done.score(observed=RECORD, metric="nse", period=period), rel=1e-6
+        )
+        assert tuple(map(str, rows.loc[role, ["window_start", "window_end"]])) == period
+    assert label(done).name == "evaluated"
+
+
+def test_days_a_former_phase_was_fitted_on_are_no_check(made):
+    """The first phase reads the whole year, so the second one has no day left to check on."""
+    phases = (
+        '[calibration.targets.year]\nobserved="data.discharge"\nmetric="rmse"\n'
+        "[calibration.parameters.Sy]\nbounds=[0.02,0.2]\n"
+        '[[calibration.phases]]\nname="one"\nparameters=["K"]\ntargets=["year"]\n'
+        '[[calibration.phases]]\nname="two"\nparameters=["Sy"]\ntargets=["q"]\nafter="one"\n'
+    )
+    root = made(SPLIT + phases)
+    session = calibrate(project(root))
+    done = run_of(root / "runs" / next(iter(session.runs())))
+    assert done.manifest()["facts"]["calibration"]["windows"] == [
+        ["2001-01-01", "2001-08-31"],
+        ["2001-01-01", "2001-12-31"],
+    ]
+    assert label(done).name == "calibrated"

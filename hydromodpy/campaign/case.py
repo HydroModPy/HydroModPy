@@ -172,15 +172,23 @@ def _run_of(job: Job, call: Call) -> Run | None:
 
 
 def _scores_of(run: Run) -> dict[str, float]:
-    """`<variable>_<metric>` -> value, after the station when there are several."""
+    """`<variable>_<metric>` -> value, after the station when there are several.
+
+    A score on the check period of a calibration ends in `_check`.
+    """
     if "metrics" not in run.tables():
         return {}
     frame = run.table("metrics")
     several = frame["station_id"].nunique() > 1
     return {
-        "_".join([*([row.station_id] if several else []), row.variable, row.metric]): float(
-            row.value
-        )
+        "_".join(
+            [
+                *([row.station_id] if several else []),
+                row.variable,
+                row.metric,
+                *(["check"] if row.window_role == "check" else []),
+            ]
+        ): float(row.value)
         for row in frame.itertuples()
     }
 

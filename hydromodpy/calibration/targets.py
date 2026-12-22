@@ -53,7 +53,7 @@ from hydromodpy.runs.score import (
     simulated,
     unit_kind,
 )
-from hydromodpy.scoring import METRICS, cost_of, log_floor, outside_metric
+from hydromodpy.scoring import METRIC_RULE_VERSION, METRICS, cost_of, log_floor, outside_metric
 from hydromodpy.terrain.dem import Site
 from hydromodpy.time import starts
 from hydromodpy.units import Length, read_si, to_si
@@ -69,6 +69,9 @@ POOLED = ("rmse", "mae")
 MEAN_RECHARGE = "mean_recharge"
 """The part of a network score that holds the recharge of the trial, m/s. The streams tell K / R, so
 a K found while R moves is not one number."""
+
+ALL_STATIONS = "all"
+"""The station of a score that several stations make."""
 
 GAUGED_SHARE_OF_A_YEAR = 0.9
 """Share of a year a gauge has to cover for its water balance to count."""
@@ -187,6 +190,8 @@ class ReadySeries:
     accuracy: float  # SI, the one of the options or the spread of the record
     known_accuracy: bool
     needs: frozenset[str]
+    period: tuple | None = None  # days compared
+    check_period: tuple | None = None  # days scored beside
     solves: bool = True
 
     @property
@@ -270,6 +275,8 @@ def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySerie
         accuracy,
         options.accuracy is not None,
         frozenset(needs),
+        None if written else scene.period,
+        None if written else scene.check_period,
     )
 
 
@@ -783,3 +790,49 @@ def score(ready: Ready, model: Model, outputs: Outputs | None) -> Score:
         {name: misfit.simulated for name, misfit in misfits.items()},
         None if None in likelihoods else sum(likelihoods),
     )
+
+
+def score_rows(ready: Ready, parts: Mapping[str, float]) -> Any:
+    """The scores of a trial as rows of the table `metrics`, from the parts of its cost.
+
+    A target has one row for the days it was fitted on, one per station when it has several, and
+    one for its `check_period`. The value is the metric itself, an NSE of 0.8 and not its cost.
+    """
+    import pandas as pd
+
+    def row(name: str, part: str, station: str, days: tuple | None, observed: list) -> dict:
+        target = ready.targets[name]
+        metric, cost = target.options.metric, parts[part]
+        checked = part == f"{name}.check"
+        first, last = (None, None) if days is None else (pd.Timestamp(d).date() for d in days)
+        return {
+            "station_id": station,
+            "variable": getattr(target, "variable", target.options.kind),
+            "metric": metric,
+            "value": cost_of(metric, cost) if metric in METRICS else cost,
+            "window_name": f"{name} check" if checked else name,
+            "window_role": "check" if checked else "calibration",
+            "window_start": first,
+            "window_end": last,
+            "n_samples": sum(int(np.isfinite(one.values).sum()) for one in observed) or None,
+            "metric_rule_version": METRIC_RULE_VERSION,
+        }
+
+    rows = []
+    for name, target in ready.targets.items():
+        if name not in parts:
+            continue
+        if not isinstance(target, ReadySeries):
+            rows.append(row(name, name, "catchment", None, []))
+            continue
+        stations = [place.name for place in target.places]
+        whole = stations[0] if len(stations) == 1 else ALL_STATIONS
+        rows.append(row(name, name, whole, target.period, target.observed))
+        if len(stations) > 1:
+            rows += [
+                row(name, f"{name}.{station}", station, target.period, [one])
+                for station, one in zip(stations, target.observed, strict=True)
+            ]
+        if target.checked is not None:
+            rows.append(row(name, f"{name}.check", whole, target.check_period, target.checked))
+    return pd.DataFrame(rows)
