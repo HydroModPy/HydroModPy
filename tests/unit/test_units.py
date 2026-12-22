@@ -108,6 +108,11 @@ def test_read_si_takes_a_number_or_a_text(value, kind, expected):
     assert units.read_si(value, kind) == pytest.approx(expected, rel=1e-12)
 
 
+@pytest.mark.parametrize("value", [5, "5", "5 d", "120 h", "432000 s"])
+def test_a_duration_in_days_reads_a_bare_number_as_days(value):
+    assert units.as_days(value) == pytest.approx(5.0, rel=1e-12)
+
+
 @pytest.mark.parametrize(
     ("value", "unit", "kind", "match"),
     [

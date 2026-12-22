@@ -1,0 +1,439 @@
+"""Transport of a solute by MT3D-USGS behind a MODFLOW-NWT flow.
+
+MT3D-USGS (Bedekar et al. 2016, USGS TM 6-A53), the successor of MT3DMS (Zheng and Wang 1999,
+report SERDP-99-1), solves the advection-dispersion-reaction equation of one dissolved solute
+on the DIS grid of the flow,
+
+    d(n sat C)/dt = div(n sat D grad C) - div(q C) + q_s C_s - decay,
+
+with n the effective porosity (-), C the concentration (kg/m3), D the dispersion tensor
+(m2/s), q the specific discharge of the flow (m/s), q_s the recharge (m/s) at the
+concentration C_s and decay the reaction term. The flow q is not recomputed: `build`
+brings the unformatted link file of the LMT package of the solved NWT run
+(`mt3d_link.ftl`) into the work folder of the transport and points the MT3D name file
+at it.
+
+Units are SI end to end: the flow runs in seconds, so PERLEN is in s, the UCN times are
+in s and the mass budget is in kg. One concentration is saved per stress period, at its
+end (NPRS = NPER and TIMPRS = the cumulative period ends). A cell that is inactive, or
+that NWT dried, reads CINACT in the UCN: with the DRYCELL option the solver keeps the
+solute mass of a dried cell inside the model and gives it back when the cell rewets, so
+the mass never vanishes, and the store reads NaN there. `read` also writes the solute
+mass balance, one row per period in kg/s, from the listing of the run.
+
+Only the recharge brings the solute. The water of a constant head or of a well that injects
+enters at zero concentration, which is what MT3D-USGS takes without a word on them. The water
+that evaporates leaves its solute in the cell, as in GWT.
+
+A zero-order decay does not empty a cell: about `rate_decay` times one step of the flow stays
+where the exact answer is zero, 1.3e-3 kg/m3 for 2e-9 kg/m3/s and steps of 7.5 days. Raise `nstp`
+to lower it in proportion, or use GWT, which goes down to the closure of its solver.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from pydantic import Field
+
+from hydromodpy.budget import percent_error
+from hydromodpy.call import Call
+from hydromodpy.errors import SolverError
+from hydromodpy.model import Model
+from hydromodpy.platform import bin_dir, binary_name
+from hydromodpy.solvers import Sim, bring, execute, nwt, transport, work_folder
+from hydromodpy.solvers.transport import SoluteOptions
+from hydromodpy.time import lengths
+
+KIND = "transport"
+REQUIRES = (("flow", "modflow_nwt"),)
+SUPPORTS = frozenset()
+MESHES = frozenset({"regular"})
+COLUMN = None
+MUTABLE = frozenset()
+WRITES = ("concentration", "mass_balance")
+
+COURANT_NUMBER = 0.75
+"""PERCEL of the ADV package: MT3D-USGS cuts a flow step so the solute crosses at most
+this fraction of a cell per transport step, which keeps the explicit schemes stable."""
+
+MAX_TRANSPORT_STEPS = 50_000
+"""MXSTRN per stress period: the transport steps a period may need at the courant number
+above. MT3D-USGS stops the period silently when it reaches the limit, so `run` refuses
+such a run."""
+
+TRANSPORT = "mt3dms"
+"""The name of this transport in `TRANSPORTS` and in [transport]."""
+
+GCG_CCLOSE = 1.0e-5
+"""CCLOSE of the GCG package: in MT3D-USGS the closure is relative to the concentration,
+so the value is dimensionless and needs no unit conversion."""
+
+GCG_OUTER_ITERATIONS = 10
+GCG_INNER_ITERATIONS = 50
+"""MXITER and ITER1 of the GCG package: the matrix changes between two outer iterations only for
+a sorption or a reaction that is not linear, so a few are enough here."""
+
+COLUMN_WIDTH = 10
+"""Characters of one number in the fixed format of the BTN file (F10.0)."""
+
+NOISE_SHARE = 1.0e-9
+"""Share of the largest solute mass the aquifer can hold under which a balance term is
+round-off, so a box that exchanges nothing has no percent error."""
+
+CONCENTRATION_FILE = "MT3D001.UCN"
+"""The file of the concentrations of the first solute, MT3D-USGS chooses its name."""
+
+INACTIVE_CONCENTRATION = 1.0e30
+"""CINACT: the concentration MT3D-USGS writes in an inactive or dried cell of the UCN."""
+
+MIN_CELL_THICKNESS = 0.01
+"""THKMIN in m: a cell thinner than that is treated as dry by the transport."""
+
+MXSTRN_EXCEEDED = "EXCEEDS SPECIFIED MAXIMUM (MXSTRN)"
+"""The sentence the MT3D-USGS listing prints when a period stopped at MXSTRN."""
+
+BUDGET_TITLE = "CUMULATIVE MASS BUDGETS"
+STORAGE_ROWS = ("MASS STOR (FLOW MODEL)", "MASS STORAGE (SOLUTE)")
+_BUDGET_PERIOD = re.compile(r"STRESS PERIOD\s+(\d+)")
+_BUDGET_ROW = re.compile(
+    r"^\s+(\S.*?):\s+(\S+)(?:\s+KG)?\s+(-?[\d.]\S*)(?:\s+KG)?\s*$", re.MULTILINE
+)
+"""The title, the period and one row (name, in, out) of the mass budget of the listing."""
+
+SOLUTE_UNIT = "kg s-1"
+"""The unit of the solute rows of the mass_balance table, rates like the water rows."""
+
+
+class Options(SoluteOptions):
+    """[transport.mt3dms]"""
+
+    # TVD by default: the ULTIMATE scheme keeps a solute front sharp, the upstream one
+    # smears it over a cell at every step.
+    scheme: Literal["upstream", "central", "TVD"] = Field(
+        "TVD", description="Advection: robust, least diffusive, or sharp fronts."
+    )
+
+
+def flow_options(options: nwt.Options) -> nwt.Options:
+    """The options of the NWT flow this transport needs: the LMT link file on, nothing else."""
+    lmt = options.runtime.lmt.model_copy(update={"write": True})
+    runtime = options.runtime.model_copy(update={"lmt": lmt})
+    return options.model_copy(update={"runtime": runtime})
+
+
+def _flopy_transport(
+    model: Model, options: Options, flow: Sim, porosity: np.ndarray, folder: Path, sim_name: str
+) -> object:
+    """Build the flopy MT3D-USGS model of one solute in `folder`, beside the link file."""
+    import flopy
+
+    mf = flow.native["flopy"]
+    nrow, ncol = model.grid.shape
+    nlay, n = model.column.botm.shape
+    t = model.time
+    perlen = lengths(t)
+    nper = int(perlen.size)
+    link = flow.options.runtime.lmt.output_file_name
+    mt = flopy.mt3d.Mt3dms(
+        modflowmodel=mf,
+        modelname=sim_name,
+        version="mt3d-usgs",
+        model_ws=str(folder),
+        exe_name=str(bin_dir() / binary_name("mt3dusgs")),
+        ftlfilename=link,
+        namefile_ext="mtnam",
+        verbose=False,
+        ftlfree=False,
+    )
+    flopy.mt3d.Mt3dBtn(
+        mt,
+        nlay=nlay,
+        nrow=nrow,
+        ncol=ncol,
+        delr=np.asarray(mf.dis.delr.array, dtype=float),
+        delc=np.asarray(mf.dis.delc.array, dtype=float),
+        nper=nper,
+        nprs=nper,  # one saved concentration per period, at its end
+        nstp=np.asarray(t.nstp, dtype=np.int64),
+        perlen=perlen,
+        prsity=np.asarray(porosity, dtype=float).reshape(nlay, nrow, ncol),
+        sconc=options.sconc_init,
+        laycon=np.ones(nlay, dtype=int),
+        ncomp=1,
+        mcomp=1,
+        tsmult=np.asarray(t.tsmult, dtype=float),
+        nprmas=0,
+        thkmin=MIN_CELL_THICKNESS,
+        icbund=1,
+        timprs=None,  # `write_times` adds them with all their digits
+        ssflag=["True" if steady else " " for steady in t.steady],
+        species_names=options.spc_name,
+        cinact=INACTIVE_CONCENTRATION,
+        Legacy99Stor=True,
+        NoWetDryPrint=True,
+        MFStyleArr=True,
+        savucn=True,
+        DRYCell=True,  # a cell dried by NWT keeps its mass and gets it back on rewetting
+        chkmas=False,  # the listing holds the same budget
+        mxstrn=MAX_TRANSPORT_STEPS,
+        unitnumber=None,
+        tunit="S",
+        lunit="M",
+        munit="KG",
+    )
+    mixelm, nadvfd = SCHEMES[options.scheme]
+    flopy.mt3d.Mt3dAdv(mt, mixelm=mixelm, nadvfd=nadvfd, percel=COURANT_NUMBER)
+    flopy.mt3d.Mt3dDsp(
+        mt,
+        al=options.disp_long,
+        trpt=options.disp_transh,
+        trpv=options.disp_transv,
+        dmcoef=options.diffu_coeff,
+    )
+    flopy.mt3d.Mt3dRct(
+        mt,
+        isothm=0,  # no sorption
+        ireact=REACTION_ORDERS[options.react_order],
+        igetsc=0,
+        rhob=None,
+        rc1=options.rate_decay,
+    )
+    crch = None
+    conc = transport.recharge_concentration(options, model)
+    if nwt.writes_recharge(model):
+        # the recharge brings the solute in every period, the first one included
+        crch = {kper: np.full((nrow, ncol), float(conc[kper])) for kper in range(nper)}
+    flopy.mt3d.Mt3dSsm(mt, crch=crch, mxss=None)
+    flopy.mt3d.Mt3dGcg(
+        mt, mxiter=GCG_OUTER_ITERATIONS, iter1=GCG_INNER_ITERATIONS, isolve=3, cclose=GCG_CCLOSE
+    )
+    return mt
+
+
+def foresee(model: Model, options: Options) -> None:
+    """Refuse, before the flow is solved, a porosity or a concentration MT3DMS cannot take."""
+    transport.require_porosity(options.porosity, model, TRANSPORT)
+    transport.recharge_concentration(options, model)
+
+
+def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
+    """Build the MT3D-USGS deck of the solved NWT flow in `upstream`, in memory."""
+    if model.grid.engine != "regular" or model.grid.shape is None:
+        raise SolverError(
+            f"mt3dms builds its grid on a regular raster, and this mesh engine is "
+            f'{model.grid.engine!r}: write [mesh] engine = "regular"',
+            code="E407",
+        )
+    if len(upstream) != 1 or upstream[0].folder is None:
+        raise SolverError(
+            "mt3dms follows one solved flow and reads its link file, give upstream=(sim,) "
+            "with the Sim of a run",
+            code="E407",
+        )
+    flow = upstream[0]
+    name = f"{flow.native['name']}_mt"
+    sim_name = nwt.safe_name(name)
+    porosity = transport.porosity_of(options.porosity, model, TRANSPORT)
+    transport.warn_if_all_decays(options, model)
+    with work_folder(call, name) as folder:
+        link = Path(flow.folder) / flow.options.runtime.lmt.output_file_name
+        bring([link], folder)
+        mt = _flopy_transport(model, options, flow, porosity, folder, sim_name)
+    native = {
+        "name": name,
+        "sim_name": sim_name,
+        "flopy": mt,
+        "porosity": porosity,
+        "exe": bin_dir() / binary_name("mt3dusgs"),
+    }
+    return Sim(
+        model=model, options=options, call=call, solver=__name__, native=native, folder=folder
+    )
+
+
+def ten_columns(value: float) -> str:
+    """The number in ten characters, with as many digits as they hold."""
+    for digits in range(COLUMN_WIDTH, 0, -1):
+        text = f"{value:.{digits}G}"
+        if len(text) <= COLUMN_WIDTH:
+            return text.rjust(COLUMN_WIDTH)
+    raise SolverError(f"the time {value:g} s does not fit in the BTN file of MT3DMS", code="E405")
+
+
+def write_times(btn: Path, model: Model) -> None:
+    """Write the period lengths and the saved times of the BTN file with all their digits.
+
+    flopy keeps four to six digits, so a calendar of months saves its concentrations some
+    hundreds of seconds before the end of a period, a period that is not a round number of
+    seconds no longer matches the link file of the flow, and a leap year takes eleven
+    characters and shifts its line. The end of the file holds, after the number of saved
+    times, one line of observations, one of mass prints, then two lines per period, the first
+    with its length, its steps, their multiplier and its steady flag.
+    """
+    t = model.time
+    perlen = lengths(t)
+    lines = btn.read_text(encoding="utf-8").splitlines()
+    periods = len(lines) - 2 * perlen.size
+    for k, length in enumerate(perlen):
+        steady = " True" if t.steady[k] else ""
+        lines[periods + 2 * k] = (
+            f"{ten_columns(length)}{t.nstp[k]:{COLUMN_WIDTH}d}{ten_columns(t.tsmult[k])}{steady}"
+        )
+    ends = [ten_columns(end) for end in np.cumsum(perlen)]
+    saved = ["".join(ends[k : k + 8]) for k in range(0, len(ends), 8)]  # 8F10.0
+    lines[periods - 2 : periods - 2] = saved
+    btn.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _listing(folder: Path, sim_name: str) -> str:
+    """The text of the MT3D-USGS listing file."""
+    return (Path(folder) / f"{sim_name}.list").read_text(encoding="utf-8", errors="replace")
+
+
+def run(sim: Sim, on_step=None) -> Sim:
+    """Write the input files if needed, run `mt3dusgs` in its folder, refuse a truncated run."""
+    native = sim.native
+    folder = sim.folder
+    if not native.get("written"):
+        native["flopy"].write_input()
+        write_times(folder / f"{native['sim_name']}.btn", sim.model)
+        native["written"] = True
+    limit = sim.call.bounds.seconds
+    args = [native["exe"], f"{native['sim_name']}.mtnam"]
+    try:
+        native["stdout"] = execute(args, folder, sim.call, limit, "MT3D-USGS", "program completed")
+    except SolverError as error:
+        if error.code == "E401" and MXSTRN_EXCEEDED in _listing(folder, native["sim_name"]):
+            raise SolverError(
+                f"MT3D-USGS stopped after {MAX_TRANSPORT_STEPS} transport steps (MXSTRN) in a "
+                "stress period, before its end; shorten the periods or take larger cells",
+                code="E401",
+            ) from error
+        raise
+    native["ran"] = True
+    return sim
+
+
+def _concentration_reader(sim: Sim, ucn) -> tuple[list[float], object]:
+    """(saved times in s, a function giving the masked concentration (nlay, n) of time k)."""
+    model = sim.model
+    nlay, n = model.column.botm.shape
+    ends = np.cumsum(lengths(model.time))
+    saved = np.asarray(ucn.get_times(), dtype=float)
+    nearest = saved[np.abs(saved[:, None] - ends[None, :]).argmin(axis=0)]
+    # the times of the file are in single precision
+    if not np.allclose(nearest, ends, rtol=1.0e-6, atol=1.0e-3):
+        raise SolverError(
+            f"the concentrations were saved until {saved[-1]:g} s and the run ends at "
+            f"{ends[-1]:g} s, the transport stopped early; read its listing",
+            code="E406",
+        )
+    times = [float(t) for t in nearest]
+    inactive = np.asarray(model.column.idomain) <= 0
+
+    def read(k: int) -> np.ndarray:
+        block = np.asarray(ucn.get_data(totim=times[k]), dtype=float).reshape(nlay, n)
+        block[block >= INACTIVE_CONCENTRATION / 2.0] = np.nan  # inactive or dried cell
+        block[inactive] = np.nan
+        return block
+
+    return times, read
+
+
+def period_mass_budgets(listing: str, n_periods: int) -> np.ndarray:
+    """The solute budget of each period from the listing, (nper, 4) in kg.
+
+    The columns are the total in, the total out, the mass the storage gives and the mass it
+    takes. MT3D-USGS prints sums since the start of the run, so a period is the difference of
+    two sums. It splits the storage in two rows, the water that the moving water table frees and
+    the change of the concentration; the mass a cell stores is both.
+    """
+    since_start = np.full((n_periods, 4), np.nan)
+    for block in listing.split(BUDGET_TITLE)[1:]:
+        period = int(_BUDGET_PERIOD.search(block)[1]) - 1
+        rows = {name.strip(): (float(i), -float(o)) for name, i, o in _BUDGET_ROW.findall(block)}
+        stored = np.sum([rows[name] for name in STORAGE_ROWS if name in rows], axis=0)
+        since_start[period] = (*rows["[TOTAL]"], *stored)  # the last one of a period stays
+    if np.isnan(since_start).any():
+        raise SolverError(
+            "the MT3D-USGS listing has no mass budget for some stress periods, the run stopped early",
+            code="E406",
+        )
+    return np.diff(since_start, axis=0, prepend=np.zeros((1, 4)))
+
+
+def largest_mass(model: Model, options: Options, porosity: np.ndarray) -> float:
+    """The solute the aquifer would hold, full, at the largest concentration given to it, kg."""
+    interfaces = np.vstack([model.column.top[None, :], model.column.botm])
+    volume = -np.diff(interfaces, axis=0) * np.asarray(model.grid.area)
+    active = np.asarray(model.column.idomain) > 0
+    concentration = max(options.sconc_init, *transport.recharge_concentration(options, model))
+    return concentration * float((porosity * volume)[active].sum())
+
+
+def mass_balance(listing: str, perlen: np.ndarray, largest: float):
+    """The solute rows of the `mass_balance` table, kg/s, one per stress period.
+
+    Under `NOISE_SHARE` of the `largest` mass (kg) the totals are round-off and the error is 0.
+    """
+    import pandas as pd
+
+    rates = period_mass_budgets(listing, perlen.size) / perlen[:, None]
+    total_in, total_out, storage_in, storage_out = rates.T
+    return pd.DataFrame(
+        {
+            "timestep": np.arange(perlen.size),
+            "quantity": "solute",
+            "total_in": total_in,
+            "total_out": total_out,
+            "storage_in": storage_in,
+            "storage_out": storage_out,
+            "percent_error": [
+                percent_error(i, o, i - o) if max(i, o) * dt > NOISE_SHARE * largest else 0.0
+                for i, o, dt in zip(total_in, total_out, perlen, strict=True)
+            ],
+            "unit": SOLUTE_UNIT,
+        }
+    )
+
+
+def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
+    """Hand the concentration and the solute mass balance of a run to the store."""
+    native = sim.native
+    if not native.get("ran"):
+        raise SolverError(f"{native['name']} did not run yet, call run first", code="E406")
+    import flopy.utils.binaryfile as bf
+
+    model = sim.model
+    perlen = lengths(model.time)
+    ucn = bf.UcnFile(str(sim.folder / CONCENTRATION_FILE))
+    try:
+        times, read_slice = _concentration_reader(sim, ucn)
+        written = set(WRITES) if keep is None else keep
+        if "concentration" in written:
+            transport.write_concentration(store, sim.options, len(times), read_slice)
+        if "mass_balance" in written:
+            listing = _listing(sim.folder, native["sim_name"])
+            largest = largest_mass(model, sim.options, native["porosity"])
+            store.write_table("mass_balance", mass_balance(listing, perlen, largest))
+    finally:
+        ucn.close()
+
+
+SCHEMES = {
+    "TVD": (-1, 0),  # the ULTIMATE scheme, sharp fronts
+    "upstream": (0, 1),  # finite differences, first order upwind
+    "central": (0, 2),  # finite differences, central
+}
+"""Advection scheme of [transport.mt3dms] -> (MIXELM, NADVFD) of the ADV package."""
+
+REACTION_ORDERS = {
+    None: 0,  # no reaction
+    1: 1,  # first-order decay in the dissolved phase
+    0: 100,  # zero-order decay in the dissolved phase
+}
+"""react_order of [transport.mt3dms] -> IREACT of the RCT package."""

@@ -238,7 +238,7 @@ def reconcile_bed_to_abacus(
             f"the abacus full-pool area {abacus_area_max:.0f} m2 by {abs(scale - 1.0) * 100:.1f}%; "
             "the carved bed is stretched onto the footprint, so check the lake polygon and the "
             "mesh boundary.",
-            RuntimeWarning,
+            UserWarning,
             stacklevel=2,
         )
     carved = _quantile_mapped(beds, areas, stage, sarea, scale)

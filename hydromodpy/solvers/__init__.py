@@ -1,9 +1,9 @@
-"""The solver contract, `Sim`, `StepView`, `solve` and `SOLVERS`.
+"""The solver contract, `Sim`, `StepView`, `solve`, and the solvers of flow and of transport.
 
 A solver is a module with eight names and three to five functions:
 
     KIND = "flow"                       # or "transport"
-    REQUIRES = ()                       # (("flow", "modflow6"),) for a transport on a flow
+    REQUIRES = ()                       # what a transport needs of its flow, see below
     SUPPORTS = frozenset({...})         # trait names the solver accepts
     MESHES = frozenset({"regular"})     # mesh engines it reads
     COLUMN = modflow_column             # the rule that places the column of the Model
@@ -19,26 +19,41 @@ A solver is a module with eight names and three to five functions:
     def locate(sim, x, y) -> tuple[int, int, int] | None    # optional, (layer, row, col)
     def top_active_layer(sim, row, col) -> int | None       # optional
 
-`solve` takes a name of `SOLVERS` or a module, so a solver written next to a notebook
-runs without being registered; it reads the entry points once per call and sets the
-module itself on the Sim it returns, so `read` takes it directly. `check(module)`
-lists what a module lacks of the contract.
+A transport moves a solute or particles in the water of a flow that is solved already, the
+one Sim of `upstream`. Its `REQUIRES` has two kinds of pairs. `("flow", "modflow6")` names a
+flow solver it can follow, and any one of them is enough; without such a pair it follows any
+flow. `("field", "face_flow")` names a field its flow has to compute, and all are needed. Three
+optional names go with it:
+
+    def flow_options(options) -> options    # of a transport: the flow options it needs on
+    def foresee(model, options) -> None     # of a transport: refuses before the flow is solved
+    FORCINGS = ("recharge", "wells")        # of a flow: what a function may change at each step
+
+A flow with `FORCINGS` takes `run(sim, on_step=None, forcing=None)`, see `solvers/forcing.py`.
+
+`solve` takes a name of `SOLVERS`, or of `TRANSPORTS` when it gets an `upstream`, or a module,
+so a solver written next to a notebook runs without being registered; it reads the entry
+points once per call and sets the module itself on the Sim it returns, so `read` takes it
+directly. `check(module)` lists what a module lacks of the contract.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import MappingProxyType, ModuleType
+from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from hydromodpy.call import Call
+from hydromodpy.errors import SolverError
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
 from hydromodpy.model.properties import require_positive_storage
@@ -47,7 +62,8 @@ from hydromodpy.store import TABLES
 
 NAMES = ("KIND", "REQUIRES", "SUPPORTS", "MESHES", "COLUMN", "MUTABLE", "WRITES", "Options")
 FUNCTIONS = ("build", "run", "read")
-OPTIONAL = ("rerun", "observe", "locate", "top_active_layer")
+OPTIONAL = ("rerun", "observe", "locate", "top_active_layer", "flow_options", "foresee")
+KINDS = ("flow", "transport")
 
 
 @dataclass
@@ -57,7 +73,8 @@ class Sim:
     `native` is the own state of the solver, documented at the top of its module, with
     no promise from one version to the next. `folder` is where the solver writes its
     files, moved into the run folder by `runs.record`. `solver` is the module of the
-    solver once the Sim went through `solve`, its module name before.
+    solver once the Sim went through `solve`, its module name before. `applied_forcing` is the
+    file of the forcings a function set during the run (`solvers/forcing.py`), None without one.
     """
 
     model: Model
@@ -66,6 +83,7 @@ class Sim:
     solver: ModuleType | str
     native: object
     folder: Path | None = None
+    applied_forcing: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +93,7 @@ class StepView:
     time: float  # s since the start of the run, end of the step
     dt: float  # s
     iteration: int
-    head: np.ndarray  # read-only view, (nlay, n)
+    head: np.ndarray  # read-only, (nlay, n)
     residual: np.ndarray | None
     native: object  # solver-specific, no promise across versions
 
@@ -103,25 +121,31 @@ class ProcessOptions(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     id: str = "flow_main"
-    kind: str = "flow"
+    kind: Literal["flow", "transport"] = "flow"
     solvers: list[str] = Field(
         default_factory=lambda: ["modflow6"],
-        description="Names of SOLVERS; the first plays the process.",
+        min_length=1,
+        description="One name of SOLVERS for a flow, names of TRANSPORTS for a transport.",
     )
 
 
-def execute(args: list[str], folder: Path, call: Call, limit_s: float | None, label: str) -> str:
-    """Run a solver binary in its folder and return its output.
+def execute(
+    args: list[str],
+    folder: Path,
+    call: Call,
+    limit_s: float | None,
+    label: str,
+    last_words: str = "normal termination",
+) -> str:
+    """Run a solver binary in its folder and return its output, refused without its `last_words`.
 
     The binary runs in its own process group, so a stop of the call, the time limit or
     Ctrl-C kills it with its children. `FORT_BUFFERED` is set for the child only.
     """
-    import os
     import subprocess
     import time
 
     from hydromodpy.call import check_stop
-    from hydromodpy.errors import SolverError
     from hydromodpy.platform import group_options, kill_process_tree
 
     exe = Path(args[0])
@@ -155,7 +179,7 @@ def execute(args: list[str], folder: Path, call: Call, limit_s: float | None, la
         kill_process_tree(proc.pid)
         proc.communicate()
         raise
-    if "normal termination" not in text.lower():
+    if last_words not in text.lower():
         tail = " ".join(text.strip().splitlines()[-3:])
         raise SolverError(
             f"{label} did not end normally ({tail}), read the listing in {folder}", code="E401"
@@ -184,13 +208,33 @@ def work_folder(call: Call, name: str) -> Iterator[Path]:
         raise
 
 
-def known_solvers():
-    """SOLVERS and the solver modules of the `hydromodpy.solver` entry points, frozen."""
-    return with_plugins("solver", SOLVERS)
+def bring(files: Iterable[Path], folder: Path) -> None:
+    """Put files of a finished flow in the folder of the transport that reads them.
+
+    A hard link costs no disk, and a head or budget file has several GB on a long run. The
+    file is copied when the disk cannot link it.
+    """
+    for file in files:
+        if not file.is_file():
+            raise SolverError(
+                f"the transport reads {file.name} of its flow, which is gone; "
+                "set [simulation.results] keep_solver_files = true",
+                code="E406",
+            )
+        try:
+            os.link(file, folder / file.name)
+        except OSError:
+            shutil.copy2(file, folder / file.name)
+
+
+def known_solvers(kind: str = "flow"):
+    """The solvers of one kind and the plugins of `hydromodpy.solver` of this kind, frozen."""
+    known = with_plugins("solver", {"flow": SOLVERS, "transport": TRANSPORTS}[kind])
+    return MappingProxyType({name: s for name, s in known.items() if s.KIND == kind})
 
 
 def module_of(name: str | ModuleType, known=None) -> ModuleType:
-    """The module of a solver name or module path, or the module itself."""
+    """The module of a solver name or module path, or the module itself. A flow by default."""
     if isinstance(name, ModuleType):
         return name
     known = known_solvers() if known is None else known
@@ -202,13 +246,21 @@ def module_of(name: str | ModuleType, known=None) -> ModuleType:
     raise KeyError(f"no solver named {name!r}; the solvers are {sorted(known)}")
 
 
+def name_of(module: ModuleType) -> str:
+    """The name a user gives to a solver module, the name of its file when it is not registered."""
+    known = known_solvers(module.KIND)
+    return next((n for n, m in known.items() if m is module), module.__name__.rpartition(".")[2])
+
+
 def check(module: ModuleType) -> list[str]:
     """What a module lacks of the solver contract, one sentence per gap. Empty is good."""
     problems = [f"no {n}" for n in (*NAMES, *FUNCTIONS) if not hasattr(module, n)]
     if problems:
         return problems
-    if module.KIND not in ("flow", "transport"):
+    if module.KIND not in KINDS:
         problems.append(f"KIND is {module.KIND!r}, not flow or transport")
+    if any(need not in ("flow", "field") for need, _ in module.REQUIRES):
+        problems.append('REQUIRES holds a pair that is not ("flow", solver) or ("field", name)')
     if not issubclass(module.Options, BaseModel):
         problems.append("Options is not a Pydantic model")
     unknown = [w for w in module.WRITES if w not in FIELDS and w not in SERIES and w not in TABLES]
@@ -230,6 +282,55 @@ def check_storage(model: Model) -> None:
     )
 
 
+def refuse_the_flow(transport: str, requires: tuple, flow: str, writes: tuple[str, ...]) -> None:
+    """Refuse (E407) a flow a transport cannot follow: another solver, or a field it lacks.
+
+    `requires` is the REQUIRES of the transport, `flow` the name of the flow solver and
+    `writes` its WRITES.
+    """
+    flows = [name for need, name in requires if need == "flow"]
+    if flows and flow not in flows:
+        raise SolverError(
+            f"the transport {transport} follows a flow of {' or '.join(flows)}, not of {flow}; "
+            f'set [solver] backend = "{flows[0]}" or remove the transport',
+            code="E407",
+        )
+    missing = [name for need, name in requires if need == "field" and name not in writes]
+    if missing:
+        raise SolverError(
+            f"the transport {transport} reads {', '.join(missing)}, which the flow solver {flow} "
+            "does not compute; run the flow with a solver that does, or remove the transport",
+            code="E407",
+        )
+
+
+def _check_upstream(s: ModuleType, transport: str, upstream: tuple) -> None:
+    """Refuse a transport that does not follow exactly one solved flow it can read."""
+    if len(upstream) != 1:
+        raise SolverError(
+            f"the transport {transport} follows one solved flow and got {len(upstream)}, "
+            "give upstream=(sim,) with the Sim of the flow",
+            code="E407",
+        )
+    flow = module_of(upstream[0].solver)
+    refuse_the_flow(transport, s.REQUIRES, name_of(flow), flow.WRITES)
+
+
+def play(sim: Sim, on_step=None, forcing=None) -> Sim:
+    """Run a built simulation. `forcing` is a function that sets forcings at each step."""
+    s = module_of(sim.solver)
+    with sim.call.clock.span("solve"):
+        if forcing is None:
+            return s.run(sim, on_step)
+        if not getattr(s, "FORCINGS", ()):
+            raise SolverError(
+                f"{name_of(s)} cannot change a forcing during a run, "
+                "use modflow6 or write the forcing in the model",
+                code="E407",
+            )
+        return s.run(sim, on_step, forcing=forcing)
+
+
 def solve(
     model: Model,
     name: str | ModuleType,
@@ -238,11 +339,20 @@ def solve(
     upstream: tuple = (),
     previous: Sim | None = None,
     on_step=None,
+    forcing=None,
     build_only: bool = False,
 ) -> Sim:
-    """Build and run a solver on a Model. A previous Sim is rerun when only MUTABLE fields moved."""
-    known = known_solvers()  # the entry points are read once per call
+    """Build and run a solver on a Model. A previous Sim is rerun when only MUTABLE fields moved.
+
+    A transport takes the Sim of its flow in `upstream`. `on_step` sees each step as it ends,
+    and `forcing` sets forcings at the start of each step (`solvers/forcing.py`).
+    """
+    known = known_solvers("transport" if upstream else "flow")
+    if not upstream and isinstance(name, str) and name not in known and name in TRANSPORTS:
+        known = TRANSPORTS  # refused just below, with what is missing: its upstream
     s = module_of(name, known)
+    if s.KIND == "transport":
+        _check_upstream(s, name_of(s), upstream)
     if "properties" in s.SUPPORTS:
         check_storage(model)
     sim = None
@@ -254,8 +364,7 @@ def solve(
     sim.solver = s
     if build_only:
         return sim
-    with call.clock.span("solve"):
-        return s.run(sim, on_step)
+    return play(sim, on_step, forcing)
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
@@ -292,12 +401,34 @@ def solver_section():
     )
 
 
-from . import boussinesq, mf6, nwt, reservoir, rules  # noqa: E402  (the modules read Sim above)
+def transport_section():
+    """The Pydantic class of the [transport] section: one optional section per transport."""
+    sections = {name: (s.Options | None, None) for name, s in known_solvers("transport").items()}
+    return create_model("TransportSection", __config__=ConfigDict(extra="forbid"), **sections)
+
+
+from . import (  # noqa: E402  (the modules read Sim above)
+    boussinesq,
+    mf6,
+    mf6_gwt,
+    mf6_prt,
+    modpath,
+    mt3dms,
+    nwt,
+    reservoir,
+    rules,
+)
 
 SOLVERS = {
     "modflow6": mf6,
     "modflow_nwt": nwt,
     "boussinesq": boussinesq,
     "linear_reservoir": reservoir,
+}
+TRANSPORTS = {
+    mf6_gwt.TRANSPORT: mf6_gwt,
+    mf6_prt.TRANSPORT: mf6_prt,
+    modpath.TRANSPORT: modpath,
+    mt3dms.TRANSPORT: mt3dms,
 }
 RULES = rules.RULES

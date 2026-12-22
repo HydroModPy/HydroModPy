@@ -22,6 +22,7 @@ DIMENSIONS = {
     "layer_face": ("layer", "face"),
     "face": ("face",),
     "particles": ("particle", "track_step"),
+    "endpoints": ("particle",),
     "time_connection": ("time", "connection"),
     "connection_pair": ("connection", "two"),
 }
@@ -83,8 +84,10 @@ def cf_attributes(name: str) -> dict[str, object]:
     attrs: dict[str, object] = {"long_name": f.long_name, "units": f.units}
     if f.standard_name:
         attrs["standard_name"] = f.standard_name
-    attrs["cell_methods"] = f.cell_methods
-    attrs["grid_mapping"] = f.grid_mapping
+    if f.cell_methods:
+        attrs["cell_methods"] = f.cell_methods
+    if f.grid_mapping:
+        attrs["grid_mapping"] = f.grid_mapping
     attrs["coordinates"] = " ".join(DIMENSIONS[f.shape])
     if f.csdms:
         attrs["csdms_standard_name"] = f.csdms
@@ -415,16 +418,16 @@ FIELDS = {
         derived_by="core",
         csdms="subsurface_water__seepage_mass_flux",
     ),
-    "mass_seepage_running_sum": Field(
-        path="derived/mass_seepage_running_sum",
-        units="kg s-1",
+    "mass_seepage_cumulated": Field(
+        path="derived/mass_seepage_cumulated",
+        units="kg",
         shape="time_face",
-        long_name="Running sum over the time steps of the solute mass flux at seepage cells, not a mass",
-        quantity="mass_flux",
-        label="Cumulated seepage mass flux",
-        cell_methods="time: mean area: mean",
+        long_name="Solute mass carried out at seepage cells since the start of the run",
+        quantity="mass",
+        label="Cumulated seepage mass",
+        cell_methods="time: sum area: sum",
         derived_by="core",
-        csdms="subsurface_water__seepage_accumulated_mass_flux",
+        csdms="subsurface_water__seepage_accumulated_mass",
     ),
     "river": Field(
         path="budget/river",
@@ -666,6 +669,106 @@ FIELDS = {
         csdms="subsurface_water__effective_porosity",
         valid_min=0.0,
         valid_max=1.0,
+    ),
+    "particle_x": Field(
+        path="particles/x",
+        units="m",
+        shape="particles",
+        long_name="Easting of a tracked particle at each recorded position",
+        quantity="length",
+        label="Particle easting",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_y": Field(
+        path="particles/y",
+        units="m",
+        shape="particles",
+        long_name="Northing of a tracked particle at each recorded position",
+        quantity="length",
+        label="Particle northing",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_z": Field(
+        path="particles/z",
+        units="m",
+        shape="particles",
+        long_name="Altitude of a tracked particle at each recorded position",
+        quantity="length",
+        label="Particle altitude",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_time": Field(
+        path="particles/time",
+        units="d",
+        shape="particles",
+        long_name="Time of each recorded position, from the start of the run; for a backward run, time before its end",
+        quantity="time",
+        label="Tracking time",
+        cell_methods="",
+        grid_mapping="",
+    ),
+    "particle_status": Field(
+        path="particles/status",
+        units="1",
+        shape="particles",
+        long_name="Status code of the particle at each recorded position",
+        quantity="code",
+        label="Particle status",
+        cell_methods="",
+        grid_mapping="",
+    ),
+    "particle_reason": Field(
+        path="particles/reason",
+        units="1",
+        shape="particles",
+        long_name="Code of the event that made the solver record the position",
+        quantity="code",
+        label="Reason of the record",
+        cell_methods="",
+        grid_mapping="",
+    ),
+    "particle_endpoint_x": Field(
+        path="particles/endpoint_x",
+        units="m",
+        shape="endpoints",
+        long_name="Easting where the particle stopped",
+        quantity="length",
+        label="End easting",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_endpoint_y": Field(
+        path="particles/endpoint_y",
+        units="m",
+        shape="endpoints",
+        long_name="Northing where the particle stopped",
+        quantity="length",
+        label="End northing",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_endpoint_z": Field(
+        path="particles/endpoint_z",
+        units="m",
+        shape="endpoints",
+        long_name="Altitude where the particle stopped",
+        quantity="length",
+        label="End altitude",
+        cell_methods="",
+        grid_mapping="crs",
+    ),
+    "particle_endpoint_time": Field(
+        path="particles/endpoint_time",
+        units="d",
+        shape="endpoints",
+        long_name="Time the particle stopped, from the start of the run; for a backward run, time before its end",
+        quantity="time",
+        label="End time",
+        cell_methods="",
+        grid_mapping="",
     ),
 }
 SERIES = {

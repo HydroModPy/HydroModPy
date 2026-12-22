@@ -205,7 +205,7 @@ def test_xt3d_is_on_when_the_faces_are_crossed_far_from_the_right_angle(tilt_deg
 
 def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
     tilted = small_model(nlay=2, angles={"angle2": np.full((2, 5), 5.0)})
-    with pytest.warns(RuntimeWarning, match="mf6_enable_xt3d = false"):
+    with pytest.warns(UserWarning, match="mf6_enable_xt3d = false"):
         built(tilted, scratch, mf6_enable_xt3d=False)
 
 
@@ -256,3 +256,10 @@ def test_a_path_too_long_for_windows_is_refused(scratch):
     with pytest.raises(SolverError, match="shorter folder") as refusal:
         mf6.refuse_long_paths(long, windows=True)
     assert refusal.value.code == "E406"
+
+
+def test_the_contract_exposes_the_forcings_a_function_may_change():
+    from hydromodpy.solvers import check, forcing
+
+    assert mf6.FORCINGS == forcing.FORCING_NAMES
+    assert check(mf6) == []

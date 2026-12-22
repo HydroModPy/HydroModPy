@@ -91,7 +91,7 @@ def sections_with(trait: str) -> tuple[NS, NS]:
 @pytest.mark.parametrize("trait", REFUSED_TRAITS)
 def test_a_trait_the_nwt_ignores_is_refused(trait: str):
     flow, domain = sections_with(trait)
-    simulation = NS(process=[NS(solvers=["modflow_nwt"])])
+    simulation = NS(process=[NS(kind="flow", solvers=["modflow_nwt"])])
     solver = solver_section()()  # backend None, the process names the solver
     with pytest.raises(SolverError) as caught:
         refuse_the_traits_the_solver_ignores(simulation, solver, flow, domain)

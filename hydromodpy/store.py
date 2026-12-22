@@ -151,8 +151,22 @@ class Store(Protocol):
     def write_time(self, ends_epoch_s: np.ndarray) -> None:
         """The exclusive end of each saved period, int64 seconds since 1970-01-01 UTC."""
 
-    def write_field(self, name: str, values: np.ndarray, start: int = 0) -> None:
-        """A field of FIELDS. A time-varying one is written from time index `start`."""
+    def write_field(
+        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+    ) -> None:
+        """A field of FIELDS. A time-varying one is written from time index `start`.
+
+        `species` names the solute of a concentration, stored under `concentration/<species>`.
+        """
+
+    def write_array(
+        self,
+        path: str,
+        values: np.ndarray,
+        dimension_names: tuple[str, ...] = (),
+        attrs: dict[str, object] | None = None,
+    ) -> None:
+        """A static array that is not in FIELDS, such as the layer interfaces of the mesh."""
 
     def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
         """An array of the final state, kept in float64 to restart a run."""
@@ -174,10 +188,15 @@ class MemoryStore:
     def write_time(self, ends_epoch_s: np.ndarray) -> None:
         self.time = np.asarray(ends_epoch_s, dtype=np.int64)
 
-    def write_field(self, name: str, values: np.ndarray, start: int = 0) -> None:
+    def write_field(
+        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+    ) -> None:
         check_field(name)
         values = np.asarray(values)
-        if not FIELDS[name].shape.startswith("time"):
+        timed = FIELDS[name].shape.startswith("time")
+        if species is not None:
+            name = f"{name}/{species}"
+        if not timed:
             self.fields[name] = mask_sentinels(values)
             return
         values = stored(values, self.precision)
@@ -188,6 +207,15 @@ class MemoryStore:
             full = np.full((self.time.size, *values.shape[1:]), np.nan, dtype=values.dtype)
             self.fields[name] = full
         full[start : start + values.shape[0]] = values
+
+    def write_array(
+        self,
+        path: str,
+        values: np.ndarray,
+        dimension_names: tuple[str, ...] = (),
+        attrs: dict[str, object] | None = None,
+    ) -> None:
+        self.fields[path] = np.array(values)
 
     def write_state(self, name: str, values: np.ndarray, attrs: dict | None = None) -> None:
         self.state[name] = mask_sentinels(np.asarray(values, dtype=np.float64))

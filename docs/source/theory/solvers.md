@@ -415,10 +415,10 @@ recharge, drain and storage close it on the mass by construction.
 (solvers-transport-coupling)=
 ## Transport coupling
 
-A transport process attaches to the flow process that came before it. The planner binds
-each transport run to an earlier flow run of the right solver, in the order written in the
-file, and stops with `requires an earlier process using flow/<solver>` when there is none.
-The pairs are declared by each adapter as its `requires` attribute.
+A transport runs after the flow it follows, in the order of the `[[simulation.process]]` tables. Each
+transport module declares what it follows in `REQUIRES`: the flow solver of its family and
+the face flows of that solver. A file that pairs a transport with another flow solver is
+refused when it is read, before anything is solved.
 
 | Transport process | Needs the flow solver | What it does |
 |---|---|---|
@@ -427,40 +427,23 @@ The pairs are declared by each adapter as its `requires` attribute.
 | `modpath` | `modflow_nwt` | particle tracking, MODPATH 6 |
 | `mt3dms` | `modflow_nwt` | concentration, MT3DMS |
 
-The adapter of a transport receives four objects from the runner. `model` is the frozen
-`Model` the flow was built from, the only `Model` a transport works from. `options` is the
-validated table of its solver, `[transport.modflow6]` for the GWT of MODFLOW 6. The folder
-it works in is the folder of the flow run itself, and `upstream[0]` is the `SolverRun` of
-that flow.
+A transport reads the `Model` the flow was built from, its own options class and the work
+folder of the flow. It never reads the run store during the solve. The spin-up cycles run
+the flow alone, so the transport starts once, from the cycled heads.
 
-What a transport declares as its `reads` is `face_flow`: the flux across each connection
-between two cells, at every time step, in the format the solver files of the flow carry.
-The name is the one of the field registry, where `connection_cells` sits beside it and
-names the two cells of each connection, the smaller flat index first. The run store keeps
-the pair only when {toml}`simulation.results.keep_face_flows` is true, in m3/s, one value
-per connection at each stored stamp, the mean of the steps of the stamp weighted by their
-length. A run of the default keeps no inter-cell flow, and the diagonal of `FLOW-JA-FACE`,
-the residual of each cell, is never kept, because the per-cell budget already carries it.
-MODFLOW 6 writes it as `FLOW-JA-FACE` in the cell-by-cell budget file of every step;
-MODFLOW-NWT writes its face flows in the same file, and the link file of MT3DMS reads
-from it. The flow solver writes what `reads` needs: a file that pairs a transport with a
-flow solver that writes none of it is refused when the file is read, with the flow
-solvers that write it. A transport of the family of its flow reaches what it reads
-through that flow run, and none of them reads the run store during the solve. A
-concentration transport stores its answer under the name of the solute,
-`concentration/<spc_name>` in the run store, and a store written by a 2.0.0 run still
-reads from the bare path.
+The concentrations are stored under the name of the solute, `concentration/<spc_name>`.
+The solute balance of the solver goes to the same budget table as the water
+balance.
 
 ### MODFLOW 6 GWT
 
-`Modflow6Transport` adds a [GWT](https://modflow6.readthedocs.io/en/latest/_mf6io/gwt-nam.html)
-model to the MODFLOW 6 simulation of the flow run {cite:p}`langevin2022gwt`. It reuses the
-DISV grid and the `idomain` of the flow model, couples the two models with a `GWF6-GWT6`
-exchange, writes the whole simulation again and solves it: the flow is then solved twice,
-in the same folder. It gives GWT its own IMS with
-`BICGSTAB`, because advection makes the matrix
-non-symmetric. The transport solve is linear, so it uses the configured complexity and no
-Newton promotion. What HydroModPy sets in the GWT model:
+The GWT model {cite:p}`langevin2022gwt` sits in one simulation with the flow, coupled by a
+`GWF6-GWT6` exchange. The simulation is written in a copy of the folder of the flow, so
+the flow is solved a second time. This costs one more flow solve, and in return the
+transport sees every time step of the flow, the ones cut by the adaptive time step too,
+and no budget file of several gigabytes has to be written between the two. The transport
+has its own IMS with `BICGSTAB`, because advection makes the matrix non-symmetric. The
+model holds
 
 - advection with the scheme of {toml}`transport.modflow6.scheme`;
 - dispersion only when {toml}`transport.modflow6.disp_long` or
@@ -471,31 +454,33 @@ Newton promotion. What HydroModPy sets in the GWT model:
 - decay of order zero or one, from {toml}`transport.modflow6.react_order`
   and {toml}`transport.modflow6.rate_decay`.
 
-Recharge is the only source of solute. Its concentration travels as the `CONCENTRATION`
-auxiliary variable of RCHA, and the source and sink mixing package reads it. Constant-head
-cells and wells bring water in at concentration zero.
+Recharge brings the solute in, at the concentration {toml}`transport.modflow6.sconc_input`
+gives for each stress period. Fixed heads and injection wells bring water in at
+concentration zero. The solute that enters a lake, a reach or a water transfer leaves the
+balance of the aquifer and does not come back, because the lake and the stream are not
+solved for the solute. The water they give back is clean, and a run with lakes warns
+about it.
 
 ### MODFLOW 6 particle tracking
 
-`modflow6_prt` builds a [PRT](https://modflow6.readthedocs.io/en/latest/_mf6io/prt-nam.html)
-model on the same flow model. It needs the cell-by-cell velocity that
-{toml}`solver.modflow6.runtime.save_specific_discharge` writes. Its keys are in
-{doc}`[transport] <../reference/parameters/transport>`.
+`modflow6_prt` couples a [PRT](https://modflow6.readthedocs.io/en/latest/_mf6io/prt-nam.html)
+model to the same flow by a `GWF6-PRT6` exchange. The particles are released once, at the
+start of the run, unless {toml}`transport.modflow6_prt.release_times` lists other times.
+The release zones are named cells of the model (the domain, the rivers, the highest
+ground, the outlet) or a list of cells.
 
 ### MODFLOW-NWT: MODPATH and MT3DMS
 
-MODPATH builds a MODPATH 6 input from the NWT run and stops if the flow model is not
-MODFLOW-NWT. MT3DMS reads the link file that the LMT package writes, and NWT adds LMT
-when a transport run follows it: the run declares `face_flow` through its `reads`, which
-the runner collects into the `hand_off` member of the slot of the flow run. The file name is
-{toml}`solver.modflow_nwt.runtime.lmt.output_file_name`. In the code: `hand_off`, filled
-by `slot_for` of the runner.
+MODPATH 6 follows particles forward or backward in the heads and the budget of the NWT
+run. A forward particle starts at the water table. A backward run starts from the last
+heads, from the cells where the ground water comes out when
+{toml}`transport.modpath.zone_partic` is `"seepage_clip"`. The stored endpoints are the
+places where the particles stop.
 
-MODPATH releases its particles from the seepage areas of the flow run when
-{toml}`transport.modpath.zone_partic` is `"seepage_clip"`. The mask is built from the
-heads of the flow run itself, the water table of the first stored step against the
-topography at half a drain band depth, exactly the rule the run store derives for its
-`seepage_mask`, and the store is never read during the solve.
+MT3DMS reads the link file that the LMT package of the flow writes, and NWT adds this
+package when a transport follows. It uses the porosity and the advection scheme of
+{toml}`transport.mt3dms.porosity` and {toml}`transport.mt3dms.scheme`, and stores one
+concentration at the end of each stress period.
 
 ## Assumptions
 

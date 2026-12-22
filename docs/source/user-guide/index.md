@@ -22,6 +22,7 @@ Example 04 <../get-started/example-04>
 Use your own files <../how-to/use-your-own-files>
 Work in the lab <../how-to/work-in-the-lab>
 Run step by step <../how-to/run-step-by-step>
+Change a forcing during a run <../how-to/change-a-forcing-during-a-run>
 Calibrate K on a network <../get-started/calibrate-k>
 Write calibration phases <../how-to/write-calibration-phases>
 Long transient runs in windows <../how-to/long-transient-runs-in-windows>

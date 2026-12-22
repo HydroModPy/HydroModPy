@@ -21,6 +21,7 @@ HEAD = np.array(
 )
 DRAIN = -np.array([[[0.0, 0.5, 0.25]], [[0.0, 0.5, 0.25]], [[1.0, 2.0, 4.0]]])
 STATE = np.array([[1.5, 2.5, 3.5]])
+INTERFACES = np.array([[10.0, 11.0, 12.0], [0.0, 1.0, 2.0]])
 BUDGETS = pd.DataFrame(
     {
         "timestep": [0, 1],
@@ -48,6 +49,7 @@ def write(store) -> None:
     store.write_field("head", HEAD[:2], start=0)
     store.write_field("head", HEAD[2:], start=2)
     store.write_field("drain", DRAIN)
+    store.write_array("mesh/interfaces", INTERFACES, ("level", "cell"), {"units": "m"})
     store.write_state("head_last", STATE)
     store.write_table("budgets", BUDGETS)
 
@@ -57,6 +59,7 @@ def read_memory(store: MemoryStore) -> dict:
         "time": store.time,
         "head": store.fields["head"],
         "drain": store.fields["drain"],
+        "interfaces": store.fields["mesh/interfaces"],
         "state": store.state["head_last"],
         "budgets": store.tables["budgets"].drop(columns="sim_id"),
     }
@@ -72,6 +75,7 @@ def read_folder(scratch) -> dict:
         "time": fields["time"][...],
         "head": fields["head"][...],
         "drain": fields["budget/drain"][...],
+        "interfaces": fields["mesh/interfaces"][...],
         "state": state["head_last"][...],
         "budgets": frame.drop(columns="sim_id"),
     }
@@ -104,6 +108,11 @@ def test_a_budget_field_keeps_its_sign(written):
     assert (written["drain"] <= 0).all()
 
 
+def test_a_static_array_comes_back_unchanged(written):
+    assert written["interfaces"].dtype == np.float64
+    np.testing.assert_array_equal(written["interfaces"], INTERFACES)
+
+
 def test_the_final_state_stays_in_float64(written):
     assert written["state"].dtype == np.float64
     np.testing.assert_array_equal(written["state"], STATE)
@@ -131,7 +140,7 @@ def test_the_two_stores_agree_number_for_number(scratch):
     write(folder)
     a, b = read_memory(memory), read_folder(scratch)
     assert a.keys() == b.keys()
-    for key in ("time", "head", "drain", "state"):
+    for key in ("time", "head", "drain", "interfaces", "state"):
         np.testing.assert_array_equal(a[key], b[key], err_msg=key)
     pd.testing.assert_frame_equal(
         a["budgets"].reset_index(drop=True), b["budgets"].reset_index(drop=True), check_dtype=False

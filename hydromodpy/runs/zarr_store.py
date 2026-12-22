@@ -131,21 +131,25 @@ class FolderStore:
         group.attrs["time_epoch"] = "1970-01-01T00:00:00Z"
         self.n_time = int(values.size)
 
-    def write_field(self, name: str, values: np.ndarray, start: int = 0) -> None:
+    def write_field(
+        self, name: str, values: np.ndarray, start: int = 0, species: str | None = None
+    ) -> None:
         """Write a field of `FIELDS` at its registered path.
 
         A time-varying field is rounded to the store precision and written from the
         `start` period on; a static field is written whole, with its sentinels masked.
-        The time axis is written first.
+        The time axis is written first. `species` names the solute of a concentration, stored
+        under `concentration/<species>`.
         """
         check_field(name)
         f = FIELDS[name]
+        path = f.path if species is None else f"{f.path}/{species}"
         group = self.root()
         timed = f.shape.startswith("time")
         data = stored(values, self.precision) if timed else mask_sentinels(values)
         if timed and self.n_time is None:
             raise ValueError(f"write_time before the time-varying field {name}")
-        if f.path not in group:
+        if path not in group:
             shape = (self.n_time, *data.shape[1:]) if timed else data.shape
             rounded = timed and data.dtype == np.float32 and self.precision == "compact"
             kw = (
@@ -154,7 +158,7 @@ class FolderStore:
                 else {}
             )
             array = group.create_array(
-                f.path,
+                path,
                 shape=shape,
                 dtype=data.dtype,
                 fill_value=np.nan if data.dtype.kind == "f" else 0,
@@ -171,7 +175,7 @@ class FolderStore:
                     info = group.create_array("quantization_info", shape=(), dtype="int32")
                     info.attrs.update(QUANTIZATION_ATTRS)
             array.attrs.update(attrs)
-        array = group[f.path]
+        array = group[path]
         if timed:
             array[start : start + data.shape[0]] = data
         else:

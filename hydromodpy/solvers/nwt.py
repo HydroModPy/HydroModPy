@@ -8,7 +8,7 @@ equation on the DIS grid,
 through the packages written here: BAS6 (active cells, start heads), UPW (K, Kv, Sy, Ss),
 RCH (recharge rate), EVT (evapotranspiration, its extinction depth the Model's), DRN
 (Q = C (h - elev), one row per drain the Model holds), CHD (fixed head), WEL (well rate),
-OC, and LMT when a transport follows the flow. A `SteadyStart` first
+OC, and LMT, the flow between the cells, when `runtime.lmt.write` asks it for MT3DMS. A `SteadyStart` first
 solves one auxiliary steady model in `<folder>/_steady_state_initialization`, forced by
 the duration-weighted mean of every time-varying forcing of the run
 (`model.initial.steady_forcing`), and starts the run from its final head.
@@ -256,6 +256,13 @@ def output_control_words(nstp) -> dict[tuple[int, int], list[str]]:
     return words
 
 
+def writes_recharge(model: Model) -> bool:
+    """True when the flow has an RCH package, which MT3DMS must know to read its sources."""
+    return model.recharge is not None and (
+        bool(np.any(np.asarray(model.recharge) != 0.0)) or model.recharge_deficit is not None
+    )
+
+
 def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, link: bool):
     """Build every package of the flopy `Modflow` model in `folder`, and return it with ibound."""
     import flopy
@@ -345,9 +352,7 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         unitnumber=None,
         noparcheck=False,
     )
-    if model.recharge is not None and (
-        np.any(np.asarray(model.recharge) != 0.0) or model.recharge_deficit is not None
-    ):
+    if writes_recharge(model):
         flopy.modflow.ModflowRch(mf, rech=_package_periods(model.recharge, nrow, ncol))
     evaporation = model.evaporation
     if evaporation is not None:
@@ -398,15 +403,14 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     name = options.name
     sim_name = safe_name(name)
     with work_folder(call, name) as folder:
-        # A flow run follows no run, so no transport reads its face flows yet: no LMT package.
-        mf, ibound = _flopy_model(model, options, folder, sim_name, link=bool(upstream))
+        link = options.runtime.lmt.write
+        mf, ibound = _flopy_model(model, options, folder, sim_name, link=link)
     native = {
         "name": name,
         "sim_name": sim_name,
         "flopy": mf,
         "exe": bin_dir() / binary_name("mfnwt"),
         "ibound": ibound,
-        "link_mt3dms": bool(upstream),
     }
     return Sim(
         model=model, options=options, call=call, solver=__name__, native=native, folder=folder
@@ -907,6 +911,7 @@ class LmtOptions(BaseModel):
     """[solver.modflow_nwt.runtime.lmt] the LMT link file for MT3DMS."""
 
     model_config = ConfigDict(extra="forbid")
+    write: bool = Field(False, description="Write the file; a run with mt3dms turns it on.")
     output_file_name: str = "mt3d_link.ftl"
     extension: str = "lmt8"
     output_format: str = "unformatted"

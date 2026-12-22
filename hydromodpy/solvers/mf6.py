@@ -24,6 +24,11 @@ The keys of `sim.native`:
 - `cyclic_spinup`: `settled`, `cycles` and `max_head_diff_m`, when a cyclic start ran
 - after `run`, `heads` (T, nlay, n) in m, `times` (T,) in s, `stamps` the (kstp, kper) of each
   from 0, and `means` the `PeriodMeans` of the flows (`_mf6_read.mean_of` opens one)
+
+A run may also take a `forcing` function that changes a forcing at each step from the head of
+the previous one (`solvers/forcing.py`); what it set is recorded in `applied_forcing.npz` of
+the work folder, and `sim.applied_forcing` gives its path. The runs that find a steady or a
+cyclic start state are played without the function.
 """
 
 from __future__ import annotations
@@ -74,6 +79,8 @@ from hydromodpy.solvers import (
 from hydromodpy.solvers import _mf6_lak_sfr as lak_sfr
 from hydromodpy.solvers import _mf6_read as out
 from hydromodpy.solvers import _mf6_run as runner
+from hydromodpy.solvers import forcing as forcing_mod
+from hydromodpy.store import mask_sentinels
 from hydromodpy.time import lengths
 
 KIND = "flow"
@@ -138,6 +145,8 @@ WRITES = (
     "timeseries",
     "sfr_reaches",
 )
+FORCINGS = forcing_mod.FORCING_NAMES
+"""What a function may change at each step of a run, see `solvers/forcing.py`."""
 
 THICKNESS_TOLERANCE_M = 1.0e-3
 """Cells whose thicknesses differ by less than 1 mm have the same thickness."""
@@ -353,6 +362,24 @@ def disv_geometry(model: Model) -> tuple[list, list]:
     )
 
 
+def disv_arguments(model: Model) -> dict:
+    """The arguments of the DISV package: the mesh, the layers and the active cells."""
+    column = model.column
+    nlay, n = column.botm.shape
+    vertices, cell2d = disv_geometry(model)
+    return {
+        "nlay": nlay,
+        "nvert": len(vertices),
+        "vertices": vertices,
+        "ncpl": n,
+        "cell2d": cell2d,
+        "top": computational_top(column.top, column.botm[0], raised_cells(model)),
+        "botm": np.asarray(column.botm, dtype=float),
+        "idomain": np.asarray(column.idomain, dtype=int),
+        "length_units": "METERS",
+    }
+
+
 # --- boundaries and forcings ----------------------------------------------------------------
 
 
@@ -375,14 +402,12 @@ def areal_rates(rates: np.ndarray) -> dict[int, float | np.ndarray]:
 
 
 def write_recharge(gwf, model: Model) -> None:
-    """RCHA: the recharge of each cell. The auxiliary concentration is for a transport model."""
+    """RCHA: the recharge of each cell, m/s."""
     import flopy
 
     flopy.mf6.ModflowGwfrcha(
         gwf,
         recharge={0: 0.0} if model.recharge is None else areal_rates(model.recharge),
-        auxiliary=["CONCENTRATION"],
-        aux={0: [np.zeros(model.grid.n_cells)]},
         pname="RCHA",
         irch=recharged_layer(model.column.idomain),
     )
@@ -570,7 +595,7 @@ def assemble(
             "mf6_enable_xt3d = false with a K tensor that is tilted or off the cell faces: the "
             "heads are off by a share of the drawdown that refinement does not reduce, remove "
             "the option",
-            RuntimeWarning,
+            UserWarning,
             stacklevel=2,
         )
     ims = flopy.mf6.ModflowIms(
@@ -597,22 +622,9 @@ def assemble(
     )
     sim.register_ims_package(ims, [gwf.name])
 
-    column = model.column
-    nlay, n = column.botm.shape
-    vertices, cell2d = disv_geometry(model)
-    top = computational_top(column.top, column.botm[0], raised_cells(model))
-    flopy.mf6.ModflowGwfdisv(
-        gwf,
-        nlay=nlay,
-        nvert=len(vertices),
-        vertices=vertices,
-        ncpl=n,
-        cell2d=cell2d,
-        top=top,
-        botm=np.asarray(column.botm, dtype=float),
-        idomain=np.asarray(column.idomain, dtype=int),
-        length_units="METERS",
-    )
+    nlay = model.column.botm.shape[0]
+    mesh = disv_arguments(model)
+    flopy.mf6.ModflowGwfdisv(gwf, **mesh)
     ic = flopy.mf6.ModflowGwfic(gwf, strt=start_head(model))
     k = np.asarray(model.K, dtype=float)
     flopy.mf6.ModflowGwfnpf(
@@ -641,7 +653,7 @@ def assemble(
     for boundary, writer in BOUNDARY_PACKAGES.items():
         if rows := [b for b in model.boundaries if isinstance(b, boundary)]:
             writer(gwf, model, rows)
-    write_wells(gwf, model, rt, top)
+    write_wells(gwf, model, rt, mesh["top"])
     write_barriers(gwf, model)
     lakes_and_reaches = lak_sfr.add_packages(gwf, model, name, options)
 
@@ -866,41 +878,73 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     return Sim(model, options, call, solver=__name__, native=fresh, folder=folder)
 
 
-def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None) -> Sim:
+def steps(
+    sim: Sim, folder: Path, keep: frozenset[str] | None, with_head: bool, session=None
+) -> Iterator[out.Step]:
+    """The steps libmf6 plays in `folder`, which holds the simulation of `sim`, alone or with a transport.
+
+    `session` is the `solvers/forcing.Forcing` of a run with a forcing function, None without one.
+    """
+    return runner.library_steps(
+        folder,
+        sim.native["sim_name"],
+        sim.model.column.botm.shape,
+        sim.call,
+        time_limit(sim),
+        keep=keep,
+        with_head=with_head,
+        bands=lak_sfr.lake_bands(sim.model),
+        forcing=session,
+    )
+
+
+def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None) -> Sim:
     """Run MODFLOW 6 and average its flows, period by period.
 
     `keep` names the flows to read, so a calibration trial pays only for what it scores; the
     heads are always there. `on_step` sees the head of each time step as it ends with
-    libmf6, and the saved heads after the run with the mf6 program.
+    libmf6, and the saved heads after the run with the mf6 program. `forcing` is a function
+    that sets the forcings of each step from the state of the previous one
+    (`solvers/forcing.py`); what it set is recorded in `applied_forcing.npz` of the work
+    folder and `sim.applied_forcing` gives its path. The runs that find a steady or a cyclic
+    start state are played without the function.
     """
     native, rt, folder = sim.native, sim.options.runtime, sim.folder
     if not native["written"]:
         write(sim)
-    common = {
-        "shape": sim.model.column.botm.shape,
-        "call": sim.call,
-        "limit_s": time_limit(sim),
-        "keep": keep,
-        "with_head": on_step is not None,
-    }
+    sim.applied_forcing = None  # the record of an earlier run is not the water of this one
+    session = forcing_mod.begin(sim, forcing, folder) if forcing is not None else None
     if rt.mf6_runner == "api":
-        bands = lak_sfr.lake_bands(sim.model)
-        steps = runner.library_steps(folder, native["sim_name"], bands=bands, **common)
+        played = steps(sim, folder, keep, with_head=on_step is not None, session=session)
     else:
         exe = bin_dir() / binary_name(rt.mf6_executable_name)
-        steps = runner.binary_steps(folder, native["name"], exe, **common)
-    with closing(steps):
-        native["means"] = out.average_periods(
-            steps if on_step is None else shown(steps, on_step),
+        played = runner.binary_steps(
             folder,
-            grb=folder / f"{native['sim_name']}.disv.grb",
-            catchment=catchment_cells(sim.model),
-            every_step=rt.output_level == "step",
+            native["name"],
+            exe,
+            sim.model.column.botm.shape,
+            sim.call,
+            time_limit(sim),
+            keep=keep,
+            with_head=on_step is not None,
         )
-    refuse_a_short_run(sim)
-    read_heads(sim)
-    if rt.mf6_profile:
-        runner.add_profile(sim.call.clock, runner.profile_tree(folder / "mfsim.lst"))
+    try:
+        with closing(played):
+            native["means"] = out.average_periods(
+                played if on_step is None else shown(played, on_step),
+                folder,
+                grb=folder / f"{native['sim_name']}.disv.grb",
+                catchment=catchment_cells(sim.model),
+                every_step=rt.output_level == "step",
+            )
+        refuse_a_short_run(sim)
+        read_heads(sim)
+        if rt.mf6_profile:
+            runner.add_profile(sim.call.clock, runner.profile_tree(folder / "mfsim.lst"))
+    finally:
+        if session is not None:
+            session.close()
+            sim.applied_forcing = session.recorder.path
     return sim
 
 
@@ -924,13 +968,14 @@ def shown(steps: Iterator[out.Step], on_step) -> Iterator[out.Step]:
     """The same steps, each one shown to `on_step` when its head is there."""
     for number, step in enumerate(steps):
         if step.head is not None:
-            step.head.setflags(write=False)
+            head = mask_sentinels(step.head)  # a dry cell reads NaN, as in the store
+            head.setflags(write=False)
             on_step(
                 StepView(
                     time=step.time,
                     dt=step.dt,
                     iteration=number,
-                    head=step.head,
+                    head=head,
                     residual=None,
                     native=None,
                 )

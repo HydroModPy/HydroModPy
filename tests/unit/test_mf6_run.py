@@ -14,9 +14,9 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import _mf6_read, _mf6_run, mf6
+from hydromodpy.solvers import _mf6_read, _mf6_run, forcing, mf6
 from hydromodpy.store import MemoryStore
-from tests.unit.test_mf6_build import built, drain, fixed_head, small_model, time_axis
+from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis
 
 RUNNERS = ("api", "subprocess")
 
@@ -226,4 +226,149 @@ def test_no_process_is_left_when_the_reader_stops_early(scratch, monkeypatch):
     steps = _mf6_run.library_steps(sim.folder, "m", (1, 5), sim.call)
     next(steps)
     steps.close()
+    assert started[0].poll() is not None
+
+
+# --- a forcing function during the run -------------------------------------------------------
+
+
+def test_a_forcing_function_sets_the_recharge_of_each_step_and_records_it(scratch):
+    west = fixed_head([0], [[8.0], [8.0]])
+    model = small_model(time=time_axis((1.0, 2.0), nstp=2), boundaries=(west,))
+    seen = []
+
+    def stronger(step):
+        seen.append((step.time, step.dt, step.period))
+        return {"recharge": step.model.recharge[step.period] * (1.0 + 0.1 * len(seen))}
+
+    sim = mf6.run(built(model, scratch, output_level="step"), forcing=stronger)
+    assert len(seen) == 4  # two steps in each of the two periods
+    assert [s[2] for s in seen] == [0, 0, 1, 1]
+    assert sim.applied_forcing is not None and sim.applied_forcing.name == "applied_forcing.npz"
+    with np.load(sim.applied_forcing) as record:
+        assert sorted(record.files) == sorted(
+            f"step{k}/{name}" for k in range(4) for name in ("time", "planned_dt", "dt", "recharge")
+        )
+        for k in range(4):
+            np.testing.assert_allclose(record[f"step{k}/recharge"], 1e-8 * (1.0 + 0.1 * (k + 1)))
+            np.testing.assert_allclose(record[f"step{k}/time"], seen[k][0])
+    # the recharge term of each solved step is the applied one, m3/s = m/s * the cell area
+    # (cell 0 is the fixed head: MODFLOW 6 counts no recharge term on a constant-head cell)
+    recharge = _mf6_read.mean_of(sim, "recharge")
+    for k in range(4):
+        np.testing.assert_allclose(
+            recharge[k, 0, 1:], 1e-8 * (1.0 + 0.1 * (k + 1)) * SIDE**2, rtol=1e-9
+        )
+
+
+def test_a_function_that_returns_none_gives_the_run_without_one(scratch):
+    west = fixed_head([0], [[8.0], [8.0]])
+    model = small_model(
+        time=time_axis((1.0, 2.0), nstp=2),
+        boundaries=(west,),
+        wells=(Well("w", 0, 4, np.array([-2e-5, -3e-5])),),
+    )
+    plain = mf6.run(built(model, scratch))
+    none = mf6.run(built(model, scratch), forcing=lambda step: None)
+    np.testing.assert_array_equal(none.native["heads"], plain.native["heads"])
+    with np.load(none.applied_forcing) as record:  # only the time and dt of each step
+        assert sorted(record.files) == sorted(
+            f"step{k}/{n}" for k in range(4) for n in ("time", "planned_dt", "dt")
+        )
+
+
+def _recorded_popen(monkeypatch):
+    started = []
+    popen = subprocess.Popen
+
+    def recorded(*args, **kwargs):
+        started.append(popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(_mf6_run.subprocess, "Popen", recorded)
+    return started
+
+
+def test_no_process_is_left_when_the_forcing_function_raises(scratch, monkeypatch):
+    started = _recorded_popen(monkeypatch)
+    calls = []
+
+    def boom(step):
+        calls.append(step.time)
+        if len(calls) == 2:
+            raise ValueError("the function of the user failed")
+        return None
+
+    sim = built(small_model(time=time_axis((1.0,) * 5)), scratch)
+    with pytest.raises(ValueError, match="the function of the user failed"):
+        mf6.run(sim, forcing=boom)
+    assert started[0].poll() is not None  # the child blocked on its input is gone
+    record = sim.folder / "applied_forcing.npz"  # the run keeps what it did
+    assert len(forcing.read_record(record)) == 1
+
+
+def test_a_run_stopped_by_the_call_with_a_forcing_leaves_no_process(scratch, monkeypatch):
+    started = _recorded_popen(monkeypatch)
+
+    def stop(step):
+        request_stop(scratch, "2026-01-01T00:00:00", "test")
+        return None
+
+    sim = built(small_model(time=time_axis((1.0,) * 5)), scratch)
+    sim = dataclasses.replace(
+        sim, call=dataclasses.replace(sim.call, stop_flag=stop_flag_of(scratch))
+    )
+    with pytest.raises(StopRequested):
+        mf6.run(sim, forcing=stop)
+    assert started[0].poll() is not None
+
+
+def test_a_time_limit_with_a_forcing_leaves_no_process(scratch, monkeypatch):
+    import time
+
+    started = _recorded_popen(monkeypatch)
+
+    def slow(step):  # the callback time does not count in the limit of the run
+        time.sleep(1.0)
+        return None
+
+    sim = built(small_model(time=time_axis((1.0,) * 20, nstp=100)), scratch, solve_time_limit_s=0.2)
+    with pytest.raises(SolverError) as refusal:
+        mf6.run(sim, forcing=slow)
+    assert refusal.value.code == "E402"
+    assert started[0].poll() is not None
+
+
+def test_the_time_of_the_function_is_not_the_time_of_the_solver():
+    import time
+
+    limit = _mf6_run._TimeLimit(0.3, lambda: None)
+    limit.start()
+    limit.pause()
+    time.sleep(0.5)  # the function of the user runs
+    limit.start()
+    assert not limit.passed.is_set() and 0.0 < limit.left <= 0.3
+    assert limit.passed.wait(2.0)  # then the solver uses what is left
+
+
+def test_a_run_replays_its_own_record_and_a_plain_run_forgets_it(scratch):
+    west = fixed_head([0], [[8.0]] * 3)
+    sim = built(small_model(time=time_axis((1.0,) * 3), boundaries=(west,)), scratch)
+    mf6.run(sim, forcing=lambda step: {"recharge": 1.0e-8 * (1.0 + step.period)})
+    heads = sim.native["heads"].copy()
+    mf6.run(sim, forcing=forcing.replay(sim.applied_forcing))
+    np.testing.assert_array_equal(sim.native["heads"], heads)
+    assert len(forcing.read_record(sim.applied_forcing)) == 3
+    mf6.run(sim)
+    assert sim.applied_forcing is None
+
+
+def test_no_process_is_left_when_the_reader_stops_early_with_a_forcing(scratch, monkeypatch):
+    started = _recorded_popen(monkeypatch)
+    sim = built(small_model(time=time_axis((1.0,) * 50)), scratch)
+    session = forcing.begin(sim, lambda step: None, sim.folder)
+    steps = _mf6_run.library_steps(sim.folder, "m", (1, 5), sim.call, forcing=session)
+    next(steps)  # one step asked, answered and solved
+    steps.close()
+    session.close()
     assert started[0].poll() is not None

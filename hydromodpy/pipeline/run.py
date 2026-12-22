@@ -16,19 +16,23 @@ behind (all SI inside: metres, seconds, m/s, m3/s):
 5. `model_of` builds the Model on that grid and the loaded data;
    `write_recharge_reports` writes the soil budget, the recharge estimates and the volume
    closure as JSON documents in the run folder.
-6. `solve` writes the solver files in a work folder of `.hmp/work/` and the solver runs
-   them; `record` writes the results as `fields.zarr`, `tables.parquet/`,
-   `final_state/` and the `solver/` copy of the work folder, then `seal` writes
+6. `solve` writes the solver files in a work folder of `.hmp/work/` and `play` runs them;
+   `record` writes the results as `fields.zarr`, `tables.parquet/` and `final_state/`.
+7. `carry` runs the transports of `[[simulation.process]]` one after the other on the
+   solved flow, and adds their concentration or their particles to the same store.
+8. `keep_solver` keeps the work folders under `solver/` or drops them, then `seal` writes
    `manifest.json` and closes `outcome.json`.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pandas as pd
@@ -60,8 +64,9 @@ from hydromodpy.runs.record import (
     write_mesh,
 )
 from hydromodpy.runs.zarr_store import FolderStore
-from hydromodpy.solvers import Sim, known_solvers, module_of, read, solve
-from hydromodpy.solvers.rules import flow_solver
+from hydromodpy.solvers import Sim, known_solvers, module_of, play, read, solve
+from hydromodpy.solvers.forcing import APPLIED_FORCING
+from hydromodpy.solvers.rules import flow_solver, transports_of
 from hydromodpy.terrain.delineate import geographic_tables
 from hydromodpy.terrain.dem import Raster, Site, window_of
 from hydromodpy.terrain.site import GeographicOptions
@@ -75,12 +80,13 @@ SAME_BOUNDS_M = 1e-9
 
 @dataclass(frozen=True)
 class Result:
-    """What a run leaves: its folder, the Model it solved and the solver state."""
+    """What a run leaves: its folder, the Model it solved, the flow and the transports."""
 
     folder: Path
     sim_id: str
     model: Model
     sim: Sim
+    transports: tuple[Sim, ...] = ()
 
 
 def time_of(config) -> TimeAxis:
@@ -190,7 +196,22 @@ def solver_of(config) -> tuple[str, BaseModel]:
             ) from None
     if "name" in type(options).model_fields and "name" not in options.model_fields_set:
         options = options.model_copy(update={"name": config.simulation.name})
+    # a transport may read a file of the flow that the flow does not write by default
+    known = known_solvers("transport")
+    for _, transport in transports_of(config.simulation):
+        if hasattr(known[transport], "flow_options"):
+            options = known[transport].flow_options(options)
     return name, options
+
+
+def transport_solvers(config) -> list[tuple[str, ModuleType, BaseModel]]:
+    """The transports of the run in their order: name, solver module and options."""
+    known = known_solvers("transport")
+    # the [transport] section holds one optional subsection per transport, named after it
+    return [
+        (name, known[name], getattr(config.transport, name) or known[name].Options())
+        for _, name in transports_of(config.simulation)
+    ]
 
 
 def _vka_of(options: BaseModel) -> float:
@@ -304,8 +325,8 @@ def write_run_tables(
     write_layers(run, layers)
 
 
-def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: str) -> Sim:
-    """Write the results of a solved run into its folder. Return the Sim on its kept files."""
+def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: str) -> FolderStore:
+    """Write the results of a solved flow into the run folder. Return the store, still open."""
     process = config.simulation.process[0]
     results = config.simulation.results
     store = FolderStore(
@@ -326,16 +347,40 @@ def record(run: RunFolder, config, site: Site, model: Model, sim: Sim, solver: s
         store.write_table("mesh_face_families", face_family_rows(model.grid))
     if model.grid.chains:
         store.write_table("mesh_cell_families", cell_family_rows(model.grid))
-    kept = keep_solver(run, sim.folder, keep=results.keep_solver_files)
-    return dataclasses.replace(sim, folder=kept)
+    return store
+
+
+def carry(
+    flow: Sim, module: ModuleType, options: BaseModel, call: Call, store: FolderStore, works: list
+) -> Sim:
+    """Run one transport on a solved flow and write its results beside those of the flow.
+
+    `works` receives the work folder before the run, so a failed transport keeps its files.
+    """
+    transport = solve(flow.model, module, options, call, upstream=(flow,), build_only=True)
+    works.append(transport.folder)
+    transport = play(transport)
+    read(transport, store)
+    return transport
 
 
 def run(
-    config, root: Path | str, call: Call | None = None, config_text: str | None = None, on_step=None
+    config,
+    root: Path | str,
+    call: Call | None = None,
+    config_text: str | None = None,
+    on_step=None,
+    forcing=None,
 ) -> Result:
-    """Run a project: site, data, ground, structures, mesh, model, solve, record."""
+    """Run a project: site, data, ground, structures, mesh, model, solve, transport, record.
+
+    `on_step` sees each step of the flow as it ends. `forcing` is a function that sets the
+    recharge, the wells or the lake runoff at the start of each step (`solvers/forcing.py`);
+    what it set is kept in `applied_forcing.npz` of the run folder, so the run can be replayed.
+    """
     call = call or Call.local(root)
     solver, options = solver_of(config)
+    transports = transport_solvers(config)
     site = site_of(config.geographic, config.data, call)
     step = data_of(config, site, call)
     ground = ground_of(config, call, site, step.loaded)
@@ -345,33 +390,53 @@ def run(
     )
     grid = mesh_of(config.mesh, config.geographic, site, call, structures)
     model = model_of(config, call, model_site_of(site, ground), grid, solver, options, step)
+    for _, transport, chosen in transports:
+        if hasattr(transport, "foresee"):
+            transport.foresee(model, chosen)
     folder = open_run(call.root, config.simulation.name, config_text)
-    work = None
+    works: list[Path | None] = []
     try:
         write_run_tables(folder, site, config.geographic, grid, ground)
         write_recharge_reports(folder.path, config, site, step, model.time)
         built = solve(model, solver, options, call, build_only=True)
-        work = built.folder
-        with call.clock.span("solve"):
-            sim = module_of(solver).run(built, on_step)
-        sim = record(folder, config, site, model, sim, solver)
-        work = None
+        works.append(built.folder)
+        sim = play(built, on_step, forcing)
+        if sim.applied_forcing is not None:
+            kept = Path(shutil.copy2(sim.applied_forcing, folder.path / APPLIED_FORCING))
+            sim = dataclasses.replace(sim, applied_forcing=kept)
+        store = record(folder, config, site, model, sim, solver)
+        carried = [carry(sim, s, chosen, call, store, works) for _, s, chosen in transports]
+        keep = config.simulation.results.keep_solver_files
+        sims = [
+            dataclasses.replace(s, folder=keep_solver(folder, s.folder, keep=keep))
+            for s in (sim, *carried)
+        ]
+        works.clear()
         seal(folder)
     except BaseException as error:
-        if work is not None:
-            # a failed run keeps the files of its solver, the listing says why it failed
+        # the first folder is the one of the flow; a transport replays the record in its own
+        if works and works[0] is not None and (works[0] / APPLIED_FORCING).is_file():
+            shutil.copy2(works[0] / APPLIED_FORCING, folder.path / APPLIED_FORCING)
+        for work in works:
+            # a failed run keeps the files of its solvers, the listing says why it failed
             keep_solver(folder, work, keep=True)
         fail(folder, error)
         raise
-    return Result(folder=folder.path, sim_id=folder.sim_id, model=model, sim=sim)
+    return Result(folder.path, folder.sim_id, model, sims[0], tuple(sims[1:]))
 
 
 def run_file(
-    path: Path | str, overlays: tuple = (), sets: tuple[str, ...] = (), call: Call | None = None
+    path: Path | str,
+    overlays: tuple = (),
+    sets: tuple[str, ...] = (),
+    call: Call | None = None,
+    on_step=None,
+    forcing=None,
 ) -> Result:
-    """Run a project file: its folder is the project root."""
+    """Run a project file: its folder is the project root. The functions go to `run`."""
     from hydromodpy.config.load import load
 
     path = Path(path).resolve()
     config = load(path, overlays, sets)
-    return run(config, path.parent, call=call, config_text=path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    return run(config, path.parent, call, text, on_step=on_step, forcing=forcing)

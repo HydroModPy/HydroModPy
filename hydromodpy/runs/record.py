@@ -23,11 +23,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hydromodpy.grid import Grid
 from hydromodpy.io import atomic_write_text, sha256_file, write_document
+from hydromodpy.solvers.forcing import APPLIED_FORCING
 
 OUTCOME = "hydromodpy.outcome"
 MANIFEST = "hydromodpy.manifest"
 VERSION = "1"
-SEALED = ("config.toml", "fields.zarr", "final_state", "mesh", "solver", "tables.parquet")
+SEALED = (
+    APPLIED_FORCING,
+    "config.toml",
+    "fields.zarr",
+    "final_state",
+    "mesh",
+    "solver",
+    "tables.parquet",
+)
 """Files and folders of a run the manifest lists."""
 
 

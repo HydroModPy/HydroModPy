@@ -4,7 +4,10 @@ A per-cell flux is positive when water enters the aquifer and negative when it l
 The property tests draw random flux stacks and check the laws: a budget closes when the
 storage term takes up the net of the other terms (total inflow equals total outflow), the
 helpers agree on the outflow of a step, only the release terms feed the release, and the percent
-discrepancy is zero for a closed balance and follows the sign of the imbalance.
+discrepancy is zero for a closed balance and follows the sign of the imbalance. The seepage
+cases at the end hand-compute a two-layer cell whose top layer is dry, check that the mass
+over the outflow gives back a uniform concentration, and that the cumulated mass is the sum
+of the flux times the period length.
 """
 
 from __future__ import annotations
@@ -17,10 +20,15 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from hydromodpy.budget import (
+    concentration_seepage,
     inflow_outflow,
+    mass_seepage,
+    mass_seepage_cumulated,
     outflow_per_cell,
+    outflow_per_layer,
     percent_error,
     release_per_cell,
+    release_per_layer,
     seepage_mask,
 )
 
@@ -135,3 +143,102 @@ def test_the_seepage_band_threshold_is_inclusive(watertable, band, expected):
     mask = seepage_mask(np.array(watertable), ground, band)
     assert mask.dtype == bool
     assert mask.tolist() == expected
+
+
+# -- the solute the release terms carry out of the aquifer ----------------------------------
+
+# Two layers, the top one dry in the first cell of the first step: the release takes its
+# water from the lower layer there, so the seepage carries the concentration of that
+# layer, not the NaN of the dry one. (time=2, layer=2, cell=2).
+CONC_2L = np.array(
+    [
+        [[np.nan, 5.0], [2.0, 8.0]],
+        [[1.0, 5.0], [2.0, 8.0]],
+    ]
+)
+RELEASE_2L = np.array(
+    [
+        [[0.0, -1.0], [-3.0, 0.0]],
+        [[-1.0, -2.0], [-3.0, -4.0]],
+    ]
+)
+
+
+def test_the_dry_top_layer_does_not_leave_its_nan_in_the_seepage():
+    release = release_per_layer({"drain": RELEASE_2L})
+    # step 0: cell 0 releases 3 m3/s of layer 1 at 2 mass/m3, cell 1 releases 1 m3/s of
+    # layer 0 at 5; step 1: cell 0 releases 1 and 3 at 1 and 2, cell 1 releases 2 and 4 at 5 and 8
+    np.testing.assert_allclose(
+        mass_seepage(CONC_2L, release), [[6.0, 5.0], [7.0, 42.0]], rtol=1e-15
+    )
+    np.testing.assert_allclose(
+        concentration_seepage(CONC_2L, release), [[2.0, 5.0], [1.75, 7.0]], rtol=1e-15
+    )
+
+
+def test_the_mass_over_the_outflow_gives_back_a_uniform_concentration():
+    conc = np.full((2, 3, 4), 7.0)  # uniform over time, layers and cells
+    release = release_per_layer(
+        {"drain": np.full((2, 3, 4), -2.0), "stream": np.full((2, 3, 4), -1.0)}
+    )
+    # each layer releases 3 m3/s, so the seepage carries 3 layers * 3 m3/s * 7 mass/m3
+    np.testing.assert_allclose(concentration_seepage(conc, release), 7.0, rtol=1e-15)
+    np.testing.assert_allclose(mass_seepage(conc, release), 3 * 3 * 7.0, rtol=1e-15)
+
+
+def test_a_cell_that_releases_nothing_carries_no_mass_and_an_unknown_one_reads_nan():
+    conc = np.array([[[1.0, np.nan, np.nan]]])  # one layer, one step, three cells
+    release = np.array([[[0.0, 0.0, 2.0]]])
+    np.testing.assert_array_equal(mass_seepage(conc, release), [[0.0, 0.0, np.nan]])
+    assert np.isnan(concentration_seepage(conc, release)).all()
+
+
+def test_the_per_layer_release_sums_to_the_release_per_cell():
+    budget = {"drain": RELEASE_2L, "stream": -RELEASE_2L, "recharge": np.ones((2, 2, 2))}
+    per_layer = release_per_layer(budget)
+    np.testing.assert_allclose(per_layer.sum(axis=1), release_per_cell(budget), rtol=1e-15)
+    assert release_per_layer({"recharge": np.ones((2, 2, 2))}) is None
+    np.testing.assert_allclose(
+        outflow_per_layer(RELEASE_2L), [[[0.0, 1.0], [3.0, 0.0]], [[1.0, 2.0], [3.0, 4.0]]]
+    )
+
+
+def test_the_cumulated_mass_is_the_sum_of_the_flux_times_the_period_length():
+    flux = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])  # (time, cell), mass/s
+    lengths = np.array([10.0, 20.0, 30.0])  # s
+    expected = np.cumsum(flux * lengths[:, None], axis=0)
+    np.testing.assert_allclose(mass_seepage_cumulated(flux, lengths), expected, rtol=1e-15)
+    # a scalar step length applies to every step
+    np.testing.assert_allclose(
+        mass_seepage_cumulated(flux, 10.0), np.cumsum(flux * 10.0, axis=0), rtol=1e-15
+    )
+
+
+def test_a_nan_mass_stays_nan_from_its_step_on_in_the_cumulated_mass():
+    flux = np.array([[1.0], [np.nan], [3.0]])
+    got = mass_seepage_cumulated(flux, np.array([1.0, 1.0, 1.0]))
+    assert got[0, 0] == 1.0 and np.isnan(got[1, 0]) and np.isnan(got[2, 0])
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (lambda: mass_seepage(np.ones((2, 2)), np.ones((2, 3, 2))), "concentration stack holds"),
+        (lambda: concentration_seepage(np.ones((2, 3, 2)), np.ones((2, 2))), "release outflow"),
+        (lambda: mass_seepage(np.ones(4), np.ones(4)), "concentration stack"),
+        (lambda: mass_seepage_cumulated(np.ones((2, 2)), np.ones(3)), "period lengths hold 3"),
+        (lambda: mass_seepage_cumulated(np.ones((2, 2)), np.array([1.0, -1.0])), "positive"),
+        (lambda: mass_seepage_cumulated(np.ones(4), 1.0), "mass flux"),
+    ],
+    ids=[
+        "shape_mismatch",
+        "release_shape",
+        "one_dim",
+        "wrong_step_count",
+        "negative_length",
+        "one_dim_flux",
+    ],
+)
+def test_a_bad_seepage_input_is_refused(call, match):
+    with pytest.raises(ValueError, match=match):
+        call()

@@ -10,6 +10,20 @@ budget of the step stays in the memory of MODFLOW 6 until the next one, so it is
 and no budget file is written. With exposed-band runoff, the step is played by its three
 calls, so the lake runoff can follow the stage. `do_time_step` holds the retries of ATS.
 
+With a forcing function (`ask` given), the step is always played by its three calls: before
+each one this process sends `("ask", time, dt, period, head, stages)` on its standard output
+and waits for the values to write on its standard input. The head is the one of the previous
+step (the starting head at the first one), flat on every node of the grid, NaN where
+inactive; the stages are the `LAK/XNEWPAK` ones, per lake. The answer is a dict of name to
+array: `recharge` and `evaporation` per cell (m/s), `wells` per well row of the WEL package
+(m3/s), `lake_runoff` and `lake_withdrawal` per lake (m3/s). They are written with
+`get_value_ptr` after `prepare_time_step` and before `do_time_step`, so they survive the
+retries of the adaptive step: the period block is not read again inside one. A value
+MODFLOW 6 holds in memory stays until the next period block is read, so the caller sends the
+Model value back for everything the function did not set. The function itself runs in the
+caller; this process only carries the bytes. When the caller is gone, its standard input
+gives EOF and this process ends.
+
 The script imports numpy and xmipy only, to start fast. It writes one pickle per step on its
 standard output, `(kstp, kper, dt, time, head, flows)`: kstp and kper from 0, dt and time in
 s, head in m on every cell of the grid (NaN where inactive) or None. `flows` has the names
@@ -46,12 +60,16 @@ def band_runoff(bed, areas, stage: float, rate: float) -> float:
     return float(rate) * float(np.sum(np.asarray(areas)[np.asarray(bed) >= stage]))
 
 
-def steps(mf6, model: str, labels: list[str] | None, with_head: bool, bands: list[dict] = ()):
+def steps(
+    mf6, model: str, labels: list[str] | None, with_head: bool, bands: list[dict] = (), ask=None
+):
     """Play the simulation and yield each time step. `labels` None reads every flow.
 
     `bands` has one entry per lake with exposed-band runoff: its number `lake` in the LAK
     package, the lists `bed` [m] and `area` [m2] of its cells, and per stress period the
-    runoff rate `rate` [m/s] and the other lake runoff `base` [m3/s].
+    runoff rate `rate` [m/s] and the other lake runoff `base` [m3/s]. `ask`, when given, is
+    called before each step with `("ask", time, dt, period, head, stages)` and returns the
+    values to write into the library, see the module docstring.
     """
     known = set(mf6.get_output_var_names())
 
@@ -90,6 +108,24 @@ def steps(mf6, model: str, labels: list[str] | None, with_head: bool, bands: lis
         if name.startswith(f"{model}/") and name.endswith("/SIMVALS")
     }
 
+    stages_address = f"{model}/LAK/XNEWPAK" if f"{model}/LAK/XNEWPAK" in known else None
+
+    def write_answer(answer: dict) -> None:
+        """Write the forcings of one step into the memory of MODFLOW 6."""
+        for name, values in answer.items():
+            mf6.get_value_ptr(f"{model}/{address[name]}")[:] = values
+
+    # where MODFLOW 6 holds each forcing a function may set
+    address = {
+        "recharge": "RCHA/RECHARGE",
+        "evaporation": "EVTA/RATE",
+        "lake_runoff": "LAK/RUNOFF",
+        "lake_withdrawal": "LAK/WITHDRAWAL",
+    }
+    for package, kind in packages.items():
+        if kind == "WEL":  # all the wells are in one package, whose name MODFLOW 6 numbers
+            address["wells"] = f"{package}/Q"
+
     def flows() -> dict[str, np.ndarray]:
         out: dict[str, np.ndarray] = {}
         for package, kind in packages.items():
@@ -111,20 +147,29 @@ def steps(mf6, model: str, labels: list[str] | None, with_head: bool, bands: lis
     end = mf6.get_end_time()
     solutions = [name for name in known if re.fullmatch(r"SLN_\d+/ICNVG", name)]
     while mf6.get_current_time() < end * (1.0 - SAME_TIME):
-        if not bands:
+        if ask is None and not bands:
             mf6.update()
         else:
-            # The calls of update(), with the lake runoff set in between. The stage is the one
-            # of the previous step (explicit, one step late).
+            # The calls of update(), with the forcing and the lake runoff set in between.
+            # The head and the stage are the ones of the previous step (explicit, one step late).
+            time = mf6.get_current_time()
             mf6.prepare_time_step(mf6.get_time_step())
+            dt = float(scalar("TDIS/DELT"))
             period = int(scalar("TDIS/KPER")) - 1
-            stage = mf6.get_value_ptr(f"{model}/LAK/XNEWPAK")
-            runoff = mf6.get_value_ptr(f"{model}/LAK/RUNOFF")
-            for band in bands:
-                lake = band["lake"]
-                runoff[lake] = band["base"][period] + band_runoff(
-                    band["bed"], band["area"], stage[lake], band["rate"][period]
+            if ask is not None:
+                head = on_grid(value("X"), np.nan)
+                stages = (
+                    mf6.get_value(stages_address) if stages_address is not None else np.zeros(0)
                 )
+                write_answer(ask(("ask", time, dt, period, head, stages)))
+            if bands:
+                stage = mf6.get_value_ptr(stages_address)
+                runoff = mf6.get_value_ptr(f"{model}/LAK/RUNOFF")
+                for band in bands:
+                    lake = band["lake"]
+                    runoff[lake] = band["base"][period] + band_runoff(
+                        band["bed"], band["area"], stage[lake], band["rate"][period]
+                    )
             mf6.do_time_step()
             if all(scalar(name) for name in solutions):  # else it raises instead of saying so
                 mf6.finalize_time_step()
@@ -151,9 +196,22 @@ def main(job: dict) -> None:
     if job["bands"] is not None:
         with open(job["bands"], encoding="utf-8") as file:
             bands = json.load(file)
-    for step in steps(mf6, job["model"].upper(), job["labels"], job["with_head"], bands):
-        pickle.dump(step, results, protocol=pickle.HIGHEST_PROTOCOL)
-        results.flush()
+    ask = None
+    if job["forcing"]:
+        stdin = sys.stdin.buffer
+
+        def ask(message: tuple):
+            """Send one step request to the caller and wait for the values to write."""
+            pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
+            results.flush()
+            return pickle.load(stdin)  # EOF when the caller is gone: end this process
+
+    try:
+        for step in steps(mf6, job["model"].upper(), job["labels"], job["with_head"], bands, ask):
+            pickle.dump(step, results, protocol=pickle.HIGHEST_PROTOCOL)
+            results.flush()
+    except (EOFError, BrokenPipeError):
+        raise SystemExit(0) from None  # the caller closed the pipe: nothing more to do
     mf6.finalize()
 
 

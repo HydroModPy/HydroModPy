@@ -132,6 +132,8 @@ def spinup(config, root: Path | str, call: Call | None = None) -> SpinupResult:
     flow = config.flow
     sim = config.simulation
     time = sim.time
+    # a cycle only brings the heads to their regime, so the transports wait for the real run
+    flow_only = [process for process in sim.process if process.kind == "flow"]
     windowed = bool(settings.window_start or settings.window_end)
     if windowed and time is None:
         raise ConfigError("[spinup] window_* needs a [simulation.time] section", code="E102")
@@ -169,6 +171,7 @@ def spinup(config, root: Path | str, call: Call | None = None) -> SpinupResult:
                         "name": f"{SPINUP_PREFIX}_{index}",
                         "time": time,
                         "results": results,
+                        "process": flow_only,
                     }
                 ),
                 "flow": cycle_flow,

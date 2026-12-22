@@ -2,7 +2,7 @@
 
 `ProjectConfig` gathers the options classes of the library under the section keys of
 the project file. A section the run does not read yet (`display`, `observation`,
-`transport`, `workflow`, `export`) is kept as given.
+`workflow`, `export`) is kept as given.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from hydromodpy.model import DomainOptions, FlowOptions
 from hydromodpy.model.estimates import RechargeEstimatesOptions
 from hydromodpy.model.initial import SpinupOptions
 from hydromodpy.runs.record import ResultsOptions
-from hydromodpy.solvers import ProcessOptions, solver_section
+from hydromodpy.solvers import ProcessOptions, solver_section, transport_section
 from hydromodpy.terrain.site import GeographicOptions
 from hydromodpy.time import TimeOptions
 
@@ -72,7 +72,7 @@ class SimulationOptions(BaseModel):
 
 @cache
 def project_class() -> type[BaseModel]:
-    """The class of a whole project file. Built once, since [solver] reads SOLVERS."""
+    """The class of a whole project file. Built once, since [solver] and [transport] read the solvers."""
     raw = (dict, Field(default_factory=dict, description="Kept as given, not read yet."))
     return create_model(
         "ProjectConfig",
@@ -86,7 +86,7 @@ def project_class() -> type[BaseModel]:
         data=(data_class(), Field(default_factory=data_class())),
         flow=(FlowOptions, Field(default_factory=FlowOptions)),
         recharge_estimates=(RechargeEstimatesOptions | None, Field(None)),
-        transport=raw,
+        transport=(transport_section(), Field(default_factory=transport_section())),
         simulation=(SimulationOptions, Field(default_factory=SimulationOptions)),
         solver=(solver_section(), Field(default_factory=solver_section())),
         mesh=(MeshOptions, Field(default_factory=MeshOptions)),

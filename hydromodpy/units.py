@@ -99,6 +99,16 @@ Length = Annotated[float, BeforeValidator(as_length)]
 """A length field of an options class: a number in metres or a text with its unit."""
 
 
+def as_days(value: float | str) -> float:
+    """A duration in days from a number of days or a text such as "6 months" or "100 years"."""
+    number, unit = parse(value) if isinstance(value, str) else (float(value), "")
+    return float(to_si(number, unit, "time")) / _DAY if unit.strip() else number
+
+
+Days = Annotated[float, BeforeValidator(as_days)]
+"""A long duration of an options class (a residence time): a number of days or a text."""
+
+
 # text -> (kind, factor to SI). SI units: m, s, m2, m3, m/s, m3/s, m2/s, 1/m, 1/s, W/m2.
 SI_SPELLING = {
     "length": "m",

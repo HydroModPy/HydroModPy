@@ -20,6 +20,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 
@@ -80,6 +81,35 @@ def _step(shape, kstp, kper, dt, time, head, flows: dict[str, np.ndarray]) -> St
 # --- libmf6 in a process of its own ---------------------------------------------------------
 
 
+class _TimeLimit:
+    """Calls `end` once the solver has run `seconds`; the clock stops while it waits for an answer."""
+
+    def __init__(self, seconds: float | None, end) -> None:
+        self.left = seconds
+        self.passed = threading.Event()
+        self._end = end
+        self._timer: threading.Timer | None = None
+        self._started = 0.0
+
+    def start(self) -> None:
+        if self.left is None:
+            return
+        self._started = monotonic()
+        self._timer = threading.Timer(max(self.left, 0.0), self._late)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def pause(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self.left -= monotonic() - self._started
+            self._timer = None
+
+    def _late(self) -> None:
+        self.passed.set()
+        self._end()
+
+
 def library_steps(
     folder: Path,
     model_name: str,
@@ -89,12 +119,16 @@ def library_steps(
     keep: frozenset[str] | None = None,
     with_head: bool = False,
     bands: list[dict] = (),
+    forcing=None,
 ) -> Iterator[Step]:
     """Run the simulation of `folder` through libmf6 and yield each step as it ends.
 
     `keep` names the fields to read, None reads them all. The process ends with the
     generator: when it is closed, when the call is stopped, or after `limit_s` seconds.
     `bands` are the lakes whose runoff is set at each step, see `_mf6_library.steps`.
+    `forcing` is a `solvers/forcing.Forcing`: before each step the child sends the head and
+    the stages of the previous step, `forcing.ask` answers with the values to write, and
+    `forcing.note` records the step once it is solved.
     """
     library = bin_dir() / binary_name("libmf6", library=True)
     if not library.is_file():
@@ -113,6 +147,7 @@ def library_steps(
         "labels": _labels(keep),
         "with_head": with_head,
         "bands": band_file,
+        "forcing": forcing is not None,
     }
     errors = folder / "libmf6.stderr"
     with errors.open("wb") as stderr:
@@ -122,35 +157,46 @@ def library_steps(
             cwd=folder,
             stdout=subprocess.PIPE,
             stderr=stderr,
+            stdin=subprocess.PIPE if forcing is not None else None,
             **group_options(),
         )
-    out_of_time = threading.Event()
-
-    def end_late_run() -> None:
-        out_of_time.set()
-        kill_process_tree(process.pid)
-
-    timer = threading.Timer(limit_s, end_late_run) if limit_s is not None else None
-    if timer is not None:
-        timer.daemon = True
-        timer.start()
+    limit = _TimeLimit(limit_s, lambda: kill_process_tree(process.pid))
+    limit.start()
     try:
         while True:
             try:
                 message = pickle.load(process.stdout)
             except (EOFError, pickle.UnpicklingError):  # the process ended, its code says how
                 break
-            yield _step(shape, *message)
+            if forcing is not None and message[0] == "ask":  # a step request of a forcing function
+                _, time, dt, period, head, stages = message
+                limit.pause()  # the time of the user's function is not the solver's
+                answer = forcing.ask(time, dt, period, head, stages)
+                limit.start()
+                try:
+                    pickle.dump(answer, process.stdin, protocol=pickle.HIGHEST_PROTOCOL)
+                    process.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    break  # the child is gone, its exit code says why
+                continue
+            step = _step(shape, *message)
+            if forcing is not None:
+                forcing.note(step.dt)
+            yield step
             check_stop(call)
         code = process.wait()
     finally:
-        if timer is not None:
-            timer.cancel()
+        limit.pause()
         if process.poll() is None:
             kill_process_tree(process.pid)
             process.wait()
         process.stdout.close()
-    if out_of_time.is_set():
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:  # the child is gone, the pipe is broken already
+                pass
+    if limit.passed.is_set():
         raise SolverError(
             f"MODFLOW 6 ran over {limit_s} s, raise solve_time_limit_s or the seconds of the call",
             code="E402",
