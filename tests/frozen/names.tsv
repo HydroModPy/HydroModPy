@@ -2095,6 +2095,7 @@ key	site.crossings.snap_radius
 key	site.crs	
 key	site.dem_limits	
 key	site.dem_limits.coarsest_cell	
+key	site.dem_limits.edge_sill	
 key	site.dem_limits.finest_cell	
 key	site.dem_limits.highest_elevation	
 key	site.dem_limits.lowest_elevation	

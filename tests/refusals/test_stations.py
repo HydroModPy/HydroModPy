@@ -109,6 +109,16 @@ def case_no_id_column(scratch):
     return lambda: read(folder, ids=["S1"])
 
 
+def case_metres_read_as_degrees(scratch):
+    folder = folder_of(scratch, FILES, loc="id,x,y,unit\nS1,389000,6816000,m3/s\n")
+    return lambda: read(folder, ids=["S1"])
+
+
+def case_unknown_crs(scratch):
+    folder = folder_of(scratch, FILES, loc="id,x,y,crs,unit\nS1,389000,6816000,Lambert,m3/s\n")
+    return lambda: read(folder, ids=["S1"])
+
+
 def case_every_station_outside_the_mask(scratch):
     folder = folder_of(scratch, FILES)
     request = Request("discharge", folder, crs="EPSG:2154", mask=box(0, 0, 10, 10))
@@ -134,6 +144,8 @@ FILE_ROWS = [
     (case_unit_disagrees, DataError, "E201"),
     (case_no_value_column, DataError, "E201"),
     (case_no_id_column, DataError, "E201"),
+    (case_metres_read_as_degrees, DataError, "E201"),
+    (case_unknown_crs, DataError, "E201"),
     (case_every_station_outside_the_mask, DataError, "E204"),
     (case_unknown_mask_format, DataError, "E201"),
 ]

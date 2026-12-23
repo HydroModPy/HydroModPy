@@ -22,7 +22,7 @@ from hydromodpy.errors import ConfigError, DataError, NotFoundError, TerrainErro
 from hydromodpy.events import warn
 from hydromodpy.terrain import products, vectors
 from hydromodpy.terrain.dem import DEM_NODATA, Raster, Site, synthetic_site
-from hydromodpy.terrain.engine import Engine
+from hydromodpy.terrain.engine import D8_WBT, NODATA, Engine
 from hydromodpy.terrain.site import Breach, BufferNumbers, DemLimits, SiteOptions
 from hydromodpy.terrain.streams import threshold_cells
 
@@ -186,6 +186,90 @@ def undrained_cells(dem: Raster) -> tuple[int, int]:
                 lowest = np.minimum(lowest, padded[1 + dr : 1 + dr + rows, 1 + dc : 1 + dc + cols])
     values = dem.values.astype(np.float64)
     return int((valid & (lowest >= values)).sum()), int((valid & (lowest > values)).sum())
+
+
+def _edges(pointer: Raster) -> tuple[int, int, int, int]:
+    """First and last row, then first and last column, that hold ground."""
+    known = pointer.values != NODATA
+    rows, cols = np.flatnonzero(known.any(axis=1)), np.flatnonzero(known.any(axis=0))
+    return int(rows[0]), int(rows[-1]), int(cols[0]), int(cols[-1])
+
+
+def edge_inflow(mask: np.ndarray, pointer: Raster) -> dict[str, int]:
+    """Cells of a basin that flow inward from each side of the DEM, for the sides that have some.
+
+    The ground behind such a cell is not in the DEM and may drain into the basin. The outlet
+    may sit on the edge, because it flows outward. A cell beside a hole of the DEM is not
+    counted: the hole is the sea more often than missing ground.
+    """
+    top, bottom, left, right = _edges(pointer)
+    sides = dict.fromkeys(("north", "south", "west", "east"), 0)
+    for code, (drow, dcol) in D8_WBT.items():
+        rows, cols = np.nonzero(mask & (pointer.values == code))
+        sides["north"] += int((rows - drow < top).sum())
+        sides["south"] += int((rows - drow > bottom).sum())
+        sides["west"] += int((cols - dcol < left).sum())
+        sides["east"] += int((cols - dcol > right).sum())
+    return {side: cells for side, cells in sides.items() if cells}
+
+
+def _ends(cells: np.ndarray, pointer: Raster) -> np.ndarray:
+    """The flat index where the flow of each cell ends: a pit, or the last cell with ground."""
+    rows, cols = pointer.shape
+    codes, at = pointer.values.ravel(), cells.copy()
+    steps = np.zeros((max(D8_WBT) + 1, 2), dtype=int)
+    steps[list(D8_WBT)] = list(D8_WBT.values())
+    moving = np.arange(at.size)
+    while moving.size:
+        row, col = np.divmod(at[moving], cols)
+        step = steps[codes[at[moving]].astype(int)]
+        row, col = row + step[:, 0], col + step[:, 1]
+        goes = step.any(axis=1) & (row >= 0) & (row < rows) & (col >= 0) & (col < cols)
+        goes[goes] = codes[row[goes] * cols + col[goes]] != NODATA
+        moving = moving[goes]
+        at[moving] = row[goes] * cols + col[goes]
+    return at
+
+
+def edge_sill(
+    mask: np.ndarray,
+    pointer: Raster,
+    routed: Raster,
+    conditioned: Raster,
+    outlet: tuple[float, float],
+) -> float:
+    """Height (m) of the lowest divide between a basin and a stream that leaves the DEM.
+
+    The edge of a DEM is an open door: a river that enters by a low pixel goes out by it, and
+    the basin loses this river without touching the edge. The height is counted from the pixel
+    of the edge to the pass of the divide. The stream of the outlet is left out, unless the
+    outlet lies below the pixel this stream leaves by: the river then comes in there, filling
+    the depressions turned it round, and the height is 0. It is infinite when no stream leaves
+    the DEM beside the basin.
+    """
+    from rasterio.transform import Affine, rowcol
+
+    rows, cols = mask.shape
+    top, bottom, left, right = _edges(pointer)
+    z = np.where(pointer.values != NODATA, conditioned.values, np.inf).ravel()
+    inside = np.pad(mask, 1)
+    beside, passes = [], []
+    for drow, dcol in D8_WBT.values():
+        near = inside[1 + drow : 1 + drow + rows, 1 + dcol : 1 + dcol + cols]
+        cells = np.flatnonzero(~mask & near & (pointer.values != NODATA))
+        beside.append(cells)
+        passes.append(np.maximum(z[cells], z[cells + drow * cols + dcol]))
+    row, col = rowcol(Affine(*pointer.transform), *outlet)
+    cells, heights = np.concatenate(beside), np.concatenate(passes)
+    known, back = np.unique(np.append(cells, row * cols + col), return_inverse=True)
+    *ends, own = _ends(known, pointer)[back]
+    ends = np.array([*ends, own], dtype=int)
+    end_row, end_col = np.divmod(ends, cols)
+    leaves = (end_row == top) | (end_row == bottom) | (end_col == left) | (end_col == right)
+    if leaves[-1] and routed.values[row, col] < z[own]:
+        return 0.0
+    leaves = (leaves & (ends != own))[:-1]
+    return float(np.min((heights - z[ends[:-1]])[leaves], initial=np.inf))
 
 
 # -- the flow chain: condition, point downhill, accumulate ------------------------------------
@@ -573,6 +657,8 @@ def _metadata(
     shapes: tuple[int, int],
     snapped: tuple[float, float] | None,
     undrained: tuple[int, int] | None,
+    inflow: dict[str, int],
+    sill: float,
     record: dict[str, str],
 ) -> dict[str, str]:
     """What the site step stores, every value as a text."""
@@ -594,6 +680,10 @@ def _metadata(
     meta |= {"catch_def": _domain_kind(options), "conditioning": options.conditioning}
     if undrained is not None:
         meta |= {"dem_cells_without_descent": undrained[0], "dem_strict_pits": undrained[1]}
+    if inflow:
+        meta["catch_edge_inflow"] = ", ".join(f"{n} {side}" for side, n in inflow.items())
+    if math.isfinite(sill):
+        meta["catch_edge_sill_m"] = sill
     capped = options.breach_limits
     if capped is not None:
         meta |= {
@@ -705,7 +795,7 @@ def build_site(
         routed, options, engine, work, dem_state, store
     )
     undrained = undrained_cells(conditioned) if dem_state == "conditioned" else None
-    snapped = None
+    snapped, inflow, sill = None, {}, math.inf
     if options.outlet is None and options.polygon is None:
         footprint = _footprint(routed)
         square = clockwise(box(*routed.bounds))
@@ -721,6 +811,8 @@ def build_site(
             snapped, mask = _snap_and_delineate(options, engine, pointer, resolution, work)
             shed = outline_of(mask, pointer.transform)
             area = float(abs(shed.area))
+            inflow = edge_inflow(mask, pointer)
+            sill = edge_sill(mask, pointer, routed, conditioned, snapped)
         else:
             shed, area = polygon_result
         numbers = options.buffer_outline
@@ -754,7 +846,17 @@ def build_site(
     values = box_dem.values.astype(np.float64)
     values[~valid_cells(box_dem)] = np.nan
     meta = _metadata(
-        options, crs, epsg, area / 1e6, resolution, box_dem.shape, snapped, undrained, record
+        options,
+        crs,
+        epsg,
+        area / 1e6,
+        resolution,
+        box_dem.shape,
+        snapped,
+        undrained,
+        inflow,
+        sill,
+        record,
     )
     return Site(
         dem=values,

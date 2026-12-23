@@ -23,6 +23,8 @@ from hydromodpy.terrain.delineate import (
     capped_breach_report,
     clockwise,
     crop,
+    edge_inflow,
+    edge_sill,
     geographic_fields,
     geographic_tables,
     outline_of,
@@ -379,6 +381,127 @@ def test_the_site_of_an_outlet_contains_the_outlet(scratch):
             x, y = xy(Affine(*site.pointer.transform), row, col)
             mask[row, col] = site.polygons["watershed"].contains(Point(x, y))
     assert drains_to(mask, site.pointer, site.outlet)
+
+
+def slope_dem(rows: int) -> Raster:
+    """The south `rows` rows of a valley 40 cells long: its crest is in the DEM only with all of them."""
+    row, col = np.mgrid[0:40, 0:20]
+    z = 50.0 + np.abs(col - 10) * 1.5 + (39 - np.abs(row - 4)) * 0.8 - row * 0.01
+    return Raster(
+        z[40 - rows :].astype(np.float32),
+        (25.0, 0.0, 300000.0, 0.0, -25.0, 6800000.0 + 25.0 * rows),
+        "EPSG:2154",
+        -9999.0,
+    )
+
+
+@pytest.mark.parametrize(("rows", "cut"), [(40, False), (20, True)])
+def test_a_catchment_cut_by_the_dem_names_the_side_water_comes_from(scratch, rows, cut):
+    # the outlet is on the south edge in both, and an outlet there cuts nothing
+    options = SiteOptions.model_validate(
+        {
+            "outlet": [300000.0 + 10.5 * 25.0, 6800000.0 + 12.5],
+            "snap_window": 50.0,
+            "buffer": "10 % of area",
+            "terrain_engine": "numpy_d8",
+        }
+    )
+    site = build_site(options, slope_dem(rows), TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert ("north" in site.metadata.get("catch_edge_inflow", "")) is cut
+    assert "south" not in site.metadata.get("catch_edge_inflow", "")
+
+
+def flat_flow(rows: list[list[float]], raw: list[list[float]] | None = None):
+    """The conditioned ground, the DEM before it and the pointer of a small table."""
+    from hydromodpy.terrain import numpy_d8
+
+    ground = Raster(np.array(rows, dtype=float), TRANSFORM, CRS, None)
+    before = ground if raw is None else Raster(np.array(raw, dtype=float), TRANSFORM, CRS, None)
+    return ground, before, numpy_d8.d8_pointer(ground, Path())
+
+
+def test_the_sill_is_the_divide_before_a_stream_that_leaves_the_dem():
+    # one row: the river comes in on the left at 5.0, a pixel of 5.5 turns it back out
+    ground, before, pointer = flat_flow(
+        [[9, 9, 9, 9, 9], [5.0, 5.5, 4.0, 3.0, 2.0], [9, 9, 9, 9, 9]]
+    )
+    mask = np.zeros((3, 5), dtype=bool)
+    mask[1, 1:3] = True
+    outlet = (75.0 * 2.5 + 1000.0, 2000.0 - 75.0 * 1.5)
+    assert edge_sill(mask, pointer, before, ground, outlet) == pytest.approx(0.5)
+
+
+def test_a_river_turned_round_by_the_fill_has_no_sill():
+    # the ground falls to the right, and filling it to 5 sends the water out on the left
+    mask = np.zeros((3, 4), dtype=bool)
+    mask[1, 2:] = True
+    outlet = (75.0 * 2.5 + 1000.0, 2000.0 - 75.0 * 1.5)
+    filled = [[9, 9, 9, 9], [5.0, 5.1, 5.2, 9], [9, 9, 9, 9]]
+    ground, before, pointer = flat_flow(filled, [[9, 9, 9, 9], [5.0, 4.5, 4.0, 9], [9, 9, 9, 9]])
+    assert edge_sill(mask, pointer, before, ground, outlet) == 0.0
+    # the same outlet above the pixel its stream leaves by is an ordinary one
+    ground, before, pointer = flat_flow(filled)
+    assert edge_sill(mask, pointer, before, ground, outlet) > 1.0
+
+
+def test_a_run_warns_once_that_its_catchment_is_cut_and_says_what_to_change(scratch):
+    import rasterio
+    from rasterio.transform import Affine
+
+    from hydromodpy.call import Call
+    from hydromodpy.config import from_dict
+    from hydromodpy.pipeline.site import site_of
+
+    dem = slope_dem(20)
+    with rasterio.open(
+        scratch / "dem.tif",
+        "w",
+        driver="GTiff",
+        height=20,
+        width=20,
+        count=1,
+        dtype="float32",
+        crs=CRS,
+        transform=Affine(*dem.transform),
+        nodata=-9999.0,
+    ) as file:
+        file.write(dem.values, 1)
+    project = from_dict(
+        {
+            "site": {
+                "outlet": [300000.0 + 10.5 * 25.0, 6800000.0 + 12.5],
+                "snap_window": 50.0,
+                "buffer": "10 % of area",
+                "terrain_engine": "numpy_d8",
+            },
+            "data": {"dem": {"sources": [{"source": "file", "path": "dem.tif"}]}},
+        }
+    )
+    with pytest.warns(UserWarning, match="edge of the DEM.*north.*larger DEM") as said:
+        site_of(project.site, project.data, Call.local(scratch))
+    assert len([w for w in said if "edge of the DEM" in str(w.message)]) == 1
+
+
+def test_the_inflow_of_an_edge_counts_the_cells_that_flow_inward():
+    from hydromodpy.terrain.engine import NODATA
+
+    south, north, east = 8, 128, 2
+    pointer = np.array(
+        [
+            [NODATA, NODATA, NODATA, NODATA],  # an empty row is not the edge of the ground
+            [south, south, north, south],
+            [east, east, south, NODATA],
+            [east, east, south, NODATA],
+        ]
+    )
+    raster = Raster(pointer, TRANSFORM, CRS, NODATA)
+    mask = pointer != NODATA
+    assert edge_inflow(mask, raster) == {"north": 3, "west": 2}
+    mask[:, 0] = False
+    assert edge_inflow(mask, raster) == {"north": 2}
+    mask[:, 1:] = False
+    mask[3, 2] = True  # the outlet flows out of the DEM
+    assert edge_inflow(mask, raster) == {}
 
 
 def test_the_stored_fields_and_tables_of_the_geographic_step(scratch):

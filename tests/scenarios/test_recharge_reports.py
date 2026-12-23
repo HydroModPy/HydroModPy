@@ -40,7 +40,9 @@ def chronicle(root: Path, variable: str, unit: str, values: np.ndarray) -> str:
     """One station of a chronicle CSV in `root`, and the [data] section that reads it."""
     folder = root / "inputs" / variable
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{variable}_file_LOC.csv").write_text(f"id,x,y,unit\nA,500,500,{unit}\n")
+    (folder / f"{variable}_file_LOC.csv").write_text(
+        f"id,x,y,crs,unit\nA,500,500,EPSG:2154,{unit}\n"
+    )
     frame = pd.DataFrame({"datetime": DAYS.strftime("%Y-%m-%d"), "value": values})
     frame.to_csv(folder / f"{variable}_file_A.csv", index=False)
     return f'[[data.{variable}.sources]]\nsource = "file"\npath = "inputs/{variable}"\nstations = ["A"]\n'

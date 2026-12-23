@@ -20,6 +20,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- A run warns when its catchment reaches the edge of the DEM, or when a stream leaves the DEM behind a divide lower than `site.dem_limits.edge_sill`, because its area may be too small. A station whose coordinates cannot be in its CRS is refused (E201).
 - `[figures] report = true` writes `report.html` at the end of a run, a calibration or a campaign: one page with the main figures, the ones of `[figures.draw]`, and the reason of each figure that is missing.
 - `hmp init --start dem|france|synthetic` writes the first project file of a catchment: from a DEM of yours, from the data served in France, or on a synthetic ground. The page "Model my catchment" goes through the three.
 - The documentation checks each TOML block when it is built. Its folders are now `start`, `guides`, `results`, `theory`, `reference`, `contribute` and `about`, and every old address leads to its new page.

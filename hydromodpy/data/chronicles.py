@@ -255,6 +255,32 @@ def read_places(loc_file: Path, spec: FileOptions) -> list[Place]:
     return places
 
 
+def check_places(places: list[Place], variable: str) -> None:
+    """Refuse a station whose coordinates cannot be in its CRS.
+
+    A location file without a CRS is read in WGS 84, so metres would pass for degrees and the
+    station would leave the mask without the reason.
+    """
+    from pyproj import CRS
+    from pyproj.exceptions import CRSError
+
+    for place in places:
+        at = f"{variable}: station {place.id} at ({place.x:g}, {place.y:g})"
+        try:
+            geographic = CRS.from_user_input(place.crs).is_geographic
+        except CRSError as error:
+            raise DataError(
+                f"{at} has the CRS {place.crs!r}, which PROJ cannot read. Fix the CRS of the station",
+                code="E201",
+            ) from error
+        if geographic and not (abs(place.x) <= 180 and abs(place.y) <= 90):
+            raise DataError(
+                f"{at} is not in degrees, and its CRS is {place.crs}. Give the CRS of the "
+                "coordinates in crs, or in the CRS column of the location file",
+                code="E201",
+            )
+
+
 def _chronicle_heads(variable: str, station_id: str, extra_prefix: str | None = None) -> list[str]:
     tokens = dict.fromkeys((cache.file_token(station_id), station_id))
     prefixes = list(
@@ -461,6 +487,7 @@ def read_chronicles(
     if named_file:
         places = [_station_of_file(path, places, variable)]
     period = (request.start, request.end) if request.start and request.end else None
+    check_places(places, variable)
     notes: list[str] = []
     records: list[Record] = []
     for place in places:

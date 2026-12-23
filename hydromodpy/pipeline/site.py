@@ -16,7 +16,7 @@ from hydromodpy.data import SOURCES
 from hydromodpy.data.dem import DemFile, DemLoaded, DemRgeAlti, check_file
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, NotFoundError
-from hydromodpy.events import note
+from hydromodpy.events import note, warn
 from hydromodpy.registry import with_plugins
 from hydromodpy.terrain import TERRAIN_ENGINES, streams
 from hydromodpy.terrain.delineate import build_site, polygon_catchment, raw_buffer_distance
@@ -135,6 +135,26 @@ def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Si
     return replace(built, rasters={**built.rasters, **rasters}, network=lines, metadata=meta)
 
 
+def _warn_cut_catchment(site: SiteOptions, built: Site, source: str) -> None:
+    """Warn when ground outside the DEM may drain to the outlet."""
+    inflow = built.metadata.get("catch_edge_inflow")
+    sill = float(built.metadata.get("catch_edge_sill_m", "inf"))
+    if inflow is not None:
+        why = f"the catchment reaches the edge of the DEM (cells per side: {inflow})"
+    elif sill <= site.dem_limits.edge_sill:
+        why = f"a stream leaves the DEM behind a divide of {sill:.1f} m and may be of the catchment"
+    else:
+        return
+    if site.bbox is not None:
+        remedy = "Widen site.bbox"
+    elif source in ("file", "url"):
+        remedy = "Give a larger DEM"
+    else:
+        remedy = "Raise site.dem_window.outlet_reach"
+    area = float(built.metadata["catch_area"])
+    warn(f"{why}, so its area, {area:.2f} km2, may be too small. {remedy}")
+
+
 def site_of(site: SiteOptions, data, call: Call) -> Site:
     """The site of the run, its terrain products kept in the product store of the project."""
     site = with_polygon_file(site, call)
@@ -144,4 +164,5 @@ def site_of(site: SiteOptions, data, call: Call) -> Site:
     else:
         built = site_on(site, dem.rasters[0], dem.state, call)
         built = replace(built, files=dem.files, provenance=dem.provenance)
+        _warn_cut_catchment(site, built, data.dem.sources[0].source)
     return replace(built, name=site.name or built.name)

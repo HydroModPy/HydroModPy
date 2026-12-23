@@ -139,6 +139,12 @@ class DemLimits(Numbers):
         description="Pixels are square when their two sides differ by less than this share of "
         "the longer one.",
     )
+    edge_sill: Length = expert(
+        5.0,
+        ge=0,
+        description="A warning is written when a stream leaves the DEM behind a divide lower than "
+        "this, because it may in fact flow into the catchment. 0 warns less, a larger height more.",
+    )
     same_cell_tolerance: float = dev(
         1.0e-6,
         ge=0,
