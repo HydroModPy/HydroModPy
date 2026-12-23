@@ -101,7 +101,7 @@ hmp check project.toml
 
 The check reads the file and computes nothing. When it refuses, the message names the key and what
 to write. Change that line and check again, because one message can hide the next one. The check
-does not open the DEM.
+also finds a DEM file that is missing and an outlet outside the DEM.
 
 ## Look at the catchment
 

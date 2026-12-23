@@ -27,7 +27,7 @@ from typing import Annotated, Any, ClassVar, Literal
 import numpy as np
 from pydantic import Field, model_validator
 
-from hydromodpy.call import Call
+from hydromodpy.call import Call, require_path
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.io import sha256_file
 from hydromodpy.options import Numbers, dev, expert, user
@@ -45,6 +45,8 @@ from .source import (
     RefreshOptions,
     Request,
     UrlOptions,
+    _refuse_bounds,
+    input_path,
     source,
     url_source,
 )
@@ -311,14 +313,43 @@ def _loaded(path: Path, state: str, warnings: tuple[str, ...] = ()) -> DemLoaded
     )
 
 
-def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
-    """The DEM of `spec.path`, where it lies. A folder gives its first DEM file."""
-    path = Path(spec.path)
+def _file_at(path: Path) -> Path:
+    """The DEM file a path names, the first one of a folder. Refused (E200) when it is not there."""
     if not path.exists():
         raise DataError(f"[data.dem] file source path not found: {path}. Check 'path'", code="E200")
     if path.is_dir():
         path = first_file(path, (".tif", ".tiff", ".asc"), "dem")
-    return _loaded(path.resolve(), spec.state)
+    return path.resolve()
+
+
+def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
+    """The DEM of `spec.path`, where it lies. A folder gives its first DEM file."""
+    return _loaded(_file_at(Path(spec.path)), spec.state)
+
+
+def check_file(spec: DemFile, outlet: tuple[float, float] | None, call: Call) -> None:
+    """Refuse a DEM file that is not there (E200) and an outlet outside it (E201).
+
+    Only the header of the file is read, so this is fast on a DEM of any size.
+    """
+    import rasterio
+    from rasterio.transform import rowcol
+
+    given = input_path(spec.path, "dem", call)
+    _refuse_bounds(require_path, call.bounds, given, "dem_file")
+    path = _file_at(given)
+    if outlet is None:
+        return
+    with rasterio.open(path) as dem:
+        row, col = rowcol(dem.transform, *outlet)
+        if 0 <= row < dem.height and 0 <= col < dem.width:
+            return
+        x0, y0, x1, y1 = dem.bounds
+    raise DataError(
+        f"site.outlet {outlet} is outside the DEM {path.name}, which goes from x = {x0:.0f} to {x1:.0f} "
+        f"and from y = {y0:.0f} to {y1:.0f}. Give x then y, in the CRS of the DEM",
+        code="E201",
+    )
 
 
 dem_file = source("dem", "file", kind="files")(read_file)

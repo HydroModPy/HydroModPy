@@ -13,7 +13,7 @@ from pathlib import Path
 
 from hydromodpy.call import Call, OutOfBounds, require_path
 from hydromodpy.data import SOURCES
-from hydromodpy.data.dem import DemLoaded, DemRgeAlti
+from hydromodpy.data.dem import DemFile, DemLoaded, DemRgeAlti, check_file
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, NotFoundError
 from hydromodpy.events import note
@@ -69,6 +69,18 @@ def dem_of(data, site: SiteOptions, call: Call) -> DemLoaded | None:
         bbox, crs = dem_extent(site, spec.source, resolution_m)
     request = Request(variable="dem", folder=call.data_root / "data" / "dem", bbox=bbox, crs=crs)
     return with_plugins("data.source", SOURCES)[f"dem_{spec.source}"](spec, request, call)
+
+
+def check_dem_file(project, call: Call) -> None:
+    """Refuse a DEM file that is not there, and an outlet outside it, before any step is played.
+
+    A project with [sites] is left out: the table of the sites gives their outlets.
+    """
+    dem, site = project.data.dem, project.site
+    if dem is None or site.synthetic is not None or project.sites is not None:
+        return
+    if isinstance(dem.sources[0], DemFile):
+        check_file(dem.sources[0], site.outlet, call)
 
 
 def project_file(path: Path | str, call: Call, key: str) -> Path:

@@ -116,7 +116,10 @@ def check(
     call: Call | None = None,
 ) -> dict[str, Any]:
     """Read a project file and say whether it holds together, without solving anything."""
+    from hydromodpy.pipeline.site import check_dem_file
+
     loaded = project_of(project, overlay, set)
+    check_dem_file(loaded, loaded.call(call))
     said = {"project": str(project_file(project)), "run": loaded.run.name, "valid": True}
     if inputs:
         from hydromodpy.pipeline.prepare import prepare

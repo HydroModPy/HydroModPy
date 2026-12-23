@@ -17,8 +17,9 @@ import pytest
 
 import hydromodpy
 from hydromodpy.api import examples, verbs
+from hydromodpy.call import Bounds, Call
 from hydromodpy.config.load import load
-from hydromodpy.errors import NotFoundError, StoreError, UsageError
+from hydromodpy.errors import ConfigError, DataError, NotFoundError, StoreError, UsageError
 from hydromodpy.options import class_of, entry_annotation
 from hydromodpy.pipeline.data import area_of
 from hydromodpy.pipeline.prepare import prepare
@@ -29,6 +30,11 @@ CLONE = Path(hydromodpy.__file__).parent.parent
 @pytest.fixture(autouse=True)
 def checkout_source(monkeypatch):
     monkeypatch.setenv("HMP_EXAMPLES_SOURCE", str(CLONE))
+
+
+def _give_the_dem(folder):
+    (folder / "inputs").mkdir(exist_ok=True)
+    shutil.copy(CLONE / "examples/data/dem/DEM_nancon_50m.tif", folder / "inputs" / "dem.tif")
 
 
 def test_the_starter_loads(scratch):
@@ -44,14 +50,41 @@ def test_the_starter_loads(scratch):
 def test_each_starter_passes_the_check(scratch, start):
     """`hmp check` of the file `hmp init --start` writes, without a network."""
     file = Path(verbs.init(str(scratch), start=start)["project"])
+    if start == "dem":
+        with pytest.raises(DataError, match="E200.*dem.tif"):
+            verbs.check(str(file))
+        _give_the_dem(scratch)
     assert verbs.check(str(file))["valid"] is True
 
 
-def test_the_dem_starter_finds_its_catchment(scratch):
-    """The check opens no DEM, so the terrain step is played on a small one."""
+@pytest.mark.parametrize(
+    ("values", "said"),
+    [
+        (["site.outlet=[6816518.7, 389285.9]"], "E201.*outside the DEM dem.tif, which goes from"),
+        (['data.dem="data:dem.tif"'], "E200.*dem.tif"),
+        (['data.dem="inputs/"', "site.outlet=[0.0, 0.0]"], "E201.*outside the DEM dem.tif"),
+    ],
+)
+def test_the_check_reads_the_header_of_the_dem(scratch, values, said):
+    """x and y written the wrong way round, a file of the shared data that is not there, a folder."""
     file = examples.starter(scratch, "dem")
-    (scratch / "inputs").mkdir()
-    shutil.copy(CLONE / "examples/data/dem/DEM_nancon_50m.tif", scratch / "inputs" / "dem.tif")
+    _give_the_dem(scratch)
+    assert verbs.check(str(file))["valid"] is True
+    with pytest.raises(DataError, match=said):
+        verbs.check(str(file), set=values)
+
+
+def test_the_check_opens_no_dem_outside_the_roots(scratch):
+    file = examples.starter(scratch, "dem")
+    call = Call(root=scratch, data_root=scratch, bounds=Bounds(roots=(scratch,)))
+    with pytest.raises(ConfigError, match="E107"):
+        verbs.check(str(file), set=['data.dem="/etc/dem.tif"'], call=call)
+
+
+def test_the_dem_starter_finds_its_catchment(scratch):
+    """The check reads the header of the DEM only, so the terrain step is played on a small one."""
+    file = examples.starter(scratch, "dem")
+    _give_the_dem(scratch)
     prepared = prepare(load(file), until="site")
     assert area_of(prepared.site) == pytest.approx(64.7, abs=0.1)
 
