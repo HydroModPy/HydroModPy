@@ -19,13 +19,13 @@ import inspect
 import math
 import re
 import sys
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
 
+from hydromodpy.events import warn
 from hydromodpy.io import sha256_file
 
 METRIC_RULE_VERSION = "2"  # bump it when a score stops being comparable
@@ -137,7 +137,7 @@ def kge(sim, obs) -> dict[str, float]:
         elif _no_spread(ss_s, s.size, s):
             reason = "the simulation is constant, so r is undefined"
     if reason is not None:
-        warnings.warn(f"kge is NaN: {reason}.", UserWarning, stacklevel=2)
+        warn(f"kge is NaN: {reason}.")
         return {"kge": nan, "r": nan, "alpha": nan, "beta": nan}
     std_o = float(np.std(o, ddof=0))
     r = float(np.corrcoef(s, o)[0, 1])
@@ -279,11 +279,9 @@ def nse_seasonal_samples(sim, obs, *, period: float = 365, times=None) -> float:
     if sim.size == 0:
         return float("nan")
     if sim.size < 2 * int(period):
-        warnings.warn(
+        warn(
             f"nse_seasonal is NaN: it fits two harmonics and needs two cycles, "
             f"{2 * int(period)} samples, and the series holds {sim.size}.",
-            UserWarning,
-            stacklevel=2,
         )
         return float("nan")
     angle = 2.0 * np.pi * (t - t[0]) / float(period)

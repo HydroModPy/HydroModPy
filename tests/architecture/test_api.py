@@ -51,6 +51,8 @@ KERNELS = {
     "scoring",
     "registry",
     "options",
+    "events",
+    "screen",
 }
 ALLOWED = KERNELS | {"config", "api", "__init__"}  # the facade reads anything
 

@@ -57,7 +57,6 @@ Reference: Langevin et al. (2022), USGS TM 6-A61, for GWT and its GWF6-GWT6 exch
 from __future__ import annotations
 
 import re
-import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -65,6 +64,7 @@ import numpy as np
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
+from hydromodpy.events import warn
 from hydromodpy.model import Model
 from hydromodpy.solvers import Sim, transport
 from hydromodpy.solvers.modflow6 import coupled_transport, packages
@@ -163,11 +163,9 @@ def dispersivities(options: SoluteOptions) -> dict | None:
 def warn_of_clean_lakes(model: Model) -> None:
     """Warn that the water of a lake enters the aquifer clean, whatever the solute it received."""
     if model.lakes:
-        warnings.warn(
+        warn(
             "the concentration of the lakes is not solved: the solute that enters a lake leaves "
             "the balance, and the water of the lake enters the aquifer at zero concentration",
-            UserWarning,
-            stacklevel=2,
         )
 
 

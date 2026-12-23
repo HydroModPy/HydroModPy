@@ -15,7 +15,6 @@ depth-averaged formulation).
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -24,6 +23,7 @@ import numpy as np
 from pydantic import Field
 
 from hydromodpy.errors import MeshError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid
 from hydromodpy.model import surface
 from hydromodpy.model.layers import (
@@ -156,10 +156,9 @@ def _zonal_top(
     if sampling.channel != "none":
         channels = channel_pixels(site, sampling.channel_buffer)
         if channels is None:
-            warnings.warn(
+            warn(
                 "[model.top]: no stream network was drawn from the DEM, every pixel is "
                 "hillslope; write [site] streams",
-                stacklevel=2,
             )
     dem = np.asarray(site.dem, dtype=float)
     return zonal_top(
@@ -207,10 +206,9 @@ def _zonal_regular_top(
     top is raised back `min_thickness_m` above the bottom, which keeps the resample.
     """
     if site.dem.size < MIN_PIXELS_PER_CELL * grid.n_cells * (1.0 - GRID_MATCH_RTOL):
-        warnings.warn(
+        warn(
             f"[model.top]: a grid cell covers fewer than {MIN_PIXELS_PER_CELL:g} DEM pixels, "
             "the resampled top is kept; coarsen [mesh] cell_size",
-            stacklevel=2,
         )
         return top
     live = np.isfinite(top) & (top > nodata)

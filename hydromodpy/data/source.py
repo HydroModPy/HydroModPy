@@ -13,7 +13,6 @@ import functools
 import hashlib
 import os
 import time
-import warnings
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -27,6 +26,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 
 from hydromodpy.call import LOCKFILE_NAME, Call, OutOfBounds, require_host, require_path
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import warn
 from hydromodpy.io import file_lock, sha256_file, sha256_value
 from hydromodpy.options import Options, classes_of, entry_annotation
 from hydromodpy.terrain.dem import Raster
@@ -451,7 +451,7 @@ def source(
                     loaded = _run(fn, plan, spec, request, call)
                     fetched = _seal_files(plan, loaded, request, call, locked)
             for note in loaded.warnings:
-                warnings.warn(note, UserWarning, stacklevel=2)
+                warn(note)
             return replace(
                 loaded, provenance=_provenance(plan, spec, request, loaded, read_at, fetched)
             )

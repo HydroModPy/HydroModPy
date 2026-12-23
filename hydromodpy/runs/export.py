@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -45,6 +44,7 @@ from pydantic import Field, ValidationError, field_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, HmpError, NotFoundError, nearest
+from hydromodpy.events import warn
 from hydromodpy.fields import DIMENSIONS, FIELDS, SERIES, solute_slug
 from hydromodpy.grid import Grid
 from hydromodpy.io import read_document, sha256_file, write_document
@@ -629,7 +629,7 @@ def export(
         except (HmpError, OSError) as error:
             if undelivered is None:
                 raise
-            warnings.warn(str(error), stacklevel=2)  # said now, whatever fails after
+            warn(str(error))  # said now, whatever fails after
             undelivered.append(error)
     return written
 

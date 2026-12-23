@@ -31,6 +31,8 @@ ORDER = [
         "scoring",
         "registry",
         "options",
+        "events",
+        "screen",
     ],
     ["grid"],
     ["terrain"],

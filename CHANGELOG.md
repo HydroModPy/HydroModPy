@@ -40,6 +40,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- `hmp run`, `calibrate` and `campaign` show the logo, one line per step with its time, and a bar for the periods, the trials, the catchments and the downloads. `-v` prints every line of the log and `-q` the errors only. `hmp.run(project, show=True)` draws the same from a script. The display goes to the standard error, and a pipe gets plain lines.
+- Every run writes `logs/run.log`, and every calibration `sessions/<name>/logs/run.log`: the steps with their dates, the warnings, the error and the last lines of the solver. There is no project log and no `HMP_NO_PROGRESS` any more.
+- What a case of a campaign prints goes to `.hmp/campaign/<campaign>/<case>.log`, a `print` in your own case function included. It came out on the terminal, where cases that run together mixed their lines.
 - The solver files have one folder per family: `hydromodpy.solvers.modflow6`, `modflow_nwt` and `boussinesq`, each with `flow` and, for MODFLOW, `solute` and `particles`. In `modflow6`, `lakes` writes the lakes (LAK) and `streams` the rivers (SFR), each on its own. The names in a project file do not change and no number moves. A script that imported a solver file changes its line, `from hydromodpy.solvers import mf6` becoming `from hydromodpy.solvers.modflow6 import flow`.
 - `[solver] lak_forcing_mode` is now `forcing_mode`, because it sets how the forcings of the rivers are written as well as those of the lakes.
 - Python 3.12 is the oldest version supported. Python 3.11 is refused at install.

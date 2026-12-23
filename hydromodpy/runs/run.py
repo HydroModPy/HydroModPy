@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import tomllib
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from hydromodpy.errors import ConfigError, NotFoundError, StoreError
+from hydromodpy.events import warn
 from hydromodpy.fields import DIMENSIONS, FIELDS, cf_attributes, solute_slug
 from hydromodpy.grid import Chain, FaceTable, Grid
 from hydromodpy.runs.changes import Changes, changes
@@ -288,10 +288,9 @@ class Run:
             return
         version = self.provenance()["hydromodpy"]["version"]
         for defect in self.changes.defects_of(version, variable):
-            warnings.warn(
+            warn(
                 f"{self.name} was written by HydroModPy {version}, wrong on {variable}: "
                 f"{defect.what}. `hmp replay {self.path}` computes it again",
-                UserWarning,
                 stacklevel=3,
             )
 

@@ -249,6 +249,23 @@ def keep_solver(
     return target
 
 
+LAST_LINES = 8
+"""Lines of the output of a solver that the log of a failed run keeps."""
+
+
+def last_lines(folder: Path | None) -> str:
+    """The end of what a solver printed, else of its newest listing: it says why it stopped."""
+    if folder is None:
+        return ""
+    listings = sorted(folder.glob("*.l*st"), key=lambda path: path.stat().st_mtime)
+    said = [*folder.glob("*.stdout")] or listings
+    if not said:
+        return ""
+    newest = said[-1]
+    lines = [one for one in newest.read_text(errors="replace").splitlines() if one.strip()]
+    return "\n".join([f"the last lines of {newest.name}", *lines[-LAST_LINES:]])
+
+
 def write_profile(folder: RunFolder, clock: Clock) -> None:
     """profile.parquet: the time each step took."""
     profile_table(clock).to_parquet(folder.path / "profile.parquet")

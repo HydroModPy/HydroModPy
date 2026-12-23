@@ -16,7 +16,7 @@ import runpy
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +25,12 @@ from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase, project_class
 from hydromodpy.errors import ConfigError, DisplayError, NotFoundError, PipelineError
+from hydromodpy.events import Lines, logged, to_stream
 from hydromodpy.io import atomic_write_text, sha256_value
 from hydromodpy.options import field_at
 from hydromodpy.pipeline.figures import draw_run
 from hydromodpy.platform import terminate_as_interrupt
+from hydromodpy.runs.folder import log_of
 from hydromodpy.runs.identity import files_named, source_digest
 from hydromodpy.runs.run import Run
 
@@ -249,6 +251,8 @@ def play(job: Job) -> dict:
     started = time.monotonic()
     job.record.unlink(missing_ok=True)  # a task killed now leaves no answer of a former one
     call = Call(job.root, job.data_root, bounds=job.bounds, lock=job.lock, clock=Clock())
+    # its standard error is a file that the campaign reads, or the output of a Slurm task
+    call = replace(call, listeners=(Lines(to_stream, read=True),))
     record = {"schema": RECORD_SCHEMA, "digest": job.digest, "run": job.name, "error": None}
     try:
         undelivered: list[Exception] = []
@@ -258,7 +262,8 @@ def play(job: Job) -> dict:
         else:
             record |= {"status": run.status, **_found_in(run)}
             try:
-                draw_run(figures, run)
+                with logged(call, log_of(run.path)) as heard:
+                    draw_run(figures, run, heard)
             except DisplayError as error:  # the case is complete, the campaign says it at its end
                 record["error"] = f"DisplayError: {error}"
             if undelivered:  # raised once the figures are drawn: the case failed

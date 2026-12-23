@@ -20,7 +20,6 @@ With `on_period = "last"` a period takes the latest sample at or before its star
 
 from __future__ import annotations
 
-import warnings
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
@@ -30,6 +29,7 @@ import numpy as np
 from pydantic import AfterValidator, Field, model_validator
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.options import Options
 from hydromodpy.time import TimeAxis, covers, mean_on_periods, starts
 from hydromodpy.units import parse, read_si, to_si
@@ -113,7 +113,7 @@ def _check_coverage(time: TimeAxis, stamps, policy: str, label: str) -> None:
             f"{msg}; extend the record, narrow the window of [run] or set outside_record",
             code="E101",
         )
-    warnings.warn(f"{msg}; taking nearest sample.", UserWarning, stacklevel=2)
+    warn(f"{msg}; taking nearest sample.")
 
 
 def _record_values(series: _Values, time: TimeAxis, folder: Path, policy: str, label: str):

@@ -348,6 +348,11 @@ def seal(run: RunFolder) -> None:
     write_outcome(run, "completed")
 
 
+def log_of(path: Path) -> Path:
+    """The log of a run or a session, `logs/run.log`. It is not sealed: an export adds to it."""
+    return Path(path) / "logs" / "run.log"
+
+
 def fail(run: RunFolder, error: BaseException) -> None:
     """Write the outcome as failed, or as stopped when someone asked for it."""
     write_outcome(run, "stopped" if isinstance(error, KeyboardInterrupt) else "failed", error)

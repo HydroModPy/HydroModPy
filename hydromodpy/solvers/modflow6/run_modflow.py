@@ -21,7 +21,6 @@ import re
 import subprocess
 import sys
 import threading
-import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from time import monotonic
@@ -30,6 +29,7 @@ import numpy as np
 
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import SolverError
+from hydromodpy.events import count, warn
 from hydromodpy.platform import bin_dir, binary_name, group_options, kill_process_tree
 from hydromodpy.solvers import Sim, execute, forcing, time_limit
 from hydromodpy.solvers.modflow6 import libmf6_process
@@ -134,6 +134,7 @@ def library_steps(
     with_head: bool = False,
     bands: list[dict] = (),
     forcing=None,
+    periods: int | None = None,
 ) -> Iterator[Step]:
     """Run the simulation of `folder` through libmf6 and yield each step as it ends.
 
@@ -142,7 +143,7 @@ def library_steps(
     `bands` are the lakes whose runoff is set at each step, see `libmf6_process.steps`.
     `forcing` is a `forcing.Forcing`: before each step the child sends the head and
     the stages of the previous step, `forcing.ask` answers with the values to write, and
-    `forcing.note` records the step once it is solved.
+    `forcing.note` records the step once it is solved. `periods` is their number, to say how far it is.
     """
     library = bin_dir() / binary_name("libmf6", library=True)
     if not library.is_file():
@@ -177,6 +178,8 @@ def library_steps(
         )
     limit = _TimeLimit(limit_s, lambda: kill_process_tree(process.pid))
     limit.start()
+    if periods is not None:
+        count(0, periods, f"0 of {periods} periods")
     try:
         while True:
             try:
@@ -199,6 +202,8 @@ def library_steps(
                 forcing.note(step.dt)
             yield step
             check_stop(call)
+            if periods is not None:
+                count(step.kper + 1, periods, f"{step.kper + 1} of {periods} periods")
         code = process.wait()
     finally:
         limit.pause()
@@ -251,6 +256,7 @@ def steps(
         with_head=with_head,
         bands=lake_bands(sim.model),
         forcing=session,
+        periods=sim.model.time.ends.size,
     )
 
 
@@ -287,10 +293,9 @@ def binary_steps(
     said = execute([exe], folder, call, limit_s, "MODFLOW 6", exit_codes={INPUT_STOP: "E405"})
     version = _VERSION.search(said)
     if version is None or version[1] != MODFLOW_VERSION:
-        warnings.warn(
+        warn(
             f"{exe} is MODFLOW 6 {'of an unknown version' if version is None else version[1]}, "
             f"HydroModPy is tried with {MODFLOW_VERSION}",
-            stacklevel=2,
         )
     labels = _labels(keep)
     n_cells = shape[0] * shape[1]

@@ -15,7 +15,6 @@ the project, where `ls` shows it, and `restore` takes it back.
 from __future__ import annotations
 
 import shutil
-import warnings
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from hydromodpy.errors import HmpError, MeshError, NotFoundError, StoreError, UsageError
+from hydromodpy.events import warn
 from hydromodpy.fields import FIELDS
 from hydromodpy.io import write_document
 from hydromodpy.runs.folder import now, outcome_of, sealed, stem_of
@@ -74,7 +74,7 @@ def find(
             if keep:
                 found.append((outcome["started_at"], folder.name, run))
         except (HmpError, OSError, ValueError, KeyError) as error:
-            warnings.warn(f"{folder} is left out: {error}", UserWarning, stacklevel=2)
+            warn(f"{folder} is left out: {error}")
     return [run for _, _, run in sorted(found, key=lambda row: row[:2], reverse=True)]
 
 

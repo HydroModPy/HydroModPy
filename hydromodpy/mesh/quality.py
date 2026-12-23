@@ -9,7 +9,6 @@ USGS TM 6-A56.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from hydromodpy.errors import MeshError
+from hydromodpy.events import warn
 from hydromodpy.grid import (
     VERTEX_MERGE_M,
     Chain,
@@ -816,10 +816,9 @@ def _line_point(geom: object) -> tuple[float, float]:
 
 def _warn_open_shore(x: float, y: float, share: float) -> None:
     """The one `UserWarning` of an open lake shore, with its place in the project CRS."""
-    warnings.warn(
+    warn(
         f"lakes: shore left open ({100.0 * share:.1f}% followed, first at ({x:.3f}, {y:.3f})): "
         "refine mesh.lakes.cell_size to close narrow arms",
-        UserWarning,
         stacklevel=3,
     )
 

@@ -23,12 +23,13 @@ from hydromodpy.call import Call, check_stop
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.events import doing, note
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model, ModelOptions, build
 from hydromodpy.model.column import layered_column
 from hydromodpy.model.initial import restart_heads, restart_reaches
 from hydromodpy.model.soil import SoilProduct, soil_of
-from hydromodpy.pipeline.data import DataStep, data_of
+from hydromodpy.pipeline.data import DataStep, area_of, data_of
 from hydromodpy.pipeline.ground import Ground, ground_of
 from hydromodpy.pipeline.mesh import mesh_of, structures_of
 from hydromodpy.pipeline.site import site_of
@@ -66,12 +67,14 @@ def prepare(project: ProjectBase, call: Call | None = None, *, until: str = "mod
 
 def prepare_inputs(project: ProjectBase, call: Call, until: str = "data") -> Prepared:
     """The steps that read files and sources: the site, then the data."""
-    with call.clock.span("site"):
+    with doing(call, "site"):
         prepared = Prepared(project, call, site_of(project.site, project.data, call))
+        area = area_of(prepared.site)
+        note(prepared.site.name if area is None else f"{prepared.site.name}, {area:.1f} km2")
     if until == "site":
         return prepared
     check_stop(call)
-    with call.clock.span("data"):
+    with doing(call, "data"):
         return dataclasses.replace(prepared, step=data_of(project, prepared.site, call))
 
 
@@ -79,11 +82,12 @@ def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
     """The steps that compute: the ground, the mesh, then the Model."""
     project, call, step = prepared.project, prepared.call, prepared.step
     check_stop(call)
-    with call.clock.span("mesh"):
+    with doing(call, "mesh"):
         ground = ground_of(project, call, prepared.site, step.loaded)
         site = ground.site
         lines = structures_of(project.mesh, project.model, step.loaded, site, Path(call.root))
         grid = mesh_of(project.mesh, project.site, site, call, lines)
+        note(f"cells: {grid.n_cells}")
     prepared = dataclasses.replace(prepared, site=site, ground=ground, grid=grid)
     if until == "mesh":
         return prepared
@@ -94,7 +98,7 @@ def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
 def model_step(prepared: Prepared) -> Prepared:
     """The last step: the soil and the Model, on a mesh that is there."""
     project, call, step, site = prepared.project, prepared.call, prepared.step, prepared.site
-    with call.clock.span("model"):
+    with doing(call, "model"):
         options = project.model.soil
         soil = None
         if options is not None:
@@ -104,6 +108,7 @@ def model_step(prepared: Prepared) -> Prepared:
         for label, transport, chosen in transports_of(project):
             if hasattr(transport, "foresee"):
                 transport.foresee(model, chosen, label)
+        note(f"periods: {model.time.ends.size}, layers: {len(model.column.botm)}")
     return dataclasses.replace(prepared, soil=soil, model=model)
 
 

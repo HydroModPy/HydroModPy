@@ -23,7 +23,6 @@ import dataclasses
 import functools
 import importlib.util
 import time
-import warnings
 from dataclasses import dataclass
 from typing import Literal
 
@@ -33,6 +32,7 @@ from pydantic import Field
 from hydromodpy.budget import budget_rows, inflow_outflow, outflow_per_cell, percent_error
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import SolverError
+from hydromodpy.events import count, warn
 from hydromodpy.grid import geometry
 from hydromodpy.grid import locate as locate_point
 from hydromodpy.model import Model
@@ -353,11 +353,12 @@ def run(sim: Sim, on_step=None) -> Sim:
     elapsed = 0.0
     for kper, length in enumerate(nat["lengths"]):
         steady = bool(nat["steady"][kper])
-        count = 1 if steady else int(nat["nstp"][kper])
-        dt = float(length) / count
+        n_steps = 1 if steady else int(nat["nstp"][kper])
+        dt = float(length) / n_steps
         substeps = []
-        for _ in range(count):
+        for _ in range(n_steps):
             check_stop(sim.call)
+            count(kper, len(nat["lengths"]), f"{kper} of {len(nat['lengths'])} periods")
             if limit is not None and time.monotonic() - started > limit:
                 raise SolverError(
                     f"boussinesq ran over its {limit:g} s limit; raise [solver] time_limit or "
@@ -399,12 +400,10 @@ def _warn_of_dry_cells(nat: dict) -> None:
     per_period = lacking.sum(axis=1)
     worst = int(np.argmax(per_period))
     cells = int(np.count_nonzero(lacking[worst] > nat["runtime"].tol))
-    warnings.warn(
+    warn(
         f"{cells} dry cells lack {per_period[worst]:.3g} m3/s in period {worst + 1}: the aquifer "
         "does not give this water, so what the wells really pump is budget_well plus "
         "budget_dry_deficit; lower the pumping there",
-        UserWarning,
-        stacklevel=2,
     )
 
 

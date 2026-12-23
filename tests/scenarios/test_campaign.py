@@ -15,6 +15,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
@@ -26,7 +27,7 @@ from affine import Affine
 from hydromodpy.api.verbs import report
 from hydromodpy.call import Call
 from hydromodpy.campaign import cluster
-from hydromodpy.campaign.run import run, run_project
+from hydromodpy.campaign.run import last_word, run, run_project, words_of
 from hydromodpy.campaign.sites import read, read_results
 from hydromodpy.cli.main import main
 from hydromodpy.config.load import load
@@ -268,7 +269,24 @@ def test_a_case_written_in_a_script_is_loaded_by_its_process(scratch):
     done = subprocess.run(
         [sys.executable, str(script)], cwd=scratch, capture_output=True, text=True
     )
-    assert done.stdout.splitlines() == ["threads 1", "['skipped']"], done.stderr
+    assert done.stdout.splitlines() == ["['skipped']"], done.stderr
+    # what a case prints goes to its own file: cases that run together would mix on the screen
+    (words,) = scratch.glob(".hmp/campaign/*/a.log")
+    assert "threads 1" in words.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize(
+    ("printed", "last"),
+    [
+        ("2026-12-23T14:30:14Z solve       26 of 36 periods\n", "solve       26 of 36 periods"),
+        ("Traceback\nMemoryError: no room for 12 GB\n", "MemoryError: no room for 12 GB"),
+        ("", ""),
+    ],
+)
+def test_the_last_word_of_a_case_is_whole(scratch, printed, last):
+    job = SimpleNamespace(record=scratch / "a.json")
+    words_of(job).write_text(printed, encoding="utf-8")
+    assert last_word(job) == last
 
 
 def test_a_script_without_a_guard_does_not_start_campaigns_in_campaigns(scratch):

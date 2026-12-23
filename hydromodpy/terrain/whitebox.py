@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from hydromodpy.errors import TerrainError
+from hydromodpy.events import detail
 from hydromodpy.terrain.dem import DEM_NODATA, Raster
 from hydromodpy.terrain.engine import Engine
 
@@ -119,8 +120,8 @@ def _dem_back(raster: Raster) -> Raster:
     return Raster(values, raster.transform, raster.crs, raster.nodata)
 
 
-def _depression(tool: str, source: Path, target: Path, options: dict[str, object]) -> None:
-    """Run a depression tool in a child interpreter, again if it lost the race."""
+def _in_child(tool: str, source: Path, target: Path, options: dict[str, object]) -> None:
+    """Run a tool in a child interpreter, again if it lost the race. What it prints goes to the log."""
     command = [sys.executable, "-P", "-c", _CHILD, tool, str(source), str(target)]
     command.append(json.dumps(options))
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -128,6 +129,8 @@ def _depression(tool: str, source: Path, target: Path, options: dict[str, object
             command, capture_output=True, text=True, errors="replace", check=False
         )
         if done.returncode == 0:
+            if words := " ".join(done.stdout.replace("*", "").split()):
+                detail(f"Whitebox {tool}: {words}")
             return
         message = done.stderr.strip()
         if RACE_SIGNATURE not in message or attempt == MAX_ATTEMPTS:
@@ -158,7 +161,7 @@ def _open_edges(dem: Raster, tool: str, options: dict[str, object], work: Path) 
     a, b, c, d, e, f = dem.transform
     wide = Raster(padded, (a, b, c - a - b, d, e, f - d - e), dem.crs, nodata)
     with _scratch(work) as folder:
-        _depression(tool, _write(folder / "ring.tif", wide), folder / "out.tif", options)
+        _in_child(tool, _write(folder / "ring.tif", wide), folder / "out.tif", options)
         inner = _read(folder / "out.tif", dem)
     return Raster(inner.values[1:-1, 1:-1], dem.transform, dem.crs, inner.nodata)
 
@@ -184,7 +187,7 @@ def condition(
         done = _open_edges(dem, "fill_depressions", {}, work)
     elif method == "breach":
         with _scratch(work) as folder:
-            _depression(
+            _in_child(
                 "breach_depressions_least_cost",
                 _write(folder / "dem.tif", dem),
                 folder / "out.tif",
@@ -225,17 +228,18 @@ def accumulation(pointer: Raster, work: Path, units: str = "cells", log: bool = 
         raise TerrainError(
             f"accumulation units {units!r} are not cells or m2. Pick one", code="E1001"
         )
-    return _run(
-        "d8_flow_accum",
-        pointer,
-        work,
-        pointer,
-        out_type="cells" if units == "cells" else "catchment area",
-        log_transform=log,
-        clip=False,
-        input_is_pointer=True,
-        esri_pntr=False,
-    )
+    options = {
+        "out_type": "cells" if units == "cells" else "catchment area",
+        "log_transform": log,
+        "clip": False,
+        "input_is_pointer": True,
+        "esri_pntr": False,
+    }
+    # in a child: on a pointer, the tool prints on the standard output of its process
+    with _scratch(work) as folder:
+        source = _write(folder / "pointer.tif", pointer)
+        _in_child("d8_flow_accum", source, folder / "out.tif", options)
+        return _read(folder / "out.tif", pointer)
 
 
 def streams(accumulation_cells: Raster, threshold: float, work: Path) -> Raster:

@@ -13,7 +13,6 @@ times ``F = mean(Q_gauge) / mean(R + Q_runoff)`` over common days.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, replace
 from datetime import date
 
@@ -22,6 +21,7 @@ import numpy as np
 from hydromodpy.data.climate import ClosureOptions
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.soil_columns import cell_weights
 from hydromodpy.time import TimeAxis, covers, mean_on_periods
@@ -113,7 +113,7 @@ def on_periods(
             "extend the record, narrow the window, or set [run] outside_record to 'warn' or 'ignore'"
         )
         if policy == "warn":
-            warnings.warn(msg, UserWarning, stacklevel=2)
+            warn(msg)
         else:
             raise DataError(msg, code="E206")
     return mean_on_periods(time, stamps, values)

@@ -18,7 +18,6 @@ drain to it, plus its share of the runoff of the land. Units: heads and stages i
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -27,6 +26,7 @@ import numpy as np
 
 from hydromodpy.budget import RELEASE_TERMS, SURFACE_TERMS, release_per_cell
 from hydromodpy.errors import NotFoundError, ResultsError
+from hydromodpy.events import warn
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.grid import Grid, locate
 from hydromodpy.model import Model
@@ -493,7 +493,7 @@ def score_run(
     refuse_metric(metric, variable, measured.step_days)
     pairs = measured.against(values)
     if pairs.size < measured.size:
-        warnings.warn(
+        warn(
             f"{run.name} gives no {variable} on {measured.size - pairs.size} of the "
             f"{measured.size} observed steps, as in a dry cell, and the score leaves them out",
             stacklevel=3,

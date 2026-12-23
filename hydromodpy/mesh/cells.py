@@ -14,12 +14,12 @@ that position and `annotate_side_cells` states it.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
 
 from hydromodpy.errors import MeshError
+from hydromodpy.events import warn
 from hydromodpy.grid import (
     Geometry,
     Grid,
@@ -97,10 +97,9 @@ def side_cells(grid: Grid, side: str) -> np.ndarray:
     if centred.size:
         return centred
     if touching.size:
-        warnings.warn(
+        warn(
             f"no cell of the mesh is centred on {side}, the {touching.size} cells with a "
             "face on it carry it instead",
-            stacklevel=2,
         )
     return touching
 

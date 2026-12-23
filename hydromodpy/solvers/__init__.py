@@ -66,6 +66,7 @@ from pydantic import BaseModel, Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
+from hydromodpy.events import doing, note
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
 from hydromodpy.model.initial import CyclicStart, HeadRule, PriorState, SteadyStart
@@ -407,7 +408,7 @@ def _check_upstream(s: ModuleType, transport: str, upstream: tuple) -> None:
 def play(sim: Sim, on_step=None, forcing=None) -> Sim:
     """Run a built simulation. `forcing` is a function that sets forcings at each step."""
     s = _module_of_sim(sim)
-    with sim.call.clock.span("solve"):
+    with doing(sim.call, "solve"):
         if forcing is None:
             return s.run(sim, on_step)
         if not getattr(s, "FORCINGS", ()):
@@ -460,7 +461,8 @@ def solve(
     ):
         sim = s.rerun(previous, model, call)
     if sim is None:
-        with call.clock.span("build"):
+        with doing(call, "build"):
+            note(name_of(s) if label is None else f"{name_of(s)}, {label}")
             named = {"label": label} if s.KIND == "transport" else {}
             sim = s.build(model, options, call, upstream, **named)
     sim.solver = s

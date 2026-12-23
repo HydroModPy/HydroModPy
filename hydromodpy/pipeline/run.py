@@ -30,6 +30,7 @@ from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
 from hydromodpy.errors import HmpError, PipelineError, SolverError
+from hydromodpy.events import count, detail, doing, logged, note
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
@@ -45,13 +46,14 @@ from hydromodpy.pipeline.prepare import (
     time_of,
     transports_of,
 )
-from hydromodpy.pipeline.record import keep_solver, record, write_profile
+from hydromodpy.pipeline.record import keep_solver, last_lines, record, write_profile
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.runs.export import export, reaches
 from hydromodpy.runs.folder import (
     RunFolder,
     beat,
     fail,
+    log_of,
     open_run,
     reopen,
     same_solution,
@@ -120,6 +122,7 @@ def run(
     on_step: Callable[[StepView], None] | None = None,
     forcing: Callable | None = None,
     draw: bool = True,
+    show: bool = False,
     undelivered: list[Exception] | None = None,
 ) -> Run:
     """Play a project and give its run, under `runs/` of `call.root`.
@@ -130,22 +133,30 @@ def run(
     `on_step` sees each step of the flow as it ends. `forcing` sets the recharge, the wells or the
     lake runoff at the start of each step (`solvers/forcing.py`), and what it set is kept too.
     A project cut in windows gives its last window, and `Run.chain` gives them all.
+    `show` draws the steps on the terminal as `hmp run` does. The log `logs/run.log` is always there.
     `draw=False` leaves the figures of the project to the caller. A delivery that fails is raised
     at the end; a caller that still has work to do collects it in `undelivered` and raises it.
     """
-    call = shared_time(project.call(call))
+    call = shared_time(project.call(call, show=show))
     asked = Asked(model, force, resume, on_step, forcing)
     if project.run.chunk is None:
         done, _ = _play(project, call, asked, project.run.name)
     else:
         done = _play_windows(project, call, asked)
     failed: list[Exception] = []
-    for request in project.export:
-        parts = [part for part in done.chain() if reaches(part, request.time, request.period)]
-        for part in parts or [done]:
-            export(part, request, call, undelivered=failed)
-    if draw:
-        draw_run(project.figures, done)
+    # the seal is there already, and the log goes on: it is no part of it
+    with logged(call, log_of(done.path)) as call:
+        if project.export:
+            with doing(call, "export"):
+                files = []
+                for k, request in enumerate(project.export):
+                    count(k, len(project.export), f"{k} of {len(project.export)} exports")
+                    held = [p for p in done.chain() if reaches(p, request.time, request.period)]
+                    for part in held or [done]:
+                        files += export(part, request, call, undelivered=failed)
+                note(f"files: {len(files)}")
+        if draw:
+            draw_run(project.figures, done, call)
     _hand_over(failed, undelivered)
     return done
 
@@ -238,6 +249,22 @@ def _play(
     """One run folder, from its claim to its seal. Give the run, and what was prepared."""
     root = Path(call.root)
     folder = reopen(root, name) if asked.resume else open_run(root, name)
+    with logged(call, log_of(folder.path)) as call:
+        part = "" if window is None else f", window {window.index} of {window.count}"
+        note(f"run {folder.name}{part}")
+        detail(f"run_id {folder.run_id}, attempt {folder.attempt}, in {folder.path}")
+        return _fill(folder, project, call, asked, window, prepared)
+
+
+def _fill(
+    folder: RunFolder,
+    project: ProjectBase,
+    call: Call,
+    asked: Asked,
+    window: Window | None,
+    prepared: Prepared | None,
+) -> tuple[Run, Prepared]:
+    """The work of `_play` in the folder it claimed."""
     call = dataclasses.replace(
         call,
         stop_flag=call.stop_flag or stop_flag_of(folder.path),
@@ -270,6 +297,7 @@ def _play(
                 raise
         if twin is not None and not asked.resume:
             withdraw(folder)
+            note(f"the same solution is in {twin.name}, nothing is solved")
             return open_folder(twin), prepared
         prepared = prepared if prepared.model is not None else prepare_model(prepared)
         solved = dataclasses.replace(prepared, model=model_to_solve(prepared, asked, window))
@@ -278,11 +306,14 @@ def _play(
         write_readme(folder.path, folder.name, project.study)
         write_profile(folder, call.clock)
         folder.facts |= asked.facts
-        seal(folder)
+        with doing(call, "seal"):
+            seal(folder)
     except BaseException as error:
         for work, label in works:
             # a failed run keeps the files of its solvers, the listing says why it failed
             kept = keep_solver(folder, work, keep=True, label=label)
+            if isinstance(error, HmpError) and (words := last_lines(kept)):
+                note(words)
             if kept is not None and isinstance(error, HmpError):
                 error.message = error.message.replace(str(work), str(kept))
         if folder.path.is_dir():
@@ -443,7 +474,7 @@ def _solve_and_record(folder: RunFolder, prepared: Prepared, works: list, asked:
         applied = None if built.folder is None else built.folder / APPLIED_FORCING
         if applied is not None and applied.is_file():
             shutil.copy2(applied, folder.path / APPLIED_FORCING)
-    with call.clock.span("record"):
+    with doing(call, "record"):
         source = asked.facts.get("calibration") or asked.facts.get("trial") or {}
         store = record(folder, prepared, flow, source.get("fitted", ()))
         if asked.scores is not None:
@@ -455,7 +486,7 @@ def _solve_and_record(folder: RunFolder, prepared: Prepared, works: list, asked:
         )
         works.append((one.folder, label))
         one = play(one)
-        with call.clock.span("record"):
+        with doing(call, "record"):
             read(one, store)
     while works:
         work, label = works.pop()

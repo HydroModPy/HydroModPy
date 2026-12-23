@@ -6,7 +6,6 @@ model reads and nobody wrote is refused at load by `model/data_reads.py`.
 
 from __future__ import annotations
 
-import warnings
 from copy import copy
 from functools import cache
 from pathlib import Path
@@ -14,6 +13,7 @@ from typing import Annotated, Union, get_args
 
 from pydantic import BaseModel, Field, create_model
 
+from hydromodpy.events import warn
 from hydromodpy.options import Options, classes_of, entry_annotation
 from hydromodpy.registry import with_plugins
 
@@ -66,11 +66,10 @@ def _plugin_options() -> dict[str, list[type[Options]]]:
         if kind:
             found.setdefault(kind, []).append(options)
         else:
-            warnings.warn(
+            warn(
                 f"plugin data source {key!r} cannot be named in a project: give the function "
                 "an options class in `.options`, with source: Literal[<name>], and name the "
                 "entry point <kind>_<name>",
-                stacklevel=2,
             )
     return found
 

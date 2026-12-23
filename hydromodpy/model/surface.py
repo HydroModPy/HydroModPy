@@ -6,12 +6,12 @@ where it sits. A cell without data holds the nodata sentinel of the frame, or Na
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
 
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import warn
 from hydromodpy.terrain.dem import Site
 
 
@@ -165,11 +165,10 @@ def raster_bottom(
         )
     if n_capped:
         worst = float(np.max((bottom - ceiling)[capped]))
-        warnings.warn(
+        warn(
             f"the substratum raster sits within min_thickness={float(min_thickness):g} m of the "
             f"top on {n_capped} of the {n_cells} cells of the domain, up to {worst:.3g} m above "
             "top - min_thickness, so those cells are lowered to top - min_thickness",
-            stacklevel=2,
         )
     bottom = np.where(np.isfinite(bottom), np.minimum(bottom, ceiling), ceiling)
     return np.where(cells, bottom, nodata)

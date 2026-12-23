@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import csv
 import json
-import warnings
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 
 from hydromodpy.errors import MeshError, NotFoundError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.inputs import Triangulation
 
@@ -132,11 +132,10 @@ def _check_triangulation(vertices: np.ndarray, triangles: np.ndarray, *, source:
 
     pairs = cKDTree(points).query_pairs(tolerance, output_type="ndarray")
     if len(pairs):
-        warnings.warn(
+        warn(
             f"{source}: {len(pairs)} pairs of vertices lie within {tolerance:.3g} m of each "
             f"other, first at {_coordinates(points[pairs[:, 0]])}. Two cells that meet there "
             "share no face, so no flow crosses between them.",
-            stacklevel=2,
         )
 
     edges = np.sort(cells[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import re
 import subprocess
 import sys
 import time
@@ -36,6 +37,7 @@ from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.sites import SitesOptions
 from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
+from hydromodpy.events import count, doing, note, warn
 from hydromodpy.pipeline.figures import draw_asked
 from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
@@ -47,6 +49,9 @@ from .sites import SITE, points_of, read, table, values_of, write
 
 INSIDE = "HMP_CAMPAIGN_CASE"
 """Set in the environment of a case, so a script that starts a campaign when it is loaded is refused."""
+
+TELL_S = 0.5
+"""Seconds between two looks at what the running cases print."""
 
 STOP_S = 20.0
 """How long a stopped case may take to close its run before it is killed."""
@@ -250,18 +255,37 @@ def _start(job: Job) -> subprocess.Popen:
     folders = [job.case.function.folder] if job.case.function is not None else []
     path = os.pathsep.join([*folders, *(p or str(Path.cwd()) for p in sys.path)])
     job.record.unlink(missing_ok=True)
-    process = subprocess.Popen(
-        [sys.executable, "-c", "from hydromodpy.campaign.case import main; main()"],
-        stdin=subprocess.PIPE,
-        env={**os.environ, **ONE_THREAD, INSIDE: job.name, "PYTHONPATH": path},
-        **group_options(),
-    )
+    words = words_of(job)
+    words.parent.mkdir(parents=True, exist_ok=True)
+    with words.open("wb") as file:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "from hydromodpy.campaign.case import main; main()"],
+            stdin=subprocess.PIPE,
+            stdout=file,
+            stderr=file,
+            env={**os.environ, **ONE_THREAD, INSIDE: job.name, "PYTHONPATH": path},
+            **group_options(),
+        )
     try:
         pickle.dump(job, process.stdin)
         process.stdin.close()
     except BrokenPipeError:  # it died while starting: its exit code says so
         pass
     return process
+
+
+def words_of(job: Job) -> Path:
+    """The file of all a case prints: its steps, and the last words of a process that dies."""
+    return job.record.with_suffix(".log")
+
+
+def last_word(job: Job) -> str:
+    """The last line a case printed, without the date that a line of its steps starts with."""
+    try:
+        last = words_of(job).read_text(errors="replace").strip().rpartition("\n")[2]
+    except OSError:
+        return ""
+    return re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ", "", last)
 
 
 def _stop(processes: list[subprocess.Popen]) -> None:
@@ -283,6 +307,7 @@ def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callabl
     room = _available_bytes()
     size = campaign.memory_per_case or 0.0
     running: dict[str, tuple[subprocess.Popen, Job]] = {}
+    told = 0.0
     try:
         while waiting or running:
             check_stop(call)
@@ -300,11 +325,18 @@ def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callabl
                 record = record_of(job) or {
                     "run": job.name,
                     "status": "failed",
-                    "error": f"the process of the case died with code {process.returncode}",
+                    "error": f"the process of the case died with code {process.returncode}, its last "
+                    f"line is {last_word(job)!r}, see {words_of(job)}",
                 }
                 if campaign.memory_per_case is None:
                     size = max(size, (record.get("peak_mb") or 0.0) * 2**20)
                 ended(job, record)
+            if time.monotonic() - told > TELL_S:
+                told = time.monotonic()
+                over = len(pending) - len(waiting) - len(running)
+                now = [f"{job.name:<16} {last_word(job)}" for _, job in running.values()]
+                text = f"{over} of {len(pending)} cases"
+                count(over, len(pending), text, under="\n".join(now))
             time.sleep(0.05)
     finally:
         _stop([process for process, _ in running.values()])
@@ -395,10 +427,16 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
     def ended(job: Job, record: dict) -> None:
         done[job.name] = record
         written(campaign, done)
+        if record["status"] in ("failed", "stopped"):
+            warn(f"{record['run']}: {record['error']}")
         if on_case is not None:
             on_case(record)
 
-    _play_all(campaign, [job for job in campaign.jobs if job.name not in done], call, ended)
+    pending = [job for job in campaign.jobs if job.name not in done]
+    with doing(call, "cases"):
+        _play_all(campaign, pending, call, ended)
+        lost = sum(done[job.name]["status"] in ("failed", "stopped") for job in pending)
+        note(f"played: {len(pending)}, failed: {lost}, done before: {len(done) - len(pending)}")
     frame = written(campaign, done)
     draw_asked(campaign.figures, "sites", frame, campaign.root / "campaigns" / campaign.name)
     undrawn = [r for r in done.values() if r["status"] == "completed" and r.get("error")]

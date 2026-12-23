@@ -13,7 +13,6 @@ HORIZONTAL through the bank (band `belev`-`telev`, flow length `connlen`, face w
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +22,7 @@ import numpy as np
 from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, edge_ids, geometry, neighbours
 from hydromodpy.model.barriers import Leakance, WallOptions
 from hydromodpy.model.boundaries import check_series
@@ -583,11 +583,9 @@ def lake_runoff_areas(
     if len(lake_ids) == 1:
         return {lake_ids[0]: land_area}
     if pointer is None or any(lake_id not in polygons for lake_id in lake_ids):
-        warnings.warn(
+        warn(
             "no D8 pointer or polygon to give each lake its drainage area: the basin runoff "
             f"is split evenly between {len(lake_ids)} lakes",
-            UserWarning,
-            stacklevel=2,
         )
         return dict.fromkeys(lake_ids, land_area / len(lake_ids))
     areas = lake_catchments(pointer, {i: polygons[i] for i in lake_ids}, [watershed])

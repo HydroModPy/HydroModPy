@@ -22,7 +22,6 @@ Reference: Zheng and Bennett (2002), Applied contaminant transport modeling, Wil
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Literal
@@ -31,6 +30,7 @@ import numpy as np
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from hydromodpy.errors import SolverError
+from hydromodpy.events import warn
 from hydromodpy.model import Model
 from hydromodpy.options import Options
 from hydromodpy.time import lengths
@@ -76,11 +76,9 @@ def porosity_of(porosity: float | None, model: Model, transport: str) -> np.ndar
         return np.full(model.column.botm.shape, float(porosity))
     require_porosity(porosity, model, transport)
     active = np.asarray(model.column.idomain) > 0
-    warnings.warn(
+    warn(
         f"[transport.{transport}] has no porosity, so the specific yield is used: it is smaller "
         "than the porosity, and the water ages come out too young",
-        UserWarning,
-        stacklevel=2,
     )
     return np.where(active, model.Sy, 1.0)  # an inactive cell holds no water, any value goes
 
@@ -171,11 +169,9 @@ def warn_if_all_decays(options: SoluteOptions, model: Model) -> None:
         return
     half_lives = decay_per_s(options) * float(lengths(model.time).sum()) / np.log(2.0)
     if half_lives > SPENT_AFTER_HALF_LIVES:
-        warnings.warn(
+        warn(
             f"the run lasts {half_lives:.0f} half-lives of the solute, so nothing is left of "
             'it; decay_rate is a rate per time, for example "0.5 1/day"',
-            UserWarning,
-            stacklevel=2,
         )
 
 

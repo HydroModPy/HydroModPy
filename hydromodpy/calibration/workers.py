@@ -50,13 +50,16 @@ class _Process:
     def __init__(self, folder: Path, opening: Callable[[Path], Any]) -> None:
         self.folder = folder  # where its solvers write, deleted with it
         self.near: Any = None  # what its last call was about
+        self.words = folder.with_suffix(".txt")  # what it prints: the terminal is for the display
+        self.words.parent.mkdir(parents=True, exist_ok=True)
         key = secrets.token_bytes(16)
-        with Listener(authkey=key) as door:
+        with Listener(authkey=key) as door, self.words.open("wb") as words:
             path = os.pathsep.join(p or str(Path.cwd()) for p in sys.path)
             self.process = subprocess.Popen(
                 [sys.executable, "-c", "from hydromodpy.calibration.workers import main; main()"],
                 stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
+                stdout=words,
+                stderr=words,
                 env={**os.environ, **ONE_THREAD, "PYTHONPATH": path},
                 **group_options(),
             )
@@ -243,8 +246,10 @@ class Workers:
         except (EOFError, OSError):
             self._drop(process)
             code = process.process.returncode
+            last = process.words.read_text(errors="replace").strip().rpartition("\n")[2]
             raise CalibrationError(
-                f"the process of the trial died with code {code}, the model may need more memory",
+                f"the process of the trial died with code {code}, {last or 'without a word'}: the "
+                "model may need more memory",
                 code="E600",
             ) from None
         except BaseException:

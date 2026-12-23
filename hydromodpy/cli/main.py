@@ -19,14 +19,21 @@ import sys
 import types
 import warnings
 from collections.abc import Callable
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
 from hydromodpy.call import LOCKFILE_NAME, MAX_DOWNLOAD_BYTES, Bounds, Call, Clock, profile_table
 from hydromodpy.errors import HmpError, exit_code_for
+from hydromodpy.events import heard, tell
+from hydromodpy.screen import Screen, display, print_error, print_facts
 
 OUTPUT_FORMS = ("table", "json", "csv")
 """The forms `printed` writes."""
+
+WITH_LOGO = ("run", "calibrate", "campaign")
+"""The verbs that open with the logo: the long ones."""
 
 
 # -- from a signature to options --------------------------------------------------------------
@@ -76,6 +83,9 @@ def _add_common(parser: argparse.ArgumentParser, takes_call: bool) -> None:
         "-o", "--output", choices=OUTPUT_FORMS, default="table", help="form of the result"
     )
     common.add_argument("-q", "--quiet", action="store_true", help="print the errors only")
+    common.add_argument(
+        "-v", "--verbose", action="store_true", help="print every line of the log, draw nothing"
+    )
     common.add_argument(
         "--debug", action="store_true", help="print the whole traceback of an error"
     )
@@ -147,6 +157,7 @@ def _call_of(args: argparse.Namespace) -> Call:
         bounds=Bounds(hosts, roots, args.max_download_bytes, seconds=args.seconds),
         lock=root / LOCKFILE_NAME if args.frozen else None,
         clock=Clock(on=args.profile),
+        listeners=() if args.quiet else (display(plain=args.verbose),),
     )
 
 
@@ -176,9 +187,15 @@ def printed(result: Any, form: str) -> str:
     return "\n".join(map(str, result)) if isinstance(result, list) else str(result)
 
 
-def _say_a_warning(message, category, filename, lineno, file=None, line=None) -> None:
-    """A warning as one line, without the source it came from."""
-    print(f"warning: {message}", file=sys.stderr)
+def _say_a_warning(message, category, filename, lineno, file=None, line=None, *, quiet=False):
+    """A Python warning, of a library for instance: told to the run that plays, else one line.
+
+    A user can do nothing about the old names a library uses, so these are not drawn. Python
+    hides them, but flopy asks for all of them, in the whole process, when it is imported.
+    """
+    old = issubclass(category, (DeprecationWarning, PendingDeprecationWarning))
+    if not (tell("detail" if old else "warning", str(message)) or old or quiet):
+        print(f"warning: {message}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -202,22 +219,31 @@ def main(argv: list[str] | None = None) -> int:
         except SystemExit as exit_request:  # `-V` and a bad usage print themselves
             return int(exit_request.code or 0)
         debug = args.debug
+        listening = nullcontext()
+        if args.quiet:
+            warnings.showwarning = partial(_say_a_warning, quiet=True)
         verb = VERBS[args.verb]
         given = {k: getattr(args, k) for k in inspect.signature(verb).parameters if k != "call"}
         given = {k: v for k, v in given.items() if v is not None}
         if "call" in inspect.signature(verb).parameters:
             given["call"] = _call_of(args)
-        with terminate_as_interrupt():
+            for screen in given["call"].listeners:
+                if isinstance(screen, Screen):
+                    screen.logo = args.verb in WITH_LOGO
+            listening = heard(given["call"])
+        with terminate_as_interrupt(), listening:
             result = verb(**given)
         if not args.quiet:
-            print(printed(result, args.output))
+            text = printed(result, args.output)
+            is_facts = isinstance(result, dict) and args.output == "table"
+            print_facts(text) if is_facts else print(text)
         if getattr(args, "profile", False):
             print(profile_table(given["call"].clock).to_string(index=False), file=sys.stderr)
         return 0
     except (HmpError, KeyboardInterrupt, OSError) as error:
         if debug:
             raise
-        print(error or "stopped", file=sys.stderr)
+        print_error(str(error) or "stopped", tuple(getattr(error, "__notes__", ())))
         return exit_code_for(error)
 
 

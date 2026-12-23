@@ -47,7 +47,6 @@ import hashlib
 import os
 import re
 import threading
-import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -56,6 +55,7 @@ from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
+from hydromodpy.events import warn
 from hydromodpy.mesh.quality import NONORTHOGONALITY_LIMIT_DEG, nonorthogonality_summary
 from hydromodpy.model import Model
 from hydromodpy.model import column as columns
@@ -450,21 +450,19 @@ def tensor_is_tilted(model: Model) -> bool:
 def warn_of_a_wrong_tensor(model: Model, xt3d: bool) -> None:
     """Warn of the two cases where MODFLOW 6 gives a K tensor a flow that is off."""
     if not xt3d and tensor_needs_xt3d(model):
-        warnings.warn(
+        warn(
             "xt3d = false with a K tensor that is tilted or off the cell faces: the "
             "heads are off by a share of the drawdown that refinement does not reduce, remove "
             "the option",
-            UserWarning,
             stacklevel=3,
         )
     ratio = raised_ratio(model).max()
     if tensor_is_tilted(model) and model.column.botm.shape[0] > 1 and ratio > 1.0:
-        warnings.warn(
+        warn(
             "the K tensor is tilted and the thickness of the first layer varies: MODFLOW 6 reads "
             f"this layer up to {ratio:.2g} times too thick, so the vertical head differences are "
             "too large (at 20 degrees, 8 % of the head rise for a ratio of 3 and 20 % for 7); give "
             "the first layer one thickness",
-            UserWarning,
             stacklevel=3,
         )
 

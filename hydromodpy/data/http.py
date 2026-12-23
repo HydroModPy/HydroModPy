@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from hydromodpy.call import Call, OutOfBounds, host_key, require_host
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import count
 
 RETRIES = 4
 BACKOFF_S = 0.5
@@ -391,6 +392,7 @@ def download(
                     code="E205",
                 )
             digest, total = hashlib.sha256(), 0
+            size = int(resp.headers.get("Content-Length") or 0)
             try:
                 with partial.open("wb") as sink:
                     for chunk in resp.iter_content(chunk_size=CHUNK):
@@ -403,6 +405,8 @@ def download(
                             )
                         sink.write(chunk)
                         digest.update(chunk)
+                        of = f" of {size / 1e6:.0f}" if size else ""
+                        count(total, size, f"{total / 1e6:.0f}{of} MB")
             except BaseException as error:
                 partial.unlink(missing_ok=True)
                 import requests

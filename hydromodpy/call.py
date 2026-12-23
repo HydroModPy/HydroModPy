@@ -32,6 +32,26 @@ TIMEOUT_S = 30.0
 """Delay of one network request."""
 
 
+@dataclass(frozen=True)
+class Event:
+    """One thing a run says, told to each listener of its call. The functions of `events.py` make them.
+
+    `kind` is start, end, failed or stopped for a step, else count, note, detail, warning or error.
+    """
+
+    kind: str
+    step: str  # the open steps joined by "/", as in the profile, empty outside of them
+    since: float  # time.perf_counter() at which the step started
+    text: str = ""
+    done: float = 0.0  # of a count
+    total: float | None = None  # of a count, None when nobody knows it
+    under: str = ""  # of a count, lines about what runs now, for a display only
+
+
+Listener = Callable[[Event], bool]
+"""What hears a run. It gives True when a person reads it now, see `events.py`."""
+
+
 class StopRequested(KeyboardInterrupt):
     """A stop asked through the stop flag. It unwinds the stack like Ctrl-C."""
 
@@ -282,6 +302,7 @@ class Call:
     `stop_flag` is read at every step: its presence stops the run. `pulse` is called at the
     same places, so a run says it is alive. `work` is the folder the solvers write in, another
     one for each process of a calibration, so what a killed process leaves is found and deleted.
+    `listeners` hear what the run says, see `events.py`. They stay in this process.
     """
 
     root: Path
@@ -293,6 +314,11 @@ class Call:
     pulse: Callable[[], None] | None = field(default=None, repr=False)
     deadline: float | None = None  # time.monotonic() at which `bounds.seconds` is used up
     work: Path | None = None  # where the solvers write, `<root>/.hmp/work` when None
+    listeners: tuple[Listener, ...] = field(default=(), repr=False)
+
+    def __getstate__(self) -> dict:
+        # a display or an open log does not travel to another process
+        return self.__dict__ | {"listeners": ()}
 
     @classmethod
     def local(

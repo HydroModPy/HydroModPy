@@ -45,6 +45,7 @@ from hydromodpy.call import Call, Clock
 from hydromodpy.config.load import document_at, keys_of, laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.errors import CalibrationError, ConfigError, SolverError
+from hydromodpy.events import Warnings, doing
 from hydromodpy.io import sha256_file, sha256_value
 from hydromodpy.model import Model, changed
 from hydromodpy.model.properties import KINDS, PROPERTY_IDS, properties_of, zone_values
@@ -249,6 +250,7 @@ class Brief:
     doubts: list[str]  # what is wrong with the measurements, in words
     windows: list[tuple[str, str]]  # the days compared, first and last
     cells: int
+    warnings: list[str]  # what the site, the data and the model said
 
 
 def prepare_case(
@@ -264,7 +266,8 @@ def prepare_case(
     project = project_of(document)
     targets = {name: options.targets[name] for name in phase.targets}
     doubts = check_the_exits(targets, keys.values(), project.model)
-    call = dataclasses.replace(call, work=bench.folder)
+    said = Warnings()
+    call = dataclasses.replace(call, work=bench.folder, listeners=(said,))
     window = project.run.model_dump(mode="json", include={"start", "end"})
     estimates = project.model.recharge_estimates
     asked = [project.site, project.data, *([estimates] if estimates is not None else [])]
@@ -319,6 +322,7 @@ def prepare_case(
         ],
         _windows(targets, phase, options, prepared.model),
         int(prepared.grid.n_cells),
+        list(said),
     )
 
 
@@ -433,6 +437,7 @@ class Played:
 
     score: Score
     clock: dict[str, list]  # path -> [count, total_s, max_s], see `call.Clock`
+    warnings: list[str]
 
 
 def play_trial(
@@ -452,15 +457,15 @@ def play_trial(
     case = _case_at(bench, place)
     for held in [k for k in bench.kept if k[0] == place and k[1] not in (worth or ())]:
         _forget(bench, bench.kept.pop(held))
-    clock = Clock()
+    clock, said = Clock(), Warnings()
     call = case.prepared.call
     bounds = call.bounds if limit_s is None else dataclasses.replace(call.bounds, seconds=limit_s)
-    call = dataclasses.replace(call, clock=clock, bounds=bounds)
+    call = dataclasses.replace(call, clock=clock, bounds=bounds, listeners=(said,))
     written = {case.keys[name]: value for name, value in values.items()} | dict(changes or {})
-    with clock.span("trial"):
+    with doing(call, "trial"):
         prepared = _of_trial(case, written, call)
         if not case.ready.solves:
-            return Played(score(case.ready, prepared.model, None), clock.totals)
+            return Played(score(case.ready, prepared.model, None), clock.totals, said)
         sim = _flow(bench, place, prepared)
         if worth is not None and not changes:
             bench.kept[place, mark_of(values)] = sim
@@ -472,7 +477,7 @@ def play_trial(
             for rows in catchment_rows(store.tables, store.time, prepared.model):
                 store.write_table("timeseries", rows)
             found = score(case.ready, prepared.model, outputs_of_store(store))
-    return Played(found, clock.totals)
+    return Played(found, clock.totals, said)
 
 
 def _writes(section: str, written: Collection[str]) -> bool:

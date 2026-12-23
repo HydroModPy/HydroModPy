@@ -18,7 +18,6 @@ Hub'Eau host, the catchment area is compared with the one its gauge publishes.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 
@@ -31,6 +30,7 @@ from hydromodpy.data.recharge import RechargeData
 from hydromodpy.data.source import Loaded, Request, StationSearch, Window, over_mask
 from hydromodpy.data.stations import check_gauge_area
 from hydromodpy.errors import ConfigError, DataError, HmpError
+from hydromodpy.events import note, warn
 from hydromodpy.model.climate import (
     Gridded,
     VolumeClosure,
@@ -116,6 +116,7 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     # the maps of the domain first, then the dated series
     for variable in sorted(kinds, key=lambda kind: kind not in TERRAIN_DATA):
         section = getattr(data, variable)
+        note(f"reading {variable}")
         if variable == "dem":
             # the site step already loaded the DEM: its raster is recorded as is
             loaded["dem"] = Loaded(
@@ -181,6 +182,7 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     compared = None
     if estimates is not None and estimates.compare_loaded:
         compared = {v: loaded.pop(v) for v in ("recharge", "runoff") if v in loaded}
+    note(", ".join(kinds) or "nothing to load")
     return DataStep(loaded, kinds, closure, compared)
 
 
@@ -487,4 +489,4 @@ def _check_the_gauge(options, site: Site, loaded: dict[str, Loaded], call: Call)
 
 
 def _warn(message: str) -> None:
-    warnings.warn(message, UserWarning, stacklevel=3)
+    warn(message, stacklevel=3)

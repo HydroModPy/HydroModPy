@@ -12,12 +12,13 @@ A figure that fails never touches the numbers. It gives a warning, or an error w
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 from typing import Any, Literal
 
+from hydromodpy.call import Call
 from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.errors import DisplayError, HmpError
+from hydromodpy.events import count, doing, note, warn
 from hydromodpy.runs.export import reaches
 from hydromodpy.runs.run import Run
 
@@ -32,7 +33,9 @@ def draw_asked(
     from hydromodpy.figures.request import draw, subject_of, write
 
     files = []
-    for name, table in asked.draw.items():
+    for k, (name, table) in enumerate(asked.draw.items()):
+        note(name)
+        count(k, len(asked.draw), f"{k} of {len(asked.draw)} figures")
         figure = table.get("figure", name)
         if subject_of(figure) != kind:
             continue
@@ -43,11 +46,11 @@ def draw_asked(
             failure = _failure(name, error)
             if asked.on_error == "raise":
                 raise failure from error
-            warnings.warn(str(failure), UserWarning, stacklevel=2)
+            warn(str(failure))
     return files
 
 
-def draw_run(asked: FiguresOptions, done: Run) -> None:
+def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
     """Draw the figures of a complete run. In a run cut in windows, each draws the times it holds."""
     if not asked.draw:
         return
@@ -59,8 +62,12 @@ def draw_run(asked: FiguresOptions, done: Run) -> None:
             held[-1] = table  # no window holds the date: the last one says so
         for tables, one in zip(drawn, held, strict=True):
             tables |= {} if one is None else {name: one}
-    for part, tables in zip(parts, drawn, strict=True):
-        draw_asked(asked.model_copy(update={"draw": tables}), "run", part, part.path / "figures")
+    with doing(call, "figures"):
+        files = []
+        for part, tables in zip(parts, drawn, strict=True):
+            held = asked.model_copy(update={"draw": tables})
+            files += draw_asked(held, "run", part, part.path / "figures")
+        note(f"files: {len(files)}")
 
 
 def _within(part: Run, table: dict[str, Any]) -> dict[str, Any] | None:

@@ -13,7 +13,6 @@ plan of those inputs.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from hydromodpy.call import Call
 from hydromodpy.data.lakes import lake_polygons
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, MeshError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, amend
 from hydromodpy.mesh import ENGINES, MeshOptions
 from hydromodpy.mesh.inputs import GRADED, LUMPED, MeshInputs, RasterGrid, Triangulation
@@ -350,11 +350,11 @@ def mesh_of(
     if missing:
         grid = amend(grid, notes=(*grid.notes, *missing))
     for note in note_warnings(grid.notes):
-        warnings.warn(f"mesh: {note}", UserWarning, stacklevel=2)
+        warn(f"mesh: {note}")
     # A mesh is never refused for its quality, but a cell crossing a threshold is said.
     declarations = getattr(engine, "declarations", None)
     for sentence in quality_warnings(
         quality(grid, domain=inputs.domain, declarations=declarations)
     ):
-        warnings.warn(f"mesh quality: {sentence}", UserWarning, stacklevel=2)
+        warn(f"mesh quality: {sentence}")
     return grid

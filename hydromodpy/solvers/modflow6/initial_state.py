@@ -11,12 +11,12 @@ Heads and stages are in m.
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from pathlib import Path
 
 import numpy as np
 
 from hydromodpy.call import Call, check_stop
+from hydromodpy.events import warn
 from hydromodpy.model import Model
 from hydromodpy.model.initial import (
     CyclicStart,
@@ -115,10 +115,9 @@ def cyclic_start(sim: Sim) -> SolvedState:
             break
         start = SolvedState(head=head, solver="modflow6", lake_stages=stages)
     else:
-        warnings.warn(
+        warn(
             f"the cyclic start did not settle: the head still moves by {change:.3g} m after "
             f"{cycle} cycles, for a tolerance of {strategy.tol_head_m} m; raise model.initial.cycles.max",
-            stacklevel=2,
         )
     sim.native["cyclic_spinup"] = {"settled": settled, "cycles": cycle, "max_head_diff_m": change}
     return SolvedState(head, "modflow6", stages, out.final_reach_stages(done))

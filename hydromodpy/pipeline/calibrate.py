@@ -47,6 +47,7 @@ from hydromodpy.config.load import laid_over, project_of, read
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.write import project_text, tables_of
 from hydromodpy.errors import ConfigError, NotFoundError, UsageError
+from hydromodpy.events import doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
 from hydromodpy.pipeline.figures import draw_asked, draw_run
 from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
@@ -63,7 +64,7 @@ from hydromodpy.pipeline.trial import (
     with_values,
     written_value,
 )
-from hydromodpy.runs.folder import now, stem_of
+from hydromodpy.runs.folder import log_of, now, stem_of
 from hydromodpy.runs.identity import packages, source_digest
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.run import open as open_run
@@ -90,6 +91,7 @@ def calibrate(
     parallel: int | None = None,
     keep: str | int | None = None,
     force: bool = False,
+    show: bool = False,
     on_trial: Callable[[dict], None] | None = None,
 ) -> Session:
     """Play the calibration of a project and give its session, under `sessions/` of `call.root`.
@@ -97,9 +99,10 @@ def calibrate(
     The same question asked twice gives the completed session back, unless `force`. A session that
     stopped goes on. `until` ends after this phase. `method`, `max_trials`, `seed`, `parallel` and
     `keep` replace the ones of [calibration], and of each of its phases. `on_trial` sees the line
-    of each trial as it ends. `sites` are the projects of several sites, see `campaign`.
+    of each trial as it ends, and `show` draws them on the terminal. `sites` are the projects of
+    several sites, see `campaign`.
     """
-    call = project.call(call)
+    call = project.call(call, show=show)
     options = options_of(project)
     if project.sites is not None and sites is None:
         raise ConfigError(
@@ -122,7 +125,8 @@ def calibrate(
     journal = open_journal(Path(call.root), name, question, force=force)
     if isinstance(journal, Session):
         if _same_files(journal.document):
-            _draw(project, journal)
+            note(f"the same question is answered in {journal.path.name}, nothing is solved")
+            _draw(project, journal, call)
             return journal
         journal = open_journal(Path(call.root), name, question, force=True)
     call = dataclasses.replace(call, stop_flag=call.stop_flag or stop_flag_of(journal.path))
@@ -131,7 +135,10 @@ def calibrate(
     atomic_write_text(journal.path / ".gitignore", ".hmp/\n")
     clock = Clock()
     try:
-        with Workers(options.parallel, call, open_bench) as workers:
+        with (
+            logged(call, log_of(journal.path)) as call,
+            Workers(options.parallel, call, open_bench) as workers,
+        ):
             stage = Stage(journal, call, options, tuple(cases), workers, clock, on_trial)
             _Play(stage, cases).phases(steps)
     except BaseException as error:
@@ -145,7 +152,7 @@ def calibrate(
             profile_table(clock).to_parquet(journal.path / "profile.parquet")
             call.clock.merge(clock)
     session = open_session(journal.path)
-    _draw(project, session)
+    _draw(project, session, call)
     return session
 
 
@@ -218,15 +225,16 @@ def _unknowns(
     return shared(chosen, parameters, columns)
 
 
-def _draw(project: ProjectBase, session: Session) -> None:
+def _draw(project: ProjectBase, session: Session, call: Call) -> None:
     """The figures of the runs a session kept, then the ones of the session."""
     if not project.figures.draw:
         return
     kept = [session.path.parent.parent / "runs" / name for name in session.runs()]
     for folder in kept:
         if folder.is_dir():  # a run of a former session may have been removed since
-            draw_run(project.figures, open_run(folder))
-    draw_asked(project.figures, "session", session, session.path / "figures")
+            draw_run(project.figures, open_run(folder), call)
+    with doing(call, "figures"):
+        draw_asked(project.figures, "session", session, session.path / "figures")
 
 
 def options_of(project: ProjectBase) -> CalibrationOptions:
@@ -414,7 +422,9 @@ class _Play:
     def _phase(self, phase: PhaseOptions, last: bool) -> dict:
         """Play one phase, on all the sites together or on each one."""
         parts = _search_parts(self.options, phase, self.cases)
-        briefs, places, parameters, ranges = self._ready(phase)
+        note(f"phase {phase.name}: {', '.join(phase.parameters)} on {', '.join(phase.targets)}")
+        with doing(self.stage.call, "prepare"):
+            briefs, places, parameters, ranges = self._ready(phase)
         before = next(iter(self.found.values()))  # the same keys on every site
         fitted = sorted({*before, *(self.keys[name] for name in phase.parameters)})
         weights = {s: options_of(case.project).weight for s, case in self.cases.items()}
@@ -496,6 +506,8 @@ class _Play:
                 self.stage.call,
                 near=site,
             )
+            for text in brief.warnings:
+                warn(text)
             windows = sorted({*self.seen[site], *brief.windows})
             return dataclasses.replace(brief, windows=windows), parameters
 
@@ -680,12 +692,13 @@ def promote(
     document = read(found)
     document = laid_over(with_values(document, values), set={"run.name": f"{stem}-t{trial:04d}"})
     project = project_of(document)
-    prepared = prepare_model(prepare_inputs(project, project.call(call)))
+    call = project.call(call)
+    prepared = prepare_model(prepare_inputs(project, call))
     about = {"session": session.name, "phase": phase, "trial": trial, "cost": line["cost"]}
     about["fitted"] = next(r["fitted"] for r in session.document["phases"] if r["name"] == phase)
     undelivered: list[Exception] = []
     done = record_solved(prepared, None, {"trial": about}, undelivered=undelivered)
-    draw_run(project.figures, done)
+    draw_run(project.figures, done, call)
     if undelivered:
         raise undelivered[0]
     return done

@@ -12,7 +12,6 @@ import functools
 import math
 import re
 import time
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -24,6 +23,7 @@ from pydantic import Field, field_validator, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import warn
 
 from . import http
 from .chronicles import (
@@ -843,10 +843,8 @@ def check_gauge_area(
         return None
     gap = (float(delineated_km2) - published) / published
     if abs(gap) > warn_relative_gap:
-        warnings.warn(
+        warn(
             f"catchment area disagrees with the gauge: site {site_of_station(station)} has {delineated_km2:.2f} km2 delineated against {published:.2f} km2 published, {gap:+.1%}. Check site.outlet and site.snap_window",
-            UserWarning,
-            stacklevel=2,
         )
     return gap
 

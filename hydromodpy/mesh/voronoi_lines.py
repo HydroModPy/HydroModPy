@@ -21,7 +21,6 @@ keep it consistent (`drop_segment_pair`, `remove_seed`, `remap_chain`,
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
@@ -29,6 +28,7 @@ from enum import IntEnum
 import numpy as np
 
 from hydromodpy.errors import MeshError
+from hydromodpy.events import warn
 from hydromodpy.grid import vertex_keys
 from hydromodpy.mesh.inputs import LineFamily, SizeField, sample
 
@@ -228,12 +228,10 @@ def clip_families_to_domain(
                 cut_share = 1.0 - sum(part.length for part in parts) / line.length
                 if cut_share > CLIP_WARN_SHARE:
                     x, y = _first_cut_place(line, line.difference(cover), domain)
-                    warnings.warn(
+                    warn(
                         f"{family.name!r}: {100.0 * cut_share:.2f}% of a {line.length:.1f} m "
                         f"line lies outside the domain and was cut, first at ({x:.3f}, {y:.3f}): "
                         "check the CRS and the outline",
-                        UserWarning,
-                        stacklevel=2,
                     )
             for part in parts:
                 kept_lines.append(part)

@@ -19,6 +19,7 @@ FIELDS = {
     "pulse": "Callable[[], None] | None",
     "deadline": "float | None",
     "work": "Path | None",
+    "listeners": "tuple[Listener, ...]",
 }
 
 

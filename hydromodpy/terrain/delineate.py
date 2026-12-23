@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-import warnings
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from hydromodpy.errors import ConfigError, DataError, NotFoundError, TerrainError
+from hydromodpy.events import warn
 from hydromodpy.terrain import products, vectors
 from hydromodpy.terrain.dem import DEM_NODATA, Raster, Site, synthetic_site
 from hydromodpy.terrain.engine import Engine
@@ -418,21 +418,17 @@ def polygon_catchment(options: SiteOptions, crs: str | None) -> tuple[object, fl
         raise TerrainError("the watershed polygon file holds no polygon", code="E1003")
     if crs is not None:
         if frame.crs is None:
-            warnings.warn(
+            warn(
                 f"{path} declares no CRS; reading its coordinates in {crs}.",
-                UserWarning,
-                stacklevel=2,
             )
             frame = frame.set_crs(crs)
         else:
             x0, y0, x1, y1 = frame.total_bounds
             looks_geographic = -180 <= x0 and x1 <= 180 and -90 <= y0 and y1 <= 90
             if frame.crs.is_geographic and not looks_geographic:
-                warnings.warn(
+                warn(
                     f"{path} declares {frame.crs.to_string()}, in degrees, but its coordinates "
                     f"are not degrees; reading them in {crs}.",
-                    UserWarning,
-                    stacklevel=2,
                 )
                 frame = frame.set_crs(crs, allow_override=True)
             elif not _same_crs(frame.crs.to_string(), crs):

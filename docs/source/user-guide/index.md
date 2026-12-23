@@ -30,6 +30,7 @@ part says how to read a result and how far to trust it.
 ../how-to/plan-and-score-experiments
 ../get-started/cluster
 ../how-to/run-in-docker
+../how-to/follow-a-run
 ../how-to/profile-a-run
 ../how-to/deliver-exports
 ../get-started/share-a-simulation

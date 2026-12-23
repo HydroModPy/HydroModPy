@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import csv
 import math
-import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -21,6 +20,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import DEFAULT_THICKNESS_M, Column
 from hydromodpy.model.layers import Layers, layer_proportions
@@ -469,11 +469,9 @@ def warn_a_k_profile_on_few_layers(model) -> None:
             "the layered transmissivity can depart strongly from the integral of the profile "
             "over the column"
         )
-    warnings.warn(
+    warn(
         f"[model.K] has a profile and [model] layers gives {layers.count}, "
         f"fewer than {MIN_PROFILE_LAYERS}: {detail}. Use at least {MIN_PROFILE_LAYERS} layers.",
-        UserWarning,
-        stacklevel=2,
     )
 
 

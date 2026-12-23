@@ -14,6 +14,7 @@ anything.
 hydromodpy/
   __init__.py   the facade: the names a script uses
   errors units time platform io budget call fields store scoring registry options
+  events screen what a run says while it works, and how a terminal shows it
   grid          cells, faces, centres, areas, location
   terrain/      DEM, synthetic sites, D8, delineation
   mesh/         mesh engines that return a Grid
@@ -62,12 +63,17 @@ inside functions, and its failure names the import to move.
     Science never does. `Call` bounds or observes a run and holds no science value.
 15. Two runs may run in two threads of one process. A run writes no environment variable,
     and changes neither the working directory, the matplotlib state, the warning filters, the
-    loggers nor the signal handlers.
+    loggers nor the signal handlers. The one value kept outside of the arguments is the open step
+    of `events.py`, a `ContextVar`, which each thread has for itself.
 16. No `_private` name is read from another entry of the tree.
 17. A solver name appears only in `solvers/` and in the TOML. `whitebox_workflows` is
     imported only in `terrain/whitebox.py`.
 18. A function receives its typed section, never the whole configuration, outside `config/`,
     `pipeline/`, `campaign/`, `api/` and `cli/`.
+19. A warning for the user is `events.warn(text)`, and a fact worth a line of the log is
+    `events.note(text)`. The listeners of the run decide where the text goes, so `logging` is
+    never imported and only the command line prints. `registry.py`, `io.py` and `platform.py`
+    raise a Python warning, which the command line hands to the run.
 
 ## The path of one run
 

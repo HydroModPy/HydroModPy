@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -33,6 +34,7 @@ from hydromodpy.calibration.uncertainty import Misfit, Signed, linearised, steps
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock
 from hydromodpy.errors import CalibrationError
+from hydromodpy.events import count, doing, note, warn
 from hydromodpy.io import sha256_value
 from hydromodpy.pipeline.trial import Brief, Played, play_trial, record_trial
 from hydromodpy.runs.folder import stem_of
@@ -103,7 +105,8 @@ class Stage:
         if len(items) == 1:
             return [function(items[0])]
         threads = ThreadPoolExecutor(self.options.parallel)
-        futures = [threads.submit(function, item) for item in items]
+        # the context goes with it: what a thread says goes to the step that is open here
+        futures = [threads.submit(copy_context().run, function, item) for item in items]
         try:
             for future in wait(futures, return_when=FIRST_EXCEPTION).done:
                 future.result()
@@ -128,6 +131,8 @@ class Stage:
         )
         with self.lock:
             self.clock.merge(Clock(totals=played.clock))
+        for text in played.warnings:
+            warn(text)
         return played.score
 
 
@@ -157,9 +162,27 @@ def search_group(
             "method",
             code="E602",
         )
-    result = drive(seeking, trials.play, stage.call, trials.ended, stage.workers.give_up)
-    runs, unrecorded = trials.record(result, last)
-    sure = widths_of(stage, group, result) if stage.options.uncertainty else None
+    lowest = math.inf
+
+    def ended(trial: Trial) -> None:
+        nonlocal lowest
+        trials.ended(trial)
+        count(trial.number, seeking.max_trials, f"{trial.number} of {seeking.max_trials} trials")
+        if not trial.failed and trial.cost < lowest:
+            lowest = trial.cost
+            values = ", ".join(f"{name} {value:.3g}" for name, value in trial.values.items())
+            note(f"trial {trial.number}, cost {lowest:.4g}, {values}")
+
+    where = "" if group.site is None else f"{group.site} "
+    with doing(stage.call, f"{where}search"):
+        result = drive(seeking, trials.play, stage.call, ended, stage.workers.give_up)
+    with doing(stage.call, f"{where}runs"):
+        runs, unrecorded = trials.record(result, last)
+        note(", ".join(runs.values()) or "none kept")
+    sure = None
+    if stage.options.uncertainty:
+        with doing(stage.call, f"{where}uncertainty"):
+            sure = widths_of(stage, group, result)
     return result, {
         "name": phase.name,
         "status": "completed" if result.settled else "partial",

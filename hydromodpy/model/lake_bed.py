@@ -13,13 +13,13 @@ of the HORIZONTAL ones (Langevin et al. 2017, mf6io.pdf, LAK CONNECTIONDATA).
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.column import Column
 from hydromodpy.model.lakes import LakeOptions
@@ -230,13 +230,11 @@ def reconcile_bed_to_abacus(
     abacus_area_max = float(sarea[-1])
     scale = footprint_area / abacus_area_max
     if abs(scale - 1.0) > AREA_SCALE_WARN_TOLERANCE:
-        warnings.warn(
+        warn(
             f"reconcile_bed_to_abacus: mesh footprint area {footprint_area:.0f} m2 departs from "
             f"the abacus full-pool area {abacus_area_max:.0f} m2 by {abs(scale - 1.0) * 100:.1f}%; "
             "the carved bed is stretched onto the footprint, so check the lake polygon and the "
             "mesh boundary.",
-            UserWarning,
-            stacklevel=2,
         )
     carved = _quantile_mapped(beds, areas, stage, sarea, scale)
     bed_out = {cells[i]: float(carved[i]) for i in range(len(cells))}

@@ -27,6 +27,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -354,7 +355,7 @@ def drive(
                 if executor is None:
                     seeking.tell(trial, *_timed(play, trial))
                 else:
-                    running[executor.submit(_timed, play, trial)] = trial
+                    running[executor.submit(copy_context().run, _timed, play, trial)] = trial
             while on_trial is not None and shown + 1 in seeking.finished:
                 shown += 1
                 on_trial(seeking.finished[shown])

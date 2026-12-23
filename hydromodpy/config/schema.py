@@ -24,6 +24,7 @@ from hydromodpy.options import FolderName, Options
 from hydromodpy.runs.export import ExportOptions
 from hydromodpy.runs.options import RunOptions
 from hydromodpy.runs.zarr_store import Study
+from hydromodpy.screen import display
 from hydromodpy.solvers import DEFAULT_SOLVER, known_solvers, options_class
 from hydromodpy.terrain.site import SiteOptions
 
@@ -67,13 +68,15 @@ class ProjectBase(Options):
         """The folder the relative paths are read from: the one of the file, else the current one."""
         return self._document.root if self._document is not None else Path.cwd()
 
-    def call(self, given: Call | None = None) -> Call:
+    def call(self, given: Call | None = None, *, show: bool = False) -> Call:
         """What a run of this project may touch: `given`, or everything, with its data folder.
 
         [data] folder is read here and nowhere else. A call that names another data root than the
-        project folder keeps it, so `--data-root` wins.
+        project folder keeps it, so `--data-root` wins. `show` adds the display of `screen.py`.
         """
         call = given or Call.local(self.root)
+        if show and not call.listeners:
+            call = replace(call, listeners=(display(),))
         if self.data.folder is None or call.data_root != call.root:
             return call
         folder = (self.root / self.data.folder.expanduser()).resolve()

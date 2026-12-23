@@ -16,6 +16,7 @@ from hydromodpy.data import SOURCES
 from hydromodpy.data.dem import DemLoaded, DemRgeAlti
 from hydromodpy.data.source import Request
 from hydromodpy.errors import ConfigError, NotFoundError
+from hydromodpy.events import note
 from hydromodpy.registry import with_plugins
 from hydromodpy.terrain import TERRAIN_ENGINES, streams
 from hydromodpy.terrain.delineate import build_site, polygon_catchment, raw_buffer_distance
@@ -110,6 +111,8 @@ def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Si
             f"{sorted(engines)}, pick one or install its plugin",
             code="E101",
         )
+    if dem is not None and state == "raw":
+        note(f"{dem.values.size} DEM cells, depressions: {site.conditioning}")
     built = build_site(
         site, dem, engines[site.terrain_engine], work_of(call), state, store=call.root
     )

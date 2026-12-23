@@ -8,6 +8,7 @@ name goes to `<name>_v2`, so nothing is overwritten.
 |---|---|
 | `README.md` | What is in the folder and how to read it |
 | `config.toml` | The project that was run, each option with the file it comes from |
+| `logs/run.log` | The steps with their dates, the warnings and the error, see {doc}`/how-to/follow-a-run` |
 | `outcome.json` | `running`, `completed`, `failed` or `stopped`, and the error of a failed run |
 | `provenance.json` | Versions, the digest and licence of each input, the solver binaries |
 | `manifest.json` | The seal, one digest per file and per array. A folder that has it never changes |
@@ -15,7 +16,7 @@ name goes to `<name>_v2`, so nothing is overwritten.
 | `final_state.zarr` | The last state in full precision, to start another run |
 | `tables/` | Budgets, series, parameters and networks, one Parquet file each |
 | `profile.parquet` | The time of each step |
-| `figures/`, `exports/`, `report/` | What is drawn or written from the run. They stay outside the seal |
+| `figures/`, `exports/`, `report/` | What is drawn or written from the run. They stay outside the seal, and `logs/` too |
 
 {toml}`run.precision` sets the precision of the fields, {toml}`run.fields` which of them are kept,
 and {toml}`run.keep_solver_files` whether the files of the solver stay. In a script,
