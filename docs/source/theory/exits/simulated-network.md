@@ -153,7 +153,9 @@ these days instead. How a network is scored against a mapped one is on
 A mapped network is never a model input: it enters a criterion or a figure, never the model top
 or the routing.
 
-Two of these networks are compared as lines, each widened by a tolerance of 50 m by default:
+Two of these networks are compared as lines, each widened by a tolerance of 50 m by default. The
+run holds the second one when its project writes {toml}`site.streams`, here with
+`streams = { threshold = "0.5 km2" }`:
 
 ```python
 from hydromodpy.terrain.network_overlap import network_overlap

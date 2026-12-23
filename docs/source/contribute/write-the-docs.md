@@ -35,12 +35,18 @@ When you add an option, write its description and unit in its `Field`: the refer
 
 ## Write
 
-Keep a page to what a reader does or must know. Every block of TOML or Python on a page runs as
-written, so play it before you commit it. A theory page has its own rules in
-{doc}`write-a-theory-page`.
+Keep a page to what a reader does or must know. The blocks of Python are played by
+`tests/scenarios/test_doc_pages.py`, so a new page with such a block needs a row in its `FOLDERS`,
+or its reason in `NOT_PLAYED`. No test plays the blocks of TOML: play yours before you commit it.
+A theory page has its own rules in {doc}`write-a-theory-page`.
 
 A page that moves gets a line in `docs/source/redirects.txt`, old path then new path, so old
-links still work.
+links still work. After a build, this command reads the page list of the site online and names
+each page that would be lost:
+
+```bash
+python docs/publish.py links docs/build/html
+```
 
 ## Check
 

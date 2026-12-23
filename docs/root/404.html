@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Page not found - HydroModPy documentation</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem;
+       line-height: 1.5; color: #1f2933; background: #fff; }
+a { color: #0a6d80; }
+@media (prefers-color-scheme: dark) {
+  body { color: #e5e7eb; background: #14181e; }
+  a { color: #5ec4d6; }
+}
+</style>
+</head>
+<body>
+<h1>Page not found</h1>
+<p>This address may come from an older version of the HydroModPy documentation,
+which was reorganized in 2026, or from a pre-release that is no longer published.</p>
+<p id="same" hidden>Try <a id="same-link" href="https://docs.hydromodpy.fr/main/">the same page in the current
+documentation</a>.</p>
+<ul>
+<li><a href="https://docs.hydromodpy.fr/main/">Home of the current documentation</a></li>
+<li><a href="https://docs.hydromodpy.fr/main/search.html">Search the documentation</a></li>
+<li><a href="https://docs.hydromodpy.fr/main/reference/parameters/index.html">Find a TOML parameter</a></li>
+</ul>
+<script>
+(function () {
+  var parts = location.pathname.split("/").filter(Boolean);
+  if (!parts.length || parts[0] === "main") return;
+  var rest = (parts[0] === "dev" || /^v\d/.test(parts[0])) ? parts.slice(1) : parts;
+  document.getElementById("same-link").href = "https://docs.hydromodpy.fr/main/" + rest.join("/");
+  document.getElementById("same").hidden = false;
+})();
+</script>
+</body>
+</html>

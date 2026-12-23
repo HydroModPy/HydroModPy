@@ -1,19 +1,20 @@
-# Documentation: strict build on every change, multi-version deploy on main and
+# Documentation: strict build on every change, multi-version deploy on main, dev and
 # release tags, weekly link check of the built site.
 #
-#   build   sphinx with -W (warnings are errors), then the pagefind index
+#   build   sphinx with -W (warnings are errors), then the pagefind index, then the check
+#           that every page of the site online keeps its address
 #   typos   spelling gate of the written pages (_typos.toml)
 #   vale    house style of the written pages (.vale.ini, styles/HydroModPy)
-#   deploy  on main and on v*.*.* tags: build this version only and publish it
+#   deploy  on main, dev and v*.*.* tags: build this version only and publish it
 #           as its own folder of hydromodpy.github.io, with the root files
-#           (switcher, index, 404, robots, CNAME) rewritten each time
+#           that docs/publish.py writes
 #   links   weekly: lychee over the built site (lychee.toml)
 
 name: Docs
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags:
       - "v*.*.*"
     paths:
@@ -77,24 +78,19 @@ jobs:
           pip install -e ".[docs]"
 
       # The build that ships is the build that is checked: -W --keep-going.
-      - name: Build Sphinx html-strict
-        run: >
-          python -m sphinx -j auto -W --keep-going -b html
-          docs/source docs/build/html-strict
+      - name: Build the site and its search index
+        run: make -C docs html-strict
 
-      - name: Write the search index
-        run: >
-          python -m pagefind --site docs/build/html-strict --quiet
-          --exclude-selectors ".headerlink" --exclude-selectors "button"
-          --exclude-selectors ".math" --exclude-selectors ".hmp-card dt"
-          --exclude-selectors ".hmp-facts" --exclude-selectors ".hmp-search-text"
+      # A page moved or deleted needs its line in docs/source/redirects.txt.
+      - name: Check that the pages online keep their address
+        run: python docs/publish.py links docs/build/html
 
       - name: Upload built HTML
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: docs-html
-          path: docs/build/html-strict
+          path: docs/build/html
           if-no-files-found: error
           retention-days: 14
 
@@ -166,47 +162,28 @@ jobs:
       - name: Build this version only
         id: build
         env:
-          VERSION: ${{ github.ref_name }}
+          HMP_DOC_VERSION: ${{ github.ref_name }}  # read by conf.py
         run: |
-          version="${VERSION}"
+          version="${HMP_DOC_VERSION}"
           if [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(a|b|rc)[0-9]+$ ]]; then
             echo "pre-release ${version}: not published"
             echo "skip=1" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          python -m sphinx -j auto -W --keep-going -b html docs/source "site/${version}"
-          python -m pagefind --site "site/${version}" --quiet
+          make -C docs html-strict
+          mkdir -p site
+          mv docs/build/html "site/${version}"
 
-      # Root files of the site: the version switcher, a redirect to the latest
-      # stable version, 404, robots and the CNAME of docs.hydromodpy.fr.
-      - name: Prepare the root files and the versions to remove
+      - name: Write the root files and list the versions to remove
         if: steps.build.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${{ steps.build.outputs.version }}"
-          existing=$(gh api "repos/HydroModPy/hydromodpy.github.io/contents?ref=gh-pages" \
-            --jq '.[] | select(.type=="dir") | .name' 2>/dev/null | paste -sd, - || true)
-          python3 - "$version" "$existing" <<'PY'
-          import json, pathlib, sys
-          version, existing = sys.argv[1], sys.argv[2].split(",")
-          keep = sorted({"main", version} | {v for v in existing if v.startswith("v")})
-          root = pathlib.Path("site-root")
-          root.mkdir(exist_ok=True)
-          (root / "switcher.json").write_text(json.dumps({"versions": keep}, indent=1))
-          stable = [v for v in keep if v != "main"]
-          latest = max(stable, key=lambda v: [int(n) for n in v[1:].split(".")], default="main")
-          (root / "index.html").write_text(
-              f'<meta http-equiv="refresh" content="0; url={latest}/">')
-          (root / "404.html").write_text(
-              "<h1>404</h1><p>See <a href='/'>the documentation</a>.</p>")
-          (root / "robots.txt").write_text("User-agent: *\nAllow: /\n")
-          (root / "CNAME").write_text("docs.hydromodpy.fr\n")
-          remove = [v for v in existing if v and v not in keep]
-          pathlib.Path("remove.txt").write_text("\n".join(remove) + ("\n" if remove else ""))
-          print("versions kept:", keep, "to remove:", remove)
-          PY
+          online=$(gh api "repos/HydroModPy/hydromodpy.github.io/contents?ref=gh-pages" \
+            --jq '[.[] | select(.type=="dir") | .name] | join(",")')
+          python docs/publish.py root site-root "${{ steps.build.outputs.version }}" \
+            --online "${online}" --remove remove.txt
 
       # The folder of this version is replaced, never merged, so a page removed
       # from the docs disappears from the site.
