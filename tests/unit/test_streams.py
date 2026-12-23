@@ -1,11 +1,10 @@
 """The stream network of a site and the canonical network tools.
 
-The Whitebox chain runs on a synthetic V-shaped DEM: the laws of the method, not copied
+The chain runs on a synthetic V-shaped DEM: the laws of the method, not copied
 values. The D8 accumulation (O'Callaghan and Mark 1984) grows downstream and the outlet
 holds the whole basin; the stream threshold keeps exactly the cells above it; pruning never
 adds a cell; the Strahler order (Strahler 1957) never decreases downstream and rises by one
-only where two equal orders meet. Whitebox runs here, so run this file alone, never under
-xdist.
+only where two equal orders meet.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ import pytest
 from pydantic import ValidationError
 
 from hydromodpy.errors import ConfigError, TerrainError
+from hydromodpy.terrain import numpy_d8, stream_tree
 from hydromodpy.terrain import streams as st
 from hydromodpy.terrain.dem import Raster, Site
 
@@ -160,7 +160,7 @@ def test_a_network_without_a_delineated_site_is_refused(tmp_path):
     assert err.value.code == "E1002"
 
 
-# -- the Whitebox chain on a synthetic V-shaped DEM --------------------------------
+# -- the chain on a synthetic V-shaped DEM --------------------------------
 
 
 def _valley_dem(n=15, cell=10.0):
@@ -173,12 +173,10 @@ def _valley_dem(n=15, cell=10.0):
 
 @pytest.fixture(scope="module")
 def chain(tmp_path_factory):
-    from hydromodpy.terrain import whitebox
-
-    work = tmp_path_factory.mktemp("whitebox")
+    work = tmp_path_factory.mktemp("terrain")
     dem = _valley_dem()
-    pointer = whitebox.d8_pointer(dem, work)
-    acc = whitebox.accumulation_of_dem(dem, work)
+    pointer = numpy_d8.d8_pointer(dem, work)
+    acc = numpy_d8.accumulation(pointer, work, log=False)
     return dem, pointer, acc, work
 
 
@@ -204,22 +202,18 @@ def test_accumulation_grows_downstream_and_the_outlet_holds_the_basin(chain):
 
 
 def test_stream_threshold_keeps_exactly_the_cells_above_it(chain):
-    from hydromodpy.terrain import whitebox
-
     _, _, acc, work = chain
     threshold = 20.0
-    streams = whitebox.extract_streams(acc, threshold, True, work)
+    streams = numpy_d8.streams(acc, threshold, work)
     accumulation = _accumulation(acc)
     cells = np.asarray(streams.values)
     assert np.array_equal(cells > 0, accumulation > threshold)
 
 
 def test_pruning_never_adds_a_cell(chain):
-    from hydromodpy.terrain import whitebox
-
     dem, pointer, acc, work = chain
-    streams = whitebox.extract_streams(acc, 20.0, True, work)
-    pruned = whitebox.remove_short_streams(pointer, streams, 50.0, work)
+    streams = numpy_d8.streams(acc, 20.0, work)
+    pruned = stream_tree.remove_short_streams(pointer, streams, 50.0)
     before = np.asarray(streams.values) > 0
     after = np.asarray(pruned.values) > 0
     assert np.all(after <= before)
@@ -227,11 +221,9 @@ def test_pruning_never_adds_a_cell(chain):
 
 
 def test_strahler_never_decreases_downstream_and_rises_by_one(chain):
-    from hydromodpy.terrain import whitebox
-
     _, pointer, acc, work = chain
-    streams = whitebox.extract_streams(acc, 20.0, True, work)
-    order = np.asarray(whitebox.strahler_order(pointer, streams, work).values).reshape(-1)
+    streams = numpy_d8.streams(acc, 20.0, work)
+    order = np.asarray(stream_tree.strahler_order(pointer, streams).values).reshape(-1)
     receivers = st.d8_receivers(pointer.values)
     stream = (np.asarray(streams.values) > 0).reshape(-1)
     for cell in range(receivers.size):
@@ -244,11 +236,9 @@ def test_strahler_never_decreases_downstream_and_rises_by_one(chain):
 
 
 def test_each_link_has_one_outlet(chain):
-    from hydromodpy.terrain import whitebox
-
     _, pointer, acc, work = chain
-    streams = whitebox.extract_streams(acc, 20.0, True, work)
-    links = np.asarray(whitebox.stream_links(pointer, streams, work).values)
+    streams = numpy_d8.streams(acc, 20.0, work)
+    links = np.asarray(stream_tree.stream_links(pointer, streams).values)
     receivers = st.d8_receivers(pointer.values)
     assert np.all(links[streams.values > 0] > 0)
     for link_id in np.unique(links[links > 0]):

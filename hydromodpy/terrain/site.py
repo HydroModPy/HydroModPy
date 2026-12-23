@@ -285,10 +285,9 @@ class SiteOptions(Options):
         "catchment, or the catchment only.",
     )
     terrain_engine: str = expert(
-        "whitebox_workflows",
+        "numpy_d8",
         description="Code that conditions the DEM, routes the water and delineates: "
-        "'whitebox_workflows', or an engine a plugin adds.",
-        examples=["numpy_d8"],
+        "'numpy_d8', or an engine a plugin adds.",
     )
     outlet: tuple[float, float] | None = user(
         None,

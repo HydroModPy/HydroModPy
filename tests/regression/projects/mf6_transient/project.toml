@@ -1,7 +1,6 @@
 # Flow MODFLOW 6 transient on a regular grid, with a GWT transport: the Naizin demo of the
 # oracle case `projects/regression_fast_mf6` (v2 at 74654eb1d). The DEM and the well rates
-# come from examples/data through the data root, the terrain runs on numpy_d8 so the project
-# plays under xdist (Whitebox is only marked whitebox, see sfr_lake_mover).
+# come from examples/data through the data root.
 #
 #   played by tests/regression/test_signatures.py with data_root = examples/data
 

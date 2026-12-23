@@ -197,27 +197,21 @@ def dump(signatures: dict) -> None:
 CASES = {
     "mf6_transient": {
         "oracle_case": "projects/regression_fast_mf6/example_12_launcher_fast",
-        "whitebox": False,
     },
     "nwt_transient": {
         "oracle_case": "projects/regression_fast_nwt/example_12_launcher_fast",
-        "whitebox": False,
     },
     "boussinesq_steady": {
         "oracle_case": "projects/regression_fast_boussinesq/simulation_regression_fast_boussinesq",
-        "whitebox": False,
     },
     "lake_island_voronoi": {
         "oracle_case": "projects/lake_island/a6_lake_and_wall",
-        "whitebox": False,
     },
     "sfr_lake_mover": {
         "oracle_case": "projects/sfr_cheze_e2e/sfr_cheze_e2e_",
-        "whitebox": True,  # the stream network is drawn from the DEM, which drives Whitebox
     },
-    "gwt_island": {"oracle_case": "projects/island_gwt/gwt", "whitebox": False},
-    "prt_island": {"oracle_case": "projects/transport_mf6_prt/mf6_prt", "whitebox": False},
-    "soil_basin": {"oracle_case": "projects/soil_e2e/soil_replay", "whitebox": False},
+    "gwt_island": {"oracle_case": "projects/island_gwt/gwt"},
+    "prt_island": {"oracle_case": "projects/transport_mf6_prt/mf6_prt"},
+    "soil_basin": {"oracle_case": "projects/soil_e2e/soil_replay"},
 }
-"""One entry per project of `projects/`: the oracle case that holds its v2 numbers, and whether
-the project drives the Whitebox native binding (run it alone, never under xdist)."""
+"""One entry per project of `projects/`: the oracle case that holds its v2 numbers."""

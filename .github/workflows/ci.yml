@@ -8,9 +8,6 @@
 #   scenarios the chains that run end to end, plus the fast validation, Linux
 #   wheel     build the distributions, install the wheel in a clean venv,
 #             and run `hmp doctor` from it
-#
-# The Whitebox file runs alone, without -n: the native binding calls
-# process::exit and kills a long-lived xdist worker.
 
 name: CI
 
@@ -111,19 +108,12 @@ jobs:
         shell: bash
         run: hmp install-binaries
 
-      # Whitebox runs alone below; the parallel run leaves its file out.
       - name: Run unit, refusals, ports and architecture
         shell: bash
         run: >
           python -m pytest tests/unit tests/refusals tests/ports tests/architecture
-          --ignore=tests/unit/test_whitebox.py
-          -m "not whitebox"
           -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
           --cov --cov-report=xml --cov-fail-under=0
-
-      - name: Run Whitebox alone (serial)
-        shell: bash
-        run: python -m pytest tests/unit/test_whitebox.py --timeout=900 -q
 
       - name: Upload the coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' && github.event_name != 'pull_request'
@@ -178,11 +168,8 @@ jobs:
 
       - name: Run the frozen regression
         run: >
-          python -m pytest tests/regression -m "not whitebox"
+          python -m pytest tests/regression
           -n auto --dist loadgroup --max-worker-restart=0 --timeout=900 -q
-
-      - name: Run the frozen regression that needs Whitebox (serial)
-        run: python -m pytest tests/regression -m whitebox --timeout=900 -q
 
   wheel:
     name: Package / wheel in a clean venv py${{ matrix.python-version }}

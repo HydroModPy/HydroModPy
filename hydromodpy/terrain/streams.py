@@ -99,7 +99,7 @@ def network(site: Site, options: Streams, work: Path) -> tuple[dict[str, Raster]
     `(rasters, lines, summary)` with lengths in m, areas in km2 and drainage density in
     km/km2.
     """
-    from hydromodpy.terrain import vectors, whitebox
+    from hydromodpy.terrain import numpy_d8, stream_tree, vectors
 
     watershed = site.polygons.get("watershed")
     if site.conditioned is None or site.pointer is None or watershed is None:
@@ -114,25 +114,25 @@ def network(site: Site, options: Streams, work: Path) -> tuple[dict[str, Raster]
         return vectors.clip_raster(raster, watershed, False)
 
     rasters: dict[str, Raster] = {}
-    accumulation = whitebox.accumulation_of_dem(site.conditioned, work)
+    accumulation = numpy_d8.accumulation(pointer, work, log=False)
     rasters[ACCUMULATION] = accumulation
-    streams = whitebox.extract_streams(accumulation, threshold, True, work)
+    streams = numpy_d8.streams(accumulation, threshold, work)
     rasters[STREAMS_FULL] = streams
     rasters[STREAMS] = clipped(streams)
     active = streams
     if options.prune is not None:
-        active = whitebox.remove_short_streams(pointer, streams, float(options.prune), work)
+        active = stream_tree.remove_short_streams(pointer, streams, float(options.prune))
         rasters[STREAMS_PRUNED_FULL] = active
         rasters[STREAMS_PRUNED] = clipped(active)
     if options.order:
-        order = whitebox.strahler_order(pointer, active, work)
+        order = stream_tree.strahler_order(pointer, active)
         rasters[ORDER_FULL] = order
         rasters[ORDER] = clipped(order)
     if options.links:
-        links = whitebox.stream_links(pointer, active, work)
+        links = stream_tree.stream_links(pointer, active)
         rasters[LINKS_FULL] = links
         rasters[LINKS] = clipped(links)
-    lines = whitebox.streams_to_lines(active, pointer, options.all_vertices, work, clip=watershed)
+    lines = stream_tree.streams_to_lines(active, pointer, options.all_vertices, clip=watershed)
     lines = _with_attributes(lines)
     summary = _summary(options, threshold, active, rasters.get(ORDER), lines, watershed)
     return rasters, lines, summary

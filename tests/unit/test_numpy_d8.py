@@ -2,7 +2,7 @@
 
 The tables hold small DEMs built for the case (a ramp, a plateau pit, a hole). The
 property test draws a random DEM and checks the laws on it: a pointer never points
-uphill, the fill leaves no pit inside the domain, an accumulation equals the upstream
+uphill, the conditioning leaves no pit inside the domain, an accumulation equals the upstream
 cell count and grows downstream, and the basin of an outlet contains it.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from hydromodpy.errors import TerrainError
@@ -166,14 +166,16 @@ def dem_strategy(draw):
     return np.array(z, dtype=np.float64)
 
 
+@pytest.mark.parametrize("method", ["fill", "capped_breach"])
+@settings(deadline=None)  # the first example compiles the loops
 @given(z=dem_strategy())
-def test_the_laws_hold_on_a_random_dem(z):
+def test_the_laws_hold_on_a_random_dem(method, z):
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as folder:
         work = Path(folder)
         dem = raster(z)
-        filled = ENGINE.condition(dem, "fill", work)
+        filled = ENGINE.condition(dem, method, work, 5.0, 100.0)
         pointer = ENGINE.d8_pointer(filled, work)
         counts = ENGINE.accumulation(pointer, work, log=False)
         rec = receivers(pointer)
@@ -182,7 +184,7 @@ def test_the_laws_hold_on_a_random_dem(z):
         moved = valid & (rec >= 0)
         # the pointer never points uphill
         assert np.all(flat_filled[rec[moved]] <= flat_filled[moved])
-        # the fill leaves no pit inside the domain: a cell lower than all its
+        # the conditioning leaves no pit inside the domain: a cell lower than all its
         # neighbours may only sit on the grid edge, where the water leaves
         padded = np.pad(filled.values, 1, constant_values=np.inf)
         rows, cols = z.shape
@@ -206,11 +208,9 @@ def test_the_laws_hold_on_a_random_dem(z):
 @pytest.mark.parametrize(
     ("call", "code"),
     [
-        (lambda p: ENGINE.condition(raster(RAMP_PIT_HOLE), "breach", p), "E1001"),
-        (
-            lambda p: ENGINE.condition(raster(RAMP_PIT_HOLE), "capped_breach", p, 2.0, 100.0),
-            "E1001",
-        ),
+        (lambda p: ENGINE.condition(raster(RAMP_PIT_HOLE), "smooth", p), "E1001"),
+        (lambda p: ENGINE.condition(raster(RAMP_PIT_HOLE), "capped_breach", p), "E1003"),
+        (lambda p: ENGINE.condition(raster(np.full((5, 5), np.nan)), "fill", p), "E1002"),
         (lambda p: ENGINE.accumulation(cycle_pointer(), p, units="ha"), "E1001"),
         (lambda p: ENGINE.accumulation(cycle_pointer(), p), "E1002"),
         (lambda p: ENGINE.streams(raster(RAMP_PIT_HOLE * 0 + 3.0), 0.0, p), "E1003"),

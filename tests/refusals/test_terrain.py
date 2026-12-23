@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from shapely.geometry import box
 
 from hydromodpy.errors import ConfigError, DataError, NotFoundError, TerrainError
-from hydromodpy.terrain import whitebox as wb
+from hydromodpy.terrain import TERRAIN_ENGINES
 from hydromodpy.terrain.delineate import aggregate, build_site, crop, raw_buffer_distance
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.site import SiteOptions
@@ -264,20 +264,20 @@ def test_a_refused_site(scratch, changes, domain, error, code, fragment):
     if "polygon" in domain:
         options = _options({**domain, "polygon": str(scratch / "missing.shp")})
     with pytest.raises(error) as raised:
-        build_site(options, _dem(**changes), wb.ENGINE, scratch)
+        build_site(options, _dem(**changes), TERRAIN_ENGINES["numpy_d8"], scratch)
     assert raised.value.code == code
     assert fragment in str(raised.value)
 
 
 def test_a_site_without_a_synthetic_one_needs_a_dem(scratch):
     with pytest.raises(ConfigError) as raised:
-        build_site(_options({}), None, wb.ENGINE, scratch)
+        build_site(_options({}), None, TERRAIN_ENGINES["numpy_d8"], scratch)
     assert raised.value.code == "E102"
 
 
 def test_a_dem_state_is_raw_or_conditioned(scratch):
     with pytest.raises(TerrainError) as raised:
-        build_site(_options({}), _dem(), wb.ENGINE, scratch, "burnt")
+        build_site(_options({}), _dem(), TERRAIN_ENGINES["numpy_d8"], scratch, "burnt")
     assert raised.value.code == "E1003"
 
 

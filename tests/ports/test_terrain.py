@@ -1,7 +1,4 @@
-"""Port of the terrain engines: every engine of TERRAIN_ENGINES meets the contract, by name.
-
-Whitebox runs in this process: run this file alone, never under xdist.
-"""
+"""Port of the terrain engines: every engine of TERRAIN_ENGINES meets the contract, by name."""
 
 from __future__ import annotations
 
@@ -44,8 +41,8 @@ def valley() -> Raster:
     return Raster(z.astype(np.float32), (10.0, 0.0, 1000.0, 0.0, -10.0, 2120.0), "EPSG:2154", None)
 
 
-def test_both_engines_are_served():
-    assert {"whitebox_workflows", "numpy_d8"} <= set(NAMES)
+def test_the_built_in_engine_is_served():
+    assert "numpy_d8" in NAMES
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -94,15 +91,6 @@ def test_an_engine_refuses_an_unknown_conditioning_method(scratch, name):
     with pytest.raises(TerrainError) as caught:
         TERRAIN_ENGINES[name].condition(valley(), "bogus", scratch)
     assert caught.value.code == "E1001"
-
-
-def test_the_two_engines_give_one_pointer(scratch):
-    dem = valley()
-    pointers = []
-    for name in ("whitebox_workflows", "numpy_d8"):
-        engine = TERRAIN_ENGINES[name]
-        pointers.append(engine.d8_pointer(engine.condition(dem, "fill", scratch), scratch).values)
-    assert np.array_equal(pointers[0], pointers[1])
 
 
 def test_an_external_engine_is_served(monkeypatch):

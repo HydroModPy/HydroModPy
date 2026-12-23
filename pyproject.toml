@@ -30,7 +30,6 @@ keywords = [
     "catchment",
 ]
 # Linux x86_64 is the supported platform. macOS and Windows are best effort.
-# whitebox-workflows 1.3.5 ships wheels for manylinux x86_64, macOS arm64 and win_amd64 only.
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -57,6 +56,8 @@ dependencies = [
     "matplotlib>=3.10.8,<4",
     "meshio>=5.3.5,<6",
     "netCDF4>=1.7.4,<2",  # xarray writes the netcdf exports and reads the climate files with it
+    # numba compiles the loops on DEM cells of terrain/depressions.py and terrain/drainage.py.
+    "numba>=0.67,<1",
     "numpy>=2.4.4,<3",
     "packaging>=24.2",
     # Stays below 3: the stored-session read-back returns NaN where it returned
@@ -76,8 +77,6 @@ dependencies = [
     "scipy>=1.17.1,<2",
     "shapely>=2.1,<3",
     "tomlkit>=0.14.0,<1",
-    # whitebox-workflows 2 dropped the `compress` argument of write_raster.
-    "whitebox-workflows==1.3.5",
     "xmipy>=1.5",  # libmf6, the default runner of MODFLOW 6
     "xarray>=2026.4.0,<2027",
     "xugrid>=0.15.2,<1",
@@ -277,7 +276,7 @@ module = [
     "rioxarray.*",
     "xarray.*",
     "xugrid.*",
-    "whitebox_workflows.*",
+    "numba.*",
     "gmsh.*",
     "cma.*",
     "cmaes.*",

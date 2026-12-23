@@ -48,6 +48,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- `[site] terrain_engine` has one built-in value, `"numpy_d8"`, now the default. It does all the steps the Whitebox engine did, `breach` and `capped_breach` included, with the same results. `numba` is a new dependency: it compiles the terrain loops at the first run, about ten seconds, once per installation. The code comes in part from the MIT-licensed WhiteboxTools, see `NOTICE`.
 - `hmp run`, `calibrate` and `campaign` show the logo, one line per step with its time, and a bar for the periods, the trials, the catchments and the downloads. `-v` prints every line of the log and `-q` the errors only. `hmp.run(project, show=True)` draws the same from a script. The display goes to the standard error, and a pipe gets plain lines.
 - Every run writes `logs/run.log`, and every calibration `sessions/<name>/logs/run.log`: the steps with their dates, the warnings, the error and the last lines of the solver. There is no project log and no `HMP_NO_PROGRESS` any more.
 - What a case of a campaign prints goes to `.hmp/campaign/<campaign>/<case>.log`, a `print` in your own case function included. It came out on the terminal, where cases that run together mixed their lines.
@@ -196,6 +197,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Removed
 
+- The `whitebox-workflows` dependency and the value `terrain_engine = "whitebox_workflows"`. A project that names it is refused: remove the line. With it goes the limit to glibc 2.35 or newer on Linux.
 - The USGS publishes no Intel Mac build of the release 30.0, so `hmp install-binaries` refuses an Intel Mac and says to build MODFLOW and set `HMP_BIN`.
 - `hmp data get` is removed and refused with exit code 2. One verb now asks for data: `hmp run` on a document with `[workflow] mode = "prepare"`, and `[[export]] variable = "inputs"` copies the files the run read. A coarse DEM kept in the workspace, at 250 m for a département, makes such a request take a few seconds.
 - `hmp process` and its three processes, `catchment-delineate@1`, `data-request@1` and `domain-build@1`, are removed, with the job directory they sealed. `hmp process` is refused with exit code 2, and `hydromodpy.CapabilityVersionMismatchError` is refused by name. A run in prepare mode does the work of the first two: on the same DEM and outlet it cuts the same catchment polygon, and `[[export]] variable = "inputs"` hands out the same forcing grids and station series. `domain-build@1` has no replacement. A job sealed before stays on disk and is no longer read, and a seal whose `profile` is `job` is refused. The verbs of `hmp data` on the cache move from `hydromodpy.data.request.cache_verbs` to `hydromodpy.data.provenance.cache_verbs`.
@@ -210,6 +212,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- The Strahler order no longer rises by one on the cell where a stream leaves the DEM. Only these cells change, 6 to 33 of them on five test DEMs. The width of an SFR reach that leaves the DEM follows its order when `width.by_order` is used, so it can change too.
+- When several cells of the snap window have the largest accumulation, the outlet goes to the nearest one. Whitebox took the first one in the order of the rows.
+- `terrain_engine = "numpy_d8"` with `conditioning = "fill"` gives a filled flat the slope Whitebox gave, about 1e-10 m per cell, in place of the smallest step a float64 holds. The path of the water across a filled flat can change. A hole of the DEM stays a hole, where it was filled. The stored terrain products are computed again.
 - MODFLOW 6.8.2 corrects the flow of XT3D with Newton, the default on triangles. Heads moved by at most 6 mm over 23 cases, and the errors against the exact solutions are the same to three digits. A particle released under a water table above the top of its cell starts up to 2 cm lower.
 - `aquifer_to_lake` was wrong when a bank connection stands above the lake stage. On a small lake with two banks above its stage the flow was off by 36 %.
 - In a Boussinesq run, the constant-head flux of a cell held at a head that varies with time no longer includes a storage term. The budget error fell from 4.75 % to about 1e-3 % on one case and from 32.8 % to 1e-6 % on another. Heads do not change.

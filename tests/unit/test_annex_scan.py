@@ -1,7 +1,7 @@
 """The catchment scan: find_catchments on a synthetic DEM with the numpy engine.
 
 The DEM is two cones on a 25 m grid, so the border scan gives the rim components and
-the tile scan gives one outlet per tile with the spacing kept. Whitebox never runs
+the tile scan gives one outlet per tile with the spacing kept. The numpy engine runs
 here, so this file runs under xdist with the others.
 """
 
@@ -198,7 +198,7 @@ def test_geographic_crs_refused(scratch: Path) -> None:
     assert raised.value.code == "E201"
 
 
-def test_a_catchment_over_a_hole_of_the_dem_is_left_out(scratch: Path) -> None:
+def test_no_catchment_covers_a_hole_of_the_dem(scratch: Path) -> None:
     whole = two_cones()
     options = {"work": scratch, "engine": "numpy_d8", "conditioning": "fill"}
     before = find_catchments(whole, 0.05, **options)
@@ -207,8 +207,7 @@ def test_a_catchment_over_a_hole_of_the_dem_is_left_out(scratch: Path) -> None:
     dem = Raster(holed, TRANSFORM, CRS, -9999.0)
     hole = box(1000.0 + 20 * CELL, 3000.0 - 44 * CELL, 1000.0 + 26 * CELL, 3000.0 - 38 * CELL)
     assert before.intersects(hole.buffer(-CELL)).any()
-    with pytest.warns(UserWarning, match="without altitude"):
-        after = find_catchments(dem, 0.05, **options)
+    after = find_catchments(dem, 0.05, **options)
     assert not after.intersects(hole.buffer(-CELL)).any()
 
 

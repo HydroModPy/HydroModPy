@@ -1,6 +1,5 @@
 # Flow MODFLOW-NWT transient on the same Naizin grid as mf6_transient, with an MT3DMS
-# transport: the oracle case `projects/regression_fast_nwt` (v2 at 74654eb1d). The terrain
-# runs on numpy_d8 so the project plays under xdist.
+# transport: the oracle case `projects/regression_fast_nwt` (v2 at 74654eb1d).
 #
 #   played by tests/regression/test_signatures.py with data_root = examples/data
 

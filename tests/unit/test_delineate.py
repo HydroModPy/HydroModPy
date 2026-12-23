@@ -4,7 +4,7 @@ Every kernel is checked against its law on a synthetic DEM: the buffer distance 
 the grid and the area increase gives the share of area, the crop keeps whole pixels, the
 aggregation is the mean of the fine pixels, a clipped raster holds no value outside its
 polygon, a burned line touches every cell it crosses, and the site of an outlet contains
-the outlet. The site is built with the numpy engine, so this file never calls Whitebox.
+the outlet. The site is built with the numpy engine.
 """
 
 from __future__ import annotations
@@ -396,7 +396,7 @@ def test_the_stored_fields_and_tables_of_the_geographic_step(scratch):
         "geographic/watershed_fill_crs",
     }
     assert fields["geographic/watershed_dem"].shape == site.shape
-    tables = geographic_tables(site, "numpy_d8")
+    tables = geographic_tables(site)
     assert set(tables) == {
         "catchment",
         "catchment_box",

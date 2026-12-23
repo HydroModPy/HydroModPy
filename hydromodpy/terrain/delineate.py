@@ -807,16 +807,16 @@ CATCHMENT_TABLES = {
 """Table of a run -> the polygon of the site it holds, and whether it keeps the columns of the raster."""
 
 
-def geographic_tables(site: Site, terrain_engine: str | None = None) -> dict[str, object]:
+def geographic_tables(site: Site) -> dict[str, object]:
     """The layers of the geographic step: watershed, box and contour. The watershed of an
-    outlet and its contour carry FID and VALUE (Whitebox) or `value` (numpy_d8), the box
+    outlet and its contour carry FID and VALUE, the box
     carries `id`.
     """
     import geopandas as gpd
 
     columns = {"id": [1]}
     if site.metadata.get("catch_def") == "outlet":
-        columns = {"value": [1]} if terrain_engine == "numpy_d8" else {"FID": [1], "VALUE": [1.0]}
+        columns = {"FID": [1], "VALUE": [1.0]}
     out: dict[str, object] = {}
     for table, (key, own) in CATCHMENT_TABLES.items():
         geometry = site.polygons.get(key)

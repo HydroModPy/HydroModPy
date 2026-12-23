@@ -22,7 +22,7 @@ from hydromodpy.errors import StoreError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import NODATA
 
-TERRAIN_SCHEMA = "hydromodpy.terrain_product.v1"
+TERRAIN_SCHEMA = "hydromodpy.terrain_product.v2"
 FILES = {
     "conditioned": "dem_{method}.tif",
     "pointer": "dem_direc.tif",

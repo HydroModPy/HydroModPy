@@ -1,7 +1,4 @@
-"""A site built twice: the second reads its terrain rasters from the product store.
-
-Whitebox runs in this process: run this file alone, never under xdist.
-"""
+"""A site built twice: the second reads its terrain rasters from the product store."""
 
 from __future__ import annotations
 
@@ -42,9 +39,10 @@ def same(a, b) -> bool:
     return a == b
 
 
-@pytest.mark.parametrize("engine", ["whitebox_workflows", "numpy_d8"])
-def test_a_stored_terrain_gives_the_site_of_a_fresh_run(scratch, engine):
-    options = SiteOptions(terrain_engine=engine)
+@pytest.mark.parametrize("conditioning", ["fill", "breach"])
+def test_a_stored_terrain_gives_the_site_of_a_fresh_run(scratch, conditioning):
+    options = SiteOptions(conditioning=conditioning)
+    engine = options.terrain_engine
     work = scratch / "work"
     work.mkdir()
     fresh = build_site(options, valley(), TERRAIN_ENGINES[engine], work, store=scratch)
@@ -94,7 +92,7 @@ def test_what_does_not_change_the_products_keeps_the_same_key(scratch, changes):
 
 
 def test_the_breach_limits_change_the_key_of_a_raw_dem_only(scratch):
-    engine = TERRAIN_ENGINES["whitebox_workflows"]
+    engine = TERRAIN_ENGINES["numpy_d8"]
     work = scratch / "work"
     work.mkdir()
 

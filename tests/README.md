@@ -44,14 +44,7 @@ prints the difference before it writes a new file.
 `tests/architecture/test_frozen_formats.py` reads them, and `python -m tests.frozen.make`
 rewrites them before a format is published.
 
-## Whitebox, PETSc, Windows
-
-`tests/unit/test_whitebox.py` drives the Whitebox native binding, which calls
-`process::exit`: run it alone, never under xdist.
-
-```bash
-python -m pytest tests/unit/test_whitebox.py -q        # no -n
-```
+## PETSc, Windows
 
 The tests marked `petsc` need PETSc and petsc4py, which come from conda-forge only; run
 them in the `hmp_petsc` environment of the nightly workflow (`-m petsc`), they skip

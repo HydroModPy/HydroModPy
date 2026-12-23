@@ -1,18 +1,17 @@
-"""A reference terrain engine in numpy, with no flow-routing dependency.
+"""The terrain engine: from a DEM to the catchment of an outlet, on the D8 method.
 
-The D8 pointer is the steepest descent of O'Callaghan and Mark 1984: each cell
-points to the neighbour with the largest drop per metre of distance, diagonals
-counted at their true length. The fill is the priority-flood of Wang and Liu
-2006: the border cells seed a heap and every flooded cell is raised to just above
-the cell it flooded from, so no cell is left below its outlet. Accumulations are
-in cells or m2, elevations in m.
+The steps, in order. The depressions of the DEM are filled or breached (`depressions`). Each
+cell then points to its neighbour of steepest descent (O'Callaghan and Mark 1984), a diagonal
+counted at its true length. Following these pointers gives the number of cells upstream of
+each cell (`drainage`), and the rivers are the cells with enough of them. The catchment of an
+outlet is the set of cells whose water reaches it.
+
+Accumulations are in cells or m2, elevations in m.
 """
 
 from __future__ import annotations
 
-from collections import deque
-from heapq import heapify, heappop, heappush
-from math import hypot
+from math import ceil, hypot
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +26,9 @@ CODES = tuple(sorted(D8_WBT))
 PERCENT = 100.0
 """An efficiency raster whose largest value is above 1 is read as percentages."""
 
+BREACH_REACH = 100
+"""Longest channel of `breach`, in cells. A depression with no lower ground so near stays."""
+
 
 def _shift(values: np.ndarray, drow: int, dcol: int, fill: float) -> np.ndarray:
     """Each cell seen from its (drow, dcol) neighbour, `fill` outside the grid."""
@@ -40,6 +42,12 @@ def _shift(values: np.ndarray, drow: int, dcol: int, fill: float) -> np.ndarray:
     return out
 
 
+def breach_length_cells(max_distance: float, cell: float) -> int:
+    """The breach length in whole cells: `max_distance` m never breached shorter, so the
+    count of cells is rounded up and never below one."""
+    return max(1, ceil(round(max_distance / cell, 9)))
+
+
 def condition(
     dem: Raster,
     method: str,
@@ -47,50 +55,44 @@ def condition(
     max_depth: float | None = None,
     max_distance: float | None = None,
 ) -> Raster:
-    """Fill the depressions of a DEM with the priority flood of Wang and Liu 2006,
-    float64 with NaN on no-data: every closed depression raised to its spill level,
-    the border cells left as they are."""
-    if method != "fill":
+    """The DEM with its depressions removed, float64 with NaN on no-data.
+
+    `fill` raises each depression to its spill level. `breach` digs a channel through its
+    barrier (Lindsay 2016). `capped_breach` digs the channels that remove at most `max_depth` m
+    of ground over at most `max_distance` m, then fills the depressions that are left."""
+    from hydromodpy.terrain import depressions
+
+    if method not in ("fill", "breach", "capped_breach"):
         raise TerrainError(
-            f"numpy_d8 conditions with fill, not {method!r}. Use conditioning = 'fill' "
-            "or terrain_engine = 'whitebox_workflows'",
+            f"conditioning method {method!r} is not fill, breach or capped_breach. Pick one",
             code="E1001",
         )
     valid = np.isfinite(dem.values)
-    rows, cols = valid.shape
-    filled = np.where(valid, dem.values, 0.0)
-    padded = np.pad(valid, 1, constant_values=False)
-    beside_hole = np.zeros(valid.shape, dtype=bool)
-    for drow in (-1, 0, 1):
-        for dcol in (-1, 0, 1):
-            if drow or dcol:
-                beside_hole |= ~padded[1 + drow : 1 + drow + rows, 1 + dcol : 1 + dcol + cols]
-    flat = filled.ravel().tolist()
-    visited = bytearray((~valid).ravel().tobytes())
-    heap = [(flat[i], i) for i in np.flatnonzero((valid & beside_hole).ravel()).tolist()]
-    for _, i in heap:
-        visited[i] = 1
-    heapify(heap)
-    steps = [D8_WBT[code] for code in CODES]
-    while heap:
-        elevation, index = heappop(heap)
-        # strictly above the cell it flooded from, so the pointer of a flooded cell
-        # never rests on an equal or higher neighbour
-        floor = float(np.nextafter(elevation, np.inf))
-        row, col = divmod(index, cols)
-        for drow, dcol in steps:
-            nrow, ncol = row + drow, col + dcol
-            if not (0 <= nrow < rows and 0 <= ncol < cols):
-                continue
-            neighbour = nrow * cols + ncol
-            if visited[neighbour]:
-                continue
-            visited[neighbour] = 1
-            flat[neighbour] = raised = max(flat[neighbour], floor)
-            heappush(heap, (raised, neighbour))
-    result = np.asarray(flat).reshape(valid.shape)
-    result[~valid] = np.nan
-    return Raster(result, dem.transform, dem.crs, dem.nodata)
+    if dem.nodata is not None:
+        valid &= dem.values != dem.nodata
+    if not valid.any():
+        raise TerrainError("the DEM holds no valid cell. Check the DEM file", code="E1002")
+    ground = np.where(valid, dem.values.astype(np.float64), np.nan)
+    dx, dy = abs(float(dem.transform[0])), abs(float(dem.transform[4]))
+    step = depressions.flat_step(float(ground[valid].max()), dx, dy)
+    if method == "breach":
+        done = depressions.breach(ground, step, BREACH_REACH)
+        return Raster(done, dem.transform, dem.crs, dem.nodata)
+
+    # A ring of cells one metre below the DEM lets the water out through its border, so only
+    # the depressions inside are corrected.
+    ring = dem.values.dtype.type(ground[valid].min() - 1.0)
+    before = np.pad(ground, 1, constant_values=float(ring))
+    after = before
+    if method == "capped_breach":
+        if max_depth is None or max_distance is None:
+            raise TerrainError(
+                "capped_breach needs max_depth and max_distance. Give both", code="E1003"
+            )
+        reach = breach_length_cells(max_distance, max(dx, dy))
+        after = depressions.breach(before, step, reach, float(max_depth))
+    done = depressions.fill(after, step, before)[1:-1, 1:-1]
+    return Raster(done, dem.transform, dem.crs, dem.nodata)
 
 
 def _steepest(dem: np.ndarray, dx: float, dy: float) -> np.ndarray:
@@ -146,25 +148,13 @@ def _receivers(pointer: Raster) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _sweep(receiver: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    """Weight of each cell plus the weight of every cell that drains through it, in
-    topological order from the cells that drain to nothing upstream."""
-    total = weight.astype(np.int64)
-    pending = np.bincount(receiver[receiver >= 0], minlength=total.size)
-    wave = np.flatnonzero((pending == 0) & (weight >= 0))
-    settled = 0
-    while wave.size:
-        settled += wave.size
-        target = receiver[wave]
-        moves = target >= 0
-        target = target[moves]
-        np.add.at(total, target, total[wave[moves]])
-        np.add.at(pending, target, -1)
-        touched = np.unique(target)
-        wave = touched[pending[touched] == 0]
-    cells = int(np.count_nonzero(weight >= 0))
-    if settled != cells:
+    """Weight of each cell plus the weight of every cell that drains through it."""
+    from hydromodpy.terrain import drainage
+
+    total, circling = drainage.accumulate(receiver, weight.astype(np.int64))
+    if circling:
         raise TerrainError(
-            f"the flow pointer holds a cycle, {cells - settled} cells never drain. "
+            f"the flow pointer holds a cycle, {circling} cells never drain. "
             "Condition the DEM before the pointer",
             code="E1002",
         )
@@ -181,7 +171,7 @@ def accumulation(pointer: Raster, work: Path, units: str = "cells", log: bool = 
         )
     receiver, valid = _receivers(pointer)
     flat_valid = valid.ravel()
-    counts = _sweep(receiver, np.where(flat_valid, 1, -1))
+    counts = _sweep(receiver, flat_valid)
     values = np.where(flat_valid, counts, 0).astype(np.float64).reshape(valid.shape)
     if units == "m2":
         values = values * (abs(pointer.transform[0]) * abs(pointer.transform[4]))
@@ -237,23 +227,6 @@ def _snap_window(
     return int(rw[rr[first]]), int(cw[cc[first]])
 
 
-def _upstream(receiver: np.ndarray, start: int, shape: tuple[int, int]) -> np.ndarray:
-    """Mask of the cells that drain through the flat cell `start`, itself included."""
-    drained = np.flatnonzero(receiver >= 0)
-    order = drained[np.argsort(receiver[drained], kind="stable")]
-    first = np.searchsorted(receiver[order], np.arange(receiver.size + 1))
-    inside = np.zeros(receiver.size, dtype=bool)
-    inside[start] = True
-    queue = deque([start])
-    while queue:
-        cell = queue.popleft()
-        for donor in order[first[cell] : first[cell + 1]].tolist():
-            if not inside[donor]:
-                inside[donor] = True
-                queue.append(donor)
-    return inside.reshape(shape)
-
-
 def delineate(
     pointer: Raster,
     accumulation: Raster,
@@ -264,6 +237,8 @@ def delineate(
 ) -> tuple[tuple[float, float], np.ndarray]:
     """Snap an outlet inside a square window of `distance` m, then the mask of the cells
     that drain to the snapped cell. Returns the snapped (x, y) and the basin mask."""
+    from hydromodpy.terrain import drainage
+
     if not distance > 0.0:
         raise TerrainError(f"a snap distance is {distance} m. Use a value above 0", code="E1003")
     from rasterio.transform import Affine, xy
@@ -271,8 +246,9 @@ def delineate(
     ranked = streams if streams is not None else accumulation
     row, col = _snap_window(ranked, outlet, distance, streams is not None)
     receiver, _ = _receivers(pointer)
-    mask = _upstream(receiver, row * pointer.shape[1] + col, pointer.shape)
-    return xy(Affine(*ranked.transform), row, col), mask
+    mask = drainage.upstream(receiver, row * pointer.shape[1] + col).reshape(pointer.shape)
+    x, y = xy(Affine(*ranked.transform), row, col)
+    return (float(x), float(y)), mask
 
 
 def mass_flux(
@@ -311,7 +287,7 @@ def trace_downstream(pointer: Raster, seeds: Raster, work: Path) -> Raster:
     receiver, valid = _receivers(pointer)
     flat_valid = valid.ravel()
     seed = (np.nan_to_num(seeds.values, nan=0.0) > 0.0).ravel() & flat_valid
-    counts = _sweep(receiver, np.where(flat_valid, seed.astype(np.int64), -1))
+    counts = _sweep(receiver, seed)
     # `counts` holds the seeds upstream of a cell, which is the number of paths through it.
     values = np.where(counts.reshape(valid.shape) > 0, counts.reshape(valid.shape), NODATA)
     return Raster(values.astype(np.int32), pointer.transform, pointer.crs, float(NODATA))

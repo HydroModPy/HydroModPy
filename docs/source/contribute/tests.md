@@ -17,13 +17,11 @@ it. `tests/architecture/` checks the layers, the registries, the import time, tw
 threads and the frozen formats.
 
 ```bash
-python -m pytest tests/unit tests/refusals tests/ports tests/architecture \
-    --ignore=tests/unit/test_whitebox.py -m "not whitebox" -n 6 -q
+python -m pytest tests/unit tests/refusals tests/ports tests/architecture -n 6 -q
 python -m pytest tests/scenarios -n 6 -q
 ```
 
-`tests/unit/test_whitebox.py` drives a native library that can end the whole process, so run it
-alone, without `-n`. Tests that need a solver are marked `binary` and need
+Tests that need a solver are marked `binary` and need
 `hmp install-binaries`. The tests marked `petsc` need PETSc from conda-forge and skip
 elsewhere. The tests marked `windows` skip on other systems.
 
@@ -41,8 +39,7 @@ python -m validation_cases.run_cases --jobs 8
 tolerance.
 
 ```bash
-python -m pytest tests/regression -m "not whitebox" -n 6 -q
-python -m pytest tests/regression -m whitebox -q      # alone, no -n
+python -m pytest tests/regression -n 6 -q
 ```
 
 A change of number that you want is written with

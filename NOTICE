@@ -34,6 +34,12 @@ PyHELP (hydromodpy_annex/pyhelp)
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+WhiteboxTools (hydromodpy/terrain/depressions.py, hydromodpy/terrain/stream_tree.py)
+  Copyright (c) 2017-2021 John Lindsay, https://github.com/jblindsay/whitebox-tools
+  MIT License, with the same permission text as PyHELP above. Adapted at commit
+  3d7c73cf562b6c58d2649c37f570e3e9a90322f2, translated from Rust to Python and
+  modified. Each file names its source files and what was changed.
+
 Data inside the wheel
 ---------------------
 

@@ -1,7 +1,6 @@
 # Streams with a mover into a lake: the oracle case `projects/sfr_cheze_e2e/sfr_cheze_e2e_`
 # (v2 at 74654eb1d), where the SFR network of the Cheze valley feeds the reservoir res0
-# through a mover. The river network is drawn from the DEM, which drives the Whitebox native
-# binding, so this project is marked whitebox and runs alone, never under xdist.
+# through a mover. The river network is drawn from the DEM.
 #
 #   played by tests/regression/test_signatures.py
 
@@ -16,7 +15,7 @@ regime = "transient"
 [site]
 name = "cheze"
 crs = "EPSG:2154"
-terrain_engine = "whitebox_workflows"
+terrain_engine = "numpy_d8"
 conditioning = "fill"
 extent = "box"
 outlet = [300037.5, 6701262.5]

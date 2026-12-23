@@ -253,6 +253,13 @@ terrain/dem.py	1e-12	rounding	Two synthetic cell sides that differ only by round
 terrain/dem.py	20.0	code	Ground elevation of a flat or sloping synthetic site when base_elevation is not written.
 terrain/dem.py	DEM_NODATA	code	Value that marks a pixel without elevation in a DEM file that declares none.
 terrain/descent.py	9000.0	code	An elevation below minus 9000 m is a no-data mark such as -9999, never a real ground.
+terrain/depressions.py	ELEVATION_DIGITS	rounding	Number of digits a computer keeps for an elevation. It sizes the slope given to a flat, about 1e-10 m per cell.
+terrain/depressions.py	UNSEEN	code	Mark of a cell the water has not reached during the search of an outlet.
+terrain/depressions.py	SEEN	code	Mark of a cell the water has reached during the search of an outlet.
+terrain/depressions.py	OUTSIDE	code	Mark of a cell around the grid.
+terrain/depressions.py	DRY	code	Mark of a cell outside of the filled depressions.
+terrain/depressions.py	FLAT	code	Mark of a filled cell that has no slope yet.
+terrain/depressions.py	SLOPED	code	Mark of a filled cell that has its slope.
 terrain/engine.py	D8_WBT	code	The codes Whitebox writes for the eight directions of a D8 pointer.
 terrain/engine.py	NODATA	code	No-data value of the integer rasters, the one Whitebox writes.
 terrain/hand.py	9000.0	code	An elevation below minus 9000 m is a no-data mark such as -9999, never a real ground.
@@ -263,12 +270,11 @@ terrain/network_extent.py	SECONDS_PER_DAY	unit	Number of seconds in a day.
 terrain/network_extent.py	UNIX_EPOCH_YEAR	code	Year the computer counts dates from.
 terrain/network_heads.py	90.0	code	The stored quantity head_snap_p90_m is the 90th percentile, as its name says.
 terrain/network_heads.py	METRES_PER_DEGREE_LATITUDE	constant	Mean length of one degree of latitude on the Earth.
+terrain/numpy_d8.py	BREACH_REACH	code	Longest channel of `breach` in cells, the default of WhiteboxTools. `capped_breach` has a key for this length.
 terrain/numpy_d8.py	PERCENT	unit	A slope written in percent is a hundred times the ratio.
 terrain/routing.py	1e-09	rounding	Two heights that differ by less than the rounding of the computer are level.
 terrain/streams.py	METRES_PER_KM	unit	Number of metres in a kilometre.
 terrain/streams.py	SQUARE_METRES_PER_KM2	unit	Number of square metres in a square kilometre.
-terrain/whitebox.py	MASK_INSIDE	code	Value Whitebox writes in the cells inside a watershed.
-terrain/whitebox.py	MAX_ATTEMPTS	machine	Times a Whitebox tool is run again when it fails for no reason of the input.
 units.py	_DAY	unit	Seconds in one day.
 units.py	_H	unit	Seconds in one hour.
 units.py	_MIN	unit	Seconds in one minute.

@@ -14,20 +14,20 @@ whose columns are the ones a sites table of `hydromodpy.campaign` reads: `site`,
 with `catchments.to_file("watersheds.gpkg", layer="catchments")`.
 
 The four calls below replace the four presets of the former scan workflow (s3 100 km2,
-s3 10 km2, headwater 100 km2, 1000 km2), all on the Whitebox engine breached:
+s3 10 km2, headwater 100 km2, 1000 km2), all breached:
 
     find_catchments(dem, 2.0, outlets="tiles", tile_km=10.0, per_tile=5, spacing_km=4.0,
         max_outlets=50, headwater=True, max_strahler=3, target_km2=100.0, tolerance=1.0,
-        work=work, engine="whitebox_workflows", conditioning="breach")
+        work=work, engine="numpy_d8", conditioning="breach")
     find_catchments(dem, 2.0, outlets="tiles", tile_km=38.0, per_tile=1, spacing_km=6.0,
         max_outlets=50, headwater=True, max_strahler=3, target_km2=10.0, tolerance=1.0,
-        work=work, engine="whitebox_workflows", conditioning="breach")
+        work=work, engine="numpy_d8", conditioning="breach")
     find_catchments(dem, 2.0, outlets="tiles", tile_km=25.0, per_tile=1, spacing_km=6.0,
         max_outlets=50, headwater=True, max_strahler=4, target_km2=100.0, tolerance=0.5,
-        work=work, engine="whitebox_workflows", conditioning="breach")
+        work=work, engine="numpy_d8", conditioning="breach")
     find_catchments(dem, 200.0, outlets="tiles", tile_km=38.0, per_tile=1, spacing_km=20.0,
         max_outlets=50, headwater=True, max_strahler=6, target_km2=1000.0, tolerance=0.5,
-        min_ratio=0.7, work=work, engine="whitebox_workflows", conditioning="breach")
+        min_ratio=0.7, work=work, engine="numpy_d8", conditioning="breach")
 
 The routing is the terrain port of `hydromodpy.terrain`; this module only picks the
 outlets and cuts the polygons. References: O'Callaghan and Mark 1984 (D8), Strahler
@@ -283,7 +283,7 @@ def find_catchments(
     *,
     region: Any = None,
     work: Path | str,
-    engine: str = "whitebox_workflows",
+    engine: str = "numpy_d8",
     conditioning: str = "breach",
     outlets: str = "border",
     tile_km: float = 25.0,

@@ -129,7 +129,7 @@ def parameters(model: Model, options: ModelOptions, fitted: Collection[str] = ()
 def write_layers(folder: RunFolder, prepared: Prepared) -> None:
     """The catchment and the river networks, traced and observed, as GeoParquet tables."""
     site = prepared.site
-    layers = geographic_tables(site, prepared.project.site.terrain_engine)
+    layers = geographic_tables(site)
     layers[table_name("generated")] = network_table(site)
     observed = prepared.step.loaded.get("hydrography")
     if observed is not None and observed.features is not None and site.crs:

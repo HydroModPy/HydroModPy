@@ -69,8 +69,7 @@ inside functions, and its failure names the import to move.
     loggers nor the signal handlers. The one value kept outside of the arguments is the open step
     of `events.py`, a `ContextVar`, which each thread has for itself.
 16. No `_private` name is read from another entry of the tree.
-17. A solver name appears only in `solvers/` and in the TOML. `whitebox_workflows` is
-    imported only in `terrain/whitebox.py`.
+17. A solver name appears only in `solvers/` and in the TOML.
 18. A function receives its typed section, never the whole configuration, outside `config/`,
     `pipeline/`, `campaign/`, `api/` and `cli/`.
 19. A warning for the user is `events.warn(text)`, and a fact worth a line of the log is
