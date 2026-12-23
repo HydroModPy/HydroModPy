@@ -47,7 +47,8 @@ class ReachNetwork:
     the CSR connections in ifno. Forcings are (nper, n) arrays, None when not declared.
     Diversion i takes water from reach `diversion_source[i]` to its downstream connection
     `diversion_target[i]` by the MF6 rule `diversion_rule[i]`; `diversion_flow` is (nper, k),
-    a share of the source outflow for FRACTION and m3/s otherwise.
+    a share of the source outflow for FRACTION and m3/s otherwise. With `storage` the
+    volume of water in a reach, rlen * rwid * depth, enters its balance.
     """
 
     name: str
@@ -78,10 +79,16 @@ class ReachNetwork:
     diversion_target: np.ndarray | None = None  # (k,) ifno
     diversion_rule: np.ndarray | None = None  # (k,) str
     diversion_flow: np.ndarray | None = None  # (nper, k)
+    storage: bool = False
 
     @property
     def n(self) -> int:
         return int(self.rlen.size)
+
+    @property
+    def ids(self) -> list[str]:
+        """The id of each reach, `<network>:<ifno>` from 0, as in the tables of a run."""
+        return [f"{self.name}:{ifno}" for ifno in range(self.n)]
 
     def downstream_of(self, ifno: int) -> np.ndarray:
         return self.down_val[self.down_ptr[ifno] : self.down_ptr[ifno + 1]]
@@ -256,10 +263,8 @@ def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location:
     return out
 
 
-def freeze_network(
-    name: str, records: list[dict], *, rbth: float, rhk: float, man: float
-) -> ReachNetwork:
-    """The frozen network of the numbered records."""
+def freeze_network(name: str, records: list[dict], options: ReachNetworkOptions) -> ReachNetwork:
+    """The frozen network of the numbered records, with the bed the options give to all."""
     up_ptr, down_ptr, up_val, down_val = [0], [0], [], []
     for record in records:
         up_val.extend(int(x) for x in record["upstream"])
@@ -275,9 +280,9 @@ def freeze_network(
         rwid=np.asarray([float(r["rwid"]) for r in records]),
         rgrd=np.asarray([float(r["rgrd"]) for r in records]),
         rtp=np.asarray([float(r["rtp"]) for r in records]),
-        rbth=np.full(len(records), float(rbth)),
-        rhk=np.full(len(records), float(rhk)),
-        man=np.full(len(records), float(man)),
+        rbth=np.full(len(records), float(options.bed_thickness)),
+        rhk=np.full(len(records), float(options.bed_K)),
+        man=np.full(len(records), float(options.manning)),
         ustrf=np.asarray([float(r.get("ustrf", 1.0)) for r in records]),
         strahler=np.asarray([int(r.get("strahler", 1)) for r in records], dtype=np.int64),
         area_km2=np.asarray([float(r.get("area_km2", 0.0)) for r in records]),
@@ -291,6 +296,7 @@ def freeze_network(
         up_val=np.asarray(up_val, dtype=np.int64),
         down_ptr=np.asarray(down_ptr, dtype=np.int64),
         down_val=np.asarray(down_val, dtype=np.int64),
+        storage=options.storage,
     )
 
 
@@ -442,13 +448,7 @@ def resolve_trace_network(
                 code="E101",
             )
     records = number_reaches(nodes, edges, location=location)
-    return freeze_network(
-        name,
-        records,
-        rbth=float(options.bed_thickness),
-        rhk=float(options.bed_K),
-        man=float(options.manning),
-    )
+    return freeze_network(name, records, options)
 
 
 def _connection_ids(raw: list[int], reach_count: int, location: str, field: str) -> tuple[int, ...]:
@@ -534,13 +534,7 @@ def resolve_explicit_network(
             }
         )
     _validate_ustrf_siblings(records, location=location)
-    return freeze_network(
-        name,
-        records,
-        rbth=float(options.bed_thickness),
-        rhk=float(options.bed_K),
-        man=float(options.manning),
-    )
+    return freeze_network(name, records, options)
 
 
 def _validate_ustrf_siblings(records: list[dict], *, location: str) -> None:

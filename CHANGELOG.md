@@ -40,6 +40,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- `[model.streams.<name>] storage = true` starts the channels with their water. The stages come from the run or the steady solve the model starts from, else from a steady solve of the first period. The channels of HydroModPy 2 started empty, after a steady first period too: on a channel of 10 km carrying 2 m³/s, the outflow then fell to zero for more than an hour. Every run with streams now keeps the last stage of each reach in `final_state.zarr`.
 - MODFLOW 6 goes from 6.6.3 to 6.8.2 (release 30.0 of the USGS executables) and FloPy to 3.12. Each release has its own folder, `bin-30.0` in the cache, so an older set of binaries stays in place. A missing binary is refused with `hmp install-binaries`, the command that fetches it. The library runner stops on a MODFLOW version it was not tested with, and the executable runner warns.
 - MODFLOW 6 runs through its library by default, one process per run. `runner = "subprocess"` runs `mf6` and gives the same heads and flows. `xmipy` is now installed with the package, so the `mf6api` extra is gone.
 - Every failed solve has a named error with either runner: no convergence, refused input, time limit, killed process. Where MODFLOW prints why it stopped, the message quotes its last lines, and it names the listing otherwise.

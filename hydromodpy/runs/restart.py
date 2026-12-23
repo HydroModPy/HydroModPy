@@ -1,7 +1,7 @@
 """The state a run left, for another run to start from.
 
-`final_state.zarr` of a sealed run holds the last head, the lake stages with the lake ids and the
-concentration of each solute, in float64. A run being read may have none (it was written by hand, or
+`final_state.zarr` of a sealed run holds the last head, the stage of each lake and of each stream
+reach with their ids, and the concentration of each solute, in float64. A run being read may have none (it was written by hand, or
 its store is all there is): its last stored head then serves, at the precision of the store.
 
 The lakes are matched by id, never by rank, and a run whose lakes are not all there is refused.
@@ -33,20 +33,17 @@ def run_named(reference: str, root: Path, key: str = "[model.initial] run") -> R
 
 
 def state_of(run: Run, lake_ids: list[str] | tuple[str, ...] = ()) -> PriorState:
-    """The last head (nlay, n) in m, NaN on inactive cells, and the stage of each lake, m."""
+    """The last head (nlay, n) in m, NaN on inactive cells, the stage of each lake and reach, m."""
     import zarr
 
     final = run.path / "final_state.zarr"
     if final.is_dir():
         group = zarr.open_group(str(final), mode="r")
         head = mask_sentinels(np.asarray(group["head"][:], dtype=np.float64))
-        stages = {}
-        if "lake_stage" in group:
-            values = np.asarray(group["lake_stage"][:], dtype=np.float64).reshape(-1)
-            stages = dict(zip(map(str, group["lake"][:]), map(float, values), strict=True))
+        stages, reaches = _stages(group, "lake"), _stages(group, "reach")
     else:
         head = np.asarray(run.field("head").isel(time=-1).values, dtype=np.float64)
-        stages = {}
+        stages, reaches = {}, {}
     if final.is_dir() and not set(lake_ids) <= set(stages):
         raise ConfigError(
             f"{run.name} ended with the lakes {sorted(stages) or 'none'} and this run has "
@@ -56,6 +53,15 @@ def state_of(run: Run, lake_ids: list[str] | tuple[str, ...] = ()) -> PriorState
     return PriorState(
         np.atleast_2d(head),
         {name: stages[name] for name in lake_ids if name in stages},
+        reaches,
         path=str(run.path),
         run_id=run.run_id,
     )
+
+
+def _stages(final, kind: str) -> dict[str, float]:
+    """The stage of each lake or each reach of `final_state.zarr`, by id, m."""
+    if f"{kind}_stage" not in final:
+        return {}
+    values = np.asarray(final[f"{kind}_stage"][:], dtype=np.float64).reshape(-1)
+    return dict(zip(map(str, final[kind][:]), map(float, values), strict=True))

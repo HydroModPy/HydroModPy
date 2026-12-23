@@ -405,7 +405,7 @@ def test_a_bed_that_cannot_fit_its_cell_is_refused():
         botm=np.full((1, 4), 99.9),  # 0.1 m thick: botm + rbth + 0.1 > top
         idomain=np.ones((1, 4), dtype=np.int64),
     )
-    net = freeze_network("net0", [_record(0, 0)], rbth=1.0, rhk=1e-6, man=0.035)
+    net = freeze_network("net0", [_record(0, 0)], ReachNetworkOptions())
     with pytest.raises(SolverError) as exc:
         bed_profile(net, column, min_slope=1e-4, bed_incision=None, max_bed_sag=5.0, location="t")
     assert exc.value.code == "E405"

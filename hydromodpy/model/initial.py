@@ -24,7 +24,7 @@ from pydantic import Field, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model.boundaries import Drain
-from hydromodpy.model.periods import over_periods
+from hydromodpy.model.periods import over_periods, window_of
 from hydromodpy.options import Options
 from hydromodpy.time import TimeAxis, lengths
 from hydromodpy.units import Length, Rate
@@ -94,10 +94,11 @@ class CyclicStart:
 
 @dataclass(frozen=True)
 class PriorState:
-    """Final state loaded from a prior run: read-only `(nlay, n)` head (m) and surface stages."""
+    """The end of a prior run: head (m), read-only `(nlay, n)`, stage of each lake and reach (m)."""
 
     head: np.ndarray
     lake_stages: dict[str, float] = field(default_factory=dict)
+    reach_stages: dict[str, float] = field(default_factory=dict)
     path: str = ""
     run_id: str | None = None
 
@@ -111,11 +112,12 @@ class PriorState:
 
 @dataclass(frozen=True)
 class SolvedState:
-    """Head (m, read-only) and lake stages (m) returned by an auxiliary solve."""
+    """The end of an auxiliary solve: head (m, read-only), stage of each lake and reach (m)."""
 
     head: np.ndarray
     solver: str
     lake_stages: dict[str, float] = field(default_factory=dict)
+    reach_stages: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         head = np.array(self.head, dtype=np.float64, copy=True)
@@ -192,6 +194,22 @@ def cycles_settled(
     if not both_finite.any() or np.any(np.isfinite(before) != np.isfinite(after)):
         return False
     return bool(np.max(np.abs(after[both_finite] - before[both_finite])) <= float(tol_head_m))
+
+
+def restart_reaches(model: Model) -> None:
+    """Refuse a prior run that did not leave the stage of every reach that stores water."""
+    prior = model.initial
+    if not isinstance(prior, PriorState) or model.time.steady[0]:
+        return  # a steady first period sets the stages itself
+    for network in model.rivers:
+        if network.storage and set(network.ids) != set(prior.reach_stages):
+            raise ConfigError(
+                f"[model.streams.{network.name}] storage needs the stage of its {network.n} reaches "
+                f"at the start, and the run to start from left the stage of "
+                f"{len(prior.reach_stages)} reaches: start from a run with this network, or write "
+                '[run] first_period = "steady"',
+                code="E102",
+            )
 
 
 def _steady_axis(time: TimeAxis) -> TimeAxis:
@@ -287,6 +305,12 @@ def steady_forcing(model: Model) -> Model:
         recharge_native=None,
         initial=HeadRule("top"),
     )
+
+
+def first_period(model: Model) -> Model:
+    """The first period of a `Model` alone, held until nothing moves."""
+    one = window_of(model, slice(0, 1))
+    return dataclasses.replace(one, time=_steady_axis(one.time), recharge_native=None)
 
 
 # -- options, builders and traits --------------------------------------------------------

@@ -73,7 +73,9 @@ from hydromodpy.model.initial import (
     SolvedState,
     SteadyStart,
     cycles_settled,
+    first_period,
     restart_heads,
+    restart_reaches,
     start_heads,
     steady_forcing,
 )
@@ -959,26 +961,50 @@ def workspace_paths(sim) -> list[str]:
 
 def set_start_state(sim: Sim) -> None:
     """Compute the start state a transient run asks for, and put it in its packages."""
-    initial, native = sim.model.initial, sim.native
+    start, native = sim.model.initial, sim.native
     if np.all(sim.model.time.steady):
         return  # a steady run does not depend on its start
-    if isinstance(initial, SteadyStart):
-        native["ic"].strt.set_data(steady_start(sim))
-    elif isinstance(initial, CyclicStart):
-        head, stages = cyclic_start(sim)
-        native["ic"].strt.set_data(head)
-        if stages:
-            lak_sfr.apply_lake_stages(native["gwf"].get_package("LAK"), stages)
+    if isinstance(start, SteadyStart):
+        start = steady_start(sim)
+        native["ic"].strt.set_data(start.head)
+    elif isinstance(start, CyclicStart):
+        start = cyclic_start(sim)
+        native["ic"].strt.set_data(start.head)
+        if start.lake_stages:
+            lak_sfr.apply_lake_stages(native["gwf"].get_package("LAK"), start.lake_stages)
+    if lak_sfr.stores_water(sim.model):
+        stages = reach_start(sim, start)
+        lak_sfr.put_reach_stages(native["gwf"].get_package("SFR"), sim.model.rivers[0], stages)
 
 
-def steady_start(sim: Sim) -> np.ndarray:
-    """The steady head under the mean forcing of the run, (nlay, n) m."""
+def reach_start(sim: Sim, start) -> dict[str, float]:
+    """The stage of each reach before the first transient step, by id, m.
+
+    It is the one of the state the run starts from. The stages of the first period, held until
+    nothing moves, serve in two cases: this period is steady and sets them, or the start is only
+    a head (`top`, a depth) and says nothing of the channels.
+    """
+    restart_reaches(sim.model)
+    stages = getattr(start, "reach_stages", None)
+    if stages and not sim.model.time.steady[0]:
+        return stages
+    folder = sim.folder / "first_period"
+    return out.final_reach_stages(
+        solve_start(first_period(sim.model), sim.options, sim.call, folder)
+    )
+
+
+def steady_start(sim: Sim) -> SolvedState:
+    """The steady head (nlay, n) and reach stages under the mean forcing of the run, m."""
     folder = sim.folder / "steady_start"
-    return solve_start(steady_forcing(sim.model), sim.options, sim.call, folder).native["heads"][-1]
+    done = solve_start(steady_forcing(sim.model), sim.options, sim.call, folder)
+    return SolvedState(
+        done.native["heads"][-1], "modflow6", reach_stages=out.final_reach_stages(done)
+    )
 
 
-def cyclic_start(sim: Sim) -> tuple[np.ndarray, dict[str, float]]:
-    """The heads and lake stages after the forcing of the run is repeated until they settle.
+def cyclic_start(sim: Sim) -> SolvedState:
+    """The heads, lake and reach stages once the forcing of the run was repeated until they settle.
 
     Each cycle starts from the end of the one before. They have settled when no head and no
     stage moves by more than `tol_head_m` between the ends of two cycles.
@@ -986,7 +1012,7 @@ def cyclic_start(sim: Sim) -> tuple[np.ndarray, dict[str, float]]:
     strategy = sim.model.initial.strategy
     start = HeadRule("top")
     if strategy.first_cycle_from == "steady_state":
-        start = SolvedState(head=steady_start(sim), solver="modflow6", lake_stages={})
+        start = steady_start(sim)
     head, stages, change = None, {}, np.inf
     for cycle in range(1, strategy.max_cycles + 1):
         check_stop(sim.call)
@@ -1013,7 +1039,7 @@ def cyclic_start(sim: Sim) -> tuple[np.ndarray, dict[str, float]]:
             stacklevel=2,
         )
     sim.native["cyclic_spinup"] = {"settled": settled, "cycles": cycle, "max_head_diff_m": change}
-    return head, stages
+    return SolvedState(head, "modflow6", stages, out.final_reach_stages(done))
 
 
 def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim:
@@ -1021,8 +1047,11 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
 
     It starts far from the answer, so it takes Newton with under-relaxation, whatever the
     options of the run say, and it runs the mf6 program, which writes nothing but the heads.
-    A lake with exposed-band runoff needs libmf6, which sets its runoff at each step.
+    A lake with exposed-band runoff needs libmf6, which sets its runoff at each step. The reaches
+    store no water here: what a channel holds is gone in hours, long before the heads settle.
     """
+    rivers = tuple(dataclasses.replace(net, storage=False) for net in model.rivers)
+    model = dataclasses.replace(model, rivers=rivers)
     start = options.model_copy(
         update={
             "outer_dvclose": max(options.outer_dvclose, START_CLOSURE_M),
@@ -1250,6 +1279,8 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
             "recharge" not in moved
             or recharge_form(sim.model.recharge) == recharge_form(model.recharge)
         )
+        # the start stages of the reaches come from a steady solve that these fields reach
+        and not (lak_sfr.stores_water(model) and moved & STEADY_START_FIELDS)
     ):
         return None
     # from here the flopy objects of `sim` belong to the rerun, win or fail
@@ -1281,7 +1312,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
         }
         new = Sim(model, options, call, solver=__name__, native=fresh, folder=folder)
         if restart:
-            ic.strt.set_data(steady_start(new))
+            ic.strt.set_data(steady_start(new).head)
             write_package(ic, folder, {})
     return new
 

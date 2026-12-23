@@ -79,6 +79,33 @@ HydroModPy fills it as follows.
   of the cells around stay, and {toml}`model.streams.<name>.route_drainage`, on by default, sends their
   outflow to the stream (below).
 
+(streams-storage)=
+## The water a channel holds
+
+By default a network stores nothing: what enters it in a step leaves it in the same step. With
+{toml}`storage|model.streams.<name>.storage` on, the water in the channel enters the balance of
+each reach (the `STORAGE` option of SFR, a kinematic wave):
+
+$$
+L_j w_j \frac{y_j(t) - y_j(t - \Delta t)}{\Delta t} =
+Q^{\mathrm{in}}_j - Q^{\mathrm{out}}_j,
+$$ (eq-reach-storage)
+
+where $y_j$ is the depth of water in the reach, $Q^{\mathrm{in}}_j$ all that enters it (the reaches
+above, runoff, rain, aquifer, mover) and $Q^{\mathrm{out}}_j$ all that leaves it. A flood then takes
+time to go down the network and arrives lower. In a wide channel it travels at $5/3$ of the speed of
+the water, so it crosses 10 km in two or three hours. With steps of a day or more this changes almost
+nothing. It is of use with steps of an hour, or for a very long network.
+
+The first transient step needs the water already in the channel. It comes from the run or the
+steady solve the model starts from. When the first period is steady, or when the start is only a
+head, one more steady solve of the first period gives it. A steady run stores nothing.
+
+MODFLOW 6 remembers two flows per reach, in and out, and accepts one stage to start from. A run cut
+in windows, or started from another run, in the middle of a flood is therefore close to the run in
+one piece and not equal to it. On a channel of 10 km with steps of an hour, the outflow moved by
+1.7 % of the rise of the flood, and came back to the same values once the flood had gone.
+
 (streams-numerics)=
 ## The numerical choice
 

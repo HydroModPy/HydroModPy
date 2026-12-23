@@ -42,7 +42,7 @@ one another, with the file each key came from.
 runs/demo/
 ├── config.toml        the project as the run played it
 ├── fields.zarr        the fields: head, water_table_depth, seepage_mask, budgets, mesh...
-├── final_state.zarr   the last head and lake stages, to start another run from
+├── final_state.zarr   the last head, lake and stream stages, to start another run from
 ├── tables/            one Parquet file per table: timeseries, budgets, mass_balance...
 ├── figures/           the figures of [figures.draw], hydrograph.png and depth_in_august.png
 ├── profile.parquet    the time of each step of the run

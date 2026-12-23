@@ -131,6 +131,11 @@ class ReachNetworkOptions(Options):
         True, description="False disconnects every reach from the aquifer (routing only)."
     )
     route_drainage: bool = Field(True, description="Route hillslope drainage into the network.")
+    storage: bool = Field(
+        False,
+        description="Keep the water the channel holds from one step to the next. "
+        "False: what enters the network leaves it within the step.",
+    )
     headwater_inflow: Series | None = Field(None, description="Inflow at headwater reaches, m3/s.")
     runoff: Series | None = Field(
         None, description="Runoff into the network, m3/s, shared by length."

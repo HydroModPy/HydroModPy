@@ -6,7 +6,7 @@ HydroModPy. Terrain rasters sit under `terrain/<name>/` with their own `x`, `y`,
 Time-varying float fields are float32 in compact precision, rounded to 16 kept mantissa
 bits (relative rounding error at most 2**-17, about 1 mm on a 100 m head), chunked by
 about 1 MiB and compressed with Blosc zstd bitshuffle. `final_state.zarr` holds the last
-head, lake stages with their ids, and solute concentrations in float64 for exact restart.
+head, lake and reach stages with their ids, and solute concentrations in float64 for exact restart.
 Each Parquet table lives in `tables/<name>.parquet` with per-column units in Arrow field
 metadata and `FORMAT = 1` in its footer.
 """

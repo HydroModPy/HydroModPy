@@ -1247,6 +1247,27 @@ symbols:
     set_by: ":toml:`bed_incision|model.streams.<name>.bed_incision`"
     group: exits
     pages: [exits/streams-and-mover]
+  - id: reach-size
+    symbol: L_j, w_j
+    meaning: "length and width of reach :math:`j`"
+    unit: "m"
+    set_by: "the traced or given network, :toml:`width|model.streams.<name>.width`"
+    group: exits
+    pages: [exits/streams-and-mover]
+  - id: reach-depth
+    symbol: y_j
+    meaning: "depth of water in reach :math:`j`"
+    unit: "m"
+    set_by: "solved, not set"
+    group: exits
+    pages: [exits/streams-and-mover]
+  - id: reach-in-out
+    symbol: Q^\mathrm{in}_j, Q^\mathrm{out}_j
+    meaning: "all the water that enters and leaves reach :math:`j`"
+    unit: "m³/s"
+    set_by: "solved, not set"
+    group: exits
+    pages: [exits/streams-and-mover]
   - id: seepage-mask
     symbol: m_n
     meaning: "seepage mask of cell :math:`n`: 1 where the water table reaches the drain"

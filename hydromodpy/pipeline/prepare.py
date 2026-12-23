@@ -26,7 +26,7 @@ from hydromodpy.errors import ConfigError, UsageError
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model, ModelOptions, build
 from hydromodpy.model.column import layered_column
-from hydromodpy.model.initial import restart_heads
+from hydromodpy.model.initial import restart_heads, restart_reaches
 from hydromodpy.model.soil import SoilProduct, soil_of
 from hydromodpy.pipeline.data import DataStep, data_of
 from hydromodpy.pipeline.ground import Ground, ground_of
@@ -247,6 +247,7 @@ def model_of(
             top=np.asarray(model.column.top, dtype=float),
             shape=np.asarray(model.column.botm).shape,
         )
+        restart_reaches(model)
     return model
 
 

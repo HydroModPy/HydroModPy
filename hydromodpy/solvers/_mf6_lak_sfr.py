@@ -556,6 +556,8 @@ def _add_sfr(
         args["perioddata"] = perioddata
     if has_mover:
         args["mover"] = True
+    if stores_water(model):
+        args["storage"] = True
     sfr = flopy.mf6.ModflowGwfsfr(gwf, pname="SFR", **args)
     if ts_series:
         attach_time_series(sfr, ts_series, filename=f"{name}.sfr.ts")
@@ -741,6 +743,23 @@ def apply_lake_stages(lak, stages: dict[str, float]) -> None:
         if lake_id in stages:
             row["strt"] = float(stages[lake_id])
     lak.packagedata.set_data(packagedata)
+
+
+def stores_water(model: Model) -> bool:
+    """Whether the reaches keep water from one step to the next. A steady run stores nothing."""
+    return any(net.storage for net in model.rivers) and not np.all(model.time.steady)
+
+
+def put_reach_stages(sfr, net, stages: dict[str, float]) -> None:
+    """Set the stage of each reach before the first transient step of a built SFR package.
+
+    Without them MODFLOW 6 starts from empty channels, after a steady first period too, and
+    the outflow drops until they are full again.
+    """
+    beds = zip(net.ids, net.rtp, strict=True)
+    # MODFLOW 6 stops on a stage under the bed
+    rows = [[ifno, max(stages[reach], float(bed))] for ifno, (reach, bed) in enumerate(beds)]
+    sfr.initialstages.set_data(rows)
 
 
 # --- the entry point -----------------------------------------------------------------

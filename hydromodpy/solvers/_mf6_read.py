@@ -339,15 +339,11 @@ def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
     at = {"at": str(model.time.ends[-1].astype("datetime64[s]")) if model.time.dated else None}
     store.write_state("head", native["heads"][-1], at, ("layer", "face"))
-    lake_stages = final_lake_stages(sim)
-    if lake_stages:
-        store.write_state("lake", np.array(list(lake_stages), dtype=str), dimension_names=("lake",))
-        store.write_state(
-            "lake_stage",
-            np.array(list(lake_stages.values()), dtype=np.float64),
-            {"units": "m"},
-            ("lake",),
-        )
+    for kind, stages in (("lake", final_lake_stages(sim)), ("reach", final_reach_stages(sim))):
+        if stages:
+            store.write_state(kind, np.array(list(stages), dtype=str), dimension_names=(kind,))
+            levels = np.array(list(stages.values()), dtype=np.float64)
+            store.write_state(f"{kind}_stage", levels, {"units": "m"}, (kind,))
 
 
 def _stream_head_cells(model: Model) -> np.ndarray:
@@ -585,6 +581,20 @@ def final_lake_stages(sim: Sim) -> dict[str, float]:
         entry["lake_id"]: float(values[-1])
         for entry, values in _observed(sim, "lak")
         if entry["quantity"] == "stage"
+    }
+
+
+def final_reach_stages(sim: Sim) -> dict[str, float]:
+    """The stage of each reach at the end of the run, m, the top of its bed when it is dry."""
+    beds = [float(bed) for river in sim.model.rivers for bed in river.rtp]
+    ends = {
+        f"{entry['network_id']}:{entry['reach']}": float(values[-1])
+        for entry, values in _observed(sim, "sfr")
+        if entry["quantity"] == "stage"
+    }
+    return {
+        reach: max(stage, bed) if np.isfinite(stage) else bed
+        for (reach, stage), bed in zip(ends.items(), beds, strict=True)
     }
 
 

@@ -235,7 +235,7 @@ def _network_3():
         }
         for i in range(3)
     ]
-    return freeze_network("net0", records, rbth=1.0, rhk=1e-6, man=0.035)
+    return freeze_network("net0", records, ReachNetworkOptions())
 
 
 def test_bed_profile_keeps_the_targets_inside_their_cells():
@@ -283,7 +283,7 @@ def test_the_solved_bed_never_rises_downstream(rlen):
         }
         for i in range(n)
     ]
-    net = freeze_network("net0", records, rbth=1.0, rhk=1e-6, man=0.035)
+    net = freeze_network("net0", records, ReachNetworkOptions())
     solved = bed_profile(
         net, column, min_slope=1e-4, bed_incision=0.5, max_bed_sag=5.0, location="t"
     )

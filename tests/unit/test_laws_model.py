@@ -42,6 +42,7 @@ from hydromodpy.model.streams import (
     number_reaches,
     route_catchment_runoff,
 )
+from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.model.transfers import drainage_transfers
 from hydromodpy.terrain.routing import build_downhill_graph, cell_adjacency_from_face_connectivity
 
@@ -214,7 +215,8 @@ def test_streams_preserve_crossing_length_topological_order_bed_bounds_and_runof
         for k in range(n_reaches)
     ]
     numbered = number_reaches(nodes, [(int(inv[u]), int(inv[v])) for u, v in edges_c], location="t")
-    net = freeze_network("s", numbered, rbth=0.5, rhk=1e-5, man=0.03)
+    bed = ReachNetworkOptions(bed_thickness=0.5, bed_K=1e-5, manning=0.03)
+    net = freeze_network("s", numbered, bed)
     assert net.downstream_increasing
     for i in range(net.n):
         assert all(i in net.upstream_of(int(d)) for d in net.downstream_of(i))
@@ -232,7 +234,7 @@ def test_streams_preserve_crossing_length_topological_order_bed_bounds_and_runof
             assert solved[i] >= solved[int(d)] + drop - 1e-11
 
     shifted = [{**r, "rtp": r["rtp"] + dz} for r in numbered]
-    net_z = freeze_network("s", shifted, rbth=0.5, rhk=1e-5, man=0.03)
+    net_z = freeze_network("s", shifted, bed)
     col_z = Column(top_c + dz, top_c + dz, botm + dz, col.idomain)
     np.testing.assert_allclose(bed_profile(net_z, col_z, **kw), solved + dz, rtol=1e-11, atol=1e-11)
 

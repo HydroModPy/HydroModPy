@@ -1561,6 +1561,7 @@ key	model.streams.<name>.runoff.unit
 key	model.streams.<name>.runoff.value	
 key	model.streams.<name>.runoff.value_column	
 key	model.streams.<name>.runoff.values	
+key	model.streams.<name>.storage	
 key	model.streams.<name>.width	
 key	model.streams.<name>.width.by_order	
 key	model.streams.<name>.width.coef	
