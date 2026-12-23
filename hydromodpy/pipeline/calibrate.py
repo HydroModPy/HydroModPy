@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,12 @@ from hydromodpy.calibration.journal import (
     open_session,
 )
 from hydromodpy.calibration.methods import method_named
-from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions, method_of
+from hydromodpy.calibration.options import (
+    CalibrationOptions,
+    PhaseOptions,
+    ReportNumbers,
+    method_of,
+)
 from hydromodpy.calibration.parameters import Parameter
 from hydromodpy.calibration.report import report_of
 from hydromodpy.calibration.search import Search
@@ -137,7 +143,7 @@ def calibrate(
     try:
         with (
             logged(call, log_of(journal.path)) as call,
-            Workers(options.parallel, call, open_bench) as workers,
+            Workers(options.parallel, call, partial(open_bench, memory=options.memory)) as workers,
         ):
             stage = Stage(journal, call, options, tuple(cases), workers, clock, on_trial)
             _Play(stage, cases).phases(steps)
@@ -285,7 +291,7 @@ def _asked(
 ) -> str:
     """The digest of what is asked: how it is played changes nothing, unless a method streams."""
     streams = any(_method_streams(options, phase) for phase in steps)
-    how = {"parallel", "trial_limit"} - ({"parallel"} if streams else set())
+    how = {"parallel", "trial_limit", "memory"} - ({"parallel"} if streams else set())
     return sha256_value(
         {
             "options": options.model_dump(mode="json", exclude=how),
@@ -385,7 +391,9 @@ class _Play:
                 *(f"the run {name} could not be made: {why}" for name, why in lost.items()),
                 *double_uses(self.options, self.journal.document["sources"]),
                 *self.doubts,
-                *moved_recharge(lines_of(self.journal.path)),
+                *moved_recharge(
+                    lines_of(self.journal.path), self.options.report.recharge_tolerance
+                ),
                 *far_streams(rows, lines_of(self.journal.path)),
                 *lost_dates(rows, lines_of(self.journal.path)),
             ],
@@ -562,7 +570,14 @@ def parameters_of(
         start = own[name].start
         if start is not None:
             start = bounds_in_si(document, key, (start, start))[0]
-        out[name] = Parameter(low, high, own[name].scale, own[name].prior, start)
+        out[name] = Parameter(
+            low,
+            high,
+            own[name].scale,
+            own[name].prior,
+            start,
+            deviations=own[name].prior_deviations,
+        )
     return out
 
 
@@ -601,7 +616,7 @@ def plan(
     _check_every_phase(options, steps, cases)
     rows = []
     folder = Path(call.root) / ".hmp" / "work"
-    with Workers(1, call, open_bench) as workers:
+    with Workers(1, call, partial(open_bench, memory=options.memory)) as workers:
         for phase in steps:
             for part in _search_parts(options, phase, cases):
                 name, chosen = method_of(phase.method or options.method)
@@ -634,6 +649,7 @@ def plan(
                     name,
                     max_trials=phase.max_trials or options.max_trials,
                     signed=all(brief.signed for brief in briefs),
+                    stopping=options.stopping,
                     **chosen,
                 )
                 row |= {
@@ -726,12 +742,9 @@ def double_uses(options: CalibrationOptions, sources: list[Mapping[str, Any]]) -
     return list(dict.fromkeys(out))
 
 
-SAME_RECHARGE = 1e-6
-"""Relative change of the mean recharge under which two trials have the same one: the order of a
-sum changes its last digits."""
-
-
-def moved_recharge(lines: Iterable[Mapping[str, Any]]) -> list[str]:
+def moved_recharge(
+    lines: Iterable[Mapping[str, Any]], tolerance: float = ReportNumbers().recharge_tolerance
+) -> list[str]:
     """A sentence for each phase whose streams were compared under several recharges.
 
     Where the streams start depends on K / R alone, so the K of such a phase holds for the recharge
@@ -748,7 +761,7 @@ def moved_recharge(lines: Iterable[Mapping[str, Any]]) -> list[str]:
         f"of {phase} at {site}, and the streams tell the ratio K / R: read the K found with the "
         "recharge of its trial"
         for (phase, site), rates in seen.items()
-        if max(rates) - min(rates) > SAME_RECHARGE * max(rates)
+        if max(rates) - min(rates) > tolerance * max(rates)
     ]
 
 

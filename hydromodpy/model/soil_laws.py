@@ -27,8 +27,6 @@ CN_I_NUMERATOR = 4.2
 CN_I_SLOPE = 0.058
 CN_III_NUMERATOR = 23.0
 CN_III_SLOPE = 0.13
-# SCS (1972) initial abstraction I = 0.2 S.
-SCS_IA_RATIO = 0.2
 
 
 # -- storage laws (all terms in mm; close soil + inflow = etr + soil_end + excess) ----------
@@ -136,9 +134,14 @@ def retention_mm(cn: float | np.ndarray, wetness: np.ndarray) -> np.ndarray:
     return s_dry + (s_wet - s_dry) * wetness
 
 
-def curve_number_runoff(precipitation: np.ndarray, retention: np.ndarray) -> np.ndarray:
-    """SCS-CN runoff (mm/day): ``(P - 0.2 S)^2 / (P + 0.8 S)`` above ``0.2 S``, else 0."""
-    excess = precipitation - SCS_IA_RATIO * retention
+def curve_number_runoff(
+    precipitation: np.ndarray, retention: np.ndarray, initial_abstraction: float
+) -> np.ndarray:
+    """SCS-CN runoff (mm/day): ``(P - a S)^2 / (P + (1 - a) S)`` above ``a S``, else 0.
+
+    ``a`` is the initial abstraction, a share of the retention ``S``: 0.2 in SCS (1972).
+    """
+    excess = precipitation - initial_abstraction * retention
     return np.where(excess > 0.0, excess * excess / (excess + retention), 0.0)
 
 

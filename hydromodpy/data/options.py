@@ -11,30 +11,43 @@ from functools import cache
 from pathlib import Path
 from typing import Annotated, Union, get_args
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, ValidationError, create_model
 
 from hydromodpy.events import warn
-from hydromodpy.options import Options, classes_of, entry_annotation
+from hydromodpy.options import Options, classes_of, entry_annotation, expert, user
 from hydromodpy.registry import with_plugins
 
 from . import SECTIONS, SOURCES
 from .climate import ClosureOptions
+from .http import NetworkNumbers
 from .rasters import MapEntry
 
 
 class DataBase(Options):
     """[data] the records and the maps of the catchment."""
 
-    folder: Path | None = Field(
+    folder: Path | None = user(
         None,
-        description="Folder of the downloads and of the `data:` paths, the project folder by "
-        "default. Several projects may name the same one. `--data-root` wins over it.",
+        unset="the project folder",
+        examples=["../shared-data"],
+        description="Folder of the downloads and of the `data:` paths. Several projects may name "
+        "the same one. `--data-root` wins over it.",
     )
-    closure: ClosureOptions | None = Field(
-        None, description='Close the water volume on a gauge: "gauge", a station, or a table.'
+    closure: ClosureOptions | None = user(
+        None,
+        unset="no correction of the volume",
+        examples=["gauge"],
+        description='Close the water volume on a gauge: "gauge", a station code, or a table.',
     )
     maps: dict[str, MapEntry] = Field(
-        default_factory=dict, description="Named rasters [model] reads: a path, a url or a table."
+        default_factory=dict,
+        examples=[{"k_map": "data:maps/k.tif"}],
+        description="Named rasters that [model] reads: a path, a url or a table.",
+    )
+    network: NetworkNumbers = expert(
+        NetworkNumbers(),
+        description="Waits, retries, sizes and addresses of the downloads. No result depends on "
+        "them.",
     )
 
     def declared_kinds(self) -> tuple[str, ...]:
@@ -84,6 +97,27 @@ def _with_sources(section: type[Options], added: list[type[Options]]) -> type[Op
     )
 
 
+def _said(section: type[Options]) -> str:
+    """The first line of the docstring of a section, without the name of its table."""
+    line = (section.__doc__ or "").split("\n")[0]
+    said = line.partition("]")[2].lstrip(": ") or line
+    return said[:1].upper() + said[1:]
+
+
+def _example(kind: str, section: type[Options]) -> str:
+    """The first service that is read by its name alone, or a file of the project."""
+    for source in classes_of(entry_annotation(section.model_fields["sources"].annotation, list)):
+        word = get_args(source.model_fields["source"].annotation)[0]
+        if word in ("file", "url"):
+            continue
+        try:
+            section.model_validate(word)
+        except ValidationError:
+            continue
+        return word
+    return f"data:{kind}"
+
+
 @cache
 def data_class() -> type[BaseModel]:
     """`DataBase` with one section per kind of `SECTIONS`, the plugin sources included."""
@@ -93,7 +127,10 @@ def data_class() -> type[BaseModel]:
         for name, cls in SECTIONS.items()
     }
     sections = {
-        name: (cls | None, Field(None, description=(cls.__doc__ or "").split("\n")[0]))
+        name: (
+            cls | None,
+            user(None, unset="not loaded", description=_said(cls), examples=[_example(name, cls)]),
+        )
         for name, cls in classes.items()
     }
     return create_model("DataOptions", __base__=DataBase, __doc__=DataBase.__doc__, **sections)

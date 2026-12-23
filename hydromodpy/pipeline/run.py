@@ -27,6 +27,7 @@ from typing import Any
 import pandas as pd
 
 from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
+from hydromodpy.config.explain import moved_keys
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
 from hydromodpy.errors import HmpError, PipelineError, SolverError
@@ -85,6 +86,7 @@ SOLUTION_RUN_KEYS = frozenset(
     {"start", "end", "step", "regime", "first_period", "substeps", "outside_record"}
     | {"precision", "points", "fields", "chunk"}
 )
+STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the files, not the values
 
 
 @dataclass(frozen=True)
@@ -274,6 +276,10 @@ def _fill(
     works: list[tuple[Path | None, str]] = []  # each work folder with its transport label
     try:
         atomic_write_text(folder.path / "config.toml", project_text(project))
+        if moved := moved_keys(project):
+            note(
+                f"keys away from their default: {', '.join(f'{k} = {v}' for k, v in moved.items())}"
+            )
         prepared = dataclasses.replace(prepared or prepare_inputs(project, call), call=call)
         identity = Identity.of(prepared, window)
         # a changed Model is compared with the one the project gives, so that one is built first
@@ -355,7 +361,9 @@ class Identity:
         project, root = prepared.project, Path(prepared.call.root)
         options = {name: _dump(getattr(project, name)) for name in SOLUTION_SECTIONS}
         options["data"].pop("folder")  # where the files sit changes no number, their bytes do
+        options["data"].pop("network")  # how the files are downloaded changes no number either
         options["run"] = project.run.model_dump(mode="json", include=set(SOLUTION_RUN_KEYS))
+        options["run"]["storage"] = project.run.storage.model_dump(include=STORAGE_KEYS)
         brought = [f for loaded in prepared.step.loaded.values() for f in loaded.files]
         named = files_named([getattr(project, name) for name in SOLUTION_SECTIONS], root)
         modules = [module_of(project.solver.name), *(m for _, m, _ in transports_of(project))]

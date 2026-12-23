@@ -36,8 +36,8 @@ def test_the_closing_ru_is_the_ru_that_made_the_gauge():
     # the gauge is exact in each year, so every draw of years gives the same capacity
     assert closure.band_mm[0] - 0.5 <= 125.0 <= closure.band_mm[1] + 0.5
     # a larger gauge needs a soil that keeps less water
-    assert closure.gauge_plus_5_mm < closure.ru_mm < closure.gauge_minus_5_mm
-    assert closure.rain_minus_5_mm < closure.ru_mm < closure.rain_plus_5_mm
+    assert closure.gauge_plus_bias_mm < closure.ru_mm < closure.gauge_minus_bias_mm
+    assert closure.rain_minus_bias_mm < closure.ru_mm < closure.rain_plus_bias_mm
 
 
 def test_the_recharge_falls_when_the_capacity_grows():

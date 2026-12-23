@@ -398,6 +398,7 @@ def series(
     observed: Annotated[bool, "draw the record of the run beside the simulated series"] = True,
     period: Period = None,
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """One panel per station: a variable of the table `timeseries`, or a field of the run.
 
@@ -410,8 +411,8 @@ def series(
     how = shown(variable)
     names = value_columns(table)
     factor = shown_factor(table, how)
-    colours = [theme.COLOURS["simulated"]] if len(names) == 1 else theme.colours(len(names))
-    fig, axes = theme.new_figure(width, 0.4, len(names), sharex=True)
+    colours = [style.colours.simulated] if len(names) == 1 else theme.colours(len(names), style)
+    fig, axes = theme.new_figure(width, 0.4, len(names), sharex=True, style=style)
     for ax, name, colour in zip(axes[:, 0], names, colours, strict=True):
         steps(ax, table, table[name] * factor, colour, label=simulated_label(table, name))
         key = f"observed:{name}"
@@ -420,7 +421,7 @@ def series(
                 middle_of(table),
                 table[key] * factor,
                 ".",
-                color=theme.COLOURS["observed"],
+                color=style.colours.observed,
                 markersize=4,
                 label="observed",
             )
@@ -441,16 +442,17 @@ def hydrograph(
     ] = None,
     scale: LineScale = "linear",
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The recharge of the catchment above its discharge, with the measured discharge and its scores."""
     refuse_one_steady_period(run)
     table = hydrograph_table(run, station)
     fig, axes = theme.new_figure(
-        width, 0.36, 2, sharex=True, gridspec_kw={"height_ratios": [1, 2.2]}
+        width, 0.36, 2, sharex=True, style=style, gridspec_kw={"height_ratios": [1, 2.2]}
     )
     above, below = axes[:, 0]
     recharge, flow = shown("recharge_rate"), shown("discharge")
-    steps(above, table, table["recharge"] * recharge.factor, theme.COLOURS["recharge"], fill=True)
+    steps(above, table, table["recharge"] * recharge.factor, style.colours.recharge, fill=True)
     theme.dress(above, ylabel=f"Recharge\n({recharge.unit})")
     # the gauge may stand above the outlet, whose discharge is the simulated one
     outlet, gauge = (
@@ -458,10 +460,10 @@ def hydrograph(
         if station is None
         else ("simulated at the outlet", f"observed at {station}")
     )
-    steps(below, table, table["discharge"], theme.COLOURS["simulated"], label=outlet)
+    steps(below, table, table["discharge"], style.colours.simulated, label=outlet)
     if "observed" in table:
         below.plot(
-            middle_of(table), table["observed"], ".", color=theme.COLOURS["observed"], markersize=4,
+            middle_of(table), table["observed"], ".", color=style.colours.observed, markersize=4,
             label=gauge,
         )  # fmt: skip
         found = {name: run.score("discharge", name, station) for name in SCORES}
@@ -482,6 +484,7 @@ def network_expansion(
     ] = None,
     scale: LineScale = "linear",
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The share of the catchment whose cells flow, above the discharge at `station`.
 
@@ -496,16 +499,16 @@ def network_expansion(
     flow = series_table(run, "discharge", station if station is not None else CATCHMENT)
     name = value_columns(flow)[0]
     fig, axes = theme.new_figure(
-        width, 0.36, 2, sharex=True, gridspec_kw={"height_ratios": [1, 2.2]}
+        width, 0.36, 2, sharex=True, style=style, gridspec_kw={"height_ratios": [1, 2.2]}
     )
     above, below = axes[:, 0]
-    steps(above, share, share["share"] * 100.0, theme.COLOURS["streams"], fill=True)
+    steps(above, share, share["share"] * 100.0, style.colours.streams, fill=True)
     theme.dress(above, ylabel="Flowing cells\n(% of the catchment)")
-    steps(below, flow, flow[name], theme.COLOURS["simulated"], label=simulated_label(flow, name))
+    steps(below, flow, flow[name], style.colours.simulated, label=simulated_label(flow, name))
     key = f"observed:{name}"
     if key in flow:
         below.plot(
-            middle_of(flow), flow[key], ".", color=theme.COLOURS["observed"], markersize=4,
+            middle_of(flow), flow[key], ".", color=style.colours.observed, markersize=4,
             label="observed",
         )  # fmt: skip
     below.set_yscale(scale)
@@ -522,7 +525,8 @@ def network_expansion(
 
 def days_axis(ax: Axes) -> None:
     """The x axis of a run without dates: plain days since its start, no offset text."""
-    ax.set_xlabel("day of the run", fontsize=theme.TEXT)
+    style = theme.style_of(ax)
+    ax.set_xlabel("day of the run", fontsize=style.text_size)
     ax.ticklabel_format(axis="x", style="plain", useOffset=False, scilimits=(-99, 99))
 
 
@@ -530,8 +534,9 @@ def steps(
     ax: Axes, table: pd.DataFrame, values: pd.Series, colour: str, *, fill: bool = False, **line
 ) -> None:
     """A value per period, held from the start to the end of the period."""
+    style = theme.style_of(ax)
     edges = np.append(table["start"].to_numpy(), table["end"].to_numpy()[-1])
-    ax.stairs(values, edges, color=colour, fill=fill, linewidth=theme.DATA_LINE, baseline=0 if fill else None, **line)  # fmt: skip
+    ax.stairs(values, edges, color=colour, fill=fill, linewidth=style.data_line_width, baseline=0 if fill else None, **line)  # fmt: skip
 
 
 def score_text(found: dict[str, float]) -> str:

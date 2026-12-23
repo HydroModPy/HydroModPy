@@ -29,7 +29,7 @@ from hydromodpy.model.boundaries import check_series
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import RateSeries, Series, period_values
 from hydromodpy.model.streams_options import TransferRule, transfer_amount
-from hydromodpy.options import Options
+from hydromodpy.options import Numbers, Options, dev, expert, needs, needs_one, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.lakes import lake_catchments
 from hydromodpy.time import TimeAxis
@@ -52,11 +52,21 @@ FORCING_KINDS = {
 MANAGED_FORCINGS = ("inflow", "withdrawal")
 """Managed transfers, zeroed on steady spin-up periods."""
 
-MIN_BANK_THICKNESS_M = 1.0e-3
-"""Thinnest lake band a bank connection must face, in m; below it the band is empty."""
 
-SAME_CREST_TOLERANCE_M = 1e-3
-"""Two reciprocal weir crests closer than this, in m, are the same crest."""
+class LakeTolerances(Numbers):
+    """[model.lakes.<name>.tolerances] heights under which two altitudes are the same."""
+
+    thinnest_bank: Length = dev(
+        1e-3,
+        ge=0.0,
+        description="Least height of a layer that faces the lake for the bank to exchange water.",
+    )
+    same_crest: Length = dev(
+        1e-3,
+        ge=0.0,
+        description="Two weirs that spill into each other are refused when their crests are "
+        "closer than this.",
+    )
 
 
 # --- the Lake record -----------------------------------------------------------
@@ -216,11 +226,12 @@ def _horizontal_rows(
     bedleak: float,
     dynamic_area: bool,
     sealed_pairs: set[tuple[int, int]],
+    thinnest_bank: float,
 ) -> list[tuple[int, int, str, float, float, float, float, float]]:
     """HORIZONTAL bank rows for one lake cell to active non-lake neighbours.
 
     Emits one row per layer and shared face whose vertical overlap exceeds
-    `MIN_BANK_THICKNESS_M`, skipping faces sealed by a cutoff wall.
+    `thinnest_bank` (m), skipping faces sealed by a cutoff wall.
     """
     nlay = int(botm.shape[0])
     vertices = np.asarray(grid.vertices, dtype=float)
@@ -237,7 +248,7 @@ def _horizontal_rows(
             else:
                 belev = max(float(botm[lay, neighbour]), lake_bottom)
                 telev = min(cell_top, lake_top)
-            if telev - belev <= MIN_BANK_THICKNESS_M:
+            if telev - belev <= thinnest_bank:
                 continue
             if (min(cell_id, neighbour), max(cell_id, neighbour)) in sealed_pairs:
                 continue
@@ -274,6 +285,7 @@ def lake_connections(
     dynamic_area: bool = False,
     bank_seepage: bool = True,
     sealed_faces: Collection[tuple[int, int]] | None = None,
+    tolerances: LakeTolerances = LakeTolerances(),
 ) -> LakeConnections:
     """All aquifer connection rows of one lake, in ascending lake-cell order.
 
@@ -316,6 +328,7 @@ def lake_connections(
                 bedleak=float(bedleak),
                 dynamic_area=dynamic_area,
                 sealed_pairs=sealed_pairs,
+                thinnest_bank=tolerances.thinnest_bank,
             )
     if not rows:
         raise SolverError(
@@ -462,7 +475,9 @@ def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
                     mover_value=mover_value,
                 )
             )
-    _refuse_reciprocal_weirs(out, list(lakes))
+    _refuse_reciprocal_weirs(
+        out, list(lakes), [lake.tolerances.same_crest for lake in lakes.values()]
+    )
     return tuple(out)
 
 
@@ -493,8 +508,13 @@ def lake_releases(
     }
 
 
-def _refuse_reciprocal_weirs(outlets: Sequence[Outlet], lake_ids: Sequence[str]) -> None:
-    """Refuse two weir outlets that spill into each other over the same crest."""
+def _refuse_reciprocal_weirs(
+    outlets: Sequence[Outlet], lake_ids: Sequence[str], same_crest: Sequence[float]
+) -> None:
+    """Refuse two weir outlets that spill into each other over the same crest.
+
+    `same_crest` is the height (m) of each lake under which two crests are one.
+    """
 
     def name(index: int) -> str:
         return lake_ids[index] if 0 <= index < len(lake_ids) else f"lake{index}"
@@ -505,7 +525,8 @@ def _refuse_reciprocal_weirs(outlets: Sequence[Outlet], lake_ids: Sequence[str])
             if (
                 first.lake == second.receiver
                 and first.receiver == second.lake
-                and abs(first.invert - second.invert) <= SAME_CREST_TOLERANCE_M
+                and abs(first.invert - second.invert)
+                <= max(same_crest[first.lake], same_crest[second.lake])
             ):
                 raise ConfigError(
                     f"Reciprocal weir outlets at the same crest: outlet {first.index} of "
@@ -653,7 +674,11 @@ def spillway_seeds(
         ox, oy = ref
         cells = [int(c) for c in cells_by_lake.get(lake_id, [])]
         wall = (wall_lines or {}).get(lake_id)
-        below = None if wall is None or wall.is_empty else downstream_of_wall(wall, centroids)
+        below = None
+        if wall is not None and not wall.is_empty:
+            laid = options.cutoff_wall
+            laying = WallLaying() if laid is None else laid.laying
+            below = downstream_of_wall(wall, centroids, laying)
 
         def foot_cells(cell: int, below=below) -> list[int]:
             return [
@@ -745,6 +770,7 @@ def lake_records(
             dynamic_area=bool(bed_cfg is not None and bed_cfg.dynamic_area),
             bank_seepage=bool(bed_cfg is None or bed_cfg.bank_seepage),
             sealed_faces=(sealed_faces or {}).get(lake_id),
+            tolerances=options.tolerances,
         )
         if chd_cells:
             _refuse_chd_connections(lake_id, conn.conn_layer, conn.conn_cell, chd_cells)
@@ -801,24 +827,50 @@ class OutletMoverOptions(Options):
     """`mover` of an outlet: a controlled transfer of its outflow (MF6 MVR)."""
 
     choices = ({"lake": (), "reach": (), "downstream_reach": ("discharge_at",)},)
+    ties = (needs_one(None, "lake", "reach", "downstream_reach"),)
 
-    lake: str | None = Field(None, description="Receiving lake, by name.")
-    reach: int | None = Field(None, ge=1, description="Receiving reach, counted from 1.")
-    downstream_reach: Literal[True] | None = Field(
-        None, description="Take the stream reach at the dam foot."
+    lake: str | None = user(
+        None,
+        unset="the receiver is a reach",
+        examples=["downstream_pond"],
+        description="Name of the lake of [model.lakes] that receives the water.",
     )
-    discharge_at: tuple[float, float] | None = Field(
-        None, description="Spillway point [x, y] in m, unset takes [site] outlet."
+    reach: int | None = user(
+        None,
+        ge=1,
+        unset="the receiver is a lake, or the reach at the dam foot",
+        examples=[12],
+        description="Stream reach that receives the water, counted from 1.",
     )
-    rule: TransferRule = Field("factor", description="What moves: a share, a cap, the excess.")
-    value: float | str = Field(1.0, description="Share in [0, 1] for factor, else m3/s.")
+    downstream_reach: Literal[True] | None = user(
+        None,
+        unset="the receiver is named by lake or reach",
+        examples=[True],
+        description="Send the water to the stream reach at the foot of the dam, found by itself.",
+    )
+    discharge_at: tuple[float, float] | None = user(
+        None,
+        unit="m",
+        unset="the outlet of [site]",
+        examples=[[331250.0, 6785400.0]],
+        description="Point [x, y] where the spillway gives its water back to the stream.",
+    )
+    rule: TransferRule = user(
+        "factor",
+        description="What moves: a share of the outflow (factor), the outflow up to a cap (upto), "
+        "the part above a flow (excess), or all of it above a flow (threshold).",
+    )
+    value: float | str = user(
+        1.0,
+        unit="- or m3/s",
+        examples=["0.05 m3/s"],
+        description="Amount the rule reads: a share between 0 and 1 for factor, a discharge for "
+        "the others.",
+    )
 
     @model_validator(mode="after")
-    def _one_receiver(self) -> OutletMoverOptions:
-        if self.lake is None and self.reach is None and self.downstream_reach is None:
-            raise ValueError("give lake, reach or downstream_reach = true")
-        if self.discharge_at is not None and not self.downstream_reach:
-            raise ValueError("discharge_at goes with downstream_reach = true")
+    def _amount_of_its_rule(self) -> OutletMoverOptions:
+        """value is a share between 0 and 1 for the rule factor, and a discharge for the others."""
         self.value = transfer_amount(self.rule, self.value)
         return self
 
@@ -828,37 +880,67 @@ class _OutletBase(Options):
 
     choices = ({"to": (), "mover": ()},)
 
-    to: str | None = Field(None, description="Receiving lake, by name; unset leaves the model.")
-    mover: OutletMoverOptions | None = Field(None, description="Controlled transfer.")
+    to: str | None = user(
+        None,
+        unset="the water leaves the model",
+        examples=["downstream_pond"],
+        description="Name of the lake of [model.lakes] that receives the whole outflow.",
+    )
+    mover: OutletMoverOptions | None = user(
+        None,
+        unset="no transfer to a stream, and none by a rule",
+        examples=[{"downstream_reach": True}],
+        description="Transfer of the outflow to a lake or to a stream reach, whole or in part.",
+    )
 
 
 class WeirOutlet(_OutletBase):
     """Sharp-crest weir: Q = 2/3 Cd width sqrt(2 g) (stage - crest)^(3/2)."""
 
-    type: Literal["weir"] = "weir"
-    crest: Length = Field(description="Crest altitude, m.")
-    width: Length = Field(gt=0.0, description="Crest width, m.")
+    type: Literal["weir"] = user("weir", description="An outlet over the crest of a weir.")
+    crest: Length = user(
+        examples=[84.5], description="Altitude of the crest. The lake spills above it."
+    )
+    width: Length = user(
+        gt=0.0, examples=["12 m"], description="Width of the crest across the flow."
+    )
 
 
 class ManningOutlet(_OutletBase):
     """Wide Manning channel: Q = width / manning depth^(5/3) sqrt(slope)."""
 
-    type: Literal["manning"] = "manning"
-    invert: Length = Field(description="Channel bed altitude, m.")
-    width: Length = Field(gt=0.0, description="Channel width, m.")
-    manning: float = Field(gt=0.0, description="Manning roughness n, s/m^(1/3).")
-    slope: float = Field(gt=0.0, description="Channel bed slope, m/m.")
+    type: Literal["manning"] = user("manning", description="An outlet by an open channel.")
+    invert: Length = user(
+        examples=[83.2], description="Altitude of the bed of the channel where it leaves the lake."
+    )
+    width: Length = user(
+        gt=0.0, examples=["3 m"], description="Width of the channel across the flow."
+    )
+    manning: float = user(
+        gt=0.0,
+        unit="s/m^(1/3)",
+        examples=[0.035],
+        description="Roughness of the channel, the n of Manning. A rougher bed lets less water out.",
+    )
+    slope: float = user(
+        gt=0.0, unit="m/m", examples=[0.002], description="Slope of the bed of the channel."
+    )
 
 
 class SpecifiedOutlet(_OutletBase):
     """A release the operator sets: a gate or a pumped discharge."""
 
-    type: Literal["specified"] = "specified"
-    rate: Series = Field(description="Discharge, m3/s; negative leaves the lake.")
+    type: Literal["specified"] = user("specified", description="A discharge that is written.")
+    rate: Series = user(
+        unit="m3/s",
+        examples=[-0.05, {"path": "release.csv", "unit": "m3/day"}],
+        description="Discharge of the outlet. A negative one leaves the lake.",
+    )
 
     @field_validator("rate")
     @classmethod
     def _a_discharge(cls, series: Series) -> Series:
+        """rate is a discharge."""
         check_series(series, "discharge")
         return series
 
@@ -870,18 +952,46 @@ OutletOptions = Annotated[WeirOutlet | ManningOutlet | SpecifiedOutlet, Field(di
 class LakeBedOptions(Options):
     """`bed`: the bathymetry of [data] lake_bathymetry carved into the column."""
 
-    reconcile_to_abacus: bool = Field(
-        True, description="Fit the bed to the area-stage curve of [data] lake_abacus."
+    ties = (needs("exposed_band_runoff", "dynamic_area"),)
+
+    reconcile_to_abacus: bool = expert(
+        True,
+        description="Move the bed so that the area flooded at each stage is the one of [data] "
+        "lake_abacus. The shape of the bathymetry is kept, not its altitudes.",
     )
-    dynamic_area: bool = Field(
-        False, description="Keep the bed cells active: the lake area follows the stage."
+    dynamic_area: bool = user(
+        False,
+        description="Keep the cells of the lake active, so that the lake shrinks and grows with "
+        "its stage.",
     )
-    exposed_band_runoff: bool = Field(
-        False, description="Send the runoff of the emerged bed to the pool."
+    exposed_band_runoff: bool = expert(
+        False, description="Send the runoff of the bed that has come out of the water to the lake."
     )
-    bank_seepage: bool = Field(True, description="With dynamic_area, also connect the banks.")
-    min_thickness: Length = Field(0.5, gt=0.0, description="Least layer thickness left, m.")
-    min_pixels: int = Field(1, ge=1, description="Least bathymetry pixels in a cell to use it.")
+    bank_seepage: bool = expert(
+        True,
+        description="Let water pass by the banks too, not by the bed alone. Read with "
+        "dynamic_area.",
+    )
+    min_thickness: Length = expert(
+        0.5,
+        gt=0.0,
+        description="Least thickness a layer keeps when the bed is carved. A bed that is too deep "
+        "for it is raised.",
+    )
+    min_pixels: int = dev(
+        1,
+        ge=1,
+        unit="pixels",
+        description="Fewest pixels of the bathymetry in a cell for their mean to be taken. Under "
+        "it, the value is read at the centre of the cell.",
+    )
+    area_gap: float = expert(
+        0.05,
+        ge=0.0,
+        unit="-",
+        description="Difference between the area of the lake on the mesh and its largest area in "
+        "the abacus, as a share, above which a warning is written.",
+    )
 
     short_form = {"const": True}
 
@@ -890,61 +1000,223 @@ class LakeBedOptions(Options):
         """`bed = true` carves with the defaults."""
         return {} if value is True else value
 
-    @model_validator(mode="after")
-    def _band_needs_littoral(self) -> LakeBedOptions:
-        if self.exposed_band_runoff and not self.dynamic_area:
-            raise ValueError("exposed_band_runoff requires dynamic_area = true")
-        return self
+
+class LakeFootprint(Numbers):
+    """[model.lakes.<name>.footprint] which cells belong to the lake, from its polygon."""
+
+    covered_share: float = dev(
+        0.5,
+        gt=0.0,
+        lt=1.0,
+        unit="-",
+        description="A cell of a mesh that follows the shore is in the lake when the polygon "
+        "covers more than this share of it.",
+    )
+    sliver_share: float = dev(
+        1e-6,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        description="On another mesh every cell the polygon touches is in the lake, but for an "
+        "overlap under this share of the cell. A larger share leaves out cells of the shore.",
+    )
+    open_shore: float = dev(
+        1e-6,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        description="Share of the length of the shores that the faces of the mesh may miss for "
+        "the shores to count as closed. The lake is then what they enclose.",
+    )
+
+
+class WallLaying(Numbers):
+    """[model.lakes.<name>.cutoff_wall.laying] how the wall is laid on the shore and checked."""
+
+    facing_angle: float = expert(
+        45.0,
+        gt=0.0,
+        le=90.0,
+        unit="degrees",
+        description="Largest angle between the shortest way to the shore and the normal of the "
+        "trace for the trace to face the shore there. A larger angle lays the wall on more shore.",
+    )
+    trace_points: int = dev(
+        2000,
+        ge=2,
+        unit="points",
+        description="Points read along the trace to find the shore it faces.",
+    )
+    finest_step: Length = dev(
+        0.05, gt=0.0, description="Least distance between two of these points, on a short trace."
+    )
+    direction_step: float = dev(
+        1e-6,
+        gt=0.0,
+        lt=0.1,
+        unit="-",
+        description="Distance between the two points that give the direction of the wall at a "
+        "place, as a share of its length. A longer one rounds its corners.",
+    )
+    leak_reach: float = dev(
+        3.0,
+        gt=0.0,
+        unit="faces",
+        description="Distance from the wall, in lengths of its longest face, where the check looks "
+        "for a way around the wall. A longer one also finds the ways far from the dam.",
+    )
+
+
+class DamAxis(Numbers):
+    """[model.lakes.<name>.cutoff_wall.dam_axis] how `auto` draws the axis of the dam.
+
+    The axis is the width of the lake across the way to the outlet, a little behind the shore.
+    """
+
+    setback: Length = expert(
+        15.0,
+        ge=0.0,
+        description="Distance from the shore to where the width of the lake is read, inside the "
+        "lake. Too short, it reads a bay of the shore.",
+    )
+    extension: float = expert(
+        1.12,
+        ge=1.0,
+        unit="-",
+        description="Length of the axis over the width of the lake, so that the dam passes both "
+        "banks.",
+    )
+    half_length: Length = expert(
+        8000.0,
+        gt=0.0,
+        description="Half of the length of the line that reads the width. It must be longer than "
+        "the lake is wide.",
+    )
 
 
 class CutoffWallOptions(WallOptions):
     """`cutoff_wall`: a dam wall laid on the lake shore."""
 
     choices = ({"line": (), "auto": ()},)
+    ties = (needs_one(None, "line", "auto"), needs("dam_axis", "auto"))
 
-    auto: Literal[True] | None = Field(
-        None, description="Place the dam axis on the shore nearest [site] outlet."
+    auto: Literal[True] | None = user(
+        None,
+        unset="the trace is written in line",
+        examples=[True],
+        description="Draw the dam by itself, on the shore nearest to the outlet of [site].",
     )
-    snap_tolerance: Length = Field(
-        50.0, ge=0.0, description="Largest gap closed between the trace and the shore, m."
+    snap_tolerance: Length = user(
+        50.0,
+        ge=0.0,
+        description="Largest distance between the trace and the shore. The wall is moved onto the "
+        "shore within it, and refused beyond.",
     )
-
-    @model_validator(mode="after")
-    def _has_trace(self) -> CutoffWallOptions:
-        if self.line is None and self.auto is None:
-            raise ValueError("give line (a file or points) or auto = true")
-        return self
+    laying: WallLaying = expert(
+        WallLaying(), description="How the wall is laid on the shore, and how its seal is checked."
+    )
+    dam_axis: DamAxis = expert(
+        DamAxis(), description="How auto draws the axis of the dam across the lake."
+    )
 
 
 class LakeOptions(Options):
     """[model.lakes.<name>] one lake or reservoir."""
 
-    bed_leakance: Leakance = Field(
-        ge=0.0, description="Bed conductivity over bed thickness, 1/s; 0 seals the bed."
+    bed_leakance: Leakance = user(
+        ge=0.0,
+        unit="1/s",
+        examples=["1e-2 1/day"],
+        description="Conductivity of the bed over its thickness. It sets how fast the lake and the "
+        "aquifer exchange water, and 0 seals the bed.",
     )
-    initial_stage: Length = Field(description="Water altitude at the start, m.")
-    steady_stage_hold: bool = Field(
-        False, description="Hold the stage at initial_stage on steady periods."
+    initial_stage: Length = user(
+        examples=[82.0], description="Altitude of the water at the start of the run."
     )
-    occupied_layers: int = Field(1, ge=1, description="Top layers the lake takes.")
-    fill_enclosed_cells: bool = Field(False, description="Fill the islands of the footprint.")
-    surface_depression: Length | None = Field(
-        None, ge=0.0, description="Depth that smooths drying and wetting, m; unset is 0.1 m."
+    steady_stage_hold: bool = user(
+        False,
+        description="Hold the water at initial_stage during the steady periods, instead of "
+        "computing its level.",
     )
-    bed: LakeBedOptions | None = Field(None, description="Carve the real bed: true or a table.")
-    outlets: list[OutletOptions] = Field(
-        default_factory=list, description="Weirs, channels and releases."
+    occupied_layers: int = user(
+        1,
+        ge=1,
+        unit="layers",
+        description="Layers from the top that the lake fills. One active layer stays under it.",
     )
-    cutoff_wall: CutoffWallOptions | None = Field(None, description="Dam wall on the shore.")
-    rainfall: RateSeries | None = Field(None, description="Rain on the lake.")
-    evaporation: RateSeries | None = Field(None, description="Evaporation from the lake.")
-    runoff: Series | None = Field(None, description="Runoff into the lake, m3/s.")
-    inflow: Series | None = Field(None, description="Other inflow, m3/s.")
-    withdrawal: Series | None = Field(None, description="Water taken out, m3/s, positive.")
+    fill_enclosed_cells: bool = user(
+        False, description="Fill the islands of the footprint, which are then under the lake."
+    )
+    surface_depression: Length | None = expert(
+        None,
+        ge=0.0,
+        unset="the solver takes 0.1 m",
+        examples=[0.1],
+        description="Water depth under which the exchange by the bed fades out. A larger depth "
+        "helps the solver when parts of the lake dry.",
+    )
+    tolerances: LakeTolerances = dev(
+        LakeTolerances(), description="Heights under which two altitudes are the same."
+    )
+    footprint: LakeFootprint = dev(
+        LakeFootprint(), description="Which cells belong to the lake, from its polygon."
+    )
+    bed: LakeBedOptions | None = user(
+        None,
+        unset="the lake lies flat on the layers it fills",
+        examples=[True, {"dynamic_area": True}],
+        description="Carve the bathymetry of [data] lake_bathymetry in the model: true, or a "
+        "table.",
+    )
+    outlets: list[OutletOptions] = user(
+        default_factory=list,
+        examples=[[{"type": "weir", "crest": 84.5, "width": 12.0}]],
+        description="Ways the water leaves the lake: weirs, channels and written releases.",
+    )
+    cutoff_wall: CutoffWallOptions | None = user(
+        None,
+        unset="no wall under the dam",
+        examples=[{"auto": True, "depth": 20.0, "K": "1e-9 m/s", "thickness": "1 m"}],
+        description="Wall in the ground under the dam, laid on the shore of the lake.",
+    )
+    rainfall: RateSeries | None = user(
+        None,
+        unset="the rain on the catchment when it is loaded, else none",
+        examples=["2 mm/day"],
+        description="Rain on the water of the lake.",
+    )
+    evaporation: RateSeries | None = user(
+        None,
+        unset="the potential evapotranspiration of the catchment when it is loaded, else none",
+        examples=["3 mm/day"],
+        description="Evaporation from the water of the lake.",
+    )
+    runoff: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="the runoff of the ground that drains to the lake when it is loaded, else none",
+        examples=[{"path": "runoff.csv", "unit": "m3/day"}],
+        description="Runoff from the land into the lake.",
+    )
+    inflow: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="the record of [data] lake_inflow when it is loaded, else none",
+        examples=[0.02],
+        description="Other water brought to the lake, by a pipe or a stream outside the model.",
+    )
+    withdrawal: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="the record of [data] lake_withdrawal when it is loaded, else none",
+        examples=[0.1],
+        description="Water taken from the lake, written positive.",
+    )
 
     @field_validator(*FORCING_KINDS)
     @classmethod
     def _rate_of_zero_or_more(cls, series, info):
+        """The rain, the evaporation, the runoff, the inflow and the withdrawal are 0 or more."""
         if series is not None:
             check_series(series, FORCING_KINDS[info.field_name], non_negative=True)
         return series

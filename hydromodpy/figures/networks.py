@@ -27,21 +27,15 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.patheffects import withStroke
-from pydantic import Field
 
 from hydromodpy.errors import DisplayError, HmpError, nearest
+from hydromodpy.options import expert, user
 from hydromodpy.runs.network import (
     flowing_of_run,
     ground_of_run,
     prepare_network,
 )
-from hydromodpy.runs.network_options import (
-    DEFAULT_HEADS_MIN_AREA_M2,
-    DEFAULT_HEADS_RADIUS_M,
-    DEFAULT_SEEPAGE_THRESHOLD,
-    DEFAULT_VISIBLE_FLOW,
-    NetworkOptions,
-)
+from hydromodpy.runs.network_options import NetworkOptions
 from hydromodpy.runs.run import Run
 from hydromodpy.terrain.network import (
     build_simulated_network,
@@ -66,19 +60,28 @@ Observed = Annotated[
     Literal["reference", "reference_permanent", "generated"],
     "hydrographic network role stored in the run",
 ]
-VisibleFlow = Annotated[str, "routed discharge for a flowing cell, e.g. '1 L/s' or '0 L/s'"]
+VisibleFlow = Annotated[
+    str,
+    "routed discharge for a flowing cell, e.g. '1 L/s' or '0 L/s'",
+    expert(examples=["1 L/s"]),
+]
 Threshold = Annotated[
-    float, "share of mean recharge times cell area that seeds a stream", Field(ge=0.0)
+    float,
+    "share of mean recharge times cell area that seeds a stream",
+    expert(ge=0.0, unit="-"),
 ]
 
-DEFAULT_BINS = 18  # arrows across the widest side of the mesh
+_DEFAULTS = NetworkOptions.model_fields
+VISIBLE_FLOW = _DEFAULTS["visible_flow"].default
+SEEPAGE_THRESHOLD = _DEFAULTS["seepage_threshold"].default
 METRES_PER_KM = 1_000.0
 SQUARE_METRES_PER_KM2 = 1_000_000.0
 AGREEMENT_STYLE = (
-    (theme.COLOURS["recharge"], "simulated and mapped"),
-    (theme.COLOURS["other"], "simulated only"),
-    (theme.COLOURS["storage"], "mapped only"),
+    ("recharge", "simulated and mapped"),
+    ("other", "simulated only"),
+    ("storage", "mapped only"),
 )
+"""The classes of the agreement map, each with its colour name in `figure_style.Colours`."""
 DEFAULT_OVERLAYS: dict[str, tuple[str, ...]] = {
     "agreement": ("relief", "outline"),
     "flowing": ("relief", "outline", "streams"),
@@ -97,12 +100,16 @@ def network(
     show: Show = "agreement",
     observed: Observed = "reference",
     time: Instant = "last",
-    visible_flow: VisibleFlow = DEFAULT_VISIBLE_FLOW,
-    seepage_threshold: Threshold = DEFAULT_SEEPAGE_THRESHOLD,
+    visible_flow: VisibleFlow = VISIBLE_FLOW,
+    seepage_threshold: Threshold = SEEPAGE_THRESHOLD,
     overlays: Annotated[
-        Sequence[str] | None, "what is drawn over the map, by its names", KNOWN_OVERLAYS
+        Sequence[str] | None,
+        "what is drawn over the map, by its names",
+        user(unset="the ones of show"),
+        KNOWN_OVERLAYS,
     ] = None,
     width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """Map the simulated stream network, its agreement with the mapped one, or the DEM network.
 
@@ -119,7 +126,7 @@ def network(
             f"show = {show!r}{said}" if said else "seepage_threshold is negative, give 0 or more",
             code="E700",
         )
-    if show not in ("flowing", "frequency") and visible_flow != DEFAULT_VISIBLE_FLOW:
+    if show not in ("flowing", "frequency") and visible_flow != VISIBLE_FLOW:
         raise DisplayError(
             f"visible_flow sets the flowing cells, show = {show!r} does not draw them: leave it "
             "out, or ask for show = 'flowing' or 'frequency'",
@@ -128,7 +135,7 @@ def network(
     chosen = DEFAULT_OVERLAYS[show] if overlays is None else tuple(overlays)
     period = run.period(time) if show not in ("drained", "frequency") else -1
     back = backdrop_at(run, chosen, period)
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     if show == "drained":
         _draw_drained(ax, run, back, chosen)
@@ -142,20 +149,23 @@ def network(
 
 
 def _draw_drained(ax: Axes, run: Run, back: Backdrop, overlays: tuple[str, ...]) -> None:
+    style = theme.style_of(ax)
     lines = _read_network(run, "generated")
     _prepare_canvas(ax, back)
     overlay(ax, back, overlays)
     frame = network_in_crs(lines, back.grid.crs) if back.grid.crs else lines
     parts = [np.asarray(p.coords, dtype=float)[:, :2] for p in line_parts(frame.geometry)]
     # Contrast against mapped streams when both are drawn on the same map.
-    colour = theme.COLOURS["well"] if "streams" in overlays else theme.COLOURS["streams"]
+    colour = style.colours.well if "streams" in overlays else style.colours.streams
     ax.add_collection(
         LineCollection(
             parts,
             color=colour,
-            linewidth=1.6 * theme.LINE,
+            linewidth=1.6 * style.line_width,
             zorder=10,
-            path_effects=[withStroke(linewidth=3.2 * theme.LINE, foreground=theme.PAPER)],
+            path_effects=[
+                withStroke(linewidth=3.2 * style.line_width, foreground=style.colours.paper)
+            ],
         )  # fmt: skip
     )
     length_km = float(frame.geometry.length.sum()) / METRES_PER_KM
@@ -168,9 +178,13 @@ def _draw_drained(ax: Axes, run: Run, back: Backdrop, overlays: tuple[str, ...])
     theme.title(ax, "DEM-drained network", right)
     if "streams" in overlays and back.streams is not None:
         handles = [
-            Line2D([], [], color=colour, linewidth=1.6 * theme.LINE, label="DEM-drained"),
+            Line2D([], [], color=colour, linewidth=1.6 * style.line_width, label="DEM-drained"),
             Line2D(
-                [], [], color=theme.COLOURS["streams"], linewidth=1.6 * theme.LINE, label="mapped"
+                [],
+                [],
+                color=style.colours.streams,
+                linewidth=1.6 * style.line_width,
+                label="mapped",
             ),
         ]
         _top_legend(ax, handles, ncol=2)
@@ -186,6 +200,7 @@ def _draw_flow_state(
     seepage_threshold: float,
     overlays: tuple[str, ...],
 ) -> None:
+    style = theme.style_of(ax)
     try:
         flowing, _ = flowing_of_run(
             run, visible_flow=visible_flow, seepage_threshold=seepage_threshold
@@ -200,12 +215,12 @@ def _draw_flow_state(
     if show == "flowing":
         cells = flowing[period]
         _prepare_canvas(ax, back)
-        _paint_cells(ax, back, cells, theme.COLOURS["recharge"], zorder=3)
+        _paint_cells(ax, back, cells, style.colours.recharge, zorder=3)
         overlay(ax, back, overlays)
         when = period_name(run, period) if flowing.shape[0] > 1 else ""
         theme.title(ax, "Simulated network", when)
         label = f"flowing ({int(cells.sum())})"
-        _top_legend(ax, [Patch(facecolor=theme.COLOURS["recharge"], label=label)])
+        _top_legend(ax, [Patch(facecolor=style.colours.recharge, label=label)])
         return
     freq = flowing.mean(axis=0)
     how = Shown("", colours="YlGnBu", label="Share of periods flowing")
@@ -225,6 +240,7 @@ def _draw_comparison(
     seepage_threshold: float,
     overlays: tuple[str, ...],
 ) -> None:
+    style = theme.style_of(ax)
     mapped = _read_network(run, observed)
     release = _read_release(run)
     options = NetworkOptions(seepage_threshold=seepage_threshold, max_catchment_mismatch=False)
@@ -243,7 +259,8 @@ def _draw_comparison(
         _prepare_canvas(ax, back)
         masks = (supports.valid, supports.excess, supports.missing)
         handles = []
-        for mask, (colour, label) in zip(masks, AGREEMENT_STYLE, strict=True):
+        for mask, (key, label) in zip(masks, AGREEMENT_STYLE, strict=True):
+            colour = getattr(style.colours, key)
             _paint_cells(ax, back, mask, colour, zorder=3)
             handles.append(Patch(facecolor=colour, label=f"{label} ({int(mask.sum())})"))
         overlay(ax, back, overlays)
@@ -284,15 +301,18 @@ def observed_network_heads(
     *,
     observed: Observed = "reference",
     heads_radius: Annotated[
-        float, "largest distance in m from a mapped head to its landing cell"
-    ] = DEFAULT_HEADS_RADIUS_M,
+        float,
+        "largest distance in m from a mapped head to its landing cell",
+        expert(ge=0.0, unit="m"),
+    ] = _DEFAULTS["heads_radius"].default,
     heads_min_area: Annotated[
-        float, "minimum drained area in m2 for a landing cell"
-    ] = DEFAULT_HEADS_MIN_AREA_M2,
+        float, "minimum drained area in m2 for a landing cell", expert(ge=0.0, unit="m2")
+    ] = _DEFAULTS["heads_min_area"].default,
     clip_to_catchment: Annotated[
-        bool, "cut the mapped lines to the catchment before tracing"
+        bool, "cut the mapped lines to the catchment before tracing", expert()
     ] = True,
     width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """Mapped channel heads landed on the mesh and traced down the receiver graph.
 
@@ -316,20 +336,20 @@ def observed_network_heads(
         permanent = prepare_network(ground, mapped_permanent, opts).geometry.heads
 
     back = backdrop_at(run, ("outline",), -1)
-    fig, axes = theme.new_figure(width, 0.85)
+    fig, axes = theme.new_figure(width, 0.85, style=style)
     ax = axes[0, 0]
-    ax.set_facecolor(theme.PAPER)
+    ax.set_facecolor(style.colours.paper)
     centres = np.asarray(prepared.geometry.metric.centroids, dtype=float)[:, :2]
     frame = network_in_crs(mapped, back.grid.crs) if back.grid.crs else mapped
     parts = [np.asarray(p.coords, dtype=float)[:, :2] for p in line_parts(frame.geometry)]
     ax.add_collection(
-        LineCollection(parts, color=theme.COLOURS["outline"], linewidth=theme.LINE, zorder=2)
+        LineCollection(parts, color=style.colours.outline, linewidth=style.line_width, zorder=2)
     )
     _paint_cells(
         ax,
         back,
         trace.traced,
-        theme.COLOURS["seepage"],
+        style.colours.seepage,
         zorder=3,
         label=f"Traced ({int(trace.traced.sum())})",
     )
@@ -338,18 +358,18 @@ def observed_network_heads(
             ax,
             back,
             permanent.traced,
-            theme.COLOURS["streams"],
+            style.colours.streams,
             zorder=3.5,
             label=f"Permanent ({int(permanent.traced.sum())})",
         )
-    _draw_head_markers(ax, trace, centres, "^", theme.COLOURS["well"], "Head", show_landing=True)
+    _draw_head_markers(ax, trace, centres, "^", style.colours.well, "Head", show_landing=True)
     if permanent is not None:
         _draw_head_markers(
             ax,
             permanent,
             centres,
             "v",
-            theme.COLOURS["streams"],
+            style.colours.streams,
             "Permanent head",
             show_landing=False,
         )
@@ -374,7 +394,9 @@ def observed_network_heads(
     handles, labels = ax.get_legend_handles_labels()
     handles.insert(
         0,
-        Line2D([], [], color=theme.COLOURS["outline"], linewidth=theme.LINE, label="Mapped lines"),
+        Line2D(
+            [], [], color=style.colours.outline, linewidth=style.line_width, label="Mapped lines"
+        ),
     )
     _top_legend(ax, handles, ncol=3)
     theme.signed(fig, run)
@@ -392,19 +414,20 @@ def _draw_head_markers(
     *,
     show_landing: bool,
 ) -> None:
+    style = theme.style_of(ax)
     kept = trace.head_cell >= 0
     if kept.any():
         landed = centres[trace.head_cell[kept]]
         ax.add_collection(
             LineCollection(
                 np.stack([trace.head_xy[kept], landed], axis=1),
-                colors=theme.COLOURS["reference"],
-                linewidths=theme.LINE,
+                colors=style.colours.reference,
+                linewidths=style.line_width,
                 zorder=4,
             )  # fmt: skip
         )
         if show_landing:
-            ax.scatter(*landed.T, s=4, color=theme.INK, zorder=5, label="Landing cell")
+            ax.scatter(*landed.T, s=4, color=style.colours.ink, zorder=5, label="Landing cell")
         ax.scatter(
             *trace.head_xy[kept].T,
             s=22,
@@ -415,12 +438,12 @@ def _draw_head_markers(
         )
     if (~kept).any():
         ax.scatter(
-            *trace.head_xy[~kept].T, s=22, marker="x", color=theme.COLOURS["barrier"], zorder=7,
+            *trace.head_xy[~kept].T, s=22, marker="x", color=style.colours.barrier, zorder=7,
             label=f"{prefix} lost ({int((~kept).sum())})",
         )  # fmt: skip
     if show_landing and trace.forced_cell.size:
         ax.scatter(
-            *centres[trace.forced_cell].T, s=18, marker="D", color=theme.COLOURS["storage"], zorder=7,
+            *centres[trace.forced_cell].T, s=18, marker="D", color=style.colours.storage, zorder=7,
             label=f"Forced ({trace.forced_cell.size})",
         )  # fmt: skip
 
@@ -431,9 +454,10 @@ def _draw_head_markers(
 def flow_directions(
     run: Run,
     *,
-    bins: Annotated[int, "arrows across the widest side of the mesh"] = DEFAULT_BINS,
+    bins: Annotated[int, "arrows across the widest side of the mesh"] = 18,
     overlays: Overlays = ("outline",),
     width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """Surface descent directions as binned mean unit arrows over the relief.
 
@@ -464,7 +488,7 @@ def flow_directions(
         raise DisplayError(f"{run.name}: no cell of the descent has a receiver", code="E700")
 
     arrows, step = _binned_arrows(centres[moving], delta[moving] / length[moving, None], bins)
-    fig, axes = theme.new_figure(width, 0.9)
+    fig, axes = theme.new_figure(width, 0.9, style=style)
     ax = axes[0, 0]
     how = shown("ground_altitude")
     norm, extend = norm_of(back.ground[valid], how, None, False)
@@ -474,13 +498,13 @@ def flow_directions(
     artist.set_edgecolor("none")
     ax.quiver(
         *arrows.T, angles="xy", scale_units="xy", scale=1.0 / (0.85 * step),
-        width=0.003, pivot="mid", color=theme.INK, zorder=5,
+        width=0.003, pivot="mid", color=style.colours.ink, zorder=5,
     )  # fmt: skip
     raised_cells = raised & valid
     if raised_cells.any():
         ax.scatter(
             *centres[raised_cells].T, s=8, facecolors="none",
-            edgecolors=theme.COLOURS["barrier"], linewidths=theme.LINE, zorder=6,
+            edgecolors=style.colours.barrier, linewidths=style.line_width, zorder=6,
         )  # fmt: skip
     overlay(ax, back, overlays)
     n_sink = int(np.count_nonzero(valid & (receiver < 0)))
@@ -491,10 +515,10 @@ def flow_directions(
         Line2D(
             [],
             [],
-            color=theme.INK,
+            color=style.colours.ink,
             marker=">",
             markersize=3,
-            linewidth=theme.LINE,
+            linewidth=style.line_width,
             label=f"Mean direction ({len(arrows)})",
         ),
     ]
@@ -507,8 +531,8 @@ def flow_directions(
                 marker="o",
                 markersize=4,
                 markerfacecolor="none",
-                markeredgecolor=theme.COLOURS["barrier"],
-                markeredgewidth=theme.LINE,
+                markeredgecolor=style.colours.barrier,
+                markeredgewidth=style.line_width,
                 label=f"Raised ({n_raised})",
             )  # fmt: skip
         )
@@ -535,7 +559,8 @@ def _binned_arrows(points: np.ndarray, unit: np.ndarray, bins: int) -> tuple[np.
 
 
 def _prepare_canvas(ax: Axes, back: Backdrop) -> None:
-    ax.set_facecolor(theme.PAPER)
+    style = theme.style_of(ax)
+    ax.set_facecolor(style.colours.paper)
     (x0, y0), (x1, y1) = (
         back.grid.vertices[:, :2].min(axis=0),
         back.grid.vertices[:, :2].max(axis=0),
@@ -569,12 +594,13 @@ def _paint_cells(
 
 
 def _top_legend(ax: Axes, handles: list[Any], *, ncol: int = 1) -> None:
+    style = theme.style_of(ax)
     ax.legend(
         handles=handles,
         loc="lower center",
         bbox_to_anchor=(0.5, 1.09),
         ncol=ncol,
-        fontsize=theme.SMALL,
+        fontsize=style.small_text_size,
         frameon=False,
     )
 

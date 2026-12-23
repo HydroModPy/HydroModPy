@@ -72,7 +72,7 @@ def test_the_forms_of_the_closure(scratch, closure, station, factor):
     ("body", "match"),
     [
         ('[data]\ndischarge = "nowhere"\n', "nowhere.*file, hubeau"),
-        ('[data]\nrecharge = "sim2"\nclosure = { start = "2002-01-01", end = "2001-01-01" }\n', "swap them"),
+        ('[data]\nrecharge = "sim2"\nclosure = { start = "2002-01-01", end = "2001-01-01" }\n', "start <= end"),
         ('[data.recharge]\nformula = "turc"\n', "reads precipitation"),
         ("[model.lakes.pond]\nbed_leakance = 1e-6\ninitial_stage = 10.0\n", "lake_geometry"),
         ('[model.boundaries.ocean]\nlevel = "mean"\n', "sea_level"),

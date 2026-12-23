@@ -243,11 +243,11 @@ def lake_budget_table(run: Run, *, lake: Lake = None) -> pd.DataFrame:
     return table
 
 
-def _flow_colours(terms: list[str]) -> dict[str, str]:
+def _flow_colours(terms: list[str], style: theme.Style) -> dict[str, str]:
     """One colour per flow: the ones of `budget.term_colours` while the palette has enough entries,
     else one hue of a ramp per flow, since a lake can stack more flows than the palette has colours."""
-    if len(terms) <= len(theme.SERIES_COLOURS):
-        return term_colours(terms)
+    if len(terms) <= len(style.series_colours):
+        return term_colours(terms, style)
     ramp = colour_map("turbo")
     return {term: to_hex(ramp(rank / (len(terms) - 1))) for rank, term in enumerate(terms)}
 
@@ -255,7 +255,13 @@ def _flow_colours(terms: list[str]) -> dict[str, str]:
 # -- the figures ------------------------------------------------------------------------------
 
 
-def lake_abacus(run: Run, *, lake: Lake = None, width: theme.Width = "medium") -> Figure:
+def lake_abacus(
+    run: Run,
+    *,
+    lake: Lake = None,
+    width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
+) -> Figure:
     """The volume and the area of the lake against its stage, as the abacus of the project gives them.
 
     Volume on the bottom axis in hm3, area on the top axis in km2, both against the stage in m. The
@@ -265,36 +271,36 @@ def lake_abacus(run: Run, *, lake: Lake = None, width: theme.Width = "medium") -
     table = lake_abacus_table(run, lake=lake)
     name = table.attrs["lake"]
     stage = table["stage"].to_numpy(float)
-    fig, axes = theme.new_figure(width, 0.9)
+    fig, axes = theme.new_figure(width, 0.9, style=style)
     ax = axes[0, 0]
     top = ax.twiny()
     ax.plot(
         table["volume"].to_numpy(float) / VOLUME_SCALE,
         stage,
-        color=theme.COLOURS["lake"],
+        color=style.colours.lake,
         label="volume, project abacus",
     )
     top.plot(
         table["sarea"].to_numpy(float) / AREA_SCALE,
         stage,
         ls=":",
-        color=theme.COLOURS["water_table"],
+        color=style.colours.water_table,
         label="area, project abacus",
     )
     ax.set_xlim(left=0)
     top.set_xlim(left=0)
     low, high = table.attrs["stage_range"]
     if low < high:  # one level reached: no band to shade
-        ax.axhspan(low, high, color=theme.COLOURS["band"], alpha=0.35, zorder=0)
+        ax.axhspan(low, high, color=style.colours.band, alpha=0.35, zorder=0)
     weir = table.attrs["weir"]
     if weir is not None:
-        ax.axhline(weir, ls="--", color=theme.COLOURS["outlet"], label="weir crest")
+        ax.axhline(weir, ls="--", color=style.colours.outlet, label="weir crest")
     theme.dress(ax, xlabel="Volume (hm$^3$)", ylabel=shown("stage").title, grid=True)
     theme.dress(top, xlabel="Area (km$^2$)", grid=False)
     top.spines["top"].set_visible(True)
     top.xaxis.set_label_position("top")
     theme.title(ax, left="Abacus of the lake", right=f"lake {name}")
-    ax.set_title(ax.get_title(loc="left"), loc="left", fontsize=theme.TITLE, pad=18)
+    ax.set_title(ax.get_title(loc="left"), loc="left", fontsize=style.title_size, pad=18)
     reached = f"{low:.2f}" if f"{low:.2f}" == f"{high:.2f}" else f"{low:.2f} to {high:.2f}"
     # the abacus rises with the stage, so the upper left corner holds no curve
     theme.note(
@@ -309,7 +315,7 @@ def lake_abacus(run: Run, *, lake: Lake = None, width: theme.Width = "medium") -
     ax.legend(
         handles + more,
         names + extra,
-        fontsize=theme.SMALL,
+        fontsize=style.small_text_size,
         framealpha=0.8,
         edgecolor="none",
         loc="center left",
@@ -318,7 +324,13 @@ def lake_abacus(run: Run, *, lake: Lake = None, width: theme.Width = "medium") -
     return theme.signed(fig, run)
 
 
-def lake_budget(run: Run, *, lake: Lake = None, width: theme.Width = "double") -> Figure:
+def lake_budget(
+    run: Run,
+    *,
+    lake: Lake = None,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+) -> Figure:
     """The stage, the volume and the flows of the lake along time, each on its own panel.
 
     The stage and the volume are steps of the periods on their own panels, so one never sits under
@@ -332,21 +344,21 @@ def lake_budget(run: Run, *, lake: Lake = None, width: theme.Width = "double") -
     terms = list(dict.fromkeys(table["term"]))
     one = table[table["term"] == terms[0]]
     has_volume = bool(one["volume"].notna().any())
-    fig, axes = theme.new_figure(width, 0.30, 2 + int(has_volume), sharex=True)
+    fig, axes = theme.new_figure(width, 0.30, 2 + int(has_volume), sharex=True, style=style)
     stage_ax, flows = axes[0, 0], axes[-1, 0]
     volume_ax = axes[1, 0] if has_volume else None
-    steps(stage_ax, one, one["stage"], theme.COLOURS["water_table"], label="stage")
+    steps(stage_ax, one, one["stage"], style.colours.water_table, label="stage")
     theme.dress(stage_ax, ylabel=shown("stage").title)
     theme.title(stage_ax, left="Stage of the lake", right=f"lake {name}")
     if volume_ax is not None:
-        steps(volume_ax, one, one["volume"] / VOLUME_SCALE, theme.COLOURS["lake"], label="volume")
+        steps(volume_ax, one, one["volume"] / VOLUME_SCALE, style.colours.lake, label="volume")
         theme.dress(volume_ax, ylabel="Volume (hm$^3$)")
         theme.title(volume_ax, left="Volume of the lake")
     signed = table["flux"].where(~table["term"].isin(LEAVES), -table["flux"])
     worked = [term for term in terms if (table.loc[table["term"] == term, "flux"].abs() > 0).any()]
     if worked:
-        stack_steps(flows, table.assign(flux=signed), worked, 1.0, _flow_colours(worked))
-    steps(flows, one, one["closure"], theme.INK, label="sum of the flows")
+        stack_steps(flows, table.assign(flux=signed), worked, 1.0, _flow_colours(worked, style))
+    steps(flows, one, one["closure"], style.colours.ink, label="sum of the flows")
     theme.dress(flows, ylabel=f"Lake flows ({shown('rainfall').unit})")
     worst = float(np.nanmax(np.abs(one["residual"]))) if np.isfinite(one["residual"]).any() else 0.0
     theme.title(

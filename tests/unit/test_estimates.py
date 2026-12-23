@@ -14,6 +14,7 @@ from hydromodpy.model.climate import basin_series, closure_days, on_each_day
 from hydromodpy.model.estimates import (
     ESTIMATORS,
     WEATHER_ESTIMATORS,
+    GapRules,
     RechargeEstimatesOptions,
     annual_totals,
     chapman_maxwell,
@@ -148,7 +149,7 @@ def test_computed_recharge_mean_rate_and_short_window_refusal():
 
 def test_chapman_maxwell_asymptote_and_bound():
     q = np.full(400, 10.0)
-    bf = chapman_maxwell(q, 0.95)
+    bf = chapman_maxwell(q, 0.95, 5)
     assert np.all((bf >= 0.0) & (bf <= q))
     assert bf[-1] == pytest.approx(5.0, rel=1e-6)
 
@@ -156,21 +157,21 @@ def test_chapman_maxwell_asymptote_and_bound():
 @pytest.mark.parametrize("bfi_max", [0.25, 0.5, 0.8])
 def test_eckhardt_asymptote_and_bound(bfi_max):
     q = np.full(600, 10.0)
-    bf = eckhardt(q, 0.97, bfi_max)
+    bf = eckhardt(q, 0.97, bfi_max, 5)
     assert np.all((bf >= 0.0) & (bf <= q))
     assert bf[-1] == pytest.approx(10.0 * bfi_max, rel=1e-6)
 
 
 def test_filters_start_from_five_day_minimum():
     q = np.array([9.0, 4.0, 8.0, 7.0, 6.0, 20.0])
-    assert chapman_maxwell(q, 0.9)[0] == 4.0
-    assert eckhardt(q, 0.9, 0.5)[0] == 4.0
+    assert chapman_maxwell(q, 0.9, 5)[0] == 4.0
+    assert eckhardt(q, 0.9, 0.5, 5)[0] == 4.0
 
 
 def test_recession_constant_recovers_exact_exponential_decay():
     t = np.arange(40)
     q = np.concatenate([10.0 * 0.95**t, 30.0 * 0.95**t])
-    assert recession_constant(q) == pytest.approx(0.95, rel=1e-9)
+    assert recession_constant(q, min_days=5, skip_days=2) == pytest.approx(0.95, rel=1e-9)
 
 
 def test_wallingford_baseflow_bounds_and_infiltration_ratio():
@@ -189,7 +190,7 @@ def test_short_gaps_interpolated_and_long_gaps_split():
     series = daily_series(np.arange(60.0), start="2020-01-01")
     series.iloc[10:13] = np.nan  # 3 days: filled
     series.iloc[30:36] = np.nan  # 6 days: split
-    pieces = daily_pieces(series, 3)
+    pieces = daily_pieces(series, 3, 10)
     assert len(pieces) == 2
     assert pieces[0].iloc[11] == pytest.approx(11.0)
     assert pieces[1].index[0] == series.index[36]
@@ -202,6 +203,8 @@ def test_annual_totals_requires_90_percent_coverage():
     totals = annual_totals(incomplete)
     assert totals.index.tolist() == [2019] and totals[2019] == pytest.approx(365.0)
     assert annual_totals(daily).tolist() == pytest.approx([365.0, 366.0])
+    lenient = annual_totals(incomplete, GapRules(covered_share=0.7))
+    assert lenient.index.tolist() == [2019, 2020]
 
 
 def test_wallingford_refuses_too_short_gauge():
@@ -213,12 +216,12 @@ def test_wallingford_refuses_too_short_gauge():
 def test_closing_factor_exact_ratio_and_overlap_refusal():
     gauge = daily_series(np.full(400, 1.8))
     water = daily_series(np.full(400, 0.9))
-    assert closing_factor(gauge, water) == pytest.approx(2.0)
+    assert closing_factor(gauge, water, 365) == pytest.approx(2.0)
     with pytest.raises(DataError) as exc:
-        closing_factor(gauge, daily_series(np.ones(364)))
+        closing_factor(gauge, daily_series(np.ones(364)), 365)
     assert exc.value.code == "E206"
     with pytest.raises(DataError) as exc:
-        closing_factor(gauge, daily_series(np.ones(400), start="2017-01-01"))
+        closing_factor(gauge, daily_series(np.ones(400), start="2017-01-01"), 365)
     assert exc.value.code == "E206"
 
 

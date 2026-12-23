@@ -18,7 +18,7 @@ drain to it, plus its share of the runoff of the land. Units: heads and stages i
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -31,7 +31,7 @@ from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.grid import Grid, locate
 from hydromodpy.model import Model
 from hydromodpy.model.descent import catchment_cells
-from hydromodpy.scoring import METRICS, compute
+from hydromodpy.scoring import METRICS, MetricNumbers, compute
 from hydromodpy.terrain.descent import descent_graph
 from hydromodpy.terrain.routing import accumulate_on_downhill_graph
 from hydromodpy.time import observed_on_periods
@@ -266,22 +266,35 @@ class Pairs:
 
 
 def steps_in(
-    starts: np.ndarray, ends: np.ndarray, how: Literal["mean", "point"], period: Any
+    starts: np.ndarray,
+    ends: np.ndarray,
+    how: Literal["mean", "point"],
+    period: Any,
+    months: Sequence[int] | None = None,
 ) -> np.ndarray:
     """The steps of a run inside a period, whose two days are included, as a mask.
 
     A flow counts when its whole step is inside, a state when the end of its step is. A day
-    left to None leaves that side of the period open.
+    left to None leaves that side of the period open. With `months`, numbers from 1 to 12, only
+    the days of these months count, by the same rule.
     """
     inside = np.ones(ends.size, dtype=bool)
-    if period is None:
-        return inside
-    if period[0] is not None:
+    if period is not None and period[0] is not None:
         first = np.datetime64(np.datetime64(str(period[0]), "D"), "s")
         inside &= (starts if how == "mean" else ends) >= first
-    if period[1] is not None:
+    if period is not None and period[1] is not None:
         last = np.datetime64(np.datetime64(str(period[1]), "D") + np.timedelta64(1, "D"), "s")
         inside &= ends <= last if how == "mean" else ends < last
+    if months is not None and ends.size:
+        # the calendar month of the first and of the last day of each step
+        second = np.timedelta64(1, "s")
+        from_month = (starts if how == "mean" else ends).astype("datetime64[M]").astype(np.int64)
+        to_month = (ends - second if how == "mean" else ends).astype("datetime64[M]")
+        to_month = to_month.astype(np.int64)
+        span = np.arange(from_month.min(), to_month.max() + 1)
+        left_out = np.concatenate([[0], np.cumsum(~np.isin(span % 12 + 1, months))])
+        start = span[0]
+        inside &= left_out[to_month - start + 1] == left_out[from_month - start]
     return inside
 
 
@@ -321,8 +334,9 @@ def observed_on(
     variable: str,
     record: pd.Series,
     period: Any = None,
+    months: Sequence[int] | None = None,
 ) -> Observed:
-    """A record in SI on the steps of a run, inside a period."""
+    """A record in SI on the steps of a run, inside a period and, with `months`, in these months."""
     if ends is None:
         raise ResultsError(
             f"the run has no dates, so a dated record of {variable} cannot be compared: give "
@@ -331,10 +345,12 @@ def observed_on(
         )
     how = how_of(variable)
     values = observed_on_periods(starts, ends, record.index, record.to_numpy(dtype=float), how)
-    values = np.where(steps_in(starts, ends, how, period), values, np.nan)
+    values = np.where(steps_in(starts, ends, how, period, months), values, np.nan)
     if not np.isfinite(values).any():
         span = f"{starts[0]} to {ends[-1]}"
         asked = "" if period is None else f" between {period[0]} and {period[1]}"
+        if months is not None:
+            asked += f" in the months {', '.join(map(str, months))}"
         raise ResultsError(
             f"no observation of {variable} falls on the steps of the run ({span}){asked}",
             code="E901",
@@ -369,8 +385,12 @@ def refuse_metric(metric: str | Callable, variable: str, step_days: float | None
         )
 
 
-def score_pairs(metric: str | Callable, pairs: Pairs) -> float:
-    """The score of the pairs: a metric of `METRICS` by its name, or a function of (sim, obs)."""
+def score_pairs(
+    metric: str | Callable, pairs: Pairs, numbers: MetricNumbers = MetricNumbers()
+) -> float:
+    """The score of the pairs: a metric of `METRICS` by its name, or a function of (sim, obs).
+
+    `numbers` reaches the metrics of `METRICS` that read one."""
     if callable(metric):
         return float(metric(pairs.simulated, pairs.observed))
     if metric not in METRICS or METRICS[metric].network:
@@ -384,6 +404,7 @@ def score_pairs(metric: str | Callable, pairs: Pairs) -> float:
         pairs.observed,
         sample_days=pairs.step_days,
         times_days=pairs.days,
+        numbers=numbers,
     )
 
 
@@ -460,6 +481,7 @@ def compared(
     period: Any = None,
     at: tuple[float, float] | None = None,
     snap: float | None = None,
+    months: Sequence[int] | None = None,
 ) -> tuple[Observed, np.ndarray]:
     """The measure of a variable and its simulated values on the steps of a run, see `Run.score`."""
     outputs = outputs_of_run(run)
@@ -474,7 +496,7 @@ def compared(
     if variable in ("stage", "lake_volume", "lake_area"):
         station = _lake_of(run, station)
     place = place_of(ground_of_run(run), variable, station, at, inside=inside, snap=snap)
-    measured = observed_on(outputs.starts, outputs.ends, variable, observed, period)
+    measured = observed_on(outputs.starts, outputs.ends, variable, observed, period, months)
     return measured, simulated(outputs, variable, place)
 
 
@@ -487,9 +509,11 @@ def score_run(
     period: Any = None,
     at: tuple[float, float] | None = None,
     snap: float | None = None,
+    months: Sequence[int] | None = None,
+    numbers: MetricNumbers = MetricNumbers(),
 ) -> float:
     """The score of a run on one variable, see `Run.score`."""
-    measured, values = compared(run, variable, station, observed, period, at, snap)
+    measured, values = compared(run, variable, station, observed, period, at, snap, months)
     refuse_metric(metric, variable, measured.step_days)
     pairs = measured.against(values)
     if pairs.size < measured.size:
@@ -498,7 +522,7 @@ def score_run(
             f"{measured.size} observed steps, as in a dry cell, and the score leaves them out",
             stacklevel=3,
         )
-    return score_pairs(metric, pairs)
+    return score_pairs(metric, pairs, numbers)
 
 
 def _stations(run: Run) -> list[str]:

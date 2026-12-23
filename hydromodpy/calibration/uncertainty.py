@@ -13,21 +13,23 @@ J = ds/dtheta and A = J' W J, the covariance of the fitted values is A^-1 J' W S
 the covariance of the errors; it equals A^-1 only when W = S^-1 (Hill and Tiedeman 2007, Effective
 Groundwater Model Calibration, Wiley; Moore and Doherty 2005, WRR 41, W05401, doi
 10.1029/2004WR003501; White 1980, Econometrica 48, 817-838). The errors of one station are
-correlated in time as an AR(1) with r1 estimated on its residuals and clamped to [0, 0.99]:
-S_ij = s_i s_j r1^|i-j|, the stations independent, s_i the accuracy or the residual standard
-deviation with n - p degrees of freedom, of the station for a metric scored station by station. J' W S W J with an AR(1) is computed by a recursion
-along each series, never as an n x n matrix; the factor (1 + r1)/(1 - r1) often used instead is
+correlated in time as an AR(1) with r1 estimated on its residuals and clamped to
+[0, `largest_correlation`]: S_ij = s_i s_j r1^|i-j|, the stations independent, s_i the accuracy or
+the residual standard deviation with n - p degrees of freedom, of the station for a metric scored
+station by station. J' W S W J with an AR(1) is computed by a recursion along each series, never as an n x n matrix; the factor (1 + r1)/(1 - r1) often used instead is
 exact only for a constant sensitivity. When a fixed parameter takes the end of its range, the
 fitted values move by -A^-1 J' W ds with ds = s(f_end) - s(f), the finite difference. A metric
 that is no weighted least squares (kge, mae, nse_delta, nse_seasonal, reservoir, bfi_error, any
 metric of METRICS that is not one of the three above) is refitted on block-resampled residuals
-and read at its 2.5 and 97.5 percentiles, so a new metric touches nothing here. A combination of
+and read at `bootstrap_percentiles`, so a new metric touches nothing here. A combination of
 parameters no observation sees leaves without a width every parameter it moves. A network gap
 is one signed number whose accuracy is the tolerance of the map: what comes out is that
 tolerance, the values where the gap leaves +- accuracy, never a confidence interval.
 
 Everything is computed on the scale of the search (log10 for a log parameter) and turned back to
 SI only in the widths, clipped by nothing.
+
+The numbers of all this are [calibration.widths], see `WidthNumbers`.
 """
 
 from __future__ import annotations
@@ -40,48 +42,129 @@ from itertools import combinations, pairwise
 from typing import Literal
 
 import numpy as np
+from pydantic import field_validator
 
-from hydromodpy.scoring import METRICS, compute, cost_of, log_floor, outside_metric
+from hydromodpy.options import Numbers, dev, expert
+from hydromodpy.scoring import METRICS, MetricNumbers, compute, cost_of, log_floor, outside_metric
 
 from .parameters import Space
 from .targets import POOLED
 
-Z95 = 1.96
-"""Half-width of the interval, in standard deviations of the fitted value."""
-
-SERIES_STEP_SHARE = 0.01
-"""Share of the width of its bounds one step moves a parameter, when only series are scored."""
-
-NETWORK_STEP_DECADES = 0.1
-"""Decades one step moves a log parameter once a network is scored: a network moves cell by cell."""
-
-NETWORK_STEP_SHARE = 0.05
-"""Share of the bounds one step moves a linear parameter once a network is scored."""
-
-AR1_MAX = 0.99
-"""Clamp of the estimated lag-1 correlation of the errors of one station."""
-
 WLS_METRICS = ("rmse", "nse", "nse_log")
 """The metrics whose cost is a weighted sum of squares of the residuals."""
 
-RESAMPLE_DRAWS = 200
-"""Draws of the block-resampled refit for a metric that is no weighted least squares."""
-
-RESAMPLE_QUANTILES = (2.5, 97.5)
-"""Percentiles read on the refitted values."""
-
-HIDDEN_SHARE = 0.01
-"""Share of its bounds a parameter may drift along a combination the data do not see, while the
-others cross theirs, and still get a width."""
-
-BLIND = 1e-12
-"""Square of the slope, over the steepest one, under which the data see nothing."""
-
-TOGETHER_CORRELATION = 0.8
-"""Correlation above which two parameters are said not to be separated by the data."""
-
 BOUND_TOLERANCE = 1e-9
 """Share of the width of the bounds within which a point counts as on its bound."""
+
+
+class WidthNumbers(Numbers):
+    """[calibration.widths] how the width of each fitted value is computed."""
+
+    interval_deviations: float = expert(
+        1.96,
+        gt=0,
+        unit="-",
+        description="Half-width of an interval, in standard deviations of the fitted value. "
+        "1.96 holds 95 % of a normal law.",
+    )
+    series_step: float = expert(
+        0.01,
+        gt=0,
+        le=1,
+        unit="-",
+        description="How far one solve moves a parameter to get its slope, as a share of its "
+        "bounds, when only series are compared.",
+    )
+    network_log_step: float = expert(
+        0.1,
+        gt=0,
+        unit="-",
+        description="The same in decades for a log parameter once a stream network is compared: "
+        "a network moves cell by cell, so a small step moves nothing.",
+    )
+    network_linear_step: float = expert(
+        0.05,
+        gt=0,
+        le=1,
+        unit="-",
+        description="The same as a share of the bounds for a linear parameter once a stream "
+        "network is compared.",
+    )
+    largest_correlation: float = dev(
+        0.99,
+        ge=0,
+        lt=1,
+        unit="-",
+        description="Largest lag-1 correlation of the errors of one station. A larger value "
+        "widens the intervals of long series.",
+    )
+    bootstrap_draws: int = expert(
+        200,
+        ge=2,
+        description="Refits of resampled residuals, for a metric that is no weighted least "
+        "squares such as kge or mae. More draws give steadier percentiles.",
+    )
+    bootstrap_percentiles: tuple[float, float] = expert(
+        (2.5, 97.5),
+        unit="%",
+        description="Percentiles of the refitted values that make the interval.",
+        examples=[[5.0, 95.0]],
+    )
+    together_correlation: float = expert(
+        0.8,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Correlation from which the report says that the data do not separate two "
+        "parameters.",
+    )
+    hidden_share: float = dev(
+        0.01,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Share of its bounds a parameter may drift along a combination the data do "
+        "not see, while the others cross theirs, and still get a width.",
+    )
+    blind_slope: float = dev(
+        1e-12,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Square of the slope, over the steepest one, under which the data see "
+        "nothing of a combination of parameters.",
+    )
+    unseen_tolerance: float = dev(
+        1e-6,
+        ge=0,
+        lt=1,
+        unit="-",
+        description="A parameter is one the data do not see at all when its share in the unseen "
+        "combinations is within this of one.",
+    )
+    refit_step: float = dev(
+        1e-6,
+        gt=0,
+        description="Size of the simplex at which a refit of the linear model stops, on the "
+        "scale of the search. Percentiles need a few digits only.",
+    )
+    refit_cost: float = dev(
+        1e-9, gt=0, description="Spread of the cost at which a refit of the linear model stops."
+    )
+    refit_iterations: int = dev(
+        100,
+        ge=1,
+        description="Most iterations of a refit, for each fitted parameter and one more.",
+    )
+
+    @field_validator("bootstrap_percentiles")
+    @classmethod
+    def _percentiles_rise(cls, value: tuple[float, float]) -> tuple[float, float]:
+        """The two percentiles go from low to high, between 0 and 100."""
+        if not 0 <= value[0] < value[1] <= 100:
+            raise ValueError(f"{value} is no [low, high] between 0 and 100")
+        return value
+
 
 CAVEAT_SENTENCE = (
     "This width treats the whole misfit, model error included, as random noise around the right "
@@ -130,6 +213,7 @@ class Misfit:
     signed: Signed | None = None  # network targets only; the series arrays are then unused
     days: np.ndarray | None = None  # (n,) end of the step of each value, None without dates
     step_days: float | None = None  # usual length of a step
+    numbers: MetricNumbers = MetricNumbers()  # [calibration.targets.<name>.scoring]
 
 
 @dataclass(frozen=True)
@@ -201,12 +285,14 @@ class _Gap:
         return self.weight / self.accuracy
 
 
-def steps(space: Space, point: np.ndarray, network: bool = False) -> np.ndarray:
+def steps(
+    space: Space, point: np.ndarray, network: bool = False, numbers: WidthNumbers = WidthNumbers()
+) -> np.ndarray:
     """One step per parameter, on the scale of the search.
 
-    1 % of the width of its bounds for series only; 0.1 decade for a log parameter, 5 % of the
-    bounds for a linear one, as soon as a network is scored, because a network moves cell by
-    cell. The step goes backward when it would cross a bound, and to the farther bound when both
+    `series_step` of the width of its bounds for series only; `network_log_step` decades for a log
+    parameter and `network_linear_step` of the bounds for a linear one, as soon as a network is
+    scored, because a network moves cell by cell. The step goes backward when it would cross a bound, and to the farther bound when both
     sides are too narrow for it.
     """
     point = np.asarray(point, dtype=float).ravel()
@@ -216,9 +302,9 @@ def steps(space: Space, point: np.ndarray, network: bool = False) -> np.ndarray:
     out = np.empty(space.size)
     for j, parameter in enumerate(space.parameters.values()):
         if network and parameter.scale == "log":
-            step = NETWORK_STEP_DECADES
+            step = numbers.network_log_step
         else:
-            step = (NETWORK_STEP_SHARE if network else SERIES_STEP_SHARE) * width[j]
+            step = (numbers.network_linear_step if network else numbers.series_step) * width[j]
         if point[j] + step > high[j]:
             step = -step
             if point[j] + step < low[j]:
@@ -286,6 +372,7 @@ def linearised(
     fixed: Mapping[str, tuple[float, float]] | None = None,
     seed: int = 0,
     played: Sequence[tuple[float, float]] = (),
+    numbers: WidthNumbers = WidthNumbers(),
 ) -> Uncertainty:
     """Turn the moved solves around the answer into widths, shifts and sentences.
 
@@ -327,7 +414,7 @@ def linearised(
                     f"target {misfit.name!r}: fixed must hold {len(fixed)} fixed parameter(s), "
                     f"got {count}"
                 )
-            targets.append(_prepare(misfit, size, step))
+            targets.append(_prepare(misfit, size, step, numbers.largest_correlation))
 
     normal = np.zeros((size, size))
     middle = np.zeros((size, size))
@@ -343,17 +430,20 @@ def linearised(
         normal += gap.square_weight * np.outer(gap.row, gap.row)
         middle += (gap.square_weight * gap.accuracy) ** 2 * np.outer(gap.row, gap.row)
     if np.any(normal):
-        covariance, inverse = _covariance(normal, middle, space.width)
+        covariance, inverse = _covariance(normal, middle, space.width, numbers.blind_slope)
     else:
         covariance, inverse = None, np.zeros((size, size))
-    hidden = _hidden([t.raw_deriv for t in targets] + [g.row[None, :] for g in gaps], space.width)
-    lost = np.sqrt(np.sum(hidden**2, axis=1)) > HIDDEN_SHARE
+    slopes = [t.raw_deriv for t in targets] + [g.row[None, :] for g in gaps]
+    hidden = _hidden(slopes, space.width, numbers.blind_slope)
+    lost = np.sqrt(np.sum(hidden**2, axis=1)) > numbers.hidden_share
 
     resampling = [t for t in targets if t.weights is None]
     series_wls = any(t.weights is not None for t in targets)
     # the best point of the linear model, which is not the answer when the search stopped short of it
-    settled = _refit_on(targets, gaps) if resampling else np.zeros(size)
-    draws = _resampled_draws(targets, gaps, seed, settled) - settled if resampling else None
+    settled = _refit_on(targets, gaps, numbers) if resampling else np.zeros(size)
+    draws = None
+    if resampling:
+        draws = _resampled_draws(targets, gaps, seed, settled, numbers) - settled
     if draws is not None and covariance is None:
         covariance = np.atleast_2d(np.cov(draws.T, ddof=1))
 
@@ -379,7 +469,8 @@ def linearised(
         candidates: list[tuple[float, float, float, str]] = []
         if covariance is not None and series_wls:
             sigma = math.sqrt(max(float(covariance[j, j]), 0.0))
-            candidates.append((point[j] - Z95 * sigma, point[j] + Z95 * sigma, sigma, "interval"))
+            half = numbers.interval_deviations * sigma
+            candidates.append((point[j] - half, point[j] + half, sigma, "interval"))
         for gap in gaps:
             slope = float(gap.row[j])
             if slope != 0.0:
@@ -396,7 +487,7 @@ def linearised(
         if draws is not None:
             spread = float(draws[:, j].std())
             if spread > 0.0:
-                low_q, high_q = np.percentile(draws[:, j], RESAMPLE_QUANTILES)
+                low_q, high_q = np.percentile(draws[:, j], numbers.bootstrap_percentiles)
                 candidates.append(
                     (point[j] + float(low_q), point[j] + float(high_q), spread, "interval")
                 )
@@ -432,11 +523,11 @@ def linearised(
             if lost[i] or lost[j] or sigmas[i] * sigmas[j] <= 0.0:
                 continue
             correlation = float(covariance[i, j] / (sigmas[i] * sigmas[j]))
-            if abs(correlation) >= TOGETHER_CORRELATION:
+            if abs(correlation) >= numbers.together_correlation:
                 together.append((names[i], names[j], correlation))
                 slope = correlation * float(sigmas[j] / sigmas[i])
                 sentences.append(_together_sentence(space, values, i, j, slope))
-    mixed, unseen = _what_is_hidden(hidden, lost)
+    mixed, unseen = _what_is_hidden(hidden, lost, numbers.unseen_tolerance)
     if len(mixed) == 2 and hidden.shape[1] - len(unseen) == 1:
         i, j = mixed
         direction = hidden[:, int(np.argmax(np.abs(hidden[i])))] * space.width
@@ -462,7 +553,16 @@ def linearised(
     for k, (fixed_name, ends) in enumerate(fixed.items()):
         for end_index, end in enumerate(("low", "high")):
             moved = _shift_of(
-                size, targets, gaps, k, end_index, resampling, inverse, np.any(normal), settled
+                size,
+                targets,
+                gaps,
+                k,
+                end_index,
+                resampling,
+                inverse,
+                np.any(normal),
+                settled,
+                numbers,
             )
             change: dict[str, float] = {}
             parts: list[str] = []
@@ -504,6 +604,7 @@ def _shift_of(
     inverse: np.ndarray,
     has_normal: bool,
     settled: np.ndarray,
+    numbers: WidthNumbers,
 ) -> np.ndarray:
     """How the fitted values move when fixed parameter k takes one end of its range.
 
@@ -518,7 +619,7 @@ def _shift_of(
         float(np.asarray(g.misfit.signed.fixed, dtype=float)[k, end_index]) - g.gap for g in gaps
     ]
     if resampling:
-        return _refit_on(targets, gaps, series_shift, gap_shift) - settled
+        return _refit_on(targets, gaps, numbers, series_shift, gap_shift) - settled
     if has_normal:
         rhs = np.zeros(size)
         for target, shift_metric in zip(targets, series_shift_metric, strict=True):
@@ -530,7 +631,7 @@ def _shift_of(
     return np.zeros(size)
 
 
-def _prepare(misfit: Misfit, size: int, step: np.ndarray) -> _Target:
+def _prepare(misfit: Misfit, size: int, step: np.ndarray, largest: float) -> _Target:
     """Read one series target on the scale its metric reads, with its cost weight and S."""
     simulated = np.asarray(misfit.simulated, dtype=float).ravel()
     observed = np.asarray(misfit.observed, dtype=float).ravel()
@@ -549,7 +650,7 @@ def _prepare(misfit: Misfit, size: int, step: np.ndarray) -> _Target:
         raise ValueError(f"target {misfit.name!r}: fixed must be (f, 2, {n}), got {fixed.shape}")
     raw_simulated, raw_observed, raw_moved = simulated, observed, moved
     if misfit.metric == "nse_log":
-        eps = _floors(observed, station)
+        eps = _floors(observed, station, misfit.numbers)
         simulated, observed, moved, fixed = (
             np.log(np.maximum(q, 0.0) + eps) for q in (simulated, observed, moved, fixed)
         )
@@ -557,7 +658,7 @@ def _prepare(misfit: Misfit, size: int, step: np.ndarray) -> _Target:
     deriv = ((moved - simulated) / step[:, None]).T
     raw_residual = raw_observed - raw_simulated
     raw_deriv = ((raw_moved - raw_simulated) / step[:, None]).T
-    ar1 = _ar1_per_station(raw_residual, station)
+    ar1 = _ar1_per_station(raw_residual, station, largest)
     if misfit.metric in WLS_METRICS:
         weights = _cost_weights(misfit, observed, residual, station)
         error = _error_scale(misfit, residual, size, station)
@@ -602,11 +703,11 @@ def _prepare_gap(misfit: Misfit, size: int, step: np.ndarray) -> _Gap:
     )
 
 
-def _floors(observed: np.ndarray, station: np.ndarray) -> np.ndarray:
+def _floors(observed: np.ndarray, station: np.ndarray, numbers: MetricNumbers) -> np.ndarray:
     """The floor of the logarithms at each value, one per station as in the score."""
     out = np.empty(observed.size)
     for key in np.unique(station):
-        out[station == key] = log_floor(observed[station == key])
+        out[station == key] = log_floor(observed[station == key], numbers.log_floor_share)
     return out
 
 
@@ -639,7 +740,7 @@ def _error_scale(
     if misfit.accuracy is not None:
         if misfit.metric == "nse_log":
             raw = np.asarray(misfit.observed, dtype=float).ravel()
-            return misfit.accuracy / (np.maximum(raw, 0.0) + _floors(raw, station))
+            return misfit.accuracy / (np.maximum(raw, 0.0) + _floors(raw, station, misfit.numbers))
         return np.full(n, float(misfit.accuracy))
     if n - size <= 0:
         raise ValueError(
@@ -654,8 +755,8 @@ def _error_scale(
     return out
 
 
-def _ar1_per_station(residual: np.ndarray, station: np.ndarray) -> dict[int, float]:
-    """The lag-1 correlation of the errors of each station, clamped to [0, AR1_MAX]."""
+def _ar1_per_station(residual: np.ndarray, station: np.ndarray, largest: float) -> dict[int, float]:
+    """The lag-1 correlation of the errors of each station, clamped to [0, largest]."""
     out: dict[int, float] = {}
     for key in np.unique(station):
         values = residual[station == key]
@@ -664,7 +765,7 @@ def _ar1_per_station(residual: np.ndarray, station: np.ndarray) -> dict[int, flo
             r1 = float(values[:-1] @ values[1:] / total)
         else:
             r1 = 0.0
-        out[int(key)] = min(max(r1, 0.0), AR1_MAX)
+        out[int(key)] = min(max(r1, 0.0), largest)
     return out
 
 
@@ -678,7 +779,7 @@ def _ar1_apply(block: np.ndarray, rho: float) -> np.ndarray:
 
 
 def _covariance(
-    normal: np.ndarray, middle: np.ndarray, width: np.ndarray
+    normal: np.ndarray, middle: np.ndarray, width: np.ndarray, blind: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """A^-1 M A^-1 on the directions the data see, and A^-1.
 
@@ -686,12 +787,12 @@ def _covariance(
     would depend on their units.
     """
     values, vectors = np.linalg.eigh(normal * np.outer(width, width))
-    seen = values > float(values[-1]) * BLIND
+    seen = values > float(values[-1]) * blind
     inverse = (vectors[:, seen] / values[seen]) @ vectors[:, seen].T * np.outer(width, width)
     return inverse @ middle @ inverse, inverse
 
 
-def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray) -> np.ndarray:
+def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray, blind: float) -> np.ndarray:
     """The combinations of the parameters that move no simulated value, (p, k), in shares of bounds.
 
     `slopes` holds the (n, p) slopes of each target, whose units differ, so each counts for one.
@@ -703,13 +804,15 @@ def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray) -> np.ndarray:
         if steepest > 0.0:
             total += (scaled / steepest).T @ (scaled / steepest) / len(scaled)
     values, vectors = np.linalg.eigh(total)
-    return vectors[:, values <= float(values[-1]) * BLIND]
+    return vectors[:, values <= float(values[-1]) * blind]
 
 
-def _what_is_hidden(hidden: np.ndarray, lost: np.ndarray) -> tuple[list[int], list[int]]:
+def _what_is_hidden(
+    hidden: np.ndarray, lost: np.ndarray, tolerance: float
+) -> tuple[list[int], list[int]]:
     """The parameters only their combination is seen of, and the ones nothing is seen of."""
     share = np.sqrt(np.sum(hidden**2, axis=1))
-    unseen = [int(k) for k in np.flatnonzero(share > 1.0 - 1e-6)]
+    unseen = [int(k) for k in np.flatnonzero(share > 1.0 - tolerance)]
     mixed = [int(k) for k in np.flatnonzero(lost) if k not in unseen]
     return (mixed, unseen) if len(mixed) > 1 else ([], sorted(mixed + unseen))
 
@@ -743,7 +846,14 @@ def _cost_of_metric(misfit: Misfit, simulated: np.ndarray, observed: np.ndarray)
         def cost(s: np.ndarray, o: np.ndarray, one: np.ndarray) -> float:
             days = None if misfit.days is None or one is None else misfit.days[one]
             days = None if days is None else days - days[0]
-            value = compute(metric, s, o, sample_days=misfit.step_days, times_days=days)
+            value = compute(
+                metric,
+                s,
+                o,
+                sample_days=misfit.step_days,
+                times_days=days,
+                numbers=misfit.numbers,
+            )
             return cost_of(metric, value)
 
     else:
@@ -773,16 +883,25 @@ def _least_squares_start(
 def _refit_on(
     targets: Sequence[_Target],
     gaps: Sequence[_Gap],
+    numbers: WidthNumbers,
     shifts: Sequence[np.ndarray] | None = None,
     gap_shifts: Sequence[float] | None = None,
 ) -> np.ndarray:
     """The best point of the linear model on the measurements, from the answer."""
     observed = [t.raw_simulated + t.raw_residual for t in targets]
     start = _least_squares_start(targets, observed, shifts)
-    return _refit(lambda d: _total_cost(d, targets, observed, gaps, shifts, gap_shifts), start)
+    cost = partial(
+        _total_cost,
+        targets=targets,
+        observed=observed,
+        gaps=gaps,
+        shifts=shifts,
+        gap_shifts=gap_shifts,
+    )
+    return _refit(cost, start, numbers)
 
 
-def _refit(cost, start: np.ndarray) -> np.ndarray:
+def _refit(cost, start: np.ndarray, numbers: WidthNumbers) -> np.ndarray:
     """Minimise a cost around the least-squares start, deterministically.
 
     The tolerance is loose on purpose: the draws are read at their percentiles, which need a
@@ -795,10 +914,10 @@ def _refit(cost, start: np.ndarray) -> np.ndarray:
         start,
         method="Nelder-Mead",
         options={
-            "xatol": 1e-6,
-            "fatol": 1e-9,
-            "maxiter": 100 * (start.size + 1),
-            "maxfev": 100 * (start.size + 1),
+            "xatol": numbers.refit_step,
+            "fatol": numbers.refit_cost,
+            "maxiter": numbers.refit_iterations * (start.size + 1),
+            "maxfev": numbers.refit_iterations * (start.size + 1),
         },
     )
     return np.asarray(result.x, dtype=float)
@@ -828,7 +947,11 @@ def _total_cost(
 
 
 def _resampled_draws(
-    targets: Sequence[_Target], gaps: Sequence[_Gap], seed: int, settled: np.ndarray
+    targets: Sequence[_Target],
+    gaps: Sequence[_Gap],
+    seed: int,
+    settled: np.ndarray,
+    numbers: WidthNumbers,
 ) -> np.ndarray:
     """Refit the linear model on block-resampled residuals, one fit per seeded draw, (draws, p).
 
@@ -838,15 +961,15 @@ def _resampled_draws(
     rng = np.random.default_rng(seed)
     best = [t.raw_simulated + t.raw_deriv @ settled for t in targets]
     left = [t.raw_simulated + t.raw_residual - s for t, s in zip(targets, best, strict=True)]
-    draws = np.empty((RESAMPLE_DRAWS, settled.size))
-    for k in range(RESAMPLE_DRAWS):
+    draws = np.empty((numbers.bootstrap_draws, settled.size))
+    for k in range(numbers.bootstrap_draws):
         observed = [
             s + _block_resample(r, t.station, t.ar1, rng)
             for t, s, r in zip(targets, best, left, strict=True)
         ]
         start = _least_squares_start(targets, observed)
         draws[k] = _refit(
-            partial(_total_cost, targets=targets, observed=observed, gaps=gaps), start
+            partial(_total_cost, targets=targets, observed=observed, gaps=gaps), start, numbers
         )
     return draws
 

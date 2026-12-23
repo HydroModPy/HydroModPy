@@ -24,7 +24,7 @@ from hydromodpy.model.lake_cells import (
     polygon_overlap,
     resolve_occupied_layers,
 )
-from hydromodpy.model.lakes import LakeOptions
+from hydromodpy.model.lakes import LakeFootprint, LakeOptions
 from hydromodpy.terrain.dem import Raster
 
 CRS = "EPSG:2154"
@@ -70,6 +70,14 @@ def test_polygon_overlap(polygon, cells, areas):
     got_cells, got_areas = polygon_overlap(quads(), polygon)
     assert got_cells.tolist() == cells
     assert np.array_equal(got_areas, np.asarray(areas, dtype=float))
+
+
+def test_the_share_of_a_covered_cell_is_a_key():
+    polygon = box(5.0, 15.0, 45.0, 55.0)
+    less = covered_cells(quads(), polygon, LakeFootprint(covered_share=0.05))
+    more = covered_cells(quads(), polygon, LakeFootprint(covered_share=0.95))
+    assert set(more) <= {1, 2} <= set(less)
+    assert less.size > more.size
 
 
 def test_covered_cells():

@@ -54,7 +54,7 @@ def followed(flow: Sim, call: Call, tag: str) -> Iterator[tuple[object, dict]]:
                 sim_ws=str(folder), verbosity_level=0, load_only=["disv"]
             )
         packages.write_all_digits(simulation)
-        yield simulation, packages.disv_arguments(flow.model)
+        yield simulation, packages.disv_arguments(flow.model, flow.options.equal_thickness)
 
 
 def cross_the_top_face(folder: Path) -> None:
@@ -83,6 +83,9 @@ def cross_the_top_face(folder: Path) -> None:
                 block = words[1]
                 if block == "options":
                     lines.append("  AUXILIARY  IFLOWFACE")
+            if block == "options" and words[:1] == ["auxiliary"]:  # the depth of the drains, first
+                lines.remove("  AUXILIARY  IFLOWFACE")
+                lines[-1] += "  IFLOWFACE"
         path.write_text("\n".join(lines) + "\n")
 
 

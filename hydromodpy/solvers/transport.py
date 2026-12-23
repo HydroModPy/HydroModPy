@@ -27,12 +27,12 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BeforeValidator, Field, field_validator, model_validator
+from pydantic import BeforeValidator, field_validator, model_validator
 
 from hydromodpy.errors import SolverError
 from hydromodpy.events import warn
 from hydromodpy.model import Model
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.time import lengths
 from hydromodpy.units import Length, parse, read_si
 
@@ -48,10 +48,6 @@ def as_duration(value: float | str) -> float:
 
 Duration = Annotated[float, BeforeValidator(as_duration, json_schema_input_type=float | str)]
 """A duration of a project file, in seconds: a text with its unit, `"30 days"` or `"2 h"`."""
-
-SPENT_AFTER_HALF_LIVES = 30.0
-"""Half-lives in a run above which nothing is left of a solute (a billionth): a rate per day
-written where a rate per second is read gives such a number."""
 
 BLOCK_BYTES = 256 * 1024**2
 """Memory for the concentration read at once, 256 MB."""
@@ -89,39 +85,87 @@ def porosity_of(porosity: float | None, model: Model, transport: str) -> np.ndar
 class SoluteOptions(Options):
     """The options of a transport of concentration, for one solute named by its table label."""
 
-    initial_concentration: float = Field(
-        0.0, ge=0, description="Concentration at the start, kg/m3."
+    initial_concentration: float = user(
+        0.0, ge=0, unit="kg/m3", description="Concentration of the whole aquifer at the start."
     )
-    recharge_concentration: float | list[float] = Field(
-        0.0, description="Concentration of the recharge, one value or one per period, kg/m3."
+    recharge_concentration: float | list[float] = user(
+        0.0,
+        unit="kg/m3",
+        examples=[[0.0, 0.05]],
+        description="Concentration of the recharge, one value or one per period.",
     )
-    porosity: float | None = Field(None, gt=0, le=1, description="Effective porosity, -.")
-    disp_long: Length = Field(0.0, ge=0, description="Longitudinal dispersivity, m.")
-    disp_transh: float = Field(0.0, ge=0, description="Ratio of the horizontal transverse one, -.")
-    disp_transv: float = Field(0.0, ge=0, description="Ratio of the vertical transverse one, -.")
-    diffusion: float = Field(0.0, ge=0, description="Molecular diffusion, m2/s.")
-    react_order: Literal[0, 1] | None = Field(
-        None, description="Order of the decay: 1 first order, 0 zero order."
+    porosity: float | None = user(
+        None,
+        gt=0,
+        le=1,
+        unit="-",
+        unset="the specific yield, with a warning",
+        examples=[0.2],
+        description="Effective porosity. The solute moves at the specific discharge over it, so a "
+        "smaller one makes it faster.",
     )
-    decay_rate: str = Field(
+    disp_long: Length = user(
+        0.0,
+        ge=0,
+        examples=["10 m"],
+        description="Longitudinal dispersivity: how much a front spreads along the flow.",
+    )
+    disp_transh: float = user(
+        0.0,
+        ge=0,
+        unit="-",
+        examples=[0.1],
+        description="Horizontal transverse dispersivity, as a ratio of `disp_long`.",
+    )
+    disp_transv: float = user(
+        0.0,
+        ge=0,
+        unit="-",
+        examples=[0.01],
+        description="Vertical transverse dispersivity, as a ratio of `disp_long`.",
+    )
+    diffusion: float = user(
+        0.0,
+        ge=0,
+        unit="m2/s",
+        examples=[1e-10],
+        description="Molecular diffusion of the solute in the pores.",
+    )
+    react_order: Literal[0, 1] | None = user(
+        None,
+        unset="no decay",
+        examples=[1],
+        description="Order of the decay: 1 in proportion to the concentration, 0 at a constant rate.",
+    )
+    decay_rate: str = user(
         "0 1/s",
+        examples=["0.5 1/day"],
         description='Decay rate with its unit: "0.5 1/day" at order 1, "1e-9 kg/m3/s" at order 0.',
     )
-    scheme: Literal["upstream", "central", "TVD"] = Field(
+    scheme: Literal["upstream", "central", "TVD"] = expert(
         "upstream",
         description="Advection: robust, least diffusive, or sharp fronts. On triangles only "
         "upstream gains from a finer mesh.",
+    )
+    spent_after: float = dev(
+        30.0,
+        gt=0,
+        unit="half-life",
+        description="Half-lives in the run above which a warning says that nothing is left of the "
+        "solute. At 30 a billionth is left, the mark of a rate per day read as a rate per second.",
     )
 
     @field_validator("decay_rate", mode="before")
     @classmethod
     def _a_rate_carries_its_unit(cls, value: object) -> object:
+        """A decay rate is a text with its unit."""
         if not isinstance(value, str):
             raise ValueError(f'write the unit of the decay rate, for example "{value} 1/s"')
         return value
 
     @model_validator(mode="after")
     def _a_rate_has_an_order(self) -> SoluteOptions:
+        """A decay rate above zero needs react_order, else nothing decays."""
         if decay_per_s(self) > 0.0 and self.react_order is None:
             raise ValueError(
                 "decay_rate is set and react_order is not, so nothing would decay; set "
@@ -168,7 +212,7 @@ def warn_if_all_decays(options: SoluteOptions, model: Model) -> None:
     if options.react_order != 1:
         return
     half_lives = decay_per_s(options) * float(lengths(model.time).sum()) / np.log(2.0)
-    if half_lives > SPENT_AFTER_HALF_LIVES:
+    if half_lives > options.spent_after:
         warn(
             f"the run lasts {half_lives:.0f} half-lives of the solute, so nothing is left of "
             'it; decay_rate is a rate per time, for example "0.5 1/day"',

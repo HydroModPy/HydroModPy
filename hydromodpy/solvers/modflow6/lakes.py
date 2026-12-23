@@ -42,9 +42,6 @@ from hydromodpy.time import TimeAxis
 LAK_STAGE_SUFFIX = ".lak.stage"
 """Suffix of the binary file MODFLOW 6 writes the stage of each lake into, per step."""
 
-DEFAULT_SURFDEP = 0.1
-"""Default lake depression depth smoothing the wet/dry transition, m."""
-
 MAX_LAKE_TAG_LEN = 24
 """Longest lake tag, so the composed LAK obs names stay within MF6's 40-char LENOBSNAME."""
 
@@ -81,7 +78,7 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
     # SURFDEP is one value for the whole package, so the deepest asked depression wins.
     surfdep = max(
         (float(lake.surfdep) for lake in lakes if lake.surfdep is not None),
-        default=DEFAULT_SURFDEP,
+        default=options.surface_water.surface_depression,
     )
     tables = {f"{name}.{safe_lake_tag(lake.id)}.laktab": _lak_table(lake) for lake in lakes}
     outlet_rows = _lak_outlet_rows(outlets)
@@ -116,6 +113,11 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
         args["perioddata"] = perioddata
     if has_mover:
         args["mover"] = True
+    numbers = options.surface_water
+    if numbers.lake_iterations is not None:
+        args["maximum_iterations"] = numbers.lake_iterations
+    if numbers.lake_stage_change is not None:
+        args["maximum_stage_change"] = numbers.lake_stage_change
     if options.lak_implicit:
         args["implicit"] = True
     lak = flopy.mf6.ModflowGwflak(gwf, pname="LAK", **args)

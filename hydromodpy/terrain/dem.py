@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field, PositiveInt, model_validator
 
-from hydromodpy.options import Options
+from hydromodpy.options import Options, user
 from hydromodpy.units import Length
 
 DEM_NODATA = -9999.0
@@ -46,43 +46,65 @@ class SyntheticDomain(Options):
     does not read is refused by name.
     """
 
-    size: tuple[Side, Side] = Field((100.0, 1.0), description="Domain [length_x, length_y], in m.")
-    cells: tuple[PositiveInt, PositiveInt] = Field(
-        (100, 1), description="Raster [nx, ny]; ny = 1 makes a cross-section."
+    size: tuple[Side, Side] = user(
+        (100.0, 1.0),
+        description="Length of the domain from west to east and from south to north, "
+        "[length_x, length_y].",
+        examples=[["1 km", "500 m"]],
     )
-    corner: tuple[float, float] = Field(
-        (0.0, 0.0), description="[xmin, ymin] of the south-west corner, in m."
+    cells: tuple[PositiveInt, PositiveInt] = user(
+        (100, 1),
+        description="Number of cells along x and along y, [nx, ny]. ny = 1 makes a cross-section.",
     )
-    shape: Literal["flat", "linear", "radial_island"] = Field(
-        "flat", description="The law of the elevation: a plane, or an island dome."
+    corner: tuple[float, float] = user(
+        (0.0, 0.0), unit="m", description="Coordinates [xmin, ymin] of the south-west corner."
     )
-    base_elevation: float | None = Field(
+    shape: Literal["flat", "linear", "radial_island"] = user(
+        "flat",
+        description="The law of the elevation: 'flat' ground, a 'linear' plane, or the dome of "
+        "a 'radial_island' above a sea floor.",
+    )
+    base_elevation: float | None = user(
         None,
-        description="Elevation of the flat ground or of the east edge of the plane, 20 m when unset, "
-        "or of the sea floor, -1 m when unset.",
+        unit="m",
+        unset="20 m, or -1 m for an island",
+        description="Elevation of the flat ground, of the east edge of the plane, or of the sea "
+        "floor around the island.",
+        examples=[20.0],
     )
-    right_to_left_amplitude: float = Field(
-        0.0, description="Rise from the east to the west edge, in m, shape 'linear' only."
+    right_to_left_amplitude: float = user(
+        0.0,
+        unit="m",
+        description="Rise from the east edge to the west edge, shape 'linear' only.",
     )
-    island_radius: Length | None = Field(
+    island_radius: Length | None = user(
         None,
         gt=0,
-        description="Shoreline radius in m, 35 % of the smallest side by default, shape 'radial_island' only.",
+        unset="35 % of the smallest side",
+        description="Distance of the shore from the island centre, shape 'radial_island' only.",
+        examples=["350 m"],
     )
-    crest_elevation: float = Field(
-        10.0, description="Elevation at the island centre, in m, shape 'radial_island' only."
+    crest_elevation: float = user(
+        10.0,
+        unit="m",
+        description="Elevation at the island centre, shape 'radial_island' only.",
     )
-    center_x: Length | None = Field(
+    center_x: Length | None = user(
         None,
-        description="x of the island centre in m, the grid middle by default, shape 'radial_island' only.",
+        unset="the grid middle",
+        description="x of the island centre, shape 'radial_island' only.",
+        examples=[500.0],
     )
-    center_y: Length | None = Field(
+    center_y: Length | None = user(
         None,
-        description="y of the island centre in m, the grid middle by default, shape 'radial_island' only.",
+        unset="the grid middle",
+        description="y of the island centre, shape 'radial_island' only.",
+        examples=[500.0],
     )
 
     @model_validator(mode="after")
     def _square_cells(self) -> SyntheticDomain:
+        """A synthetic site needs square cells, so size[0] / cells[0] equals size[1] / cells[1]."""
         if abs(self.size[0] / self.cells[0] - self.size[1] / self.cells[1]) > 1e-12:
             raise ValueError(
                 "a synthetic site needs square cells, so size[0] / cells[0] must equal "

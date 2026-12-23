@@ -34,7 +34,6 @@ from hydromodpy.model.lake_bed import (
     regrade_column_to_bed,
 )
 from hydromodpy.model.streams import (
-    RTP_ABOVE_BOTTOM_M,
     bed_profile,
     crossing_pieces,
     forcing_targets,
@@ -122,10 +121,12 @@ def test_climate_area_projection_conserves_volume_and_scenario_closure_scale(
     np.testing.assert_allclose(scenario(scen, days), scen, rtol=1e-12, atol=1e-12)
     assert float(scen.mean()) == pytest.approx(float(daily.mean()), rel=1e-12)
     win = ("2021-01-01", "2022-12-31")
-    assert closure_factor(*win, (days, daily), (days, daily)) == pytest.approx(1.0, rel=1e-12)
-    assert closure_factor(*win, (days, scale * daily), (days, daily)) == pytest.approx(
-        scale, rel=1e-12
+    assert closure_factor(*win, (days, daily), (days, daily), min_days=365) == pytest.approx(
+        1.0, rel=1e-12
     )
+    assert closure_factor(
+        *win, (days, scale * daily), (days, daily), min_days=365
+    ) == pytest.approx(scale, rel=1e-12)
 
 
 @settings(max_examples=40, deadline=None)
@@ -156,15 +157,15 @@ def test_estimates_satisfy_bounds_eckhardt_chapman_identity_and_wtf_invariance(
 
     # Baseflow filters stay in [0, Q], scale linearly, and Eckhardt(0.5) == Chapman-Maxwell.
     q = rng.uniform(0.1, 20.0, size=30)
-    cm, ek_half = chapman_maxwell(q, k), eckhardt(q, k, 0.5)
-    ek_lo, ek_hi = eckhardt(q, k, bfi_lo), eckhardt(q, k, bfi_hi)
+    cm, ek_half = chapman_maxwell(q, k, 5), eckhardt(q, k, 0.5, 5)
+    ek_lo, ek_hi = eckhardt(q, k, bfi_lo, 5), eckhardt(q, k, bfi_hi, 5)
     assert np.all((cm >= 0.0) & (cm <= q + 1e-12))
     assert np.all((ek_lo >= 0.0) & (ek_lo <= ek_hi + 1e-12) & (ek_hi <= q + 1e-12))
     np.testing.assert_allclose(ek_half, cm, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(eckhardt(scale * q, k, bfi_hi), scale * ek_hi, rtol=1e-12)
-    assert recession_constant(5.0 * (k ** np.arange(15, dtype=float))) == pytest.approx(
-        k, rel=1e-12
-    )
+    np.testing.assert_allclose(eckhardt(scale * q, k, bfi_hi, 5), scale * ek_hi, rtol=1e-12)
+    assert recession_constant(
+        5.0 * (k ** np.arange(15, dtype=float)), min_days=5, skip_days=2
+    ) == pytest.approx(k, rel=1e-12)
 
     # WTF is datum-invariant, linear in Sy, and recession correction only adds recharge.
     t_idx = np.arange(40, dtype=float)
@@ -224,9 +225,11 @@ def test_streams_preserve_crossing_length_topological_order_bed_bounds_and_runof
     # Bed profile stays inside every cell box, drops downhill, and shifts with dz.
     botm = (top_c - 20.0)[None, :]
     col = Column(top_c, top_c, botm, np.ones((1, n_reaches), dtype=np.int8))
-    kw = dict(min_slope=min_slope, bed_incision=incision, max_bed_sag=5.0, location="t")
+    kw = dict(
+        min_slope=min_slope, bed_incision=incision, max_bed_sag=5.0, bed_clearance=0.1, location="t"
+    )
     solved = bed_profile(net, col, **kw)
-    lo = botm[0, net.cell] + 0.5 + RTP_ABOVE_BOTTOM_M
+    lo = botm[0, net.cell] + 0.5 + 0.1
     assert np.all((solved >= lo - 1e-12) & (solved <= top_c[net.cell] - incision + 1e-12))
     for i in range(net.n):
         for d in net.downstream_of(i):

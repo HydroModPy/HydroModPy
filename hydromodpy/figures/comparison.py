@@ -19,6 +19,7 @@ from matplotlib.figure import Figure
 
 from hydromodpy.errors import DisplayError
 from hydromodpy.fields import SERIES
+from hydromodpy.options import expert
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.score import CATCHMENT, Pairs, compared, record_of, score_pairs
 
@@ -42,8 +43,7 @@ Station = Annotated[str | None, "the station of the record, the single one of th
 At = Annotated[tuple[float, float] | None, "coordinates of a gauge inside the catchment"]
 Snap = Annotated[float | None, "metres searched around the gauge to snap it to a cell"]
 
-MAX_BINS = 12
-"""Largest number of classes of a histogram of residuals."""
+MaxBins = Annotated[int, "largest number of classes of a histogram", expert(ge=1)]
 
 MAX_STEP_DAYS = 31
 """The longest month, in days: a longer step has no month of its own."""
@@ -124,7 +124,9 @@ def residuals(
     period: Period = None,
     at: At = None,
     snap: Snap = None,
+    max_bins: MaxBins = 12,
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """Simulated minus observed along time, and their distribution beside it.
 
@@ -135,18 +137,20 @@ def residuals(
     how = shown(variable)
     error = np.full(comparison.ends.size, np.nan)
     error[comparison.kept] = (comparison.pairs.simulated - comparison.pairs.observed) * how.factor
-    fig, axes = theme.new_figure(width, 0.42, 1, 2, gridspec_kw={"width_ratios": [2, 1]})
+    fig, axes = theme.new_figure(
+        width, 0.42, 1, 2, style=style, gridspec_kw={"width_ratios": [2, 1]}
+    )
     along, beside = axes[0]
     along.plot(
         comparison.ends,
         error,
         "o-",
-        color=theme.COLOURS["simulated"],
+        color=style.colours.simulated,
         markersize=3,
-        linewidth=theme.DATA_LINE,
+        linewidth=style.data_line_width,
         label=f"{comparison.simulated_label} - observed",
     )
-    along.axhline(0.0, color=theme.COLOURS["reference"], linewidth=theme.LINE)
+    along.axhline(0.0, color=style.colours.reference, linewidth=style.line_width)
     theme.dress(along, ylabel=f"Residual ({how.unit})" if how.unit else "Residual")
     theme.title(along, right=score_text(scores_of(comparison)))
     theme.legend(along)
@@ -155,9 +159,9 @@ def residuals(
     held = error[np.isfinite(error)]
     beside.hist(
         held,
-        bins=min(MAX_BINS, max(3, held.size // 2)),
+        bins=min(max_bins, max(3, held.size // 2)),
         weights=np.full(held.size, 100.0 / held.size),
-        color=theme.COLOURS["simulated"],
+        color=style.colours.simulated,
     )
     theme.dress(
         beside,
@@ -176,22 +180,23 @@ def observed_against_simulated(
     at: At = None,
     snap: Snap = None,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """One point per period, the observed on x and the simulated on y, the 1:1 line and the scores."""
     comparison = pairs_of(run, variable, station=station, period=period, at=at, snap=snap)
     how = shown(variable)
     measured = comparison.pairs.observed * how.factor
     simulated_values = comparison.pairs.simulated * how.factor
-    fig, axes = theme.new_figure(width, 0.8)
+    fig, axes = theme.new_figure(width, 0.8, style=style)
     ax = axes[0, 0]
-    ax.plot(measured, simulated_values, ".", color=theme.COLOURS["simulated"], markersize=4)
+    ax.plot(measured, simulated_values, ".", color=style.colours.simulated, markersize=4)
     low = float(min(measured.min(), simulated_values.min()))
     high = float(max(measured.max(), simulated_values.max()))
     ax.plot(
         [low, high],
         [low, high],
-        color=theme.COLOURS["reference"],
-        linewidth=theme.LINE,
+        color=style.colours.reference,
+        linewidth=style.line_width,
         label="1:1",
     )
     theme.dress(
@@ -213,6 +218,7 @@ def duration_curve(
     at: At = None,
     snap: Snap = None,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The flow duration curve, simulated and observed.
 
@@ -221,11 +227,11 @@ def duration_curve(
     """
     comparison = pairs_of(run, variable, station=station, period=period, at=at, snap=snap)
     how = shown(variable)
-    fig, axes = theme.new_figure(width, 0.6)
+    fig, axes = theme.new_figure(width, 0.6, style=style)
     ax = axes[0, 0]
     sources = (
-        (comparison.pairs.simulated, theme.COLOURS["simulated"], comparison.simulated_label),
-        (comparison.pairs.observed, theme.COLOURS["observed"], "observed"),
+        (comparison.pairs.simulated, style.colours.simulated, comparison.simulated_label),
+        (comparison.pairs.observed, style.colours.observed, "observed"),
     )
     for values, colour, label in sources:
         share_of(ax, values * how.factor, None, colour, label)
@@ -247,6 +253,7 @@ def months(
     at: At = None,
     snap: Snap = None,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The mean of each month of the year, simulated and observed.
 
@@ -273,18 +280,24 @@ def months(
     kept = comparison.kept
     many_years = np.unique(years[kept]).size > 1
     axis = np.arange(1, 13)
-    fig, axes = theme.new_figure(width, 0.6)
+    fig, axes = theme.new_figure(width, 0.6, style=style)
     ax = axes[0, 0]
     sources = (
-        (comparison.pairs.simulated, theme.COLOURS["simulated"], comparison.simulated_label),
-        (comparison.pairs.observed, theme.COLOURS["observed"], "observed"),
+        (comparison.pairs.simulated, style.colours.simulated, comparison.simulated_label),
+        (comparison.pairs.observed, style.colours.observed, "observed"),
     )
     for values, colour, label in sources:
         mean, low, high = regime_of(values * how.factor, years[kept], month_of[kept])
         if many_years:
             ax.fill_between(axis, low, high, color=colour, alpha=0.2, linewidth=0)
         ax.plot(
-            axis, mean, "o-", color=colour, markersize=3, linewidth=theme.DATA_LINE, label=label
+            axis,
+            mean,
+            "o-",
+            color=colour,
+            markersize=3,
+            linewidth=style.data_line_width,
+            label=label,
         )
     ax.set_xticks(axis, labels=[calendar.month_abbr[month] for month in axis])
     theme.dress(ax, ylabel=how.title)
@@ -326,7 +339,9 @@ def distribution(
     ] = False,
     cumulative: Annotated[bool, "draw the exceedance curve instead of the histogram"] = False,
     time: Annotated[str, 'the period a field is read at: a date, "first" or "last"'] = "last",
+    max_bins: MaxBins = 12,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The histogram of a series over its steps, or of a field over the cells.
 
@@ -365,22 +380,22 @@ def distribution(
             (
                 values[np.isfinite(values)] * how.factor,
                 None,
-                theme.COLOURS["simulated"],
+                style.colours.simulated,
                 label,
                 False,
             )
         )
         if pairs is not None:
             kept = pairs.observed[np.isfinite(pairs.observed)]
-            sources.append((kept * how.factor, None, theme.COLOURS["observed"], "observed", True))
+            sources.append((kept * how.factor, None, style.colours.observed, "observed", True))
     else:
         active = np.asarray(run.field("cell_activity").values) > 0
         active = active.any(axis=0) if active.ndim == 2 else active
         values = cell_values(run, variable, run.period(time))
         held = np.isfinite(values)
         area = np.asarray(run.field("cell_area").values, dtype=float).reshape(-1)
-        sources.append((values[held], area[held], theme.COLOURS["simulated"], variable, False))
-    fig, axes = theme.new_figure(width, 0.6)
+        sources.append((values[held], area[held], style.colours.simulated, variable, False))
+    fig, axes = theme.new_figure(width, 0.6, style=style)
     ax = axes[0, 0]
     if cumulative:
         for values, weights, colour, label, _ in sources:
@@ -388,7 +403,7 @@ def distribution(
         theme.dress(ax, xlabel="Exceedance (% of the weight)", ylabel=how.title)
     else:
         every = np.concatenate([values for values, _, _, _, _ in sources])
-        edges = np.histogram_bin_edges(every, bins=min(MAX_BINS, max(3, every.size // 2)))
+        edges = np.histogram_bin_edges(every, bins=min(max_bins, max(3, every.size // 2)))
         for values, weights, colour, label, outlined in sources:
             total = float(np.sum(weights)) if weights is not None else float(values.size)
             weight = (
@@ -401,7 +416,7 @@ def distribution(
                 color=colour,
                 label=label,
                 histtype="step" if outlined else "bar",
-                linewidth=theme.DATA_LINE if outlined else 1.0,
+                linewidth=style.data_line_width if outlined else 1.0,
             )
         theme.dress(ax, xlabel=how.title, ylabel="Share (%)")
     theme.legend(ax)
@@ -413,12 +428,13 @@ def share_of(
 ) -> None:
     """The exceedance curve of one source: the values from the largest to the smallest against
     the share of the weight they carry."""
+    style = theme.style_of(ax)
     order = np.argsort(values)[::-1]
     weight = (
         np.full(values.size, 1.0) if weights is None else np.asarray(weights, dtype=float)[order]
     )
     exceedance = 100.0 * np.cumsum(weight) / float(np.sum(weight))
-    ax.plot(exceedance, values[order], color=colour, linewidth=theme.DATA_LINE, label=label)
+    ax.plot(exceedance, values[order], color=colour, linewidth=style.data_line_width, label=label)
 
 
 FIGURES = {

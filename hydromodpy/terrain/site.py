@@ -18,12 +18,23 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, model_validator
 
-from hydromodpy.options import FolderName, Options
+from hydromodpy.options import (
+    FolderName,
+    Numbers,
+    Options,
+    dev,
+    expert,
+    needs,
+    needs_one,
+    rises,
+    user,
+)
 from hydromodpy.terrain.bed import Bed
 from hydromodpy.terrain.corrections import Crossings
 from hydromodpy.terrain.dem import SyntheticDomain
+from hydromodpy.terrain.routing import DescentNumbers
 from hydromodpy.terrain.streams import Streams
 from hydromodpy.units import Length, read_si
 
@@ -76,16 +87,22 @@ Buffer = Annotated[float | str, BeforeValidator(as_buffer)]
 class Breach(Options):
     """[site.breach] the limits of the capped breach, read with conditioning = "capped_breach"."""
 
-    max_depth: Length = Field(
+    max_depth: Length = expert(
         0.5,
         gt=0,
-        description="Largest cumulative lowering of one breach path, in m, a sum over the "
-        "cells of a path. A costlier depression is filled.",
+        description="Largest total lowering of one breach path, summed over its cells. A "
+        "depression that needs more is filled.",
     )
-    max_distance: Length = Field(
+    max_distance: Length = expert(
         200.0,
         gt=0,
-        description="Longest breach path in m, counted as ceil(max_distance / cell) cells.",
+        description="Longest breach path, counted as ceil(max_distance / cell) cells.",
+    )
+    report_threshold: Length = dev(
+        0.01,
+        ge=0,
+        description="The breach report counts a cell as lowered or raised only when it moved "
+        "by more than this.",
     )
 
 
@@ -93,8 +110,86 @@ class Lakes(Options):
     """[site.lakes] lake polygons the ground corrections leave alone, read from
     [data.lake_geometry] when no `path` is given."""
 
-    path: Path | None = Field(
-        None, description="Lake polygons file, read whole when given, else [data.lake_geometry]."
+    path: Path | None = user(
+        None,
+        unset="from [data.lake_geometry]",
+        description="File of the lake polygons, read whole.",
+        examples=["data/lakes.gpkg"],
+    )
+
+
+class DemLimits(Numbers):
+    """[site.dem_limits] what a DEM must be for the routing to read it."""
+
+    ties = (
+        rises("finest_cell", "coarsest_cell", equal=True),
+        rises("lowest_elevation", "highest_elevation"),
+    )
+
+    finest_cell: Length = expert(1.0, gt=0, description="Smallest cell size the routing takes.")
+    coarsest_cell: Length = expert(250.0, gt=0, description="Largest cell size the routing takes.")
+    lowest_elevation: Length = expert(
+        -500.0, description="A DEM that goes below this is refused, often an undeclared nodata."
+    )
+    highest_elevation: Length = expert(9000.0, description="A DEM that goes above this is refused.")
+    square_tolerance: float = dev(
+        0.01,
+        ge=0,
+        unit="-",
+        description="Pixels are square when their two sides differ by less than this share of "
+        "the longer one.",
+    )
+    same_cell_tolerance: float = dev(
+        1.0e-6,
+        ge=0,
+        unit="-",
+        description="site.resolution is the pixel of the DEM, and nothing is resampled, when "
+        "they differ by less than this share of the pixel.",
+    )
+
+
+class DemWindow(Numbers):
+    """[site.dem_window] how much ground beyond the declared domain is taken."""
+
+    margin: Length = expert(
+        500.0,
+        ge=0,
+        description="Ground kept around the box of a polygon or bbox when the DEM is "
+        "downloaded, and around a polygon when it is cut.",
+    )
+    outlet_reach: Length = expert(
+        30_000.0,
+        gt=0,
+        description="Half side of the square of DEM asked around an outlet, before the "
+        "catchment is known. Make it larger than the length of the catchment.",
+    )
+
+
+class BufferNumbers(Numbers):
+    """[site.buffer_outline] how the buffer around the catchment is drawn and solved."""
+
+    circle_segments: int = dev(
+        16,
+        ge=1,
+        unit="segments",
+        description="Straight segments that draw a quarter circle of the buffer outline.",
+    )
+    distance_tolerance: Length = dev(
+        0.01,
+        gt=0,
+        description='Precision of the distance solved for a buffer written "N % of area".',
+    )
+    search_steps: int = dev(
+        10,
+        ge=1,
+        unit="steps",
+        description='Times the search interval of "N % of area" is widened before giving up.',
+    )
+    search_growth: float = dev(
+        1.01,
+        gt=1.0,
+        unit="-",
+        description="Factor that widens the search interval at each of these steps.",
     )
 
 
@@ -119,79 +214,163 @@ class SiteOptions(Options):
             "synthetic": (),
         },
     )
+    ties = (
+        needs(
+            "outlet",
+            "snap_window",
+            "buffer",
+            why='for example snap_window = "300 m" and buffer = "150 %"',
+        ),
+        needs("polygon", "buffer", why='for example buffer = "150 %" or buffer = "2 km"'),
+        needs("breach", ("conditioning", "capped_breach"), why="the only one that reads it"),
+        needs_one("lakes", "crossings", "bed", why="only they read the lakes"),
+        needs(
+            "crossings",
+            "streams",
+            why="it follows the river network drawn from the DEM, for example "
+            'streams = { threshold = "0.5 km2" }',
+        ),
+        needs(
+            "bed",
+            "streams",
+            why="it follows the river network drawn from the DEM, for example "
+            'streams = { threshold = "0.5 km2" }',
+        ),
+        needs_one("crossings", "outlet", "polygon", why="it fits a delineated catchment"),
+        needs_one("bed", "outlet", "polygon", why="it fits a delineated catchment"),
+    )
 
-    name: FolderName | None = Field(None, description="Name of the catchment.")
-    gauge: str | None = Field(
+    name: FolderName | None = user(
         None,
+        unset="no name",
+        description="Name of the catchment, kept with the run.",
+        examples=["nancon"],
+    )
+    gauge: str | None = user(
+        None,
+        unset="no gauge",
         description="Station that measures the discharge at the outlet. Compared with "
         "[data.discharge] and with the published catchment area.",
+        examples=["J0014010"],
     )
-    crs: str | None = Field(
+    crs: str | None = user(
         None,
-        description="Projected CRS of the site, required only when the DEM has none or for a "
-        "synthetic site. Must match the DEM CRS when both are set.",
+        unset="the one of the DEM",
+        description="Projected coordinate system of the site. Required when the DEM has none. "
+        "It must match the DEM's when both are set.",
+        examples=["EPSG:2154"],
     )
-    resolution: Length | None = Field(
+    resolution: Length | None = user(
         None,
         gt=0,
-        description="Cell size the DEM is aggregated to first, in m. Unset keeps the pixel.",
+        unset="the pixel of the DEM",
+        description="Cell size the DEM is averaged to before routing. A larger cell runs "
+        "faster and smooths the valleys.",
+        examples=["75 m"],
     )
-    conditioning: Literal["fill", "breach", "capped_breach"] = Field(
+    conditioning: Literal["fill", "breach", "capped_breach"] = expert(
         "fill",
-        description="How the DEM is conditioned: 'fill' raises each closed depression to "
-        "its spill level, 'breach' carves through its barrier, 'capped_breach' breaches "
-        "within the limits of `breach` and fills the rest.",
+        description="How closed depressions of the DEM are removed: 'fill' raises each to its "
+        "spill level, 'breach' carves through its barrier, 'capped_breach' carves within the "
+        "limits of `breach` and fills the rest.",
     )
-    breach: Breach | None = Field(
-        None, description="Limits of 'capped_breach'. Unset keeps their defaults."
+    breach: Breach | None = expert(
+        None,
+        unset="the defaults of each key",
+        description="Limits of the breach when conditioning is 'capped_breach'.",
     )
-    extent: Literal["box", "buffered_catchment", "catchment"] = Field(
+    extent: Literal["box", "buffered_catchment", "catchment"] = expert(
         "box",
-        description="DEM surface the domain uses: the buffered rectangle, the buffered "
+        description="DEM surface the model covers: the buffered rectangle, the buffered "
         "catchment, or the catchment only.",
     )
-    terrain_engine: str = Field(
-        "whitebox_workflows", description="Terrain engine, a key of TERRAIN_ENGINES."
+    terrain_engine: str = expert(
+        "whitebox_workflows",
+        description="Code that conditions the DEM, routes the water and delineates: "
+        "'whitebox_workflows', or an engine a plugin adds.",
+        examples=["numpy_d8"],
     )
-    outlet: tuple[float, float] | None = Field(
-        None, description="Outlet [x, y] in m: the watershed of the point, snapped in its window."
+    outlet: tuple[float, float] | None = user(
+        None,
+        unit="m",
+        unset="no outlet",
+        description="Outlet [x, y]. The model covers the catchment of this point, moved onto "
+        "the river inside its snap window.",
+        examples=[[389_500.0, 6_816_200.0]],
     )
-    snap_window: Length | None = Field(
+    snap_window: Length | None = user(
         None,
         gt=0,
-        description="Full side of the square the outlet moves in, in m, reaching "
+        unset="required with outlet",
+        description="Full side of the square the outlet may move in. It reaches "
         "floor(snap_window / (2 * cell)) cells on each side.",
+        examples=["300 m"],
     )
-    snap_to: Literal["largest_accumulation", "nearest_stream"] = Field(
+    snap_to: Literal["largest_accumulation", "nearest_stream"] = expert(
         "largest_accumulation",
-        description="Where the outlet lands in its window: the cell of largest accumulation, "
-        "or the nearest stream cell, which needs site.streams.",
+        description="Where the outlet lands in its window: the cell that drains the most, or "
+        "the nearest cell of site.streams.",
     )
-    buffer: Buffer | None = Field(
+    buffer: Buffer | None = user(
         None,
-        description='Margin around the catchment: "150 %" a share of sqrt(area) in km2, '
-        '"20 % of area" an area increase, "2 km" a distance.',
+        unset="required with outlet or polygon",
+        description='Margin of model around the catchment: "150 %" of the square root of its '
+        'area in km2, "20 % of area" an area increase, "2 km" a distance.',
+        examples=["150 %", "2 km"],
     )
-    bbox: tuple[float, float, float, float] | None = Field(
-        None, description="Rectangle [xmin, ymin, xmax, ymax] cut from the DEM, in m."
+    bbox: tuple[float, float, float, float] | None = user(
+        None,
+        unit="m",
+        unset="no rectangle",
+        description="Rectangle [xmin, ymin, xmax, ymax] cut from the DEM.",
+        examples=[[385_000.0, 6_810_000.0, 395_000.0, 6_820_000.0]],
     )
-    polygon: Path | None = Field(None, description="Watershed polygon file.")
-    synthetic: SyntheticDomain | None = Field(
-        None, description="A synthetic site built from a formula, with no DEM read."
+    polygon: Path | None = user(
+        None,
+        unset="no file",
+        description="File of the catchment polygon, used in place of an outlet.",
+        examples=["data/catchment.gpkg"],
     )
-    streams: Streams | None = Field(
-        None, description="The river network drawn from the DEM by flow accumulation."
+    synthetic: SyntheticDomain | None = user(
+        None,
+        unset="a real site",
+        description="A synthetic site built from a formula, with no DEM read.",
     )
-    lakes: bool | Lakes = Field(
+    streams: Streams | None = user(
+        None,
+        unset="no network",
+        description="The river network drawn from the DEM by flow accumulation.",
+        examples=[{"threshold": "0.5 km2"}],
+    )
+    lakes: bool | Lakes = user(
         False,
-        description="Read the lake polygons of [data.lake_geometry] (or of `path`) as lakes "
+        description="Read the lake polygons of [data.lake_geometry], or of `path`, as lakes "
         "the ground corrections leave alone.",
     )
-    crossings: Crossings | None = Field(
-        None, description="Notch the ground at the crossings of the channel tree."
+    crossings: Crossings | None = expert(
+        None,
+        unset="no notch",
+        description="Notch the ground where a road or a railway crosses a river.",
+        examples=[{}],
     )
-    bed: Bed | None = Field(
-        None, description="Fit the channel bed of the model top so it never rises downstream."
+    bed: Bed | None = expert(
+        None,
+        unset="no fit",
+        description="Fit the river bed of the model top so it never rises downstream.",
+        examples=[{}],
+    )
+    descent: DescentNumbers = expert(
+        DescentNumbers(),
+        description="How water is followed down the ground of the mesh.",
+    )
+    dem_limits: DemLimits = expert(
+        DemLimits(), description="What a DEM must be for the routing to read it."
+    )
+    dem_window: DemWindow = expert(
+        DemWindow(), description="How much ground beyond the declared domain is taken."
+    )
+    buffer_outline: BufferNumbers = dev(
+        BufferNumbers(), description="How the buffer around the catchment is drawn."
     )
 
     @model_validator(mode="before")
@@ -204,7 +383,8 @@ class SiteOptions(Options):
         return data
 
     @model_validator(mode="after")
-    def _check_the_domain(self) -> SiteOptions:
+    def _rectangle_has_a_size(self) -> SiteOptions:
+        """A bbox needs xmin < xmax and ymin < ymax"""
         if self.bbox is not None:
             xmin, ymin, xmax, ymax = self.bbox
             if not (xmin < xmax and ymin < ymax):
@@ -212,49 +392,19 @@ class SiteOptions(Options):
                     "site.bbox needs xmin < xmax and ymin < ymax, "
                     f"got [{xmin:g}, {ymin:g}, {xmax:g}, {ymax:g}]"
                 )
-        if self.outlet is not None:
-            if self.snap_window is None:
-                raise ValueError(
-                    "site.outlet needs site.snap_window, the side of the square the outlet "
-                    'moves in, for example snap_window = "300 m"'
-                )
-            if self.buffer is None:
-                raise ValueError(
-                    'site.outlet needs site.buffer, for example buffer = "150 %" or buffer = "2 km"'
-                )
-            if self.snap_to == "nearest_stream" and self.streams is None:
-                refusal = missing_streams_refusal(self.streams, "site.snap_to = 'nearest_stream'")
-                raise ValueError(refusal)
-        if self.polygon is not None and self.buffer is None:
-            raise ValueError(
-                'site.polygon needs site.buffer, for example buffer = "150 %" or buffer = "2 km"'
-            )
         return self
 
     @model_validator(mode="after")
-    def _check_the_corrections(self) -> SiteOptions:
-        """The notch and the bed fit follow the channel tree of a delineated catchment."""
-        if self.breach is not None and self.conditioning != "capped_breach":
-            raise ValueError(
-                'site.breach is read with conditioning = "capped_breach" only: write that '
-                "conditioning, or delete the breach table"
-            )
-        if self.lakes and self.crossings is None and self.bed is None:
-            raise ValueError(
-                "site.lakes is read by site.crossings and site.bed only: add one of them, "
-                "or delete lakes"
-            )
-        for key, options in (("crossings", self.crossings), ("bed", self.bed)):
-            if options is None:
-                continue
-            refusal = missing_streams_refusal(self.streams, f"site.{key}")
-            if refusal is not None:
-                raise ValueError(refusal)
-            if self.outlet is None and self.polygon is None:
-                raise ValueError(
-                    f"site.{key} fits a delineated catchment: it needs site.outlet or "
-                    "site.polygon, not bbox, synthetic or the whole DEM"
-                )
+    def _nearest_stream_has_a_network(self) -> SiteOptions:
+        """An outlet with snap_to = "nearest_stream" needs the streams table"""
+        if self.outlet is not None and self.snap_to == "nearest_stream" and self.streams is None:
+            refusal = missing_streams_refusal(self.streams, "site.snap_to = 'nearest_stream'")
+            raise ValueError(refusal)
+        return self
+
+    @model_validator(mode="after")
+    def _network_has_a_dem(self) -> SiteOptions:
+        """The streams are drawn from a DEM, so a synthetic site has none"""
         if self.streams is not None and self.synthetic is not None:
             raise ValueError(
                 "site.streams draws the network from a DEM, and site.synthetic builds the "

@@ -102,7 +102,9 @@ def model_step(prepared: Prepared) -> Prepared:
         options = project.model.soil
         soil = None
         if options is not None:
-            soil = soil_of(step.loaded, options, time_of(project.run), site)
+            soil = soil_of(
+                step.loaded, options, time_of(project.run), site, project.model.weather_limits
+            )
         ground = model_site_of(site, prepared.ground)
         model = model_of(project, call, ground, prepared.grid, step, soil=soil)
         for label, transport, chosen in transports_of(project):
@@ -241,6 +243,7 @@ def model_of(
         folder=call.root,
         prior=prior,
         extent=project.site.extent,
+        descent_numbers=project.site.descent,
         coverage_policy=project.run.outside_record,
         before=before,
         soil=soil,

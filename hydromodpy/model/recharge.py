@@ -9,6 +9,14 @@ The evapotranspiration of the water table falls linearly from the full rate, whe
 reaches the extraction surface, to zero at the extinction depth under it. The surface and
 the depth also serve the routed deficit and the demand a soil left unmet. A record can also
 be cut on its own steps for a solver finer than the periods.
+
+    What is taken                    surface                              depth when unset
+    a potential rate (and deficit)   ground - surface_offset (2 m)        2 m
+    a negative recharge alone        top active layer - offset (0 m)      1 m
+    the demand a soil left           level of the drains - offset (0 m)   2 m
+
+These defaults do not depend on `[model.evapotranspiration]` being written, see
+`EtpOptions.extraction`.
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ import numpy as np
 
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.model import climate
-from hydromodpy.model.climate import MAX_PLAUSIBLE_MM_DAY
+from hydromodpy.model.climate import WeatherLimits
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import Series, period_values
 from hydromodpy.model.recharge_options import (
@@ -34,11 +42,6 @@ from hydromodpy.model.recharge_options import (
 )
 from hydromodpy.time import TimeAxis, lengths
 from hydromodpy.units import to_si
-
-# A deficit without [model.evapotranspiration] takes the MODFLOW default of 1 m.
-DEFAULT_DEFICIT_EXTINCTION_DEPTH_M = 1.0
-# Under the ground, where a potential rate is taken from when no offset is written.
-DEFAULT_SURFACE_OFFSET_M = 2.0
 
 
 @dataclass(frozen=True)
@@ -126,13 +129,14 @@ def recharge_rates(
     no_recharge=None,
     folder: Path = Path("."),
     policy: str = "refuse",
+    limits: WeatherLimits = WeatherLimits(),
 ) -> Rates:
     """Recharge `(nper, n)` and deficit in m/s; the cells of `no_recharge` receive nothing."""
     stations = _records(record)
     if stations:
         peak = max(float(np.max(np.abs(r.values))) for r in stations)
         peak *= to_si(1.0, stations[0].unit, "velocity") / to_si(1.0, "mm/day", "velocity")
-        if peak > MAX_PLAUSIBLE_MM_DAY:
+        if peak > limits.max_rain:
             raise DataError(
                 f"[data.recharge] reaches {peak:g} mm/day, beyond any daily rainfall; check unit",
                 code="E209",
@@ -206,12 +210,11 @@ def soil_evaporation(
     A drain with a band of depth `d` sits at `top - d / 2`. `skip` marks open water.
     """
     skip = np.asarray(skip, dtype=bool)
-    drop = 0.5 * band_depth + (options.surface_offset or 0.0)
+    offset, depth = options.extraction("soil")
+    drop = 0.5 * band_depth + offset
     rate = np.array(unmet, dtype=float)
     rate[:, skip] = 0.0
-    return Evaporation(
-        rate, evaporation_surface(column, ~skip) - drop, float(options.extinction_depth)
-    )
+    return Evaporation(rate, evaporation_surface(column, ~skip) - drop, depth)
 
 
 def etp_evaporation(
@@ -221,10 +224,12 @@ def etp_evaporation(
     options: EtpOptions | None,
     skip: np.ndarray,
 ) -> Evaporation | None:
-    """The potential rate and the recharge deficit as one uptake, None without any.
+    """The potential rate `etp` and the recharge deficit as one uptake, None without any.
 
-    Without `[model.evapotranspiration]`, the deficit alone leaves from the top of each cell.
+    Without a potential rate the deficit alone leaves from the top of each cell. `options` is
+    None without `[model.evapotranspiration]`, which reads as a table that writes nothing.
     """
+    options = options or EtpOptions()
     skip = np.asarray(skip, dtype=bool)
     if etp is None:
         if deficit is None:
@@ -233,13 +238,12 @@ def etp_evaporation(
         rate = np.where(keep[None, :] & (deficit > 0.0), deficit, 0.0)
         if not rate.any():
             return None
-        surface = evaporation_surface(column, keep)
-        return Evaporation(rate, surface, DEFAULT_DEFICIT_EXTINCTION_DEPTH_M)
+        offset, depth = options.extraction("deficit")
+        return Evaporation(rate, evaporation_surface(column, keep) - offset, depth)
     rate = np.array(etp if deficit is None else etp + deficit, dtype=float)
     rate[:, skip] = 0.0
-    offset = options.surface_offset
-    offset = DEFAULT_SURFACE_OFFSET_M if offset is None else offset
-    return Evaporation(rate, column.top - offset, float(options.extinction_depth))
+    offset, depth = options.extraction("rate")
+    return Evaporation(rate, column.top - offset, depth)
 
 
 # -- native chronicle slicing ---------------------------------------------------------------

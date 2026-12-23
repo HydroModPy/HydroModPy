@@ -17,10 +17,9 @@ import math
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.errors import CalibrationError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert
 from hydromodpy.scoring import parse_cost_margin
 
 from ..method import Answer, Method, Proposals, Trial, best_of
@@ -30,15 +29,18 @@ from ..parameters import Space
 class GridOptions(Options):
     """A grid. Without `points`, as many along each parameter as the budget allows."""
 
-    points: int | dict[str, int] | None = Field(
+    points: int | dict[str, int] | None = expert(
         None,
-        description="Points along each parameter, one number or one per parameter by name. "
-        "Unset, as many as the budget allows",
+        description="Points along each parameter, one number or one per parameter by name.",
+        unset="as many as max_trials allows",
+        examples=[{"K": 9, "Sy": 5}],
     )
-
-
-GRID_POINTS = 5
-"""Points along each parameter when neither `points` nor a budget says it."""
+    auto_points: int = expert(
+        5,
+        ge=2,
+        description="Points along each parameter when neither points nor max_trials says it. "
+        "It sets the number of trials of the grid.",
+    )
 
 
 def _grid_shape(space: Space, options: GridOptions) -> list[int] | None:
@@ -88,8 +90,11 @@ def random_search(
 class LhsOptions(Options):
     """A Latin hypercube of `max_trials` points."""
 
-    spread: Literal["random-cd", "lloyd"] | None = Field(
-        None, description="How the points are pushed apart. Unset, they stay as they are drawn"
+    spread: Literal["random-cd", "lloyd"] | None = expert(
+        None,
+        description="Method of scipy that pushes the points apart, for a more even cover.",
+        unset="they stay as they are drawn",
+        examples=["random-cd"],
     )
 
 
@@ -114,14 +119,23 @@ def lhs(space: Space, options: LhsOptions, rng: np.random.Generator, budget: int
 class ZoomOptions(Options):
     """A Latin hypercube, then one per level in the zone the level before left."""
 
-    levels: list[int] = Field(
-        [24, 16], min_length=2, description="Points of each level, the widest first"
+    levels: list[int] = expert(
+        [24, 16],
+        min_length=2,
+        description="Points of each level, the widest first. Their sum is the number of trials.",
+        examples=[[30, 20, 10]],
     )
-    margin: str = Field(
-        "5%", description="A cost this far from the best one stays in the zone, `5%` or `25 m`"
+    margin: str = expert(
+        "5%",
+        description="A cost this far from the best one stays in the zone, a share such as `5%` "
+        "or a length such as `25 m`. A wider margin zooms less.",
+        examples=["25 m"],
     )
-    spread: Literal["random-cd"] | None = Field(
-        None, description="How the points are pushed apart. Unset, they stay as they are drawn"
+    spread: Literal["random-cd"] | None = expert(
+        None,
+        description="Method of scipy that pushes the points apart, for a more even cover.",
+        unset="they stay as they are drawn",
+        examples=["random-cd"],
     )
 
 
@@ -176,7 +190,7 @@ METHODS = {
         grid,
         GridOptions,
         trials=lambda space, options: math.prod(
-            _grid_shape(space, options) or [GRID_POINTS] * space.size
+            _grid_shape(space, options) or [options.auto_points] * space.size
         ),
     ),
     "random_search": Method(random_search),

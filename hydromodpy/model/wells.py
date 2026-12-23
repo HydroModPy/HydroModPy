@@ -20,7 +20,7 @@ from hydromodpy.grid import Grid, locate
 from hydromodpy.model.boundaries import check_series
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import Series, period_values
-from hydromodpy.options import Options
+from hydromodpy.options import Options, needs_one, user
 from hydromodpy.time import TimeAxis
 
 
@@ -131,23 +131,45 @@ class WellOptions(Options):
     """[model.wells.<name>] one well: where it sits, its layer and its rate."""
 
     choices = ({"at": (), "cell": (), "share": ()},)
+    ties = (needs_one(None, "at", "cell", "share"),)
 
-    at: tuple[Coordinate, Coordinate] | None = Field(
-        None, description="Point [x, y] in the model CRS, m."
+    at: tuple[Coordinate, Coordinate] | None = user(
+        None,
+        unit="m",
+        unset="the well is placed by cell or share",
+        examples=[[331250.0, 6785400.0]],
+        description="Point [x, y] of the well in the CRS of the project.",
     )
-    cell: tuple[Index, Index] | None = Field(
-        None, description="Cell [row, col] from 0, of a regular mesh."
+    cell: tuple[Index, Index] | None = user(
+        None,
+        unset="the well is placed by at or share",
+        examples=[[4, 12]],
+        description="Cell [row, col] of the well, counted from 0, on a regular mesh.",
     )
-    share: tuple[ExtentShare, ExtentShare] | None = Field(
-        None, description="Shares of the mesh extent from the west and from the south."
+    share: tuple[ExtentShare, ExtentShare] | None = user(
+        None,
+        unit="-",
+        unset="the well is placed by at or cell",
+        examples=[[0.5, 0.5]],
+        description="Place of the well as shares of the width and the height of the mesh, from "
+        "its south-west corner.",
     )
-    layer: Index | None = Field(None, description="Layer from 0. Unset: the top active one.")
-    rate: Series = Field(description="Rate in m3/s, negative pumps.")
+    layer: Index | None = user(
+        None,
+        unit="layers",
+        unset="the highest active layer",
+        examples=[1],
+        description="Layer the well takes its water from, counted from 0.",
+    )
+    rate: Series = user(
+        unit="m3/s",
+        examples=["-50 m3/day", {"path": "pumping.csv", "unit": "m3/day"}],
+        description="Discharge of the well. A negative rate pumps, a positive one injects.",
+    )
 
     @model_validator(mode="after")
-    def _placed_and_rated(self) -> WellOptions:
-        if self.at is None and self.cell is None and self.share is None:
-            raise ValueError("place the well with at = [x, y], cell = [row, col] or share = [x, y]")
+    def _rate_is_a_discharge(self) -> WellOptions:
+        """rate is a discharge."""
         check_series(self.rate, "discharge")
         return self
 

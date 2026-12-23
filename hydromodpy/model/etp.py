@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from hydromodpy.model.climate import WeatherLimits
 from hydromodpy.model.soil import guard_forcing
 
 LATENT_HEAT_MJ_PER_KG = 2.45  # FAO-56 lambda at ~20 degC
@@ -98,11 +99,12 @@ def etp_on_grid(
     crs: str,
     days: np.ndarray,
     formula: str,
+    limits: WeatherLimits = WeatherLimits(),
 ) -> np.ndarray:
     """Daily ETP in mm/day on a ``(T, ny, nx)`` temperature grid using ``formula``."""
     n_days = len(days)
     values = np.asarray(temperature, dtype=np.float64).reshape(n_days, x.size * y.size)
-    guard_forcing(values, "temperature", days)
+    guard_forcing(values, "temperature", days, limits)
     etp = ETP[formula](values, cell_latitudes(x, y, crs), np.asarray(days, dtype="datetime64[D]"))
     return etp.reshape(n_days, y.size, x.size)
 

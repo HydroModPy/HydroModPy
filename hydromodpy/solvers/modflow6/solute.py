@@ -13,7 +13,7 @@ moves, not the water. When the water table moves, the flow adds `Sy dh` of water
 transport counts `n dh` of pore volume, so a large gap between Sy and n dilutes the solute
 in a cell that rewets. At zero order the decay is a mass per volume per second removed from
 every active cell whatever the concentration, and MODFLOW 6 reduces it in a cell that has no
-solute left. This on-off rate makes the solve oscillate, see `ZERO_ORDER_DAMPING`, and leaves
+solute left. This on-off rate makes the solve oscillate, see `Closure`, and leaves
 a concentration that is zero to about 1e-4 of the largest one. See `solvers/transport.py` for the shared laws.
 
 MODFLOW 6 solves the transport implicitly in time (backward Euler). The scheme adds its own
@@ -41,7 +41,7 @@ A run with lakes warns of it.
 
 The linear solver of the transport is BICGSTAB, because the matrix of the advection is not
 symmetric. Its closure is relative to the concentration scale of the run, see
-`CONCENTRATION_CLOSURE`.
+`Closure`.
 
 The keys of `sim.native`:
 
@@ -66,6 +66,7 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.events import warn
 from hydromodpy.model import Model
+from hydromodpy.options import Numbers, expert
 from hydromodpy.solvers import Sim, transport
 from hydromodpy.solvers.modflow6 import coupled_transport, packages
 from hydromodpy.solvers.modflow6 import results as out
@@ -87,24 +88,6 @@ TRANSPORT = "modflow6_gwt"
 SUFFIX = "_mt_s1"
 """The suffix of the name of the GWT model beside its flow, one solute per run."""
 
-CONCENTRATION_CLOSURE = 1.0e-8
-"""Closure of the linear solver of the transport, as a fraction of the concentration scale.
-
-The scale is the largest of the start and of the recharge concentrations, so the closure is
-the same share of the field in every run. A fixed absolute closure is not: 1e-4 kg/m3 is
-0.1 % of a field of 0.05 to 0.1 kg/m3 and lets the solve stop with the front still off by
-that much. 1e-8 of the scale keeps the error of the solve far under the 1e-3 a reader
-compares."""
-
-ZERO_ORDER_DAMPING = {
-    "under_relaxation": "SIMPLE",
-    "under_relaxation_gamma": 0.5,
-    "outer_maximum": 500,
-}
-"""IMS keys of a zero-order decay. Its rate stops when a cell runs out of solute, so the
-undamped iterations jump between the two states and never close; half of each change, over
-more iterations, closes at the same tolerance."""
-
 SOLUTE_UNIT = "kg s-1"
 """The unit of the solute mass balance: concentrations in kg/m3 and flows in m3/s."""
 
@@ -113,6 +96,34 @@ MASS_BLOCK = "MASS BUDGET FOR ENTIRE MODEL AT END OF TIME STEP"
 
 _FLOAT = re.compile(r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?")
 """A number of the listing; the rates column of a budget line is its rightmost one."""
+
+
+class Closure(Numbers):
+    """When the solve of the concentration stops.
+
+    A decay of order 0 stops when a cell runs out of solute, so the plain iterations jump between
+    the two states and never close. A part of each change, over more iterations, closes.
+    """
+
+    concentration: float = expert(
+        1.0e-8,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Closure as a share of the largest concentration given to the run, at the start "
+        "or in the recharge. At 1e-3 the solve may stop with a front still off by 0.1 %.",
+    )
+    zero_order_step: float = expert(
+        0.5,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Share of each change that is kept from one iteration to the next, with a decay "
+        "of order 0. A smaller one is surer to close and slower.",
+    )
+    zero_order_iterations: int = expert(
+        500, ge=1, description="Outer iterations of a time step, with a decay of order 0."
+    )
 
 
 class Options(SoluteOptions):
@@ -125,21 +136,42 @@ class Options(SoluteOptions):
     """
 
     solver: Literal["modflow6_gwt"] = "modflow6_gwt"
+    scheme: Literal["upstream", "central", "TVD", "UTVD"] = expert(
+        "upstream",
+        description="Advection: robust, least diffusive, or sharp fronts. UTVD is the TVD made for a "
+        "mesh that is not regular. On triangles only upstream gains from a finer mesh.",
+    )
+    closure: Closure = expert(Closure(), description="When the solve of the concentration stops.")
+    dispersion_gradient: bool = expert(
+        True,
+        description="Compute the dispersion from the full gradient (XT3D). Without it (XT3D_OFF) the "
+        "solve is faster and the spreading across the grid is less exact.",
+    )
+    step_crossing: float | None = expert(
+        None,
+        gt=0,
+        unit="cell",
+        unset="no limit",
+        examples=[1.0],
+        description="Most cells the solute may cross in one time step (ATS_PERCEL). It shortens the steps "
+        "of the flow too, so it needs [solver] ats = true.",
+    )
 
 
 # --- the numbers the packages take ------------------------------------------------------------
 
 
-def concentration_closure(options: SoluteOptions, recharge_sconc: np.ndarray) -> float:
+def concentration_closure(options: Options, recharge_sconc: np.ndarray) -> float:
     """The closure of the linear solver of the transport, kg/m3.
 
     `recharge_sconc` is the concentration of the recharge of each period, (nper,). The
-    closure is `CONCENTRATION_CLOSURE` times the largest of the start and of the recharge
-    concentrations. With no solute at all the residual is zero, so the constant itself
+    closure is the share `[closure] concentration` of the largest of the start and of the recharge
+    concentrations. With no solute at all the residual is zero, so the share itself
     closes the solve at once.
     """
     scale = max(float(options.initial_concentration), float(np.max(recharge_sconc, initial=0.0)))
-    return CONCENTRATION_CLOSURE * scale if scale > 0.0 else CONCENTRATION_CLOSURE
+    share = options.closure.concentration
+    return share * scale if scale > 0.0 else share
 
 
 def dispersivities(options: SoluteOptions) -> dict | None:
@@ -193,6 +225,11 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     porosity = transport.porosity_of(options.porosity, model, solute)
     recharge_sconc = transport.recharge_concentration(options, model)
     flow_options = flow.options
+    if options.step_crossing is not None and not flow_options.ats:
+        raise SolverError(
+            f"[transport.{solute}] step_crossing needs an adaptive step, set [solver] ats = true",
+            code="E405",
+        )
     with coupled_transport.followed(flow, call, "gwt") as (simulation, disv):
         import flopy
 
@@ -206,7 +243,11 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         solve = {**packages.ims_options(flow_options), "outer_maximum": flow_options.outer_maximum}
         solve["linear_acceleration"] = "BICGSTAB"  # CG diverges on the matrix of the advection
         if options.react_order == 0:
-            solve |= ZERO_ORDER_DAMPING
+            solve |= {
+                "under_relaxation": "SIMPLE",
+                "under_relaxation_gamma": options.closure.zero_order_step,
+                "outer_maximum": options.closure.zero_order_iterations,
+            }
         ims = flopy.mf6.ModflowIms(
             simulation,
             print_option="NONE",
@@ -222,8 +263,10 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         simulation.register_ims_package(ims, [gwt.name])
         flopy.mf6.ModflowGwtdisv(gwt, **disv)
         flopy.mf6.ModflowGwtic(gwt, strt=options.initial_concentration)
-        flopy.mf6.ModflowGwtadv(gwt, scheme=options.scheme)
+        flopy.mf6.ModflowGwtadv(gwt, scheme=options.scheme, ats_percel=options.step_crossing)
         if (dsp := dispersivities(options)) is not None:
+            if not options.dispersion_gradient:
+                dsp["xt3d_off"] = True
             flopy.mf6.ModflowGwtdsp(gwt, **dsp)
         mst = {"porosity": porosity}
         if options.react_order == 0:

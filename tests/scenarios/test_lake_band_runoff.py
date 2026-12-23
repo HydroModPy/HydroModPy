@@ -28,7 +28,7 @@ from hydromodpy.model.lakes import Lake, LakeOptions, lake_connections
 from hydromodpy.pipeline.prepare import model_of, prepare, solver_of
 from hydromodpy.solvers import solve
 from hydromodpy.solvers.modflow6.initial_state import solve_start
-from hydromodpy.solvers.modflow6.packages import Options
+from hydromodpy.solvers.modflow6.options import Options
 from hydromodpy.time import TimeAxis
 
 PROJECTS = Path(__file__).parent / "projects"

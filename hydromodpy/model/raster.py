@@ -17,10 +17,9 @@ import numpy as np
 
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, geometry
-from hydromodpy.model.supports import grid_points
+from hydromodpy.model.supports import CellSampling, grid_points
 from hydromodpy.terrain.dem import Raster
 
-POINTS_PER_SIDE = (4, 16)  # min and max sample points per cell side (16..256 points/cell)
 CELLS_PER_BATCH = 4096  # caps memory at ~1e6 sample points per batch
 MEANS = {
     "arithmetic": (np.asarray, np.asarray),
@@ -29,12 +28,13 @@ MEANS = {
 }
 
 
-def points_per_side(grid: Grid, pixel_size: float) -> int:
-    """Sample count per cell side (~2 samples per raster pixel across the median cell)."""
+def points_per_side(grid: Grid, pixel_size: float, sampling: CellSampling) -> int:
+    """Sample count per cell side: `points_per_pixel` in each pixel across the median cell."""
     side = float(np.sqrt(np.median(geometry(grid).areas)))
     if not np.isfinite(pixel_size) or pixel_size <= 0.0 or not np.isfinite(side):
-        return POINTS_PER_SIDE[0]
-    return int(np.clip(np.ceil(2.0 * side / pixel_size), *POINTS_PER_SIDE))
+        return sampling.fewest_points
+    wanted = np.ceil(sampling.points_per_pixel * side / pixel_size)
+    return int(np.clip(wanted, sampling.fewest_points, sampling.most_points))
 
 
 def _transformer(grid_crs: str | None, map_crs: str | None):
@@ -56,7 +56,14 @@ def _pixel_size(raster: Raster, to_map) -> float:
     return float(np.sqrt((max(x) - min(x)) * (max(y) - min(y)) / (rows * cols)))
 
 
-def raster_cells(grid: Grid, raster: Raster, *, mean: str, name: str) -> np.ndarray:
+def raster_cells(
+    grid: Grid,
+    raster: Raster,
+    *,
+    mean: str,
+    name: str,
+    sampling: CellSampling = CellSampling(),
+) -> np.ndarray:
     """Aggregate `raster` onto each cell of `grid` using `mean`, in raster units.
 
     Cells with no valid sample return NaN. Geometric and harmonic means require strictly
@@ -67,7 +74,7 @@ def raster_cells(grid: Grid, raster: Raster, *, mean: str, name: str) -> np.ndar
         values[values == float(raster.nodata)] = np.nan
     a, _, c, _, e, f = raster.transform
     to_map = _transformer(grid.crs, raster.crs)
-    n_pts = points_per_side(grid, _pixel_size(raster, to_map))
+    n_pts = points_per_side(grid, _pixel_size(raster, to_map), sampling)
     forward, inverse = MEANS[mean]
     n_cells = len(grid.cells)
     sums, counts = np.zeros(n_cells), np.zeros(n_cells)

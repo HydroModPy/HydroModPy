@@ -18,6 +18,8 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 
 from hydromodpy.errors import DisplayError, NotFoundError, ResultsError, nearest
+from hydromodpy.figure_style import Percent
+from hydromodpy.options import dev, expert, user
 from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.score import CATCHMENT, observed_on, record_of
 
@@ -27,26 +29,27 @@ from .calibration import column_label
 from .quantities import KNOWN, colour_map, shown
 from .timeseries import time_bounds_of
 
-LOG_SPAN = 10.0
-"""Ratio of the largest to the smallest positive value above which a scale goes log."""
-
-MIN_RUNS = 2
-"""Runs that must hold the series before a band is drawn over them."""
-
-MIN_PAD_M = 100.0
-"""Least padding around the sites of a map, in metres."""
-
-ONE_SITE_WINDOW_M = 5000.0
-"""Width of the window drawn around a map of one site, in metres."""
-
 Scale = Annotated[
     Literal["auto", "linear", "log"],
-    "scale of the values: log when they are positive and span more than tenfold",
+    "scale of the values: auto is log when they are positive and span more than log_span",
 ]
 Variable = Annotated[str, "a column of the sites table: a score, a parameter, an area"]
 Series = Annotated[str, "a series of the runs: discharge, head, stage, ...", KNOWN]
 Runs = Annotated[str, "folder of the run folders of the table, the runs/ of the project"]
-Case = Annotated[str | None, "case to draw when the table holds several per site"]
+Case = Annotated[
+    str | None, "case to draw when the table holds several per site", user(unset="the only one")
+]
+Station = Annotated[
+    str | None, "gauge the series is read at, the only one when unset", user(unset="the only one")
+]
+MinRuns = Annotated[
+    int, "fewest runs that must hold the series before a band is drawn", expert(ge=1)
+]
+Band = Annotated[
+    tuple[Percent, Percent],
+    "lower and upper percentiles of the runs that bound the band, the median is drawn between",
+    expert(unit="%"),
+]
 
 
 # -- the table read as tables ------------------------------------------------------------------
@@ -63,7 +66,7 @@ def _values_of(sites: pd.DataFrame, column: str) -> np.ndarray:
     return pd.to_numeric(sites[column], errors="coerce").to_numpy(dtype=float)
 
 
-def _wants_log(values: np.ndarray, scale: str) -> bool:
+def _wants_log(values: np.ndarray, scale: str, log_span: float) -> bool:
     """Whether the values go on a log scale, refused when a log scale is asked for nonpositive ones."""
     finite = values[np.isfinite(values)]
     if scale == "log":
@@ -72,7 +75,7 @@ def _wants_log(values: np.ndarray, scale: str) -> bool:
         return True
     if scale == "linear" or finite.size < 2 or np.any(finite <= 0):
         return False
-    return float(finite.max() / finite.min()) > LOG_SPAN
+    return float(finite.max() / finite.min()) > log_span
 
 
 def _places_of(sites: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -237,10 +240,13 @@ def ensemble_band_table(
     sites: pd.DataFrame,
     variable: Series = "discharge",
     *,
-    station: Annotated[str | None, "gauge the series is read at, the only one when unset"] = None,
+    station: Station = None,
     runs: Runs = "runs",
+    min_runs: MinRuns = 2,
+    band: Band = (10.0, 90.0),
 ) -> pd.DataFrame:
-    """One row per date the runs share: the 10 %, 50 % and 90 % of the series of the runs of the table, and the measure, SI.
+    """One row per date the runs share: the lower percentile of `band`, the median and the upper one of
+    the series of the runs of the table, and the measure, SI.
 
     Each row of the table names its run folder in its `run` column. A run without the series is
     left out. The measure is the mean of the record over each step, given only when every run of the
@@ -248,6 +254,9 @@ def ensemble_band_table(
     other sites.
     """
     shown(variable)  # refuses an unknown variable
+    low, high = band
+    if low > high:
+        raise DisplayError(f"band takes its lower percentile first, got {band}", code="E700")
     if "run" not in sites.columns:
         raise DisplayError(
             "the sites table has no 'run' column, it names no run folder", code="E700"
@@ -276,10 +285,10 @@ def ensemble_band_table(
         except NotFoundError:
             continue
         records.append(_measured_on_steps(run, variable, station))
-    if len(columns) < MIN_RUNS:
+    if len(columns) < min_runs:
         raise DisplayError(
             f"only {len(columns)} of the {len(sites)} runs hold {variable!r} at "
-            f"{station or 'their only station'}, a band needs {MIN_RUNS}",
+            f"{station or 'their only station'}, a band needs {min_runs}",
             code="E700",
         )
     joined = pd.concat(columns, axis=1, join="inner")
@@ -288,9 +297,9 @@ def ensemble_band_table(
     out = pd.DataFrame(
         {
             "time": joined.index,
-            "low": joined.quantile(0.1, axis=1).to_numpy(),
+            "low": joined.quantile(low / 100.0, axis=1).to_numpy(),
             "median": joined.quantile(0.5, axis=1).to_numpy(),
-            "high": joined.quantile(0.9, axis=1).to_numpy(),
+            "high": joined.quantile(high / 100.0, axis=1).to_numpy(),
         }
     )
     measured = _common_record(records, joined.index)
@@ -302,6 +311,7 @@ def ensemble_band_table(
             measured.index = measured.index.tz_localize(None)
         out["observed"] = measured.reindex(index).to_numpy()
     out.attrs["runs"] = len(columns)
+    out.attrs["band"] = (low, high)
     return out
 
 
@@ -314,19 +324,30 @@ def sites_map(
     *,
     case: Case = None,
     scale: Scale = "auto",
+    min_padding: Annotated[
+        float,
+        "least margin around the sites on a map in metres, else 3 % of their span",
+        dev(ge=0.0, unit="m"),
+    ] = 100.0,
+    one_site_window: Annotated[
+        float,
+        "width of the map of a single site in metres, wider when its catchment is larger",
+        expert(gt=0.0, unit="m"),
+    ] = 5000.0,
     width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """One symbol per site at the centre of its catchment, coloured by a column of the table.
 
     The catchment polygons are drawn as outlines under the symbols. A site without a value is
     drawn hollow, never dropped. When the table holds several cases per site, one is named with
-    `case`. A table in degrees gets no scale bar; one site gets a window of 5 km around it.
+    `case`. A table in degrees gets no scale bar; one site gets a window of `one_site_window` metres.
     """
     keep = _keep_case(sites, case)
     table = sites_map_table(sites, variable, case)
     valued = table["valued"].to_numpy(dtype=bool)
     values = table["value"].to_numpy(float)
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     shapes = [
         g
@@ -334,16 +355,16 @@ def sites_map(
         if held and g is not None and not g.is_empty and g.geom_type != "Point"
     ]
     for shape in shapes:
-        lines_on(ax, shape.boundary, theme.COLOURS["outline"], theme.LINE)
+        lines_on(ax, shape.boundary, style.colours.outline, style.line_width)
     held = values[valued]
     if not held.size:
         raise DisplayError(f"no site of the table has a {variable!r} to colour", code="E700")
-    log = _wants_log(values, scale)
+    log = _wants_log(values, scale, style.log_span)
     norm = LogNorm(held.min(), held.max()) if log else Normalize(held.min(), held.max())
-    points = ax.scatter(table.loc[valued, "x"], table.loc[valued, "y"], c=held, cmap=colour_map("viridis"), norm=norm, s=30, edgecolors=theme.INK, linewidths=theme.LINE, zorder=10)  # fmt: skip
+    points = ax.scatter(table.loc[valued, "x"], table.loc[valued, "y"], c=held, cmap=colour_map("viridis"), norm=norm, s=30, edgecolors=style.colours.ink, linewidths=style.line_width, zorder=10)  # fmt: skip
     empty = ~table["valued"]
     if empty.any():
-        ax.scatter(table.loc[empty, "x"], table.loc[empty, "y"], s=30, facecolors="none", edgecolors=theme.MUTED, linewidths=theme.LINE, label=f"no {variable}", zorder=10)  # fmt: skip
+        ax.scatter(table.loc[empty, "x"], table.loc[empty, "y"], s=30, facecolors="none", edgecolors=style.colours.muted, linewidths=style.line_width, label=f"no {variable}", zorder=10)  # fmt: skip
     theme.colour_bar(ax, points, label=column_label(variable))
     crs = getattr(sites, "crs", None)
     geographic = bool(crs is not None and crs.is_geographic)
@@ -353,13 +374,13 @@ def sites_map(
         bounds = np.array([table["x"].min(), table["y"].min(), table["x"].max(), table["y"].max()])
     xs, ys = table.loc[valued, "x"].to_numpy(float), table.loc[valued, "y"].to_numpy(float)
     if xs.size == 1 or (xs.max() == xs.min() and ys.max() == ys.min()):
-        # one site: a window of 5 km around it, wider when its catchment is larger
-        half = max(ONE_SITE_WINDOW_M / 2, (bounds[2] - bounds[0]) / 2, (bounds[3] - bounds[1]) / 2)
+        # one site: a window around it, wider when its catchment is larger
+        half = max(one_site_window / 2, (bounds[2] - bounds[0]) / 2, (bounds[3] - bounds[1]) / 2)
         ax.set_xlim(float(xs[0]) - half, float(xs[0]) + half)
         ax.set_ylim(float(ys[0]) - half, float(ys[0]) + half)
     else:
         span = max(bounds[2] - bounds[0], bounds[3] - bounds[1])
-        pad = 0.03 * span if geographic else max(MIN_PAD_M, 0.03 * span)
+        pad = 0.03 * span if geographic else max(min_padding, 0.03 * span)
         ax.set_xlim(bounds[0] - pad, bounds[2] + pad)
         ax.set_ylim(bounds[1] - pad, bounds[3] + pad)
     theme.map_frame(ax)
@@ -373,20 +394,25 @@ def sites_map(
 
 
 def sites_distribution(
-    sites: pd.DataFrame, variable: Variable, *, scale: Scale = "auto", width: theme.Width = "single"
+    sites: pd.DataFrame,
+    variable: Variable,
+    *,
+    scale: Scale = "auto",
+    width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The share of the sites at or above each value of a column, one line per case."""
     table = sites_distribution_table(sites, variable)
     if table.empty:
         raise DisplayError(f"no site of the table has a {variable!r}", code="E700")
-    fig, axes = theme.new_figure(width, 0.7)
+    fig, axes = theme.new_figure(width, 0.7, style=style)
     ax = axes[0, 0]
     cases = list(dict.fromkeys(table["case"]))
-    for case, colour in zip(cases, theme.colours(len(cases)), strict=True):
+    for case, colour in zip(cases, theme.colours(len(cases), style), strict=True):
         one = table[table["case"] == case].sort_values("value")
         # steps-pre: the share at or above a value holds until the next one, and a marker keeps a single site visible
-        ax.plot(one["value"], one["exceedance"], color=colour, linewidth=theme.DATA_LINE, drawstyle="steps-pre", marker="o", markersize=3, label=str(case))  # fmt: skip
-    if _wants_log(table["value"].to_numpy(float), scale):
+        ax.plot(one["value"], one["exceedance"], color=colour, linewidth=style.data_line_width, drawstyle="steps-pre", marker="o", markersize=3, label=str(case))  # fmt: skip
+    if _wants_log(table["value"].to_numpy(float), scale, style.log_span):
         ax.set_xscale("log")
     if ax.get_xscale() != "log":
         ax.xaxis.set_major_locator(MaxNLocator(6))  # a column of 85 mm holds six labels
@@ -406,6 +432,7 @@ def parameter_space(
     *,
     scale: Scale = "auto",
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The rows of the table over two of its columns, coloured by a score."""
     table = parameter_space_table(sites, x, y, score)
@@ -417,18 +444,19 @@ def parameter_space(
         table["score"].to_numpy(float),
     )
     held = np.isfinite(marks)
-    fig, axes = theme.new_figure(width, 0.85)
+    fig, axes = theme.new_figure(width, 0.85, style=style)
     ax = axes[0, 0]
     if held.any():
         low, high = marks[held].min(), marks[held].max()
-        norm = LogNorm(low, high) if _wants_log(marks, scale) and low > 0 else Normalize(low, high)
-        points = ax.scatter(xs[held], ys[held], c=marks[held], cmap=colour_map("viridis"), norm=norm, s=30, edgecolors=theme.INK, linewidths=theme.LINE, zorder=10)  # fmt: skip
+        log = _wants_log(marks, scale, style.log_span) and low > 0
+        norm = LogNorm(low, high) if log else Normalize(low, high)
+        points = ax.scatter(xs[held], ys[held], c=marks[held], cmap=colour_map("viridis"), norm=norm, s=30, edgecolors=style.colours.ink, linewidths=style.line_width, zorder=10)  # fmt: skip
         theme.colour_bar(ax, points, label=column_label(score))
     if (~held).any():
-        ax.scatter(xs[~held], ys[~held], s=30, facecolors="none", edgecolors=theme.MUTED, linewidths=theme.LINE, label=f"no {score}", zorder=2)  # fmt: skip
+        ax.scatter(xs[~held], ys[~held], s=30, facecolors="none", edgecolors=style.colours.muted, linewidths=style.line_width, label=f"no {score}", zorder=2)  # fmt: skip
         theme.legend(ax)
     for setter, values in ((ax.set_xscale, xs), (ax.set_yscale, ys)):
-        if _wants_log(values, scale):
+        if _wants_log(values, scale, style.log_span):
             setter("log")
     theme.dress(ax, column_label(x), column_label(y))
     missing = table.attrs["missing"]
@@ -441,19 +469,25 @@ def ensemble_band(
     sites: pd.DataFrame,
     variable: Series = "discharge",
     *,
-    station: Annotated[str | None, "gauge the series is read at, the only one when unset"] = None,
+    station: Station = None,
     runs: Runs = "runs",
+    min_runs: MinRuns = 2,
+    band: Band = (10.0, 90.0),
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
-    """The median and the 10 to 90 % band of one series over the runs of the table."""
-    table = ensemble_band_table(sites, variable, station=station, runs=runs)
-    fig, axes = theme.new_figure(width, 0.55)
+    """The median and the band between two percentiles of one series over the runs of the table."""
+    table = ensemble_band_table(
+        sites, variable, station=station, runs=runs, min_runs=min_runs, band=band
+    )
+    low, high = table.attrs["band"]
+    fig, axes = theme.new_figure(width, 0.55, style=style)
     ax = axes[0, 0]
     time = table["time"].to_numpy()
-    ax.fill_between(time, table["low"], table["high"], color=theme.COLOURS["band"], linewidth=0, label=f"10 to 90 % of {table.attrs['runs']} runs", zorder=2)  # fmt: skip
-    ax.plot(time, table["median"], color=theme.COLOURS["simulated"], linewidth=theme.DATA_LINE, label="median", zorder=3)  # fmt: skip
+    ax.fill_between(time, table["low"], table["high"], color=style.colours.band, linewidth=0, label=f"{low:g} to {high:g} % of {table.attrs['runs']} runs", zorder=2)  # fmt: skip
+    ax.plot(time, table["median"], color=style.colours.simulated, linewidth=style.data_line_width, label="median", zorder=3)  # fmt: skip
     if "observed" in table:
-        ax.plot(time, table["observed"], ".", color=theme.COLOURS["observed"], markersize=4, label="measured", zorder=4)  # fmt: skip
+        ax.plot(time, table["observed"], ".", color=style.colours.observed, markersize=4, label="measured", zorder=4)  # fmt: skip
     theme.dress(ax, ylabel=shown(variable).title)
     theme.legend(ax)
     return fig

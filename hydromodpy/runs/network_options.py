@@ -15,39 +15,15 @@ import re
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, field_validator, model_validator
+from pydantic import BeforeValidator, field_validator
 
-from hydromodpy.options import Options
+from hydromodpy.options import Numbers, Options, dev, expert, needs, user
+from hydromodpy.terrain.network_heads import MapLineNumbers
+from hydromodpy.terrain.routing import DescentNumbers
 from hydromodpy.units import Days, Length, parse, read_si
-
-DEFAULT_STATE = "auto"
-"""The state a run scores by default: the maximal extent of a transient run with complete
-calendar years, the last state of a steady run."""
 
 STATES = ("auto", "last", "maximal", "minimal")
 """The words `state` accepts beside a date."""
-
-DEFAULT_VISIBLE_FLOW = "1 L/s"
-"""1 L/s: the routed discharge a cell must carry to count as flowing in a yearly extent
-mask. The low end of the field zero-flow thresholds in use (1 to 3 L/s) and of the
-simulated discharges compared in the literature (10 L/s)."""
-
-DEFAULT_HEADS_RADIUS_M = 100.0
-"""How far a mapped head may land from the centre of its cell, in m."""
-
-DEFAULT_HEADS_MIN_AREA_M2 = 0.02e6
-"""0.02 km2: the drained area a landing cell needs under the heads rule, in m2."""
-
-DEFAULT_YEAR_QUORUM = 0.5
-"""Share of the scored years a cell must meet the extent rule in, to enter the
-climatological mask."""
-
-DEFAULT_SEEPAGE_THRESHOLD = 1.0e-4
-"""Default fraction of the mean basin recharge a releasing cell must exceed to seed a
-stream: tau_s(n) = ratio * R_mean * a_n, a specific flux in m3/s."""
-
-DEFAULT_MAX_CATCHMENT_MISMATCH = 0.05
-"""Largest share of the delineated catchment's area the scored catchment may differ by."""
 
 _SHARE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*%$")
 
@@ -84,88 +60,154 @@ def parse_visible_flow(text: str) -> tuple[float, float]:
     return float(read_si(value, "discharge")), 0.0
 
 
+class MapWarnings(Numbers):
+    """[calibration.targets.<name>.map_warnings] when a run says that the mapped streams and the
+    model ground disagree. A warning changes no number."""
+
+    closure_threshold: float = expert(
+        0.90,
+        gt=0.0,
+        le=1.0,
+        unit="-",
+        description="A map is closed when every cell downhill of a mapped stream is mapped too. "
+        "A warning is raised when the closed share inside the catchment is below this value.",
+    )
+    clipping_share: float = expert(
+        0.10,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="Share of the mapped cells outside the catchment above which the closed share "
+        "of the whole mesh may be reported as unreadable.",
+    )
+    clipping_gap: float = expert(
+        0.05,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="The clipping is reported only when it also moves the closed share by more "
+        "than this.",
+    )
+
+
 class NetworkOptions(Options):
     """How a stream network is drawn, cut and scored against the mapped one."""
 
-    drawn_by: Literal["crossing", "touch", "heads"] = Field(
+    ties = (
+        needs("heads_radius", ("drawn_by", "heads"), why="it lands the mapped heads on cells"),
+        needs("heads_min_area", ("drawn_by", "heads"), why="it lands the mapped heads on cells"),
+        needs("map_lines", ("drawn_by", "heads"), why="it reads the free ends of the map"),
+    )
+
+    drawn_by: Literal["crossing", "touch", "heads"] = expert(
         "crossing",
         description="How the mapped lines land on cells: 'crossing' keeps the cells a line "
         "crosses between two edge-sharing centres (one cell wide, the raster of the paper), "
         "'touch' keeps every cell it intersects, 'heads' traces the map down the model's own "
         "descent from its free ends.",
     )
-    heads_radius: Length = Field(
-        DEFAULT_HEADS_RADIUS_M,
-        description="Heads rule only: the largest distance in m between a mapped stream head "
-        "and the centre of the cell it lands on.",
+    heads_radius: Length = expert(
+        100.0,
+        ge=0.0,
+        description="Heads rule only: the largest distance between a mapped stream head and the "
+        "centre of the cell it lands on.",
     )
-    heads_min_area: Area = Field(
-        DEFAULT_HEADS_MIN_AREA_M2,
-        description="Heads rule only: the drained area in m2 a cell needs before a head may "
-        "land on it, 0.02 km2 by default.",
+    heads_min_area: Area = expert(
+        20_000.0,
+        ge=0.0,
+        unit="m2",
+        description="Heads rule only: the drained area a cell needs before a head may land on "
+        "it. It keeps a head off a ridge cell next to its valley.",
+        examples=["0.02 km2"],
     )
-    clip_to_catchment: bool = Field(
+    map_lines: MapLineNumbers = dev(
+        MapLineNumbers(),
+        description="Heads rule only: how the free ends are read on the mapped lines.",
+    )
+    clip_to_catchment: bool = expert(
         True,
         description="Cut the mapped lines to the delineated catchment before drawing them, so "
         "a file and the hydrography source draw the same map.",
     )
-    neighbours: Literal["D8", "D4"] = Field(
+    neighbours: Literal["D8", "D4"] = expert(
         "D8",
         description="The graph the descent walks: D8 over shared nodes (the eight neighbours "
         "of a quad), D4 over shared faces only.",
     )
-    weighting: Literal["cell", "area"] = Field(
+    descent: DescentNumbers = dev(
+        DescentNumbers(),
+        description="How the ground of the mesh is filled and how the outlet is found on it.",
+    )
+    weighting: Literal["cell", "area"] = expert(
         "cell", description="Weights of the mean descent distances: one per cell, or per m2."
     )
-    seepage_threshold: float = Field(
-        DEFAULT_SEEPAGE_THRESHOLD,
+    seepage_threshold: float = expert(
+        1.0e-4,
         ge=0.0,
+        unit="-",
         description="Share of the mean recharge times the cell area a releasing cell must "
         "exceed to seed a stream: tau_s = ratio * R_mean * a_n, in m3/s. 0 is geometric.",
     )
-    state: str = Field(
-        DEFAULT_STATE,
+    state: str = expert(
+        "auto",
         description="Which simulated network a transient run gives: 'auto' (the maximal yearly "
         "extent when the run has complete calendar years, the last state otherwise; a period of "
         "days without a complete year is refused), 'last', 'maximal', 'minimal', or a date "
         "YYYY-MM-DD.",
+        examples=["2019-09-30"],
     )
-    flowing_at_least: Days | None = Field(
+    flowing_at_least: Days | None = expert(
         None,
-        description="Maximal state: a cell flows in a year when it flows at least this long, "
-        "one step by default.",
+        ge=0.0,
+        unset="one time step",
+        description="Maximal state: a cell flows in a year when it flows at least this long.",
+        examples=["1 month"],
     )
-    dry_at_most: Days | None = Field(
+    dry_at_most: Days | None = expert(
         None,
-        description="Minimal state: a cell flows in a year when it is dry at most this long, "
-        "one step by default.",
+        ge=0.0,
+        unset="one time step",
+        description="Minimal state: a cell flows in a year when it is dry at most this long.",
+        examples=["1 month"],
     )
-    year_quorum: float = Field(
-        DEFAULT_YEAR_QUORUM,
+    year_quorum: float = expert(
+        0.5,
         gt=0.0,
         le=1.0,
+        unit="-",
         description="Share of the scored complete years a cell must meet the extent rule in.",
     )
-    visible_flow: str = Field(
-        DEFAULT_VISIBLE_FLOW,
+    visible_flow: str = expert(
+        "1 L/s",
         description="The routed discharge a cell must carry to count as flowing: a discharge "
-        "with its unit ('1 L/s', '0 L/s' for the geometric rule) or a share of the outlet "
-        "discharge ('1%').",
+        "with its unit ('0 L/s' for the geometric rule) or a share of the outlet discharge "
+        "('1%'). Field zero-flow thresholds go from 1 to 3 L/s.",
     )
-    position_accuracy: Length | None = Field(
+    position_accuracy: Length | None = user(
         None,
-        description="Declared positional accuracy of the map in m; unset reads one cell. It "
-        "widens the validity length when larger than the cell.",
+        ge=0.0,
+        unset="one cell",
+        description="Declared positional accuracy of the map. It widens the validity length "
+        "when larger than the cell.",
+        examples=["25 m"],
     )
-    valid_length: Length | None = Field(
+    valid_length: Length | None = expert(
         None,
-        description="Upper bound on D_optim in m; unset is twice the larger of the cell size "
-        "and the position accuracy (Eq. 4 of Abherve et al., 2023).",
+        ge=0.0,
+        unset="from the cell size",
+        description="Upper bound on the mean distance D_optim between the two networks. Unset "
+        "is twice the larger of the cell size and the position accuracy (Eq. 4 of Abherve et "
+        "al., 2023).",
+        examples=["150 m"],
     )
-    max_catchment_mismatch: float | Literal[False] = Field(
-        DEFAULT_MAX_CATCHMENT_MISMATCH,
+    max_catchment_mismatch: float | Literal[False] = expert(
+        0.05,
+        unit="-",
         description="Largest share of the delineated catchment's area the scored catchment may "
         "differ by before the comparison is refused, or false for no veto.",
+    )
+    map_warnings: MapWarnings = expert(
+        MapWarnings(), description="When the run warns about the map."
     )
 
     @field_validator("state")
@@ -195,16 +237,3 @@ class NetworkOptions(Options):
         if float(value) < 0.0:
             raise ValueError(f"max_catchment_mismatch is {value}, must be a share or false")
         return float(value)
-
-    @model_validator(mode="after")
-    def _heads_keys_need_heads(self) -> NetworkOptions:
-        if self.drawn_by != "heads":
-            given = [
-                name for name in ("heads_radius", "heads_min_area") if name in self.model_fields_set
-            ]
-            if given:
-                raise ValueError(
-                    f"{', '.join(given)} need drawn_by = 'heads'; "
-                    "they land the mapped heads on cells"
-                )
-        return self

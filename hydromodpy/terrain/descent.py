@@ -22,6 +22,7 @@ import numpy as np
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.routing import (
+    DescentNumbers,
     DownhillGraph,
     DownslopeMetric,
     build_downslope_metric,
@@ -33,10 +34,6 @@ from hydromodpy.terrain.routing import (
     shared_node_adjacency,
 )
 from hydromodpy.terrain.streams import d8_receivers
-
-# Slope added at each step inside a filled depression, in the unit of the surface. It
-# keeps the filled floor draining, which a steepest-descent graph needs to leave it.
-DEFAULT_EPSILON_M = 1.0e-3
 
 BasinRule = Literal["near_point", "within_polygon", "largest_basin"]
 
@@ -123,7 +120,7 @@ def fill_depressions_on_graph(
     adjacency: list[set[int]],
     outlets: np.ndarray,
     *,
-    epsilon: float = DEFAULT_EPSILON_M,
+    epsilon: float = DescentNumbers().fill_rise,
 ) -> DepressionFillReport:
     """`values` with every closed depression raised to its spill level. `outlets` is the
     mask of the cells water may leave through; an empty mask would raise every cell to
@@ -401,7 +398,7 @@ def build_descent(
     pinned_receiver: np.ndarray | None = None,
     channel: np.ndarray | None = None,
     diagonal_neighbors: bool = True,
-    epsilon: float = DEFAULT_EPSILON_M,
+    epsilon: float = DescentNumbers().fill_rise,
     outlet: int | None = None,
 ) -> Descent:
     """Fill a copy of `top` on the descended graph and build its receivers. `routable`
@@ -495,6 +492,7 @@ def descent_basin(
     near: tuple[float, float] | None = None,
     within: np.ndarray | None = None,
     seeded_at_outlet: bool = False,
+    rings: int = DescentNumbers().snap_rings,
 ) -> DescentBasin:
     """The basin of D at the outlet of the catchment.
 
@@ -525,6 +523,7 @@ def descent_basin(
         near=near,
         within=within,
         adjacency=descent.adjacency,
+        rings=rings,
         cell_area_m2=areas,
     )
     mask = drains_to(descent, outlet)

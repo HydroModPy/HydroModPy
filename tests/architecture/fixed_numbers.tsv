@@ -1,0 +1,275 @@
+file	name	nature	reason
+api/doctor.py	FREE_BYTES	machine	`hmp doctor` says a disk is nearly full under 1 GiB.
+api/job.py	MAX_CHARS	machine	A server refuses a longer project document, so no project may raise it.
+budget.py	NO_FLUX_BELOW	code	MODFLOW writes -9999 where a budget holds no flux.
+budget.py	NO_FLUX_BELOW	code	MODFLOW writes a very large negative number where a cell has no flux, so a value this low is a mark and no flux.
+calibration/method.py	FAILED_COST	code	The cost given to a trial that has none, far above any real cost. It only ranks that trial last.
+calibration/methods/populations.py	1e+20	code	A setting of the cma package set so large that it never acts, which avoids a failure of cma for one parameter.
+calibration/methods/surrogates.py	1e-12	rounding	The smallest standard deviation of the surrogate, which avoids a division by zero.
+calibration/parameters.py	SAME_VALUE_DIGITS	rounding	Two parameter values that agree on 12 digits are one value, since a written project file loses the last digits.
+calibration/search.py	STOP_CHECK_S	machine	How often, in seconds, a search looks whether it was asked to stop while its trials run.
+calibration/targets.py	1000000.0	unit	The number of square metres in a square kilometre.
+calibration/targets.py	1e-09	rounding	The rounding margin when a drain conductance is compared with its floor.
+calibration/uncertainty.py	0.1	text	The same 10 % illustration of the report, for a parameter on a linear scale.
+calibration/uncertainty.py	1.1	text	The report says what a parameter does when another one goes up by 10 %, as an illustration of their trade-off.
+calibration/uncertainty.py	BOUND_TOLERANCE	rounding	A fitted value within this rounding of a bound is on the bound and gets no width.
+calibration/workers.py	LOOK_S	machine	How often, in seconds, a process of the trials is checked for a stop request.
+calibration/workers.py	START_LIMIT_S	machine	How long, in seconds, a new process may take to start before it is given up.
+call.py	MAX_DOWNLOAD_BYTES	machine	The largest download of a call that names no other limit, the command line option --max-download-bytes changes it.
+campaign/case.py	TWIN_S	machine	How often, in seconds, a case looks whether another case has ended the same solution.
+campaign/run.py	STOP_S	machine	How long, in seconds, a stopped case may take to close its run before it is killed.
+campaign/run.py	TELL_S	text	How often, in seconds, the screen is refreshed with what the running cases print.
+config/load.py	SHOWN_ERRORS	text	A refusal names the first five broken keys.
+config/write.py	INLINE_WIDTH	text	A short table stays on one line of the written project file.
+data/cache.py	STALE_S	machine	A data file dated more than this after its record is read again to check it, which allows for file systems that round dates.
+data/chronicles.py	MIN_UNIX_MS	code	A number this large in a date column can only be milliseconds since 1970, smaller numbers are read as days written YYYYMMDD.
+data/chronicles.py	YYYYMMDD	code	The first and last day that a number written YYYYMMDD may name in a date column.
+data/climate.py	EXPLORE2_CELL_M	code	The side of one cell of the Explore2 grid, so that the cut around the area keeps the cells on its border.
+data/climate.py	HOURS_PER_DAY	unit	The hours of one day.
+data/climate.py	J_CM2_TO_MJ_M2	unit	One joule per square centimetre is 0.01 megajoule per square metre.
+data/climate.py	MONTHLY_STEP_DAYS	code	An Explore2 file whose dates are two days apart or more holds monthly totals, a daily file never does.
+data/dem.py	RGE_ALTI_DEFAULT_RESOLUTION_M	code	The RGE ALTI pixel size read when the key resolution is not written.
+data/dem.py	RGE_ALTI_RESOLUTIONS_M	code	The two pixel sizes the IGN serves for the RGE ALTI.
+data/dem.py	RGE_ALTI_WATER_M	code	The altitude the IGN layer draws over the sea and flat water.
+data/dem.py	_NODATA	code	The value that marks a missing pixel in the DEM files written by HydroModPy.
+data/dem.py	_STRIP_ROWS	machine	Rows of the RGE ALTI masked at a time to spare memory, the result is the same for any value.
+data/http.py	CHUNK	machine	Bytes of a download read at a time.
+data/landcover.py	BUILT_UP_CLASS	code	The WorldCover class number of built-up land.
+data/landcover.py	CCI_CURVE_NUMBERS	law	Curve numbers of the GCN250 table (Jaafar et al. 2019), the key curve_number_table replaces it.
+data/landcover.py	CLC_TO_CCI	code	Correspondence of the CORINE Land Cover classes with the ESA CCI classes of the curve number table, the key classes changes any line.
+data/landcover.py	HYSOGS_CODES	code	The soil group codes of the HYSOGs250m raster.
+data/landcover.py	LEFT_OUT	code	The class number that leaves a land cover class out of the curve number map.
+data/landcover.py	NODATA	code	The value that marks a missing pixel in the maps written from land cover.
+data/landcover.py	OCSGE_TO_CCI	code	Correspondence of the OCS GE covers with the ESA CCI classes of the curve number table, the key classes changes any line.
+data/landcover.py	TILE_DEGREES	code	The side in degrees of one WorldCover tile.
+data/landcover.py	WORLDCOVER_VERSIONS	code	The version ESA published for each year of WorldCover.
+data/stations.py	FLOW_CODES	code	The flow state codes of the ONDE network and the flow state each one means.
+data/stations.py	HUBEAU_PAGE	code	The most values Hub'Eau gives in one request.
+data/stations.py	HUBEAU_SEARCH_PAGE	code	Stations asked in one search of Hub'Eau, more than a search over a catchment finds.
+data/stations.py	MEAN_EARTH_RADIUS_M	constant	The mean radius of the Earth of the IUGG, for distances between coordinates.
+errors.py	EXIT_CODES	code	The exit codes of the command line, which scripts read.
+events.py	COUNT_S	text	A long count is said every 30 seconds in the log.
+figures/budget.py	ZERO_SHARE	rounding	A budget term this small beside the largest one is the rounding of the computer and is drawn as zero.
+figures/comparison.py	MAX_STEP_DAYS	unit	The longest month has 31 days, so a longer time step has no month of its own in the regime figure.
+figures/lakes.py	AREA_SCALE	unit	Square metres in one square kilometre, the unit of the area of a lake.
+figures/lakes.py	VOLUME_SCALE	unit	Cubic metres in one cubic hectometre, the unit of the volume of a lake.
+figures/networks.py	METRES_PER_KM	unit	Metres in one kilometre.
+figures/networks.py	SQUARE_METRES_PER_KM2	unit	Square metres in one square kilometre.
+figures/particles.py	STILL_IN_AQUIFER	code	MODPATH and MODFLOW 6 PRT write status 10 for a particle stopped at the end of the tracking, still in the aquifer.
+figures/quantities.py	GRAMS_PER_DAY	unit	Converts a mass flow in kilograms per second to grams per day.
+figures/quantities.py	MM_PER_DAY	unit	Converts a rate in metres per second to millimetres per day.
+figures/recessions.py	BRUTSAERT_NIEBER_CONSTANT	law	Coefficient of the late time recession of the non-linear Boussinesq solution (Brutsaert and Nieber 1977).
+figures/recessions.py	REFERENCE_SLOPES	law	Recession exponents of the early time, late time and linear reservoir solutions, with the line and the name of each.
+figures/recessions.py	SECONDS_PER_DAY	unit	Seconds in one day.
+figures/recharge.py	MM	unit	Millimetres in one metre.
+figures/site.py	CARD_WRAP	text	Characters per line of a value in the table of a catchment card, a longer text goes to the next line.
+figures/site.py	DAYS_OF_MONTH	unit	Days of each month of a mean year, to turn a mean daily rate into a yearly total.
+figures/site.py	ONDE_STATES	code	The ONDE network codes the flow state of a stream from 1, dry, to 5, visible flow.
+figures/theme.py	MM	unit	Converts millimetres to inches, the unit matplotlib sizes a figure in.
+figures/timeseries.py	DAY_S	unit	Seconds in one day.
+grid.py	CELL_TYPES	code	A cell with three corners is a triangle and one with four is a quadrangle
+grid.py	SIDE_TOLERANCE_ABS_M	rounding	The same rounding for a very small domain, one nanometre
+grid.py	SIDE_TOLERANCE_REL	rounding	A side of a cell is on the edge of the domain up to the rounding of its coordinates
+io.py	PARQUET_OPTIONS	code	The version and the layout of the Parquet files, part of the run format.
+io.py	POLL_S	machine	The wait between two looks at a lock file.
+io.py	STALE_AFTER_S	machine	A lock file older than six hours belongs to a process that is gone.
+io.py	TORN_AFTER_S	machine	A lock file still half written after five seconds belongs to a process that is gone.
+mesh/cells.py	9999.0	code	The value that marks a DEM pixel without data in most raster files, when the caller gives none
+mesh/cells.py	ON_CENTRE_SHARE	rounding	A barrier passes through a cell centre when the two are equal up to rounding
+mesh/cells.py	ZONAL_LOWERED_TOL_M	rounding	A ground lowered by less than a micron is rounding, and only a count of lowered cells reads it
+mesh/cells.py	_CENTRE_TOLERANCE_ABS_M	rounding	A cell centre is on the edge of the domain up to one nanometre, for very small cells
+mesh/cells.py	_PERCENTILE	law	The choices p10 and p25 of the ground elevation are the 10th and the 25th percentile
+mesh/layout.py	MAX_FAMILIES	code	One bit of a 32-bit integer marks each family of lines, so there are at most 31
+mesh/linework.py	1e-09	rounding	Two lengths are equal up to the rounding of the coordinates
+mesh/linework.py	_NODE_TOL_REL	rounding	A fixed point is on a line up to the rounding of the coordinates
+mesh/linework.py	_SAME_VERTEX_REL	rounding	Two points of the smoothed outline are one when they are equal up to rounding
+mesh/msh.py	POINTS_SHOWN	text	A message about a mesh file shows the first five places
+mesh/msh.py	VERTEX_TOLERANCE	rounding	Two points of a mesh file are one when they are equal up to rounding
+mesh/msh.py	_LINE	code	The gmsh file format calls element type 1 a line of two nodes.
+mesh/msh.py	_TRIANGLE	code	The gmsh file format calls element type 2 a triangle of three nodes.
+mesh/quality.py	180.0	unit	A straight angle is 180 degrees
+mesh/quality.py	AREA_TOLERANCE_REL	rounding	The areas of the cells add up to the area of the domain up to rounding, else a cell is missing
+mesh/regular.py	PITCH_RTOL	rounding	A cell size equals the DEM pixel up to rounding
+mesh/regular.py	WINDOW_MARGIN_CELLS	machine	Only the cells around a river are tested to save time, and two more cells on each side lose none
+mesh/sizing.py	1e-09	rounding	A cell size exactly on a class of size stays in this class whatever the rounding
+mesh/sizing.py	MM_PER_DAY_PER_M_PER_S	unit	Converts m/s to mm/day for a message
+mesh/sizing.py	_BLOCK	machine	The gaps are measured 20 000 points at a time to save memory
+mesh/triangle.py	ALGORITHMS	code	The numbers gmsh gives to its algorithms
+mesh/triangle.py	EDGE_ON_LINE_SHARE	rounding	On a very large domain, a side is on a line up to the rounding of the coordinates
+mesh/triangle.py	GMSH_LINE	code	The number gmsh gives to a segment
+mesh/triangle.py	GMSH_TRIANGLE	code	The number gmsh gives to a triangle
+mesh/triangle.py	MESH_SIZE_PER_CELL_SIZE	law	The side of the triangles each algorithm of gmsh makes for one cell size, measured, which `edge_per_cell` of [mesh.triangle] replaces
+mesh/triangle.py	ORIGIN_STEP_M	rounding	The coordinates given to gmsh start at a round kilometre near the domain, so they keep all their digits
+mesh/voronoi.py	CENTRE_TOLERANCE_ABS_M	rounding	A cell centre is on the edge of the domain up to one nanometre, for very small cells
+mesh/voronoi.py	DRAW_BLOCK	machine	The random points are drawn a million at a time to save memory, and the draw is the same
+mesh/voronoi.py	MAX_LISTED	text	A refusal lists the first twenty cells
+mesh/voronoi.py	ORPHAN_AREA_SHARE	rounding	A piece of cell this small is left by the rounding of the cut
+mesh/voronoi.py	_DISK_PUSH_REL	rounding	A centre pushed to the edge of a circle ends just outside it whatever the rounding
+mesh/voronoi.py	_MORTON_BITS	code	The order of the centres is a 64-bit integer, with 32 bits for each axis
+mesh/voronoi.py	_POLYGON	code	The number the GEOS library gives to a polygon
+mesh/voronoi.py	_SEED_GAP_SHARE	rounding	Two centres are at one place when they are equal up to rounding
+mesh/voronoi_lines.py	CIRCLE_SHRINK	rounding	A centre on the edge of a circle is outside it whatever the rounding
+mesh/voronoi_lines.py	ORIGIN_STEP_M	rounding	The coordinates are counted from a round kilometre near the domain, so they keep all their digits
+mesh/voronoi_lines.py	REL_TOL	rounding	Two lengths are equal up to the rounding of the coordinates
+model/barriers.py	1e-09	rounding	A chain of faces as long as the trace of the wall, but for the rounding, keeps a weight of 1.
+model/climate.py	1000000.0	unit	Square metres in one square kilometre, to turn a discharge into a depth over the catchment.
+model/climate.py	86400.0	unit	Seconds in one day, to turn a discharge in m3/s into mm/day.
+model/climate.py	CLIP_CHUNK_SIZE	machine	Pairs of cells and pixels cut in one pass, which sets the memory used and changes no result.
+model/climate.py	DAYS_PER_YEAR	unit	Mean length of a year with its leap years, 365.25 days, to write a daily rate per year.
+model/climate.py	ORIGIN_STEP_M	rounding	Coordinates are counted from a round kilometre near the catchment, which keeps the digits of small areas.
+model/column.py	GRID_MATCH_RTOL	rounding	Two rasters have the same grid when their bounds and their pixels differ by the rounding only.
+model/estimates.py	0.0003	law	Coefficient of the cube in the polynomial of Kessler (1967).
+model/estimates.py	0.0339	law	Coefficient of the square in the polynomial of Kessler (1967).
+model/estimates.py	0.05	law	Coefficient of the cube of the temperature in the evaporation capacity of Turc (1954).
+model/estimates.py	0.45	law	Slope of the relation of Guttman and Zuckerman (1995) for a year under 600 mm of rain.
+model/estimates.py	0.88	law	Slope of the relation of Guttman and Zuckerman (1995) for a year between 600 and 1000 mm of rain.
+model/estimates.py	0.9	law	Constant under the square root of the formula of Turc (1954).
+model/estimates.py	0.97	law	Slope of the relation of Guttman and Zuckerman (1995) for a year over 1000 mm of rain.
+model/estimates.py	1.5758	law	Constant of the polynomial of Kessler (1967).
+model/estimates.py	180.0	law	Rain in mm under which Guttman and Zuckerman (1995) find no recharge.
+model/estimates.py	2.2778	law	Linear coefficient of the polynomial of Kessler (1967).
+model/estimates.py	25.0	law	Coefficient of the temperature in the evaporation capacity of Turc (1954).
+model/estimates.py	300.0	law	First coefficient of the evaporation capacity of Turc (1954), in mm.
+model/estimates.py	410.0	law	Rain in mm taken off in the second part of the relation of Guttman and Zuckerman (1995).
+model/estimates.py	463.0	law	Rain in mm taken off in the third part of the relation of Guttman and Zuckerman (1995).
+model/estimates.py	600.0	law	Annual rain in mm where the first part of the relation of Guttman and Zuckerman (1995) ends.
+model/estimates.py	KESSLER_MAX_CORRECTION	law	Last correction of the table of Kessler (1967), for an autumn far from the mean.
+model/estimates.py	KESSLER_STEPS	law	Table of Kessler (1967) that corrects the rain of January to April by the rain of the autumn before.
+model/estimates.py	M_TO_MM	unit	Millimetres in one metre, to write the rise of a water table as a depth of water.
+model/etp.py	0.0086	law	Angle the Earth turns around the sun in one day, in the day length model of Forsythe et al. (1995).
+model/etp.py	0.033	law	Change of the distance from the Earth to the sun over the year, FAO-56 equation 23.
+model/etp.py	0.2163108	law	First coefficient of the revolution angle of the Earth in the day length model of Forsythe et al. (1995).
+model/etp.py	0.39795	law	Sine of the tilt of the Earth in the day length model of Forsythe et al. (1995).
+model/etp.py	0.409	law	Largest declination of the sun in radians, FAO-56 equation 24.
+model/etp.py	0.611	law	Vapour pressure at 0 degrees in kPa, in the formula of Hamon (1963).
+model/etp.py	0.9671396	law	Second coefficient of the revolution angle of the Earth in the day length model of Forsythe et al. (1995).
+model/etp.py	1.39	law	Phase of the declination of the sun in radians, FAO-56 equation 24.
+model/etp.py	17.3	law	Slope of the vapour pressure with the temperature, in the formula of Hamon (1963).
+model/etp.py	186.0	law	Day of the year where the angle is counted from, in the day length model of Forsythe et al. (1995).
+model/etp.py	237.3	law	Temperature offset of the vapour pressure in degrees, in the formula of Hamon (1963).
+model/etp.py	273.2	law	Shift from degrees Celsius to kelvins, as the formula of Hamon (1963) rounds it.
+model/etp.py	29.8	law	Coefficient of the formula of Hamon (1963), for a result in mm/day.
+model/etp.py	5.0	law	Temperature offset in degrees of the formula of Oudin et al. (2005).
+model/etp.py	DAYS_PER_YEAR	law	Days of the year in the solar formulas of FAO-56, which take 365.
+model/etp.py	HOURS_PER_DAY	unit	Hours in one day, for the length of the daylight.
+model/etp.py	LATENT_HEAT_MJ_PER_KG	constant	Heat that turns one kilogram of water into vapour near 20 degrees, 2.45 MJ in FAO-56.
+model/etp.py	MINUTES_PER_DAY	unit	Minutes in one day, for the radiation received over the day.
+model/etp.py	MM_PER_M	unit	Millimetres in one metre, to write the evapotranspiration as a depth of water.
+model/etp.py	SOLAR_CONSTANT_MJ_PER_M2_MIN	constant	Radiation of the sun at the top of the air, as FAO-56 writes it.
+model/etp.py	WATER_DENSITY_KG_PER_M3	constant	Mass of one cubic metre of water, 1000 kg.
+model/lake_bed.py	1e-09	rounding	The area of a lake may go down with its stage by the rounding of the table, and by no more.
+model/lake_cells.py	1e-09	rounding	A point at the very end of the wall is off the wall, but for the rounding.
+model/lake_wall.py	1e-09	rounding	Two points of a line closer than this are one point, but for the rounding.
+model/layers.py	NODATA_M	code	Altitude written for a cell outside the domain, the usual mark of a raster without a value.
+model/model.py	1000000.0	unit	Square metres in one square kilometre, for the area of the catchment.
+model/properties.py	BOUNDS	constant	Range of each property over all known rocks and soils, wider than any aquifer: a value outside is a mistake of unit.
+model/raster.py	CELLS_PER_BATCH	machine	Cells read in one pass on a map, which sets the memory used and changes no result.
+model/soil.py	RU_TOLERANCE_MM	rounding	A soil store is full when it misses less than a millionth of a micrometre of water.
+model/soil.py	YEAR_DAYS	unit	Days of a year without a leap day, for the mean year of the weather.
+model/soil.py	_MONTH_START_DAY	unit	Days of the year before each month, in a year without a leap day.
+model/soil_columns.py	SOILMAPS	law	Range of each soil map: the curve numbers of the SCS tables go from 30 to 98, a share from 0 to 1, and a sealed share stops at 0.95 so that some soil is left.
+model/soil_laws.py	CN_III_NUMERATOR	law	Coefficient of the curve number of a wet soil, Chow et al. (1988) table 10.1.
+model/soil_laws.py	CN_III_SLOPE	law	Coefficient of the curve number of a wet soil, Chow et al. (1988) table 10.1.
+model/soil_laws.py	CN_I_NUMERATOR	law	Coefficient of the curve number of a dry soil, Chow et al. (1988) table 10.1.
+model/soil_laws.py	CN_I_SLOPE	law	Coefficient of the curve number of a dry soil, Chow et al. (1988) table 10.1.
+model/soil_laws.py	TEN_INCH_MM	unit	Ten inches in millimetres, because the SCS formula of the retention was written in inches.
+model/supports.py	CELLS_PER_BATCH	machine	Cells sampled in one pass, which sets the memory used and changes no result.
+model/supports.py	ORIGIN_STEP_M	rounding	Coordinates are counted from a round kilometre near the mesh, which keeps the digits of small areas.
+pipeline/fields.py	CELL_ACTIVITY_FLAGS	code	The codes of the field `cell_activity`, part of the run format.
+pipeline/fields.py	RASTER_NODATA	code	The value a stored terrain raster gives to a pixel without data.
+pipeline/prepare.py	SAME_BOUNDS_M	rounding	Two rasters whose edges agree within a nanometre are on the same grid.
+pipeline/record.py	LAST_LINES	text	A failed run shows the last eight lines of its solver.
+pipeline/trial.py	NEUTRAL	code	A factor or a scale of 1 and an offset of 0 change nothing, so they are not listed as fixed values.
+platform.py	BINARY_VERSION_TIMEOUT_S	machine	A solver that does not print its version in ten seconds is broken.
+platform.py	FIRST_RETRY_S	machine	The first wait before such a rename is tried again.
+platform.py	PROJECT_TREE_DEPTH	machine	The longest path HydroModPy adds under a project folder.
+platform.py	RETRY_ATTEMPTS	machine	Windows holds a file an antivirus reads, so a rename is tried again.
+platform.py	WINDOWS_PATH_LIMIT	machine	Windows refuses a longer path.
+runs/folder.py	BEAT_S	machine	A run says it is alive every 30 seconds.
+runs/folder.py	SILENT_S	machine	A run of another machine silent for six hours is taken for dead.
+runs/formats.py	SHAPEFILE_NAME	code	The Shapefile format allows ten characters in a column name.
+runs/network.py	DAYS_PER_MONTH	unit	Mean number of days in a month, used to write a monthly rate.
+runs/network.py	SECONDS_PER_DAY	unit	Number of seconds in a day.
+runs/score.py	DAY_S	unit	Number of seconds in a day.
+runs/zarr_store.py	PERIOD_STEADY_ATTRS	code	The codes of the field `period_steady`, part of the run format.
+scoring.py	1e-09	rounding	Smallest offset of the logarithm, so that a dry series can still be scored.
+scoring.py	365.0	unit	Number of days in a year, used when a series gives no dates.
+scoring.py	BFI_BLOCK_DAYS	law	The Wallingford baseflow filter works on blocks of 5 days (Gustard et al. 1992).
+scoring.py	BFI_TURNING_FACTOR	law	The Wallingford filter keeps a block minimum as a turning point when 0.9 times it is below its neighbours.
+scoring.py	CYCLE_DAYS	unit	Mean number of days in a year, the period of the seasonal cycle.
+scoring.py	SPREAD_FLOOR	rounding	A series that varies less than this share of its size is constant up to the rounding of the computer.
+screen.py	BAR	text	The width of a progress bar, in letters.
+screen.py	LOGO	text	The drawing of the logo and its colours.
+screen.py	NAME	text	The width of the name of a step, in letters.
+solvers/__init__.py	0.2	machine	The program of a solver is looked at every 0.2 s, to stop it when it is asked to.
+solvers/__init__.py	LAST_LINES	text	The last lines a program wrote before it failed hold its own error report.
+solvers/boussinesq/flow.py	1e-09	rounding	Two conductances that differ by a billionth are the same number.
+solvers/boussinesq/petsc.py	FB_MIN_RADIUS	rounding	It only keeps a division by zero away where the seepage and the depth of the water table are both zero.
+solvers/boussinesq/petsc.py	NO_UPPER_BOUND_M	code	PETSc asks for an upper bound of the head, and this one is over any aquifer, so it bounds nothing.
+solvers/modflow6/coupled_transport.py	TOP_FACE	code	MODFLOW 6 calls the top face of a cell -1.
+solvers/modflow6/lakes.py	MAX_LAKE_TAG_LEN	code	MODFLOW 6 takes 40 characters for the name of an observation, and the name of the lake is one part of it.
+solvers/modflow6/libmf6_process.py	DIVERGED	code	The exit code by which the process of MODFLOW 6 says that a step did not converge.
+solvers/modflow6/libmf6_process.py	SAME_TIME	rounding	The sum of many short steps rounds the time of the end of the run.
+solvers/modflow6/libmf6_process.py	UNTRIED	code	The exit code by which the process of MODFLOW 6 says that the library has another version.
+solvers/modflow6/packages.py	90.0	unit	A right angle is 90 degrees, the angle between a row and a column of the grid.
+solvers/modflow6/packages.py	FLOAT_DECIMALS	rounding	The input files hold every digit of a number, so no vertex and no head is rounded.
+solvers/modflow6/packages.py	FLOAT_WIDTH	rounding	The width a number with all its digits takes in an input file.
+solvers/modflow6/results.py	0.001	rounding	Two times within a millisecond are the end of the same step.
+solvers/modflow6/results.py	1e-06	rounding	The end of a period written in the budget file is the sum of its steps, right to a millionth.
+solvers/modflow6/results.py	BLOCK_BYTES	machine	The flows go to the run folder by blocks of 64 MB, so a long run fits in memory.
+solvers/modflow6/results.py	NO_OBSERVATION	code	MODFLOW 6 writes 3e30 for an observation it cannot compute, as over a dry connection.
+solvers/modflow6/results.py	SAME_TIME	rounding	The sum of many short steps rounds the time of the end of a period.
+solvers/modflow6/run_modflow.py	ERROR_LINES	text	The last lines MODFLOW 6 wrote are shown with the error.
+solvers/modflow6/run_modflow.py	INPUT_STOP	code	The exit code of MODFLOW 6 when it refuses an input file.
+solvers/modflow6/solute.py	0.001	rounding	Two times within a millisecond are the end of the same step.
+solvers/modflow6/solute.py	1e-09	rounding	The sum of many short steps rounds the time of the end of a period.
+solvers/modflow6/time_series.py	MAX_TS6_NAME_LEN	code	A name of MODFLOW 6 has at most 16 characters.
+solvers/modflow_nwt/flow.py	AVERAGINGS	code	The numbers MODFLOW-NWT gives to the means of K.
+solvers/modflow_nwt/flow.py	ITMUNI_SECONDS	code	MODFLOW calls the second 1 in its table of time units.
+solvers/modflow_nwt/flow.py	LENUNI_METERS	code	MODFLOW calls the metre 2 in its table of length units.
+solvers/modflow_nwt/flow.py	XMD_METHODS	code	The numbers MODFLOW-NWT gives to the methods of its solver XMD.
+solvers/modflow_nwt/flow.py	XMD_ORDERINGS	code	The numbers MODFLOW-NWT gives to the orders of the unknowns.
+solvers/modflow_nwt/particles.py	DIS_ITMUNI_S	unit	The seconds in each time unit of MODFLOW.
+solvers/modflow_nwt/particles.py	STOP_ZONE	code	The mark of the cells where MODPATH ends a particle, any number but zero says the same.
+solvers/modflow_nwt/particles.py	TOP_FACE	code	MODPATH calls the top face of a cell 6.
+solvers/modflow_nwt/solute.py	0.001	rounding	Two times within a millisecond are the end of the same period.
+solvers/modflow_nwt/solute.py	1e-06	code	MT3D-USGS writes its times in single precision, which holds seven digits.
+solvers/modflow_nwt/solute.py	COLUMN_WIDTH	code	A number takes ten characters in the input file of MT3D-USGS.
+solvers/modflow_nwt/solute.py	INACTIVE_CONCENTRATION	code	The mark MT3D-USGS writes in a cell without water, over any concentration.
+solvers/modflow_nwt/solute.py	NOISE_SHARE	rounding	A balance under a billionth of the solute the aquifer can hold is the rounding of zero.
+solvers/modflow_nwt/solute.py	PRECONDITIONERS	code	The numbers MT3D-USGS gives to its preconditioners.
+solvers/modflow_nwt/solute.py	REACTION_ORDERS	code	The numbers MT3D-USGS gives to the orders of a decay.
+solvers/modflow_nwt/solute.py	SCHEMES	code	The numbers MT3D-USGS gives to its advection schemes.
+solvers/transport.py	BLOCK_BYTES	machine	The concentrations are read by blocks of 256 MB, so a long run fits in memory.
+solvers/transport.py	SECONDS_PER_DAY	unit	A day has 86400 seconds.
+store.py	FORMAT	code	The version of the run format.
+store.py	SENTINEL	code	MODFLOW writes 1e30 in a dry or inactive cell, and no head is over 1e20.
+terrain/bed.py	_CHECK_TOL	rounding	A rise of the bed this small is the rounding of the fit and is not counted.
+terrain/bed.py	_POOL_TOL	rounding	Two block means this close are the same mean up to the rounding of the computer.
+terrain/delineate.py	1000000.0	unit	Number of square metres in a square kilometre.
+terrain/delineate.py	1e-09	rounding	A rectangle edge that falls on a pixel edge up to rounding does not add a row of pixels.
+terrain/dem.py	0.35	code	Island radius as a share of the smallest side when island_radius is not written.
+terrain/dem.py	1e-12	rounding	Two synthetic cell sides that differ only by rounding are equal.
+terrain/dem.py	20.0	code	Ground elevation of a flat or sloping synthetic site when base_elevation is not written.
+terrain/dem.py	DEM_NODATA	code	Value that marks a pixel without elevation in a DEM file that declares none.
+terrain/descent.py	9000.0	code	An elevation below minus 9000 m is a no-data mark such as -9999, never a real ground.
+terrain/engine.py	D8_WBT	code	The codes Whitebox writes for the eight directions of a D8 pointer.
+terrain/engine.py	NODATA	code	No-data value of the integer rasters, the one Whitebox writes.
+terrain/hand.py	9000.0	code	An elevation below minus 9000 m is a no-data mark such as -9999, never a real ground.
+terrain/network.py	VALIDITY_CELL_FACTOR	law	The distance between networks is valid under twice the length scale (Abherve et al. 2023, Eq. 4).
+terrain/network.py	VALIDITY_PROVENANCE_CODE	code	Numbers that record in a result file where the validity length came from.
+terrain/network_extent.py	QUORUM_ROUNDING_TOL	rounding	A share of years equal to the quorum up to rounding meets it.
+terrain/network_extent.py	SECONDS_PER_DAY	unit	Number of seconds in a day.
+terrain/network_extent.py	UNIX_EPOCH_YEAR	code	Year the computer counts dates from.
+terrain/network_heads.py	90.0	code	The stored quantity head_snap_p90_m is the 90th percentile, as its name says.
+terrain/network_heads.py	METRES_PER_DEGREE_LATITUDE	constant	Mean length of one degree of latitude on the Earth.
+terrain/numpy_d8.py	PERCENT	unit	A slope written in percent is a hundred times the ratio.
+terrain/routing.py	1e-09	rounding	Two heights that differ by less than the rounding of the computer are level.
+terrain/streams.py	METRES_PER_KM	unit	Number of metres in a kilometre.
+terrain/streams.py	SQUARE_METRES_PER_KM2	unit	Number of square metres in a square kilometre.
+terrain/whitebox.py	MASK_INSIDE	code	Value Whitebox writes in the cells inside a watershed.
+terrain/whitebox.py	MAX_ATTEMPTS	machine	Times a Whitebox tool is run again when it fails for no reason of the input.
+units.py	_DAY	unit	Seconds in one day.
+units.py	_H	unit	Seconds in one hour.
+units.py	_MIN	unit	Seconds in one minute.
+units.py	_WEEK	unit	Seconds in one week.

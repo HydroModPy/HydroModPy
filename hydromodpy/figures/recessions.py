@@ -15,7 +15,7 @@ m3 s-1 day-1 on figures). The non-linear Boussinesq (1904) solution predicts:
 where `K` is hydraulic conductivity (m s-1), `Sy` specific yield (-), both means over the
 saturated volume of the catchment at the last period, `L` draining stream
 length (m), `A` aquifer area (m2) and `sides` the number of draining banks (2 symmetric, 1 for
-a single hillslope). The lower envelope (5th percentile of residuals) isolates pure groundwater
+a single hillslope). The lower envelope (the 5th percentile of residuals by default) isolates pure groundwater
 drainage from faster losses.
 """
 
@@ -31,6 +31,7 @@ from pydantic import Field
 
 from hydromodpy.budget import catchment_rows
 from hydromodpy.errors import DisplayError, HmpError, NotFoundError
+from hydromodpy.options import expert, user
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.score import observed_on, record_of
 
@@ -42,17 +43,21 @@ from .zones import saturated_thickness, zone_area, zone_cells
 
 SECONDS_PER_DAY = 86_400.0
 BRUTSAERT_NIEBER_CONSTANT = 4.804  # Brutsaert and Nieber (1977) late-time non-linear drainage
-MIN_POINTS = 3  # fewest falling steps that define a power-law slope
-ENVELOPE_QUANTILE = 0.05  # 5th percentile lower envelope (Brutsaert 2008)
 NETWORK_TABLES = ("stream_network", "stream_network_observed")
 A_UNIT = r"m$^{-3/2}$ day$^{-1/2}$"
-REFERENCE_SLOPES = (
-    (3.0, (0, (3, 1, 1, 1)), "b = 3 (early time)"),
-    (1.5, "--", "b = 3/2 (late time)"),
-    (1.0, ":", "b = 1 (linear reservoir)"),
-)
+REFERENCE_SLOPES = {
+    3.0: ((0, (3, 1, 1, 1)), "b = 3 (early time)"),
+    1.5: ("--", "b = 3/2 (late time)"),
+    1.0: (":", "b = 1 (linear reservoir)"),
+}
+"""The recession exponents of the theory, each with its line and its name."""
 
-Station = Annotated[str | None, "gauge for observed discharge, needed when the run has several"]
+Station = Annotated[
+    str | None,
+    "gauge for observed discharge, needed when the run has several",
+    user(unset="the only one"),
+]
+MinPoints = Annotated[int, "fewest falling steps that define a slope", expert(ge=2)]
 Outflow = Annotated[
     Literal["auto", "discharge", "constant_head"],
     "simulated outflow series: discharge, constant_head, or auto",
@@ -60,12 +65,19 @@ Outflow = Annotated[
 MaxRecharge = Annotated[
     float | None,
     "largest recharge rate kept as dry (mm/day); 0 keeps zero-recharge steps only, None keeps all",
+    expert(unit="mm/day", unset="every falling step is kept"),
 ]
 Skip = Annotated[int, "leading periods dropped before extracting recessions", Field(ge=0)]
 StreamLength = Annotated[
-    float | None, "draining stream length in m; read from the run when unset", Field(gt=0.0)
+    float | None,
+    "draining stream length in m; read from the run when unset",
+    user(gt=0.0, unit="m", unset="read from the run"),
 ]
-Sides = Annotated[Literal[1, 2] | None, "draining banks: 2 symmetric, 1 hillslope, None automatic"]
+Sides = Annotated[
+    Literal[1, 2] | None,
+    "draining banks: 2 symmetric, 1 hillslope, None automatic",
+    user(unset="found from the run"),
+]
 
 
 # -- science ----------------------------------------------------------------------------------
@@ -114,10 +126,10 @@ def recession_cloud(
 
 
 def fit_recession(
-    flow: np.ndarray, rate: np.ndarray, *, quantile: float = ENVELOPE_QUANTILE
+    flow: np.ndarray, rate: np.ndarray, *, quantile: float = 0.05, min_points: int = 3
 ) -> tuple[float, float, float] | None:
     """Fit `-dQ/dt = a Q^b` in log-log space and its lower envelope `(a, b, a_envelope)` in SI."""
-    if flow.size < MIN_POINTS:
+    if flow.size < min_points:
         return None
     log_q, log_r = np.log(flow), np.log(rate)
     slope, intercept = np.polyfit(log_q, log_r, 1)
@@ -135,6 +147,7 @@ def recession_table(
     outflow: Outflow = "auto",
     max_recharge: MaxRecharge = 0.0,
     skip: Skip = 0,
+    min_points: MinPoints = 3,
 ) -> pd.DataFrame:
     """Recession points of a run in SI: `source`, `time`, `discharge` (m3 s-1), `recession_rate`
     (m3 s-2) and `recharge` (m s-1).
@@ -145,9 +158,9 @@ def recession_table(
     if skip < 0:
         raise DisplayError(f"skip must be non-negative, got {skip}", code="E700")
     bounds = np.asarray(run.dataset()["time_bounds"].values)
-    if bounds.shape[0] < MIN_POINTS + 1:
+    if bounds.shape[0] < min_points + 1:
         raise DisplayError(
-            f"{run.name} has {bounds.shape[0]} period(s), a recession needs {MIN_POINTS + 1} at least",
+            f"{run.name} has {bounds.shape[0]} period(s), a recession needs {min_points + 1} at least",
             code="E700",
         )
     times_s = (bounds[:, 1] - bounds[0, 0]) / np.timedelta64(1, "s")
@@ -156,17 +169,17 @@ def recession_table(
     r_slice = None if recharge is None else recharge[skip:]
     limit = None if max_recharge is None else float(max_recharge) / MM_PER_DAY
 
-    kind, sim_q = _simulated_outflow(run, outflow, times_s[skip:], r_slice, limit, skip)
+    kind, sim_q = _simulated_outflow(run, outflow, times_s[skip:], r_slice, limit, skip, min_points)
     flow, rate, step_r, idx = recession_cloud(
         sim_q[skip:], times_s[skip:], r_slice, max_recharge_m_s=limit
     )
-    if flow.size < MIN_POINTS:
+    if flow.size < min_points:
         hint = ""
         if r_slice is not None and max_recharge is not None and np.isfinite(r_slice).any():
             low = float(np.nanmin(r_slice)) * MM_PER_DAY
             hint = f" with recharge <= {max_recharge:g} mm/day (lowest is {low:.3g} mm/day); raise max_recharge or set None"
         raise DisplayError(
-            f"{run.name} has only {flow.size} falling step(s) in {kind} (needs {MIN_POINTS}){hint}",
+            f"{run.name} has only {flow.size} falling step(s) in {kind} (needs {min_points}){hint}",
             code="E700",
         )
     rows = [
@@ -219,20 +232,37 @@ def recession(
     skip: Skip = 0,
     stream_length: StreamLength = None,
     sides: Sides = None,
+    min_points: MinPoints = 3,
+    envelope_quantile: Annotated[
+        float,
+        "quantile of the residuals the lower envelope of the simulated cloud passes through",
+        expert(ge=0.0, le=1.0, unit="-"),
+    ] = 0.05,
+    slopes: Annotated[
+        tuple[float, ...],
+        "exponents b of the theoretical lines drawn through the median of the cloud",
+        expert(unit="-"),
+    ] = (3.0, 1.5, 1.0),
     width: theme.Width = "medium",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """Recession rate `-dQ/dt` against discharge `Q` on log-log axes (Brutsaert and Nieber 1977).
 
     Plots dry-period falling limbs (`recharge <= max_recharge`) for simulated (blue) and observed
-    (dark grey) discharge with their power-law fits, the 5% lower envelope of the simulated cloud,
-    the three theoretical slopes (`b = 3` early, `3/2` late, `1` linear) through the simulated
+    (dark grey) discharge with their power-law fits, the lower envelope of the simulated cloud,
+    the theoretical slopes (`b = 3` early, `3/2` late, `1` linear) through the simulated
     median, and the Boussinesq late-time line from the run's K, Sy, area and stream length.
     """
     table = recession_table(
-        run, station=station, outflow=outflow, max_recharge=max_recharge, skip=skip
+        run,
+        station=station,
+        outflow=outflow,
+        max_recharge=max_recharge,
+        skip=skip,
+        min_points=min_points,
     )
     kind = str(table.attrs.get("outflow", "discharge"))
-    fig, axes = theme.new_figure(width, 0.78)
+    fig, axes = theme.new_figure(width, 0.78, style=style)
     ax = axes[0, 0]
 
     for role in ("observed", "simulated"):
@@ -240,23 +270,23 @@ def recession(
         if sub.empty:
             continue
         flow, rate_si = sub["discharge"].to_numpy(float), sub["recession_rate"].to_numpy(float)
-        colour = theme.COLOURS[role]
+        colour = getattr(style.colours, role)
         ax.scatter(
             flow, rate_si * SECONDS_PER_DAY, s=9, color=colour, alpha=0.55, linewidths=0, zorder=3
         )
-        fit = fit_recession(flow, rate_si)
+        fit = fit_recession(flow, rate_si, quantile=envelope_quantile, min_points=min_points)
         if fit is None:
             continue
         a_si, slope, a_env_si = fit
         grid = np.geomspace(flow.min(), flow.max(), 40)
         ax.plot(
-            grid, a_si * SECONDS_PER_DAY * grid**slope, color=colour, linewidth=theme.DATA_LINE,
+            grid, a_si * SECONDS_PER_DAY * grid**slope, color=colour, linewidth=style.data_line_width,
             label=f"{role}, b = {slope:.2f} ({flow.size})", zorder=4,
         )  # fmt: skip
         if role == "simulated":
             ax.plot(
                 grid, a_env_si * SECONDS_PER_DAY * grid**slope, color=colour, linestyle="-.",
-                linewidth=0.9, alpha=0.85, label=f"lower envelope ({ENVELOPE_QUANTILE:.0%})", zorder=4,
+                linewidth=0.9, alpha=0.85, label=f"lower envelope ({envelope_quantile:.0%})", zorder=4,
             )  # fmt: skip
 
     sim = table[table["source"] == "simulated"]
@@ -268,7 +298,8 @@ def recession(
     y_lo, y_hi = 0.4 * float(all_rate.min()), 2.5 * float(all_rate.max())
     anchor_q, anchor_r = float(np.median(s_flow)), float(np.median(s_rate))
     grid = np.geomspace(s_flow.min(), s_flow.max(), 60)
-    for slope, dashes, text in REFERENCE_SLOPES:
+    for slope in slopes:
+        dashes, text = REFERENCE_SLOPES.get(slope, ("-.", f"b = {slope:g}"))
         y = anchor_r * (grid / anchor_q) ** slope
         inside = (y >= y_lo) & (y <= y_hi)
         if inside.sum() >= 2:
@@ -276,7 +307,7 @@ def recession(
                 grid[inside],
                 y[inside],
                 linestyle=dashes,
-                color=theme.COLOURS["reference"],
+                color=style.colours.reference,
                 linewidth=0.8,
                 label=text,
                 zorder=2,
@@ -286,8 +317,8 @@ def recession(
     if a_si is not None:
         a_day = a_si * SECONDS_PER_DAY**0.5
         ax.plot(
-            grid, a_si * SECONDS_PER_DAY * grid**1.5, color=theme.COLOURS["other"], linestyle="--",
-            linewidth=theme.DATA_LINE, zorder=2,
+            grid, a_si * SECONDS_PER_DAY * grid**1.5, color=style.colours.other, linestyle="--",
+            linewidth=style.data_line_width, zorder=2,
             label=f"Brutsaert-Nieber ({used_sides} bank{'s' if used_sides == 2 else ''})\na = {a_day:.2e} {A_UNIT}",
         )  # fmt: skip
     else:
@@ -300,7 +331,7 @@ def recession(
         f"Fixed-head outflow ({flow_unit})" if kind == "constant_head" else shown("discharge").title
     )
     theme.dress(ax, xlabel=xlabel, ylabel=r"Recession rate, $-dQ/dt$ (m$^3$ s$^{-1}$ day$^{-1}$)")
-    ax.tick_params(which="minor", labelsize=theme.SMALL)
+    ax.tick_params(which="minor", labelsize=style.small_text_size)
     for axis in (ax.xaxis, ax.yaxis):
         axis.set_minor_locator(LogLocator(subs=(2.0, 5.0)))
         axis.set_minor_formatter(LogFormatterSciNotation(minor_thresholds=(2.0, 2.0)))
@@ -309,7 +340,11 @@ def recession(
         note = f"recharge $\\leq$ {max_recharge:g} mm day$^{{-1}}$"
     theme.title(ax, "Baseflow recession", note)
     ax.legend(
-        loc="lower center", bbox_to_anchor=(0.5, 1.07), ncol=2, fontsize=theme.SMALL, frameon=False
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.07),
+        ncol=2,
+        fontsize=style.small_text_size,
+        frameon=False,
     )
     return theme.signed(fig, run)
 
@@ -324,6 +359,7 @@ def _simulated_outflow(
     recharge: np.ndarray | None,
     limit: float | None,
     skip: int,
+    min_points: int,
 ) -> tuple[str, np.ndarray]:
     if outflow == "constant_head":
         return "constant_head", _budget_outflow(run, "budget_constant_head")
@@ -337,7 +373,7 @@ def _simulated_outflow(
         return "discharge", q_stream
     if q_stream is not None:
         flow, _, _, _ = recession_cloud(q_stream[skip:], times_s, recharge, max_recharge_m_s=limit)
-        if flow.size >= MIN_POINTS:
+        if flow.size >= min_points:
             return "discharge", q_stream
     try:
         chd = _budget_outflow(run, "budget_constant_head")

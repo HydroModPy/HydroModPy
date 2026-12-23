@@ -44,7 +44,8 @@ from hydromodpy.mesh.inputs import (
     SizeField,
     grid_transform,
 )
-from hydromodpy.mesh.linework import CLEANUP_PIXEL_SHARE, kink_pieces
+from hydromodpy.mesh.linework import kink_pieces
+from hydromodpy.mesh.numbers import GapNumbers, LineNumbers, ShoreNumbers, SillNumbers
 from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
 from hydromodpy.terrain.hand import height_above_stream
 
@@ -199,7 +200,7 @@ def refinement_terms(
     """The refinement terms: barrier corners, rivers, lake shore and interior, structures, zones."""
     import shapely
 
-    terms = barrier_corner_terms(families, h0, pixel)
+    terms = barrier_corner_terms(families, h0, pixel, options.lines.corner_angle)
     terms += river_terms(options, families, h0, pixel)
     lake = options.lakes
     if lake is not None:
@@ -259,14 +260,19 @@ def river_band_m(options: MeshOptions, h0: float) -> float:
     return band if band is not None else 2.0 * h0
 
 
-def barrier_corner_terms(families: Sequence[LineFamily], h0: float, pixel: float) -> list[SizeTerm]:
+def barrier_corner_terms(
+    families: Sequence[LineFamily],
+    h0: float,
+    pixel: float,
+    corner_angle: float = LineNumbers().corner_angle,
+) -> list[SizeTerm]:
     """One term per barrier line with a stretch between two corners shorter than `h0`."""
     import shapely
 
     barrier = next((family for family in families if family.name == BARRIERS), None)
     terms = []
     for index, line in enumerate(barrier.lines if barrier is not None else ()):
-        short = [piece for piece in kink_pieces(line) if pixel <= piece.length < h0]
+        short = [piece for piece in kink_pieces(line, corner_angle) if pixel <= piece.length < h0]
         if short:
             size = min(piece.length for piece in short)
             region = shapely.union_all([piece.buffer(piece.length) for piece in short])
@@ -288,19 +294,6 @@ def outside_coarsening(options: MeshOptions, inputs: MeshInputs) -> OutsideCoars
 # --- gaps between lines -----------------------------------------------------------------------
 
 
-# A point of the same line, or of a line it touches, counts as across a gap only when
-# the way along the lines is more than this many times the straight distance.
-GAP_DETOUR = 2.0
-
-# Ratio of two size levels: a gap size is rounded down to its level, so a gap holds
-# between `cells_across` and 1.19 times as many cells, or fewer where that takes cells under
-# the DEM pixel.
-GAP_LEVEL_RATIO = 2.0**0.25
-
-# The gap lines are simplified at this share of the pixel first: a pixel staircase
-# holds many short segments and a gap is only read to the pixel.
-_SIMPLIFY_SHARE = 0.25
-
 # Samples per tree query, which bounds the memory of the pair blocks.
 _BLOCK = 20_000
 
@@ -318,31 +311,41 @@ def line_gap_terms(
         h0=h0,
         pixel=pixel,
         cells_across=options.gap_cells,
-        touch=CLEANUP_PIXEL_SHARE * pixel,
+        touch=options.lines.cleanup * pixel,
+        numbers=options.gaps,
     )
 
 
 def gap_terms(
-    lines: Sequence, *, domain, h0: float, pixel: float, cells_across: float, touch: float
+    lines: Sequence,
+    *,
+    domain,
+    h0: float,
+    pixel: float,
+    cells_across: float,
+    touch: float,
+    numbers: GapNumbers = GapNumbers(),
 ) -> list[SizeTerm]:
     """The size terms of the gaps between `lines` and the rings of `domain`.
 
-    A point is taken every half pixel along each line. Its gap is the distance to the nearest
+    A point is taken every `sample` pixels along each line. Its gap is the distance to the nearest
     other line, or to a far part of its own line. The size there is the gap over `cells_across`,
     never under a pixel, laid on the chord that crosses the gap. The sizes are grouped by
-    levels, one term per level. `touch` is the distance in m under which two lines touch.
+    levels, one term per level, rounded down so that a gap never holds fewer cells than asked,
+    except where that takes cells under the DEM pixel. `touch` is the distance in m under which
+    two lines touch.
     """
     import shapely
 
     rings = polygon_rings(domain)
-    simple = shapely.simplify(np.asarray([*lines, *rings], dtype=object), _SIMPLIFY_SHARE * pixel)
+    simple = shapely.simplify(np.asarray([*lines, *rings], dtype=object), numbers.simplify * pixel)
     kept = _distinct([line for line in simple if line.length > 0.0], touch)
     if not kept:
         return []
     radius = cells_across * h0
     segments = _segments(kept)
     tree = shapely.STRtree(segments.geoms)
-    samples, sample_line, sample_arc = _samples(kept, 0.5 * pixel)
+    samples, sample_line, sample_arc = _samples(kept, numbers.sample * pixel)
     place_of = _touching_places(kept, touch)
     room = domain.buffer(touch)
     shapely.prepare(room)
@@ -354,7 +357,7 @@ def gap_terms(
         pairs = tree.query(shapely.points(samples[block]), predicate="dwithin", distance=radius)
         index = pairs[0] + start
         pair = _pairs(samples[index], sample_line[index], sample_arc[index], pairs[1], segments)
-        where = _across(pair, index, touch, place_of, room)
+        where = _across(pair, index, touch, place_of, room, numbers.detour)
         if where.size == 0:
             continue
         index, distance, nearest = index[where], pair.distance[where], pair.nearest[where]
@@ -367,7 +370,8 @@ def gap_terms(
     refined = np.flatnonzero(sizes < h0)
     if refined.size == 0:
         return []
-    levels = np.floor(np.log(sizes[refined] / pixel) / math.log(GAP_LEVEL_RATIO) + 1.0e-9)
+    ratio = 2.0 ** (1.0 / numbers.levels)
+    levels = np.floor(np.log(sizes[refined] / pixel) / math.log(ratio) + 1.0e-9)
     terms = []
     for level in np.unique(levels):
         chosen = refined[levels == level]
@@ -376,7 +380,7 @@ def gap_terms(
             SizeTerm(
                 name=f"gap:{int(level)}",
                 region=shapely.multilinestrings(chords),
-                size_m=float(pixel * GAP_LEVEL_RATIO**level),
+                size_m=float(pixel * ratio**level),
                 ramp_m=0.0,
             )
         )
@@ -510,13 +514,13 @@ def _touching_places(lines: Sequence, touch: float) -> Callable:
 
 
 def _across(
-    pairs: _Pairs, sample: np.ndarray, touch: float, place_of: Callable, room
+    pairs: _Pairs, sample: np.ndarray, touch: float, place_of: Callable, room, detour: float
 ) -> np.ndarray:
     """The rows of `pairs` that look at each other across a gap, and not along one same line.
 
     Two points on one line, or on two lines that touch, are close to each other near a bend or a
     junction, where there is no gap. They count only when the way along the lines is more than
-    `GAP_DETOUR` times the straight distance. On two lines, that way goes straight to the place
+    `detour` times the straight distance. On two lines, that way goes straight to the place
     where they touch, then straight to the other point. The chord must also stay in the domain (`room`).
     """
     import shapely
@@ -529,7 +533,7 @@ def _across(
         if place_of(int(first), int(second)) is not None:
             touching |= (links[:, 0] == first) & (links[:, 1] == second)
     # on one same line, or on two lines that do not touch
-    plain = apart & ((same & (pairs.along > GAP_DETOUR * pairs.distance)) | (~same & ~touching))
+    plain = apart & ((same & (pairs.along > detour * pairs.distance)) | (~same & ~touching))
     rows = np.flatnonzero(plain)
     chords = shapely.linestrings(np.stack([pairs.points[rows], pairs.nearest[rows]], axis=1))
     found = rows[shapely.covers(room, chords)]
@@ -545,7 +549,7 @@ def _across(
         way[group] = shapely.distance(shapely.points(pairs.points[rows]), place) + shapely.distance(
             shapely.points(pairs.nearest[rows]), place
         )
-    rows = near[way > GAP_DETOUR * pairs.distance[near]]
+    rows = near[way > detour * pairs.distance[near]]
     chords = shapely.linestrings(np.stack([pairs.points[rows], pairs.nearest[rows]], axis=1))
     near = rows[shapely.covers(room, chords)]
     return np.concatenate([found, near])
@@ -616,15 +620,16 @@ def refinement_regions(
     """
     regions: list[ZoneRegion] = []
     notes: list[str] = []
-    height: np.ndarray | None = None
+    heights: dict[float, np.ndarray] = {}  # one per rise of the filled ground
     for zone in zones:
         width = float(zone.buffer if zone.buffer is not None else 2.0 * zone.cell_size)
         if zone.above_stream is not None:
             if dem is None:
                 continue
-            if height is None:
-                height = _height_from_streams(dem, streams, grid)
-            region, note = _low_ground_zone(zone, height, grid)
+            rise = zone.fill_rise
+            if rise not in heights:
+                heights[rise] = _height_from_streams(dem, streams, grid, rise)
+            region, note = _low_ground_zone(zone, heights[rise], grid)
         elif zone.run is not None:
             region, note = _run_zone(zone, run_fields or {})
         else:
@@ -678,7 +683,9 @@ def _low_ground_zone(
     return PixelRegion(mask, grid), notes
 
 
-def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: RasterGrid) -> np.ndarray:
+def _height_from_streams(
+    dem: np.ndarray, streams: Sequence | None, grid: RasterGrid, fill_rise: float
+) -> np.ndarray:
     """The height in m of each pixel above the stream it drains to, NaN where it reaches none."""
     if not streams:
         raise MeshError(
@@ -686,7 +693,8 @@ def _height_from_streams(dem: np.ndarray, streams: Sequence | None, grid: Raster
             "traced from the DEM, and none was traced: enable the river network with a threshold",
             code="E303",
         )
-    return height_above_stream(dem, stream_pixels(streams, grid), grid.dx, grid.dy)
+    pixels = stream_pixels(streams, grid)
+    return height_above_stream(dem, pixels, grid.dx, grid.dy, fill_rise=fill_rise)
 
 
 def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
@@ -751,19 +759,6 @@ def _zone_label(zone: ZoneOptions) -> str:
 # --- structures of a lake: walls, sills and dams ----------------------------------------------
 
 
-# Smallest cell size of a sill, in m.
-MIN_SILL_SIZE_M = 5.0
-
-# Cell size of a sill as a share of the gap between the two lakes.
-SILL_SIZE_PER_GAP = 0.4
-
-# Dilation of each lake for its sill zone, as a multiple of the gap, at least the dam size.
-SILL_MARGIN_PER_GAP = 1.5
-
-# Tolerance of the sill outlines, as a share of the sill cell, too small to move a node.
-_SILL_SIMPLIFY_SHARE = 0.1
-
-
 @dataclass(frozen=True)
 class LakeStructure:
     """A hydraulic structure of a lake that the mesh refines around."""
@@ -806,9 +801,9 @@ def lake_structures(
         gap = float(first.distance(second))
         if gap <= 0.0:
             continue
-        sill_size = max(MIN_SILL_SIZE_M, min(dam_cell_size, SILL_SIZE_PER_GAP * gap))
-        margin = max(SILL_MARGIN_PER_GAP * gap, dam_cell_size)
-        zone = sill_zone(first, second, margin, sill_size)
+        sill_size = max(lake.sill.smallest_cell, min(dam_cell_size, lake.sill.cell * gap))
+        margin = max(lake.sill.margin * gap, dam_cell_size)
+        zone = sill_zone(first, second, margin, sill_size, lake.sill.simplify)
         if not zone.is_empty:
             structures.append(
                 LakeStructure("sill", f"{first_id}-{second_id}", zone, sill_size, margin)
@@ -824,9 +819,15 @@ def lake_structures(
     return tuple(structures)
 
 
-def sill_zone(first, second, margin: float, sill_size: float):
+def sill_zone(
+    first,
+    second,
+    margin: float,
+    sill_size: float,
+    simplify: float = SillNumbers().simplify,
+):
     """The overlap of the two lakes dilated by `margin`, from simplified outlines."""
-    tolerance = _SILL_SIMPLIFY_SHARE * float(sill_size)
+    tolerance = simplify * float(sill_size)
     dilated = [
         geometry.simplify(tolerance, preserve_topology=True).buffer(margin)
         for geometry in (first, second)
@@ -836,22 +837,6 @@ def sill_zone(first, second, margin: float, sill_size: float):
 
 
 # --- shores the mesh follows ------------------------------------------------------------------
-
-
-# Radius of the opening and closing of a lake, as a share of its largest shore cell.
-LAKE_SHORE_SHARE = 0.6
-
-# A change of the outline counts above this share of the squared radius.
-SIGNIFICANT_SHARE = 0.5
-
-# Tolerance of the outline simplification before the buffers, as a share of the radius.
-_SHORE_SIMPLIFY_SHARE = 0.1
-
-# Segments per quarter circle of the buffers, since the resampling cuts the arcs anyway.
-_QUAD_SEGS = 4
-
-# Spacing of the size samples along a shore, as a share of the finest size.
-_SAMPLE_SHARE = 0.25
 
 
 @dataclass(frozen=True)
@@ -868,13 +853,14 @@ def shore_rings(
     finest: float,
     barriers: Sequence = (),
     rivers: Sequence = (),
+    numbers: ShoreNumbers = ShoreNumbers(),
 ) -> FollowedShores:
     """The outlines of `lakes` that a generated Voronoi mesh follows.
 
     The Voronoi engine puts a pair of cell centres on each segment of a face line, one on each
     side as in a mirror, and a segment is about one cell long. Where two stretches of shore come
     closer than about a cell, pairs are dropped and the shore is followed in part. Each lake is opened, closed and opened
-    again by `LAKE_SHORE_SHARE` times the largest cell size along its shore, so arms,
+    again by `radius` times the largest cell size along its shore, so arms,
     necks and gaps narrower than twice that radius go. Only the changes larger than a
     rounded corner are kept. Near a barrier line laid on the shore the outline is the
     lake's own. Where two lakes come closer than about a cell, the later one
@@ -882,20 +868,22 @@ def shore_rings(
     lake whose smoothed outline vanishes keeps its own.
 
     `size_at` maps points (k, 2) to the local cell size in m. `finest` is the finest
-    size of the field: the shores are sampled every quarter of it.
+    size of the field: the shores are sampled every `sample` of it.
     """
     import shapely
 
-    step = _SAMPLE_SHARE * float(finest)
-    radii = [LAKE_SHORE_SHARE * _shore_size(lake, size_at, step) for lake in lakes]
+    step = numbers.sample * float(finest)
+    radii = [numbers.radius * _shore_size(lake, size_at, step) for lake in lakes]
     on_land = shapely.union_all(list(rivers)) if rivers else None
     shaped = []
     for lake, radius in zip(lakes, radii, strict=True):
         around = None if on_land is None else on_land.difference(lake)
-        shaped.append(_smoothed(lake, radius, barriers, around))
+        shaped.append(_smoothed(lake, radius, barriers, around, numbers))
     for later in range(len(shaped)):
         for earlier in range(later):
-            shaped[later] = _apart(shaped[later], shaped[earlier], size_at, radius=radii[later])
+            shaped[later] = _apart(
+                shaped[later], shaped[earlier], size_at, radius=radii[later], numbers=numbers
+            )
     kept = [
         smooth if not smooth.is_empty else lake for lake, smooth in zip(lakes, shaped, strict=True)
     ]
@@ -922,36 +910,39 @@ def _shore_size(lake, size_at: Callable[[np.ndarray], np.ndarray], step: float) 
     return float(np.max(size_at(np.vstack(samples))))
 
 
-def _smoothed(lake, radius: float, barriers: Sequence, rivers):
+def _smoothed(lake, radius: float, barriers: Sequence, rivers, numbers: ShoreNumbers):
     """One lake without what is narrower than twice `radius`, the river banks around it kept."""
-    simple = lake.simplify(_SHORE_SIMPLIFY_SHARE * radius, preserve_topology=True)
-    shaped = _opened(_closed(_opened(simple, radius), radius), radius)
+    simple = lake.simplify(numbers.simplify * radius, preserve_topology=True)
+    shaped = _opened(simple, radius, numbers)
+    shaped = _opened(_closed(shaped, radius, numbers), radius, numbers)
     if rivers is not None and not rivers.is_empty:
-        shaped = _opened(shaped.difference(rivers.buffer(radius, quad_segs=_QUAD_SEGS)), radius)
-    shaped = _parts_apart(shaped, radius)
-    kept = _with_barrier_outline(_changes_that_count(lake, shaped, radius), lake, radius, barriers)
+        banks = rivers.buffer(radius, quad_segs=numbers.arc_segments)
+        shaped = _opened(shaped.difference(banks), radius, numbers)
+    shaped = _parts_apart(shaped, radius, numbers)
+    kept = _changes_that_count(lake, shaped, radius, numbers.smallest_change)
+    kept = _with_barrier_outline(kept, lake, radius, barriers, numbers)
     return _without_crumbs(kept, radius)
 
 
-def _opened(geometry, radius: float):
+def _opened(geometry, radius: float, numbers: ShoreNumbers):
     """Shrunk by `radius` then grown back: an arm narrower than twice `radius` goes."""
-    eroded = geometry.buffer(-radius, quad_segs=_QUAD_SEGS)
-    return _polygonal(eroded.buffer(radius, quad_segs=_QUAD_SEGS))
+    eroded = geometry.buffer(-radius, quad_segs=numbers.arc_segments)
+    return _polygonal(eroded.buffer(radius, quad_segs=numbers.arc_segments))
 
 
-def _closed(geometry, radius: float):
+def _closed(geometry, radius: float, numbers: ShoreNumbers):
     """Grown by `radius` then shrunk back: a gap narrower than twice `radius` fills."""
-    grown = geometry.buffer(radius, quad_segs=_QUAD_SEGS)
-    return _polygonal(grown.buffer(-radius, quad_segs=_QUAD_SEGS))
+    grown = geometry.buffer(radius, quad_segs=numbers.arc_segments)
+    return _polygonal(grown.buffer(-radius, quad_segs=numbers.arc_segments))
 
 
-def _changes_that_count(lake, shaped, radius: float):
+def _changes_that_count(lake, shaped, radius: float, smallest_change: float):
     """The lake with only the changes of `shaped` larger than a rounded corner."""
     import shapely
 
     if shaped.is_empty:
         return shaped
-    floor = SIGNIFICANT_SHARE * radius * radius
+    floor = smallest_change * radius * radius
     left_out = [part for part in shapely.get_parts(lake.difference(shaped)) if part.area > floor]
     taken_in = [part for part in shapely.get_parts(shaped.difference(lake)) if part.area > floor]
     if not left_out and not taken_in:
@@ -960,7 +951,7 @@ def _changes_that_count(lake, shaped, radius: float):
     return _polygonal(kept.union(shapely.union_all(taken_in)) if taken_in else kept)
 
 
-def _parts_apart(geometry, radius: float):
+def _parts_apart(geometry, radius: float, numbers: ShoreNumbers):
     """The parts of a lake at least twice `radius` apart: the smaller part gives up the strip."""
     import shapely
     from shapely.geometry import Polygon
@@ -972,26 +963,35 @@ def _parts_apart(geometry, radius: float):
             if part.is_empty:
                 break
             if part.distance(other) < gap:
-                part = _opened(part.difference(other.buffer(gap, quad_segs=_QUAD_SEGS)), radius)
+                strip = other.buffer(gap, quad_segs=numbers.arc_segments)
+                part = _opened(part.difference(strip), radius, numbers)
         kept.extend(p for p in shapely.get_parts(part) if not p.is_empty)
     return _polygonal(shapely.union_all(kept)) if kept else Polygon()
 
 
-def _apart(later, earlier, size_at: Callable[[np.ndarray], np.ndarray], *, radius: float):
+def _apart(
+    later,
+    earlier,
+    size_at: Callable[[np.ndarray], np.ndarray],
+    *,
+    radius: float,
+    numbers: ShoreNumbers,
+):
     """The `later` lake without the strip closer than about a cell to the `earlier` one."""
     from shapely.ops import nearest_points
 
     if later.is_empty or earlier.is_empty:
         return later
     near = np.vstack([np.asarray(point.coords) for point in nearest_points(later, earlier)])
-    gap = 2.0 * LAKE_SHORE_SHARE * float(np.max(size_at(near)))
+    gap = 2.0 * numbers.radius * float(np.max(size_at(near)))
     if later.distance(earlier) >= gap:
         return later
-    cut = _opened(later.difference(earlier.buffer(gap, quad_segs=_QUAD_SEGS)), radius)
+    strip = earlier.buffer(gap, quad_segs=numbers.arc_segments)
+    cut = _opened(later.difference(strip), radius, numbers)
     return _without_crumbs(cut, radius)
 
 
-def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence):
+def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence, numbers: ShoreNumbers):
     """`shaped` with the outline of the lake itself, within `radius` of a wall laid on the shore."""
     import shapely
     from shapely.geometry import LineString
@@ -1007,7 +1007,10 @@ def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence):
     if not stretches:
         return shaped
     band = shapely.union_all(
-        [stretch.buffer(radius, cap_style="flat", quad_segs=_QUAD_SEGS) for stretch in stretches]
+        [
+            stretch.buffer(radius, cap_style="flat", quad_segs=numbers.arc_segments)
+            for stretch in stretches
+        ]
     )
     return _polygonal(shaped.difference(band).union(lake.intersection(band)))
 

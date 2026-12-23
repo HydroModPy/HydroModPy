@@ -12,6 +12,7 @@ and exit distances are right on any mesh. `section_table` gives what the figure 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Annotated, Any
 
 import numpy as np
@@ -23,6 +24,7 @@ from matplotlib.figure import Figure
 from hydromodpy.errors import DisplayError, NotFoundError
 from hydromodpy.fields import DIMENSIONS, FIELDS
 from hydromodpy.grid import cell_polygons
+from hydromodpy.options import dev, user
 from hydromodpy.runs.run import Run
 
 from . import theme
@@ -33,6 +35,12 @@ from .zones import zone_cells
 Line = Annotated[
     Sequence[tuple[float, float]] | None,
     "points of the cut, x and y, m; unset, from west to east through the outlet",
+    user(unset="west to east through the outlet", unit="m"),
+]
+TouchLength = Annotated[
+    float,
+    "a piece of cell shorter than this along the line is a touch of a corner, not a crossing",
+    dev(gt=0.0, unit="m"),
 ]
 
 HEADINGS = (  # the way a line runs, by sector of 45 degrees from the east towards the north
@@ -42,7 +50,6 @@ HEADINGS = (  # the way a line runs, by sector of 45 degrees from the east towar
 COLUMNS = (
     "start", "end", "cell", "layer", "top", "bottom", "base", "ground", "bed", "water_table", "value",
 )  # fmt: skip
-PIECE_EPS_M = 1.0e-6  # a shorter piece of cell is a touch of a corner, not a crossing
 
 
 # -- the section ------------------------------------------------------------------------------
@@ -57,7 +64,9 @@ def section(
     solute: Solute = None,
     limits: Limits = None,
     scale: Scale = None,
+    touch_length: TouchLength = 1.0e-6,
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The aquifer along a line of two or more points, at one date.
 
@@ -70,33 +79,36 @@ def section(
     their true thickness, the water table over them and a colour bar. The right title gives
     the date, the direction, the length and the vertical exaggeration.
     """
-    table = section_table(run, variable, line=line, time=time, solute=solute)
+    table = section_table(
+        run, variable, line=line, time=time, solute=solute, touch_length=touch_length
+    )
     how, period = shown(variable), run.period(time)
     layered = "layer" in DIMENSIONS[FIELDS[variable].shape]
-    fig, axes = theme.new_figure(width, 0.55)
+    fig, axes = theme.new_figure(width, 0.55, style=style)
     ax = axes[0, 0]
     area = run.grid().area[table["cell"].to_numpy()]
     values = in_shown_unit(table["value"].to_numpy(float), how, area)
     if layered:
         norm, extend = norm_of(values, how, limits, how.log if scale is None else scale == "log")
-        drawn = _rectangles(ax, table, values, colour_map(how.colours), norm)
+        drawn = _rectangles(ax, table, values, colour_map(how.colours, style.ramps), norm)
         theme.colour_bar(ax, drawn, how.title, extend=extend)
     else:
-        _fills(ax, table)
+        _fills(ax, table, touch_length)
     rows = table[table["layer"] == table["layer"].min()]  # one row per piece of cell
-    colours = theme.COLOURS
+    colours = style.colours
     dry_land = rows["ground"].where(rows["bed"].isna())
-    _stepped(ax, rows, dry_land, colours["ground"], theme.DATA_LINE, "Ground", 4)
-    _stepped(ax, rows, rows["base"], colours["reference"], theme.LINE, "Model base", 4)
+    step = partial(_stepped, ax, rows, touch_length)
+    step(dry_land, colours.ground, style.data_line_width, "Ground", 4)
+    step(rows["base"], colours.reference, style.line_width, "Model base", 4)
     tops = run.field("layer_top").values[1:, rows["cell"].to_numpy()]
     for rank, top in enumerate(tops):
         label = "Layer interface" if rank == 0 else None
-        _stepped(ax, rows, top, colours["reference"], theme.LINE, label, 3, dash=True)
+        step(top, colours.reference, style.line_width, label, 3, dash=True)
     if np.isfinite(rows["water_table"]).any():
-        water, thick = rows["water_table"], theme.DATA_LINE * 1.3
-        _stepped(ax, rows, water, colours["water_table"], thick, "Water table", 5)
+        water, thick = rows["water_table"], style.data_line_width * 1.3
+        step(water, colours.water_table, thick, "Water table", 5)
     _seepage(ax, run, rows, period)
-    level = _lakes(ax, run, rows, period)
+    level = _lakes(ax, run, rows, period, touch_length)
     ax.set_xlim(float(table["start"].min()), float(table["end"].max()))
     ax.set_ylim(float(np.nanmin(rows["base"])), float(np.nanmax([rows["ground"].max(), level])))
     theme.dress(ax, "Distance along the section (m)", "Elevation (m)")
@@ -116,6 +128,7 @@ def section_table(
     line: Line = None,
     time: Instant = "last",
     solute: Solute = None,
+    touch_length: TouchLength = 1.0e-6,
 ) -> pd.DataFrame:
     """What `section` draws, in SI: one row per piece of cell and per layer.
 
@@ -140,7 +153,7 @@ def section_table(
     field, period = run.field(variable, solute), run.period(time)
     if "time" in field.dims:
         field = field.isel(time=period)
-    pieces = _pieces(run, _trace(run, line))
+    pieces = _pieces(run, _trace(run, line), touch_length)
     cells = pieces["cell"].to_numpy()
     ground = run.field("ground_altitude").values[cells]
     try:
@@ -203,7 +216,7 @@ def _trace(run: Run, line: Line) -> np.ndarray:
     return np.array([[west, northing], [east, northing]])
 
 
-def _pieces(run: Run, trace: np.ndarray) -> pd.DataFrame:
+def _pieces(run: Run, trace: np.ndarray, touch: float) -> pd.DataFrame:
     """The pieces of cell the line crosses: `cell`, `start` and `end` in m along the line.
 
     Each segment of the line is cut by the cell polygons, so the distances are exact on any mesh and
@@ -223,7 +236,7 @@ def _pieces(run: Run, trace: np.ndarray) -> pd.DataFrame:
         found = []
         for cell in np.sort(tree.query(segment, predicate="intersects")):
             for part in shapely.get_parts(shapely.intersection(polygons[cell], segment)):
-                if part.length < PIECE_EPS_M:
+                if part.length < touch:
                     continue
                 touched = True
                 if active[cell]:
@@ -231,7 +244,7 @@ def _pieces(run: Run, trace: np.ndarray) -> pd.DataFrame:
                     found.append((min(ends), int(cell), max(ends)))
         reached = before
         for start, cell, end in sorted(found):
-            if end - max(start, reached) > PIECE_EPS_M:  # else the edge of a cell already kept
+            if end - max(start, reached) > touch:  # else the edge of a cell already kept
                 rows.append((cell, max(start, reached), end))
                 reached = end
         before += segment.length
@@ -244,10 +257,10 @@ def _pieces(run: Run, trace: np.ndarray) -> pd.DataFrame:
 # -- the drawing of a section -------------------------------------------------------------------
 
 
-def _broken(rows: pd.DataFrame, *values: Any) -> list[np.ndarray]:
+def _broken(rows: pd.DataFrame, touch: float, *values: Any) -> list[np.ndarray]:
     """The distances and each value held along its piece, with a NaN where the line leaves the mesh."""
     start, end = rows["start"].to_numpy(float), rows["end"].to_numpy(float)
-    after = np.flatnonzero(start[1:] - end[:-1] > PIECE_EPS_M) + 1  # the pieces that follow a gap
+    after = np.flatnonzero(start[1:] - end[:-1] > touch) + 1  # the pieces that follow a gap
     out = [np.insert(np.stack([start, end], axis=1).ravel(), 2 * after, np.nan)]
     for one in values:
         out.append(np.insert(np.repeat(np.asarray(one, dtype=float), 2), 2 * after, np.nan))
@@ -257,6 +270,7 @@ def _broken(rows: pd.DataFrame, *values: Any) -> list[np.ndarray]:
 def _stepped(
     ax: Axes,
     rows: pd.DataFrame,
+    touch: float,
     values: Any,
     colour: str,
     width: float,
@@ -267,7 +281,7 @@ def _stepped(
 ) -> None:
     """One step per piece of cell: the value held from `start` to `end`."""
     ax.plot(
-        *_broken(rows, values),
+        *_broken(rows, touch, values),
         color=colour,
         linewidth=width,
         linestyle="--" if dash else "-",
@@ -297,20 +311,22 @@ def _rectangles(ax: Axes, table: pd.DataFrame, values: np.ndarray, cmap: Any, no
     return drawn
 
 
-def _fills(ax: Axes, table: pd.DataFrame) -> None:
+def _fills(ax: Axes, table: pd.DataFrame, touch: float) -> None:
     """The saturated and unsaturated parts of the aquifer, under the ground or the bed of a lake."""
+    style = theme.style_of(ax)
     rows = table[table["layer"] == table["layer"].min()]
     x, base, ground, bed, water = _broken(
-        rows, rows["base"], rows["ground"], rows["bed"], rows["water_table"]
+        rows, touch, rows["base"], rows["ground"], rows["bed"], rows["water_table"]
     )
     top = np.where(np.isnan(bed), ground, bed)
     wet = np.fmin(np.where(np.isnan(water), base, water), top)
-    ax.fill_between(x, base, wet, color=theme.COLOURS["saturated"], linewidth=0.0, zorder=1)
-    ax.fill_between(x, wet, top, color=theme.COLOURS["unsaturated"], linewidth=0.0, zorder=1)
+    ax.fill_between(x, base, wet, color=style.colours.saturated, linewidth=0.0, zorder=1)
+    ax.fill_between(x, wet, top, color=style.colours.unsaturated, linewidth=0.0, zorder=1)
 
 
 def _seepage(ax: Axes, run: Run, rows: pd.DataFrame, period: int) -> None:
     """The seepage cells as dots on the ground, out of the lakes."""
+    style = theme.style_of(ax)
     try:
         mask = run.field("seepage_mask").isel(time=period).values
     except NotFoundError:
@@ -321,26 +337,27 @@ def _seepage(ax: Axes, run: Run, rows: pd.DataFrame, period: int) -> None:
             (hit["start"] + hit["end"]) / 2,
             hit["ground"],
             s=14,
-            color=theme.COLOURS["seepage"],
-            edgecolors=theme.INK,
-            linewidths=theme.LINE,
+            color=style.colours.seepage,
+            edgecolors=style.colours.ink,
+            linewidths=style.line_width,
             zorder=6,
             label="Seepage",
         )
 
 
-def _lakes(ax: Axes, run: Run, rows: pd.DataFrame, period: int) -> float:
+def _lakes(ax: Axes, run: Run, rows: pd.DataFrame, period: int, touch: float) -> float:
     """The bed of the lake cells and the water above it, and the stage (NaN when it is not drawn).
 
     With several lakes the bed alone is drawn, because a run does not say which lake a cell is in.
     """
+    style = theme.style_of(ax)
     if rows["bed"].isna().all():
         return np.nan
     series = run.table("timeseries")
     stages = series[(series["variable"] == "stage") & series["station_id"].str.startswith("lake:")]
     names = stages["station_id"].unique()
-    x, bed = _broken(rows, rows["bed"])
-    colour = theme.COLOURS["lake"]
+    x, bed = _broken(rows, touch, rows["bed"])
+    colour = style.colours.lake
     ax.plot(x, bed, color=colour, linewidth=2.0, zorder=5, label="Lake bed")
     if len(names) != 1:
         return np.nan
@@ -377,7 +394,13 @@ def _right_title(run: Run, trace: np.ndarray, period: int, fig: Figure, ax: Axes
 # -- the streams along their main branch ---------------------------------------------------------
 
 
-def stream_profile(run: Run, *, time: Instant = "last", width: theme.Width = "double") -> Figure:
+def stream_profile(
+    run: Run,
+    *,
+    time: Instant = "last",
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+) -> Figure:
     """The bed, the stage and the aquifer head along the main branch of the routed streams.
 
     The main branch is the longest head-to-outlet path of the `stream_reaches` table; a
@@ -388,27 +411,27 @@ def stream_profile(run: Run, *, time: Instant = "last", width: theme.Width = "do
     of `aquifer_to_stream`, filled between the stage and the aquifer head.
     """
     table = stream_profile_table(run, time=time)
-    fig, axes = theme.new_figure(width, 0.45)
+    fig, axes = theme.new_figure(width, 0.45, style=style)
     ax = axes[0, 0]
     x = table["distance"].to_numpy() / 1000.0
-    thick = theme.DATA_LINE
-    ax.plot(x, table["stage"], color=theme.COLOURS["streams"], linewidth=thick, label="Stage")
+    thick = style.data_line_width
+    ax.plot(x, table["stage"], color=style.colours.streams, linewidth=thick, label="Stage")
     ax.plot(  # dotted over the stage, a few centimetres above it on a scale of tens of metres
-        x, table["bed"], color=theme.COLOURS["bed"], linewidth=thick, linestyle=":",
+        x, table["bed"], color=style.colours.bed, linewidth=thick, linestyle=":",
         label="Streambed", zorder=3,
     )  # fmt: skip
     ax.plot(
         x,
         table["aquifer_head"],
-        color=theme.COLOURS["simulated"],
-        linewidth=theme.DATA_LINE,
+        color=style.colours.simulated,
+        linewidth=style.data_line_width,
         linestyle="--",
         label="Aquifer head",
     )
     exchange = table["aquifer_to_stream"].to_numpy()
     for gaining, colour, name in (
-        (exchange > 0, theme.COLOURS["stream"], "Gaining"),
-        (exchange < 0, theme.COLOURS["drain"], "Losing"),
+        (exchange > 0, style.colours.stream, "Gaining"),
+        (exchange < 0, style.colours.drain, "Losing"),
     ):
         if not gaining.any():
             continue

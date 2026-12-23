@@ -12,69 +12,131 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import field_validator
 
 from hydromodpy.errors import CalibrationError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, rises, user
 
 from ..method import Answer, BudgetSpent, Method, Proposals, Trial
 from ..parameters import Space
-
-GP_ALPHA = 1e-8
-"""Noise floor of the regressor that screens the proposals."""
-
-ESS_WARNING = 100
-"""Effective size under which the chain is too short for its sample to be trusted."""
-
-
-STEP = 0.1
-"""Walk width on each parameter, on the scale of the search."""
-
-STEP_SHARE = 0.25
-"""The largest walk width, as a share of the bounds: past it most proposals fall outside."""
 
 
 class DaMhGpOptions(Options):
     """A delayed-acceptance Metropolis-Hastings chain screened by a GP."""
 
-    chain_length: int = Field(200, ge=1, description="States of the chain")
-    burn_in: int = Field(20, ge=0, description="First states left out of the sample")
-    step: float | dict[str, float] | None = Field(
+    ties = (rises("burn_in", "chain_length", why="the burn-in has to leave states of the chain"),)
+
+    chain_length: int = expert(
+        200, ge=1, description="States of the chain. A longer chain gives a smoother posterior."
+    )
+    burn_in: int = expert(
+        20,
+        ge=0,
+        description="First states left out of the sample, while the chain walks to the zone of "
+        "the good values.",
+    )
+    min_effective_size: int = expert(
+        100,
+        ge=0,
+        description="Effective size under which the report says that the chain is too short for "
+        "its sample to be trusted.",
+    )
+    step: float | dict[str, float] | None = expert(
         None,
-        description="Width of a step of the walk, one number or one per parameter by name. "
-        "Unset, 0.1, less on narrow bounds",
+        description="Width of a step of the walk on the scale of the search, one number or one "
+        "per parameter by name.",
+        unset="auto_step, at most auto_step_share of the bounds",
+        examples=[{"K": 0.2, "Sy": 0.01}],
     )
-    n_init: int = Field(
-        20, ge=2, description="Points of the design that trains the first surrogate"
+    auto_step: float = expert(
+        0.1,
+        gt=0,
+        description="Width of a step of the walk when step is unset, on the scale of the search. "
+        "A wider step is accepted less often.",
     )
-    retrain_every: int = Field(
-        10, ge=1, description="New evaluations between two fits of the surrogate"
+    auto_step_share: float = expert(
+        0.25,
+        gt=0,
+        unit="-",
+        description="Largest width of a step when step is unset, as a share of the bounds. Past "
+        "it, most proposals fall outside them.",
     )
-    noise: float | None = Field(
+    n_init: int = expert(
+        20, ge=2, description="Points of the design that trains the first surrogate."
+    )
+    retrain_every: int = expert(
+        10,
+        ge=1,
+        description="New evaluations between two fits of the surrogate. A smaller value fits "
+        "more often and screens better.",
+    )
+    noise: float | None = user(
         None,
         gt=0,
         description="Accuracy of the targets, where the cost is read as an RMSE and counts as "
-        "one measurement",
+        "one measurement.",
+        unset="the log-likelihood of the targets",
+        examples=[0.1],
     )
-    full_mh_prob: float = Field(
-        0.0, ge=0, le=1, description="Share of proposals that skip the surrogate"
+    full_mh_prob: float = expert(
+        0.0,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Share of proposals that skip the surrogate and are always played.",
     )
-    thin: int = Field(1, ge=1, description="Keep every thin-th state of the sample")
+    thin: int = expert(
+        1, ge=1, description="Keep one state of the sample out of this many, all of them at 1."
+    )
+    amplitude: float = dev(
+        1.0, gt=0, description="First value of the variance of the kernel, before the fit."
+    )
+    amplitude_bounds: tuple[float, float] = dev(
+        (1e-3, 1e3),
+        description="Smallest and largest variance the fit of the kernel may take.",
+    )
+    length_share: float = dev(
+        0.2,
+        gt=0,
+        unit="-",
+        description="First value of the correlation length of the kernel, as a share of the "
+        "bounds of each parameter.",
+    )
+    length_bounds: tuple[float, float] = dev(
+        (1e-6, 1e6),
+        description="Smallest and largest correlation length the fit may take, on the scale of "
+        "the search.",
+    )
+    white_noise: float = dev(
+        1e-6,
+        gt=0,
+        description="First value of the white noise of the kernel, on the normalized posterior.",
+    )
+    white_noise_bounds: tuple[float, float] = dev(
+        (1e-10, 1e-2),
+        description="Smallest and largest white noise the fit of the kernel may take.",
+    )
+    gp_noise_floor: float = dev(
+        1e-8,
+        gt=0,
+        description="Value added to the diagonal of the regressor that screens the proposals, "
+        "which keeps its matrix invertible.",
+    )
 
-    @model_validator(mode="after")
-    def _the_chain_outlives_its_burn_in(self) -> DaMhGpOptions:
-        if self.burn_in >= self.chain_length:
-            raise ValueError(
-                f"burn_in {self.burn_in} leaves nothing of a chain of {self.chain_length} states"
-            )
-        return self
+    @field_validator("amplitude_bounds", "length_bounds", "white_noise_bounds")
+    @classmethod
+    def _bounds_rise(cls, value: tuple[float, float]) -> tuple[float, float]:
+        """The bounds of the kernel are two positive numbers, the low one first."""
+        if not 0 < value[0] < value[1]:
+            raise ValueError(f"{value} is no [low, high] of two positive numbers")
+        return value
 
 
 def _step_vector(space: Space, options: DaMhGpOptions) -> np.ndarray:
     """The walk width on each parameter, on the scale of the search."""
     step = options.step
     if step is None:
-        return np.minimum(STEP, STEP_SHARE * space.width)
+        return np.minimum(options.auto_step, options.auto_step_share * space.width)
     if isinstance(step, dict):
         if set(step) != set(space.names):
             raise CalibrationError(
@@ -157,11 +219,11 @@ def da_mh_gp(
     size = space.size
 
     def fit_gp(xs: np.ndarray, ys: np.ndarray) -> object | None:
-        kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(
-            0.2 * space.width, (1e-6, 1e6)
-        ) + WhiteKernel(1e-6, (1e-10, 1e-2))
+        kernel = ConstantKernel(options.amplitude, options.amplitude_bounds) * RBF(
+            options.length_share * space.width, options.length_bounds
+        ) + WhiteKernel(options.white_noise, options.white_noise_bounds)
         gp = GaussianProcessRegressor(
-            kernel=kernel, alpha=GP_ALPHA, normalize_y=True, random_state=seed
+            kernel=kernel, alpha=options.gp_noise_floor, normalize_y=True, random_state=seed
         )
         try:
             gp.fit(xs, ys)
@@ -251,8 +313,11 @@ def da_mh_gp(
         f"acceptance rate {accepted / max(steps, 1):.2f}, "
         f"effective size of the worst parameter {effective:.0f}"
     )
-    if effective < ESS_WARNING:
-        says += ", under 100: the chain is too short for its sample to be trusted"
+    if effective < options.min_effective_size:
+        says += (
+            f", under {options.min_effective_size}: the chain is too short for its sample to be "
+            "trusted"
+        )
     return Answer(nearest, sample=sample, settled=settled, says=says)
 
 

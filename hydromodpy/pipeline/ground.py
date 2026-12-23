@@ -34,7 +34,7 @@ from hydromodpy.terrain.bed import (
     window_channel,
 )
 from hydromodpy.terrain.corrections import (
-    SNAP_RADIUS_M,
+    Crossings,
     NotchReport,
     close_notch,
     first_pass_channel,
@@ -146,9 +146,11 @@ def _regularize_bed(
     The notch footprint enters as gaps, the declared weirs and dams as cuts.
     """
     stream = active_channel(ground)
-    channel = window_channel(np.asarray(stream.values) > 0, stream.transform, ground.bounds)
+    channel = window_channel(
+        np.asarray(stream.values) > 0, stream.transform, ground.bounds, site.bed.window_margin
+    )
     barriers = barriers_of(crossings) if crossings is not None else ()
-    snap_radius = float(site.crossings.snap_radius) if site.crossings is not None else SNAP_RADIUS_M
+    snap_radius = float((site.crossings or Crossings()).snap_radius)
     return regularize_bed(
         replace(ground.routed, values=ground.routed.values.astype(float)),
         ground.pointer,

@@ -158,7 +158,7 @@ ARRAY_CASES = (
         SteadyStart(SteadyStateStrategy(1e-8)),
         np.tile(TOP, (2, 1)),
     ),
-    ("cyclic_start", CyclicStart(), np.tile(TOP, (2, 1))),
+    ("cyclic_start", CyclicStart(CyclicSpinupStrategy(4, 0.01)), np.tile(TOP, (2, 1))),
 )
 
 

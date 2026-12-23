@@ -21,26 +21,22 @@ import numpy as np
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, cell_polygons, geometry, polygon_rings
 from hydromodpy.mesh.cells import face_rows, family_regions
-from hydromodpy.mesh.quality import DECLARATIONS, RELATIVE_FACE_TOLERANCE
+from hydromodpy.mesh.quality import DECLARATIONS
 from hydromodpy.model.column import Column, top_active_layer
-from hydromodpy.model.lakes import LakeOptions
+from hydromodpy.model.lakes import LakeFootprint, LakeOptions, WallLaying
 
 if TYPE_CHECKING:
     from shapely.geometry import LineString
     from shapely.geometry.base import BaseGeometry
 
-INTERIOR_SHARE = 0.5
-"""A region or a cell belongs to the polygon that covers more than this share of its area."""
 
-MIN_OVERLAP_SHARE = 1e-6
-"""An overlap below this share of the cell area is a sliver, not a reach."""
+def polygon_overlap(
+    grid: Grid, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
+) -> tuple[np.ndarray, np.ndarray]:
+    """The sorted ids of the cells `polygon` overlaps, and the overlap areas in m2.
 
-CLOSED_SHORE_COVERAGE = 1.0 - 1e-6
-"""Share of the shore length the lakes faces must cover for the shores to count as closed."""
-
-
-def polygon_overlap(grid: Grid, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
-    """The sorted ids of the cells `polygon` overlaps, and the overlap areas in m2."""
+    An overlap under `sliver_share` of the cell is left out.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -48,30 +44,34 @@ def polygon_overlap(grid: Grid, polygon: BaseGeometry) -> tuple[np.ndarray, np.n
     candidates = np.sort(STRtree(polygons).query(polygon, predicate="intersects"))
     areas = shapely.area(shapely.intersection(polygons[candidates], polygon))
     cell_areas = np.asarray(geometry(grid).areas, dtype=float)[candidates]
-    keep = areas > MIN_OVERLAP_SHARE * cell_areas
+    keep = areas > footprint.sliver_share * cell_areas
     return candidates[keep].astype(np.int64), np.asarray(areas[keep], dtype=float)
 
 
-def covered_cells(grid: Grid, polygon: BaseGeometry) -> np.ndarray:
-    """The sorted cells `polygon` covers for most of their area."""
-    cells, overlap = polygon_overlap(grid, polygon)
+def covered_cells(
+    grid: Grid, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
+) -> np.ndarray:
+    """The sorted cells `polygon` covers for more than `covered_share` of their area."""
+    cells, overlap = polygon_overlap(grid, polygon, footprint)
     areas = np.asarray(geometry(grid).areas, dtype=float)
-    return cells[overlap > INTERIOR_SHARE * areas[cells]]
+    return cells[overlap > footprint.covered_share * areas[cells]]
 
 
-def interior_cells(grid: Grid, family: str, polygon: BaseGeometry) -> np.ndarray:
+def interior_cells(
+    grid: Grid, family: str, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
+) -> np.ndarray:
     """The cells of the `family` regions `polygon` covers most of, plus its own covered cells."""
     labels = family_regions(grid, family)
     n_regions = int(labels.max(initial=-1)) + 1
-    cells, overlap = polygon_overlap(grid, polygon)
+    cells, overlap = polygon_overlap(grid, polygon, footprint)
     covered = np.bincount(labels[cells], weights=overlap, minlength=n_regions)
     region_area = np.bincount(labels, weights=geometry(grid).areas, minlength=n_regions)
-    inside = covered > INTERIOR_SHARE * region_area
+    inside = covered > footprint.covered_share * region_area
     if not inside.any():
         return np.empty(0, dtype=np.int64)
     owned = inside[labels]
     areas = np.asarray(geometry(grid).areas, dtype=float)
-    owned[cells[overlap > INTERIOR_SHARE * areas[cells]]] = True
+    owned[cells[overlap > footprint.covered_share * areas[cells]]] = True
     return np.flatnonzero(owned).astype(np.int64)
 
 
@@ -95,7 +95,7 @@ def _shore_coverage(grid: Grid, shore_lines: Sequence[BaseGeometry]) -> float:
     stop = np.asarray(grid.vertices, dtype=float)[faces_table.node_b[rows]]
     faces = shapely.multilinestrings(shapely.linestrings(np.stack([start, stop], axis=1)))
     source = shapely.multilinestrings(list(shore_lines))
-    tolerance = RELATIVE_FACE_TOLERANCE * float(np.median(geo.edge_length))
+    tolerance = grid.touch.short_side * float(np.median(geo.edge_length))
     covered = shapely.intersection(source, shapely.buffer(faces, tolerance))
     return float(shapely.length(covered) / shapely.length(source))
 
@@ -106,6 +106,7 @@ def resolve_lake_cells(
     polygon: BaseGeometry,
     *,
     shores_closed: bool,
+    footprint: LakeFootprint = LakeFootprint(),
 ) -> tuple[list[int], dict[int, float]]:
     """The sorted cell ids of one lake polygon, with the per-cell overlap area in m2.
 
@@ -115,18 +116,18 @@ def resolve_lake_cells(
     where = f"model.lakes.{lake_id}"
     if _has_lake_faces(grid):
         if shores_closed:
-            cells = interior_cells(grid, "lakes", polygon)
+            cells = interior_cells(grid, "lakes", polygon, footprint)
         else:
-            cells = covered_cells(grid, polygon)
+            cells = covered_cells(grid, polygon, footprint)
         areas = geometry(grid).areas[cells]
-        if cells.size == 0 and polygon_overlap(grid, polygon)[0].size:
+        if cells.size == 0 and polygon_overlap(grid, polygon, footprint)[0].size:
             raise ConfigError(
                 f"{where} polygon encloses no region of the lakes faces; rebuild the mesh "
                 'with the lake loaded, or set [mesh.families] lakes = "none".',
                 code="E101",
             )
     else:
-        cells, areas = polygon_overlap(grid, polygon)
+        cells, areas = polygon_overlap(grid, polygon, footprint)
     if cells.size == 0:
         raise ConfigError(
             f"{where} polygon does not intersect any grid "
@@ -214,13 +215,15 @@ def _fill_lake_enclosed_cells(
             break
 
 
-def downstream_of_wall(line: LineString, points: np.ndarray) -> np.ndarray:
+def downstream_of_wall(
+    line: LineString, points: np.ndarray, laying: WallLaying = WallLaying()
+) -> np.ndarray:
     """Whether each point lies across a wall that has the lake on its left."""
     import shapely
 
     points = np.asarray(points, dtype=float).reshape(-1, 2)
     along = shapely.line_locate_point(line, shapely.points(points))
-    step = 1.0e-6 * max(line.length, 1.0)
+    step = laying.direction_step * max(line.length, 1.0)
     before = shapely.get_coordinates(
         shapely.line_interpolate_point(line, np.maximum(along - step, 0.0))
     )
@@ -240,6 +243,7 @@ def _drop_cutoff_wall_downstream_cells(
     wall_lines: Mapping[str, LineString],
     cells_by_lake: dict[str, list[int]],
     area_by_lake: dict[str, dict[int, float]],
+    layings: Mapping[str, WallLaying],
 ) -> None:
     """Drop the lake cells downstream of the wall laid on the shore."""
     centres = np.asarray(grid.centres, dtype=float)
@@ -248,7 +252,7 @@ def _drop_cutoff_wall_downstream_cells(
         if line is None or line.is_empty or not cells:
             continue
         ids = np.asarray(cells, dtype=np.int64)
-        behind = downstream_of_wall(line, centres[ids])
+        behind = downstream_of_wall(line, centres[ids], layings.get(lake_id, WallLaying()))
         if behind.all():
             raise ConfigError(
                 f"cutoff wall for lake '{lake_id}' classifies every cell as downstream "
@@ -272,18 +276,19 @@ def lake_cells_of_lakes(
     wall_lines: Mapping[str, LineString] | None = None,
     fill_enclosed: Mapping[str, bool] | None = None,
     shore_lines: Sequence[BaseGeometry] | None = None,
+    footprints: Mapping[str, LakeFootprint] | None = None,
+    layings: Mapping[str, WallLaying] | None = None,
 ) -> tuple[dict[str, list[int]], dict[str, dict[int, float]]]:
     """Resolve every lake polygon to its sorted cell ids and per-cell overlap areas.
 
     `polygons` holds each footprint as the wall step left it (a crossing wall cuts it);
     `shore_lines` are the rings the mesh followed (default: the rings of `polygons`);
-    `wall_lines` the snapped wall of each lake, lake on its left.
+    `wall_lines` the snapped wall of each lake, lake on its left; `footprints` the shares
+    each lake reads its cells with, `layings` the numbers of its wall.
     """
     if shore_lines is None:
         shore_lines = [ring for polygon in polygons.values() for ring in polygon_rings(polygon)]
-    shores_closed = (
-        _has_lake_faces(grid) and _shore_coverage(grid, shore_lines) >= CLOSED_SHORE_COVERAGE
-    )
+    followed = _shore_coverage(grid, shore_lines) if _has_lake_faces(grid) else 0.0
     cells_by_lake: dict[str, list[int]] = {}
     area_by_lake: dict[str, dict[int, float]] = {}
     for lake_id, polygon in polygons.items():
@@ -295,12 +300,21 @@ def lake_cells_of_lakes(
             )
         if (fill_enclosed or {}).get(lake_id):
             polygon = _drop_interior_rings(polygon)
-        cells, areas = resolve_lake_cells(grid, lake_id, polygon, shores_closed=shores_closed)
+        footprint = (footprints or {}).get(lake_id, LakeFootprint())
+        cells, areas = resolve_lake_cells(
+            grid,
+            lake_id,
+            polygon,
+            shores_closed=followed >= 1.0 - footprint.open_shore,
+            footprint=footprint,
+        )
         cells_by_lake[lake_id] = cells
         area_by_lake[lake_id] = areas
     _resolve_shared_lake_cells(cells_by_lake, area_by_lake)
     _fill_lake_enclosed_cells(grid, column, cells_by_lake, area_by_lake)
-    _drop_cutoff_wall_downstream_cells(grid, wall_lines or {}, cells_by_lake, area_by_lake)
+    _drop_cutoff_wall_downstream_cells(
+        grid, wall_lines or {}, cells_by_lake, area_by_lake, layings or {}
+    )
     return cells_by_lake, area_by_lake
 
 

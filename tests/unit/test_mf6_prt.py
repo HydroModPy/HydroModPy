@@ -278,17 +278,7 @@ def zoned_model():
 
 def cells_of(zone: str, **extra) -> set[int]:
     options = mf6_prt.Options.model_validate({"release": zone, **extra})
-    return set(
-        mf6_prt.release_cells(
-            zoned_model(),
-            options.release,
-            cells=options.cells,
-            upstream_top_quantile=options.upstream_top_quantile,
-            outlet_bottom_quantile=options.outlet_bottom_quantile,
-            every=options.every,
-            max_particles=options.max_particles,
-        ).tolist()
-    )
+    return set(mf6_prt.release_cells(zoned_model(), options).tolist())
 
 
 def test_each_release_zone_gives_the_cells_its_name_says():
@@ -324,11 +314,11 @@ def test_the_release_points_sit_at_the_cell_centres_in_the_top_active_layer():
     model = dataclasses.replace(model, column=dataclasses.replace(model.column, idomain=idomain))
     options = mf6_prt.Options.model_validate({"release": "custom", "cells": [0, 5, 19]})
     with pytest.raises(SolverError) as caught:
-        mf6_prt.release_cells(model, options.release, cells=options.cells)  # cell 5 is inactive
+        mf6_prt.release_cells(model, options)  # cell 5 is inactive
     assert caught.value.code == "E405"
     rows = mf6_prt.release_points(
         model,
-        mf6_prt.release_cells(model, "domain"),
+        mf6_prt.release_cells(model, mf6_prt.Options()),
         0.5,
     )
     assert len(rows) == 19

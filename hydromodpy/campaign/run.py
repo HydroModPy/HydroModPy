@@ -13,7 +13,9 @@ what it depends on, so a done case costs milliseconds.
 
 The result table holds the columns of the sites plus `run`, `status`, `label`, `error`,
 `seconds`, the polygon of the catchment and its area, the scores and the parameters of the run.
-It is written in `campaigns/<name>.parquet` and `.gpkg` of the project after each case.
+It is written in `campaigns/<name>.parquet` and `.gpkg` of the project after each case. Each
+window of `[[sites.windows]]` adds the scores of the runs on its days, read from the sealed runs,
+so a new window solves nothing again.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import keys_of, laid_over, project_of
 from hydromodpy.config.load import read as read_project
 from hydromodpy.config.schema import Document, ProjectBase
-from hydromodpy.config.sites import SitesOptions
+from hydromodpy.config.sites import SitesOptions, WindowOptions
 from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.events import count, doing, note, warn
@@ -42,9 +44,10 @@ from hydromodpy.pipeline.figures import draw_asked
 from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.folder import sealed
+from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.zarr_store import Study
 
-from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of
+from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of, window_scores
 from .sites import SITE, points_of, read, table, values_of, write
 
 INSIDE = "HMP_CAMPAIGN_CASE"
@@ -69,6 +72,7 @@ class Campaign:
     parallel: int | None = None
     memory_per_case: float | None = None  # bytes
     figures: FiguresOptions = field(default_factory=FiguresOptions)
+    windows: tuple[WindowOptions, ...] = ()  # days the runs are scored on again
 
 
 # -- what is played ------------------------------------------------------------------------------
@@ -233,6 +237,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
         parallel=options.parallel,
         memory_per_case=options.memory_per_case,
         figures=project.figures,
+        windows=tuple(options.windows),
     )
 
 
@@ -389,6 +394,17 @@ def _brought(shape, given: str | None, wanted):
     return gpd.GeoSeries([shape], crs=given).to_crs(wanted).iloc[0]
 
 
+def scored(campaign: Campaign, record: dict) -> dict:
+    """The record of a case with the scores of its run on the windows of the campaign."""
+    if not campaign.windows or record["status"] != "completed":
+        return record
+    folder = campaign.root / "runs" / record["run"]
+    if not sealed(folder):
+        return record
+    found = window_scores(open_run(folder), campaign.windows)
+    return record | {"scores": record.get("scores", {}) | found}
+
+
 def written(campaign: Campaign, records: dict[str, dict]):
     """The result table, once written in `campaigns/` of the project."""
     frame = frame_of(campaign, records)
@@ -420,12 +436,23 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
             code="E001",
         )
     records = {job.name: record_of(job) for job in campaign.jobs}
+    refused: list[ConfigError] = []  # windows, raised once every case is played
+
+    def on_windows(record: dict) -> dict:
+        try:
+            return scored(campaign, record)
+        except ConfigError as error:
+            refused.append(error)
+            return record
+
     done = {
-        job.name: records[job.name] for job in campaign.jobs if _is_done(job, records[job.name])
+        job.name: on_windows(records[job.name])
+        for job in campaign.jobs
+        if _is_done(job, records[job.name])
     }
 
     def ended(job: Job, record: dict) -> None:
-        done[job.name] = record
+        done[job.name] = on_windows(record)
         written(campaign, done)
         if record["status"] in ("failed", "stopped"):
             warn(f"{record['run']}: {record['error']}")
@@ -438,6 +465,8 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
         lost = sum(done[job.name]["status"] in ("failed", "stopped") for job in pending)
         note(f"played: {len(pending)}, failed: {lost}, done before: {len(done) - len(pending)}")
     frame = written(campaign, done)
+    if refused:
+        raise refused[0]
     draw_asked(campaign.figures, "sites", frame, campaign.root / "campaigns" / campaign.name)
     undrawn = [r for r in done.values() if r["status"] == "completed" and r.get("error")]
     if undrawn:

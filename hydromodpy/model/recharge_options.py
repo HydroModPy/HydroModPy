@@ -10,13 +10,13 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, model_validator
 
 from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.boundaries import check_series, written_numbers
-from hydromodpy.model.climate import MAX_PLAUSIBLE_MM_DAY
+from hydromodpy.model.climate import InverseDistance, WeatherLimits
 from hydromodpy.model.dated import RateSeries, Series, _unit_is_written
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert, needs, user
 from hydromodpy.units import Length, as_rate, to_si
 
 
@@ -34,30 +34,43 @@ SteadyRate = Annotated[
 class CellForcing(Options):
     """How a rate fills the steady periods and the cells."""
 
-    steady_rate: SteadyRate = Field(
+    ties = (needs("idw", ("interpolation", "idw")),)
+
+    steady_rate: SteadyRate = user(
         "mean",
-        description='Rate of a steady period: "mean" of all periods, "first" one, or a rate.',
+        unit="m/s",
+        examples=["first", "250 mm/year"],
+        description='Rate of a steady period: "mean" of all the periods by their length, the one '
+        'of the "first" period, or a rate with its unit.',
     )
-    spread: Literal["auto", "uniform", "distributed"] = Field(
+    spread: Literal["auto", "uniform", "distributed"] = user(
         "auto",
         description='A record on the cells: "uniform" takes the catchment mean, "distributed" '
         'the grid or the stations around the cell; "auto" distributes grids only.',
     )
-    interpolation: Literal["nearest", "linear", "idw", "area"] = Field(
-        "nearest", description="Way a grid or stations reach a cell; area keeps the volume."
+    interpolation: Literal["nearest", "linear", "idw", "area"] = expert(
+        "nearest",
+        description="Way a grid or stations reach a cell: the nearest one, a plane between three, "
+        "the neighbours by their distance (idw), or the area of each pixel on the cell, which "
+        "keeps the volume.",
+    )
+    idw: InverseDistance = expert(
+        InverseDistance(), description='Neighbours and power read by interpolation = "idw".'
     )
 
 
 class RechargeOptions(Series, CellForcing):
     """[model] recharge: the recharge as a rate, or how the record of [data.recharge] is read."""
 
-    negative: Literal["evapotranspiration", "refuse"] = Field(
+    negative: Literal["evapotranspiration", "refuse"] = expert(
         "evapotranspiration",
-        description="A negative rate is taken from the water table, or refused.",
+        description="A negative rate is taken from the water table as evapotranspiration, or "
+        "refused.",
     )
 
     @model_validator(mode="after")
     def _steady_rate_fits(self) -> RechargeOptions:
+        """A negative steady_rate needs negative = "evapotranspiration"."""
         rate = self.steady_rate
         if self.negative == "refuse" and isinstance(rate, float) and rate < 0.0:
             raise ValueError('a negative steady_rate needs negative = "evapotranspiration"')
@@ -77,6 +90,7 @@ class RechargeOptions(Series, CellForcing):
 
     @model_validator(mode="after")
     def _is_written_once(self) -> RechargeOptions:
+        """A rate written here has its unit, and unit is written with a rate only."""
         if not self.has_series:
             if self.unit is not None:
                 raise ValueError("unit goes with a rate written here, remove it")
@@ -84,31 +98,67 @@ class RechargeOptions(Series, CellForcing):
         super()._is_written_once()
         _unit_is_written(self)
         check_series(self, "velocity", non_negative=self.negative == "refuse")
+        return self
+
+    def refuse_beyond(self, limits: WeatherLimits) -> None:
+        """Refuse a written rate over the largest daily rain: its unit is wrong."""
+        if not self.has_series:
+            return
         numbers = written_numbers(self, "velocity")
         peak = float(np.max(np.abs(numbers), initial=0.0)) / to_si(1.0, "mm/day", "velocity")
-        if peak > MAX_PLAUSIBLE_MM_DAY:
-            raise ValueError(f"{peak:g} mm/day is beyond any daily rainfall, check the unit")
-        return self
+        if peak > limits.max_rain:
+            raise ValueError(
+                f"[model] recharge reaches {peak:g} mm/day, beyond any daily rainfall, check the unit"
+            )
 
 
 class EtpOptions(CellForcing):
-    """[model.evapotranspiration] the uptake from the water table, linear down to a depth."""
+    """[model.evapotranspiration] the uptake from the water table, linear down to a depth.
 
-    extinction_depth: Length = Field(
-        2.0, gt=0.0, description="Depth under the extraction surface where the uptake stops, m."
+    The full rate leaves while the head is over the extraction surface, and nothing leaves once
+    the head is `extinction_depth` under it.
+    """
+
+    extinction_depth: Length | None = user(
+        None,
+        gt=0.0,
+        unit="m",
+        unset="2 m under a potential rate or the demand a soil left, 1 m under a negative recharge",
+        examples=["2 m"],
+        description="Depth under the extraction surface where the uptake stops. A larger depth "
+        "takes water from a deeper water table.",
     )
-    surface_offset: Length | None = Field(
+    surface_offset: Length | None = user(
         None,
         ge=0.0,
-        description="Depth of the extraction surface under the ground, m. Unset: 2 m under a "
-        "written or loaded rate, 0 (the drain level) for what the soil left unmet.",
+        unit="m",
+        unset="2 m under a potential rate, 0 under a negative recharge or the demand a soil left",
+        examples=["0.5 m"],
+        description="Depth of the extraction surface under the ground. With a soil it counts from "
+        "the level of the drains.",
     )
-    rate: RateSeries | None = Field(
-        None, description="Potential rate. Unset: [data.pet], or what the soil left unmet."
+    rate: RateSeries | None = user(
+        None,
+        unset="the rate of [data.pet], or what the soil left unmet, or the negative recharge",
+        examples=[{"value": 2.0, "unit": "mm/day"}],
+        description="Potential evapotranspiration the water table is asked for.",
     )
+
+    def extraction(self, source: Literal["rate", "deficit", "soil"]) -> tuple[float, float]:
+        """The surface offset and the extinction depth (m) under what is taken.
+
+        An unset key depends on what is taken only: a potential rate, a recharge deficit alone, or
+        the demand a soil left. A table that writes neither key gives what no table gives.
+        """
+        offset, depth = {"rate": (2.0, 2.0), "deficit": (0.0, 1.0), "soil": (0.0, 2.0)}[source]
+        return (
+            offset if self.surface_offset is None else float(self.surface_offset),
+            depth if self.extinction_depth is None else float(self.extinction_depth),
+        )
 
     @model_validator(mode="after")
     def _rate_is_positive(self) -> EtpOptions:
+        """rate is never negative."""
         if self.rate is not None:
             check_series(self.rate, "velocity", non_negative=True)
         return self

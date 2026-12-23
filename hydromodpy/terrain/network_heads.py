@@ -41,13 +41,37 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydromodpy.errors import TerrainError
+from hydromodpy.options import Numbers, dev
 from hydromodpy.terrain.routing import DownslopeMetric, accumulate_on_downhill_graph
 from hydromodpy.terrain.streams import line_parts
+from hydromodpy.units import Length
 
-# Endpoints within 1 cm are treated as one junction or one head: far above floating-point
-# noding noise and far below hydrographic map precision.
-ENDPOINT_MATCH_DECIMALS = 2
-CUT_END_TOLERANCE_M = 0.01
+
+class MapLineNumbers(Numbers):
+    """[calibration.targets.<name>.map_lines] how the free ends are read on the mapped lines."""
+
+    junction_decimals: int = dev(
+        2,
+        ge=0,
+        le=9,
+        unit="-",
+        description="Line ends whose coordinates agree to this number of decimals of a metre are "
+        "one junction. 2 joins ends 1 cm apart. A smaller value joins ends farther apart.",
+    )
+    cut_tolerance: Length = dev(
+        0.01,
+        ge=0.0,
+        description="A free end this close to the catchment outline was made by clipping the map "
+        "and is no stream head.",
+    )
+    sample_step: Length = dev(
+        10.0,
+        gt=0.0,
+        description="Spacing of the points taken along the mapped lines, which measure the share "
+        "of the traced network that runs near the map.",
+    )
+
+
 # Mean length of one degree of latitude on the WGS84 ellipsoid (110 574 m at the equator to
 # 111 694 m at the poles); the 1 cm cut tolerance only needs this order of magnitude when
 # the cut CRS is geographic.
@@ -340,14 +364,14 @@ def _distance_to_outline(points_xy: np.ndarray, outline, mesh_crs, cut_crs) -> n
     return np.asarray(shapely.distance(shapely.points(coords), outline.boundary), dtype=float)
 
 
-def _cut_tolerance(cut_crs) -> float:
-    """Convert `CUT_END_TOLERANCE_M` (m) into the units of `cut_crs`."""
+def _cut_tolerance(cut_crs, tolerance_m: float) -> float:
+    """Convert a tolerance in m into the units of `cut_crs`."""
     from pyproj import CRS
 
     cut = CRS.from_user_input(cut_crs)
     if cut.is_geographic:
-        return CUT_END_TOLERANCE_M / METRES_PER_DEGREE_LATITUDE
-    return CUT_END_TOLERANCE_M / float(cut.axis_info[0].unit_conversion_factor)
+        return tolerance_m / METRES_PER_DEGREE_LATITUDE
+    return tolerance_m / float(cut.axis_info[0].unit_conversion_factor)
 
 
 def network_head_candidates(
@@ -355,7 +379,7 @@ def network_head_candidates(
     *,
     mesh_crs,
     geometry_crs,
-    sample_step_m: float = 10.0,
+    map_lines: MapLineNumbers = MapLineNumbers(),
     cut_outline=None,
     cut_crs=None,
     forced_cells: np.ndarray | None = None,
@@ -366,14 +390,10 @@ def network_head_candidates(
     without a shared vertex) and merged between junctions and free ends. A free end is an
     endpoint met once; closed rings have none, and a reach meeting a ring ends at a junction.
     `cut_outline` (in `cut_crs`) discards free ends created by clipping the map to the
-    catchment and counts them in `n_cut_ends`. Lines are sampled every `sample_step_m` m.
+    catchment and counts them in `n_cut_ends`. `map_lines` holds the tolerances of this reading.
     """
     import shapely
 
-    if not sample_step_m > 0.0:
-        raise TerrainError(
-            f"sample_step_m is {sample_step_m!r}, must be positive; give a step in m", code="E1003"
-        )
     reprojected = _reproject_geometries(list(lines), geometry_crs, mesh_crs)
     parts = [
         line
@@ -407,14 +427,14 @@ def network_head_candidates(
         ends.append((coords[0], coords[-1]))
 
     counts = Counter(
-        tuple(np.round(point, ENDPOINT_MATCH_DECIMALS))
+        tuple(np.round(point, map_lines.junction_decimals))
         for point in [*(point for pair in ends for point in pair), *ring_points]
     )
     head_xy: list[np.ndarray] = []
     reach_end_xy: list[np.ndarray] = []
     for first, last in ends:
         for point, other in ((first, last), (last, first)):
-            if counts[tuple(np.round(point, ENDPOINT_MATCH_DECIMALS))] == 1:
+            if counts[tuple(np.round(point, map_lines.junction_decimals))] == 1:
                 head_xy.append(point)
                 reach_end_xy.append(other)
 
@@ -424,13 +444,13 @@ def network_head_candidates(
     if cut_outline is not None and heads.shape[0]:
         outline_crs = mesh_crs if cut_crs is None else cut_crs
         gap = _distance_to_outline(heads, cut_outline, mesh_crs, outline_crs)
-        kept = gap > _cut_tolerance(outline_crs)
+        kept = gap > _cut_tolerance(outline_crs, map_lines.cut_tolerance)
         n_cut_ends = int(np.count_nonzero(~kept))
         heads, reach_ends = heads[kept], reach_ends[kept]
 
     samples: list[np.ndarray] = []
     for line in merged:
-        steps = np.append(np.arange(0.0, line.length, float(sample_step_m)), line.length)
+        steps = np.append(np.arange(0.0, line.length, map_lines.sample_step), line.length)
         samples.append(shapely.get_coordinates(shapely.line_interpolate_point(line, steps)))
 
     return HeadCandidates(

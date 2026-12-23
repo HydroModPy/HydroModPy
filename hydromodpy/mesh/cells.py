@@ -37,27 +37,15 @@ SIDE_IDS = ("west_side", "east_side", "south_side", "north_side")
 _RIVER_LABELS = frozenset({"stream", "river"})
 """The support labels that mean the river cells."""
 
-_CENTRE_TOLERANCE_REL = 1.0e-6
-"""Share of the cell size within which a centre lies on a box side."""
 
 _CENTRE_TOLERANCE_ABS_M = 1.0e-9
 """Smallest distance [m] at which a centre still lies on a box side."""
 
-ON_LINE_SHARE = 0.5
-"""A family face lies on a barrier line when its midpoint is within this share of its
-length from the line: the faces along a lake shore follow the resampled ring."""
 
 ON_CENTRE_SHARE = 1.0e-9
 """A cell centre lies on a barrier line when it is closer than this share of the median
 centre-to-centre link."""
 
-SIDE_SHIFT_SHARE = 1.0e-6
-"""How far left a line through cell centres is tested, as a share of the median link."""
-
-_TIE_TOLERANCE_M = 1.0e-6
-"""Distance under which a crossing point counts as lying on a cell edge. A crossing found
-in floating point lands a few ulps off the edge it should sit on, about 1e-9 m at
-Lambert-93 magnitudes."""
 
 ZONAL_LOWERED_TOL_M = 1.0e-6
 """A zonal top this far below the centre sample counts as lowered: a real incision,
@@ -85,7 +73,7 @@ def side_cells(grid: Grid, side: str) -> np.ndarray:
 
     The cells are those with a face in the family `boundary:<side>`. On a mesh centred on
     its generators a fixed head belongs on the boundary, so the side takes the cells whose
-    centre lies on it, within 1e-6 of the cell size, and falls back to the cells with a
+    centre lies on it, within `grid.touch.side_centre`, and falls back to the cells with a
     face on the side, with a warning, when no centre lies there.
     """
     if side not in SIDE_IDS:
@@ -113,7 +101,7 @@ def _box_edge(grid: Grid, side: str) -> tuple[int, float]:
 def _cells_centred_on_side(grid: Grid, side: str) -> np.ndarray:
     axis, edge = _box_edge(grid, side)
     size = np.sqrt(geometry(grid).areas)
-    tolerance = np.maximum(_CENTRE_TOLERANCE_ABS_M, _CENTRE_TOLERANCE_REL * size)
+    tolerance = np.maximum(_CENTRE_TOLERANCE_ABS_M, grid.touch.side_centre * size)
     return np.flatnonzero(np.abs(grid.centres[:, axis] - edge) <= tolerance)
 
 
@@ -250,7 +238,7 @@ def zonal_top(
     min_pixels: int = 3,
     spike_guard_tol_m: float = 2.0,
     bottom: np.ndarray | None = None,
-    min_thickness_m: float = 0.1,
+    min_thickness_m: float = 0.0,
 ) -> ZonalTop:
     """Zonal per-cell top from the DEM, thalweg-preserving on channel cells.
 
@@ -543,7 +531,7 @@ def line_crossing_cell_mask(
         xy, which = shapely.get_coordinates(crossings, return_index=True)
         if xy.size:
             point_hit, cell_hit = cell_tree.query(
-                shapely.points(xy), predicate="dwithin", distance=_TIE_TOLERANCE_M
+                shapely.points(xy), predicate="dwithin", distance=grid.touch.crossing
             )
             mask[cell_index[cell_hit]] = True
             marked_parts[piece_part[piece_hit[which[point_hit]]]] = True
@@ -555,7 +543,7 @@ def line_crossing_cell_mask(
         missing_parts = np.asarray(parts, dtype=object)[missing]
         midpoints = shapely.line_interpolate_point(missing_parts, 0.5, normalized=True)
         point_hit, cell_hit = cell_tree.query(
-            midpoints, predicate="dwithin", distance=_TIE_TOLERANCE_M
+            midpoints, predicate="dwithin", distance=grid.touch.crossing
         )
         mask[cell_index[cell_hit]] = True
         held = np.zeros(missing.size, dtype=bool)
@@ -725,14 +713,14 @@ def _family_edges_on_line(grid: Grid, line, exact_faces: bool) -> np.ndarray:
     edges = edge_between(grid, table.cell_a[rows], table.cell_b[rows])
     edges = np.unique(edges[edges >= 0])
     gap = shapely.distance(shapely.points(geo.edge_midpoint[edges]), line)
-    return edges[gap <= ON_LINE_SHARE * geo.edge_length[edges]]
+    return edges[gap <= grid.touch.barrier_side * geo.edge_length[edges]]
 
 
 def _uncovered(grid: Grid, line, edges: np.ndarray) -> list[tuple[float, float]]:
     """The stretches (start, end) [m along `line`] that no face of `edges` covers.
 
     A face covers the stretch between the projections of its two nodes on the line.
-    Stretches shorter than a thousandth of the median face are dropped.
+    Stretches shorter than `grid.touch.barrier_gap` of the median face are dropped.
     """
     import shapely
 
@@ -742,7 +730,7 @@ def _uncovered(grid: Grid, line, edges: np.ndarray) -> list[tuple[float, float]]
     ends = shapely.line_locate_point(line, shapely.points(vertices[nodes.ravel()])).reshape(-1, 2)
     spans = np.sort(ends, axis=1)
     spans = spans[np.argsort(spans[:, 0], kind="stable")]
-    slack = 1.0e-3 * float(np.median(geo.edge_length[edges]))
+    slack = grid.touch.barrier_gap * float(np.median(geo.edge_length[edges]))
     gaps: list[tuple[float, float]] = []
     reached = 0.0
     for low, high in spans.tolist():
@@ -758,7 +746,7 @@ def crossed_edges(grid: Grid, line) -> np.ndarray:
     """Interior edge ids whose centre-to-centre segment `line` crosses, in edge order.
 
     A line through cell centres lies along their segments and crosses none there, so it
-    would bar nothing. It is then tested `SIDE_SHIFT_SHARE` of a link to its left, which
+    would bar nothing. It is then tested `grid.touch.centre_shift` of a link to its left, which
     bars the faces on that side of the centres.
     """
     import shapely
@@ -776,7 +764,7 @@ def crossed_edges(grid: Grid, line) -> np.ndarray:
     on_line = shapely.dwithin(shapely.points(centres), line, ON_CENTRE_SHARE * link)
     probe = line
     if on_line.any():
-        probe = shapely.offset_curve(line, SIDE_SHIFT_SHARE * link)
+        probe = shapely.offset_curve(line, grid.touch.centre_shift * link)
     return interior[np.sort(STRtree(segments).query(probe, predicate="crosses"))]
 
 

@@ -10,7 +10,7 @@ figure reads the same phase, the last one of the session, and says its name in i
 that searched one site at a time asks for `site`.
 
 A trial is "good" when its values lie inside the interval the uncertainty found for the kept trial,
-or, when no width was found, when its cost stays within `GOOD_COST_SHARE` of the best cost. The same
+or, when no width was found, when its cost stays within `good_cost_share` of the best cost. The same
 trials are ringed on the landscape, banded on the fitted series and counted in the histograms.
 """
 
@@ -31,19 +31,11 @@ from hydromodpy.calibration.journal import Session
 from hydromodpy.calibration.targets import OBSERVED
 from hydromodpy.errors import DisplayError, NotFoundError
 from hydromodpy.model.properties import BOUNDS, CONDUCTIVITY_IDS
+from hydromodpy.options import expert
 
 from . import theme
 from .quantities import colour_map, shown, written_unit
 from .timeseries import middle_of, steps
-
-LOG_SPAN = 10.0
-"""Ratio of the largest to the smallest value above which a scale goes log."""
-
-GOOD_COST_SHARE = 0.10
-"""Share of the best cost within which a trial is good when no width was found."""
-
-FEW_TRIALS = 10
-"""Below this many values, a histogram is drawn as one tick per value."""
 
 Phase = Annotated[str | None, "name of a phase of the session, the last one when unset"]
 Site = Annotated[
@@ -53,6 +45,11 @@ Site = Annotated[
 Against = Annotated[
     Literal["value", "ratio"],
     "x axis of a root search: the searched value, or the value over the mean recharge of each trial",
+]
+GoodShare = Annotated[
+    float,
+    "a trial is good within this share of the best cost, when the phase found no interval",
+    expert(ge=0.0, unit="-"),
 ]
 
 
@@ -153,10 +150,10 @@ def _usable_one(width: dict | None) -> bool:
     )
 
 
-def good_mask(table: pd.DataFrame, widths: dict) -> np.ndarray:
+def good_mask(table: pd.DataFrame, widths: dict, good_cost_share: float = 0.1) -> np.ndarray:
     """Whether each trial is good: inside the interval found for every parameter that got one.
 
-    When no width was found, the trials whose cost stays within `GOOD_COST_SHARE` of the best one are
+    When no width was found, the trials whose cost stays within `good_cost_share` of the best one are
     the good ones.
     """
     mask = np.ones(len(table), dtype=bool)
@@ -172,21 +169,23 @@ def good_mask(table: pd.DataFrame, widths: dict) -> np.ndarray:
         return mask
     cost = table["cost"].to_numpy(float)
     best = float(np.min(cost))
-    return cost <= best + GOOD_COST_SHARE * abs(best)
+    return cost <= best + good_cost_share * abs(best)
 
 
-def good_label(widths: dict) -> str:
+def good_label(widths: dict, good_cost_share: float = 0.1) -> str:
     """What the legend says of the good trials."""
     if any(_usable_one(width) for width in widths.values()):
         return "inside the intervals"
-    return f"within {GOOD_COST_SHARE:.0%} of the best cost"
+    return f"within {good_cost_share:.0%} of the best cost"
 
 
-def _with(table: pd.DataFrame, phase: dict, names: list[str]) -> pd.DataFrame:
+def _with(
+    table: pd.DataFrame, phase: dict, names: list[str], good_cost_share: float
+) -> pd.DataFrame:
     """The columns a figure draws, with the kept trial and the good ones flagged."""
     out = table[names + ["trial", "cost"]].copy()
     out["kept"] = table["trial"].to_numpy() == (phase.get("best") or {}).get("trial")
-    out["good"] = good_mask(table, widths_of(phase))
+    out["good"] = good_mask(table, widths_of(phase), good_cost_share)
     return out
 
 
@@ -324,7 +323,7 @@ def calibration_progress_table(session: Session, site: str | None = None) -> pd.
 
 
 def calibration_landscape_table(
-    session: Session, phase: Phase = None, site: Site = None
+    session: Session, phase: Phase = None, site: Site = None, *, good_cost_share: GoodShare = 0.1
 ) -> pd.DataFrame:
     """The trials of a phase that searched at least two parameters, one column per parameter (SI), with trial, cost, kept and good."""
     row = phase_of(session, phase, site)
@@ -333,7 +332,7 @@ def calibration_landscape_table(
         raise DisplayError(
             f"the phase {row['name']} searched one parameter, there is no pair to draw", code="E700"
         )
-    out = _with(trials_of(session, row["name"], site), row, names)
+    out = _with(trials_of(session, row["name"], site), row, names, good_cost_share)
     out.attrs["bounds"] = bounds_of(row)
     return out
 
@@ -402,16 +401,19 @@ def root_search_table(session: Session, phase: Phase = None, site: Site = None) 
     return out
 
 
-def parameter_costs_table(session: Session, phase: Phase = None, site: Site = None) -> pd.DataFrame:
+def parameter_costs_table(
+    session: Session, phase: Phase = None, site: Site = None, *, good_cost_share: GoodShare = 0.1
+) -> pd.DataFrame:
     """The trials of a phase, one column per parameter it searched (SI), with trial, cost, kept and good."""
     row = phase_of(session, phase, site)
-    out = _with(trials_of(session, row["name"], site), row, list(row["parameters"]))
+    names = list(row["parameters"])
+    out = _with(trials_of(session, row["name"], site), row, names, good_cost_share)
     out.attrs["bounds"], out.attrs["widths"] = bounds_of(row), widths_of(row)
     return out
 
 
 def parameter_values_table(
-    session: Session, phase: Phase = None, site: Site = None
+    session: Session, phase: Phase = None, site: Site = None, *, good_cost_share: GoodShare = 0.1
 ) -> pd.DataFrame:
     """The values the histograms draw, one column per parameter, SI.
 
@@ -423,11 +425,16 @@ def parameter_values_table(
     if sample:
         return pd.DataFrame([{name: float(one[name]) for name in names} for one in sample])
     table = trials_of(session, row["name"], site)
-    return table.loc[good_mask(table, widths_of(row)), names + ["trial"]].reset_index(drop=True)
+    good = good_mask(table, widths_of(row), good_cost_share)
+    return table.loc[good, names + ["trial"]].reset_index(drop=True)
 
 
 def fitted_series_table(
-    session: Session, *, phase: Phase = None, site: Site = None
+    session: Session,
+    *,
+    phase: Phase = None,
+    site: Site = None,
+    good_cost_share: GoodShare = 0.1,
 ) -> pd.DataFrame:
     """The measured series of the series targets of a phase against the kept trial and the band of the good trials, SI.
 
@@ -447,7 +454,7 @@ def fitted_series_table(
         )
     kept = (row.get("best") or {}).get("trial")
     table = trials_of(session, name, site)
-    good = table.loc[good_mask(table, widths_of(row)), "trial"].tolist()
+    good = table.loc[good_mask(table, widths_of(row), good_cost_share), "trial"].tolist()
     frames = {}
     for trial in sorted({kept, *good} - {None}):
         try:
@@ -492,7 +499,7 @@ def fitted_series_table(
     out = out[["target", "station", "variable", "start", "end", "observed", "kept", "low", "high"]]
     out.attrs["periods"] = _periods_of(session)
     out.attrs["title"] = phase_title(row, session)
-    out.attrs["good"] = good_label(widths_of(row))
+    out.attrs["good"] = good_label(widths_of(row), good_cost_share)
     return out
 
 
@@ -501,7 +508,8 @@ def fitted_series_table(
 
 def _star(ax, x, y) -> None:
     """The kept trial as a star."""
-    ax.scatter([x], [y], marker="*", s=90, color=theme.COLOURS["best"], linewidths=0, label="kept", zorder=5, clip_on=False)  # fmt: skip
+    style = theme.style_of(ax)
+    ax.scatter([x], [y], marker="*", s=90, color=style.colours.best, linewidths=0, label="kept", zorder=5, clip_on=False)  # fmt: skip
 
 
 def _found_text(row: dict) -> str:
@@ -520,7 +528,11 @@ def _found_text(row: dict) -> str:
 
 
 def calibration_progress(
-    session: Session, *, site: Site = None, width: theme.Width = "double"
+    session: Session,
+    *,
+    site: Site = None,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The cost of each trial in order, the best so far and the trial kept, one panel per phase.
 
@@ -531,16 +543,16 @@ def calibration_progress(
     table = calibration_progress_table(session, site)
     rows = {row["name"]: row for row in phases_of(session)}
     names = list(dict.fromkeys(table["phase"]))
-    fig, axes = theme.new_figure(width, 0.7, 1, len(names))
+    fig, axes = theme.new_figure(width, 0.7, 1, len(names), style=style)
     for ax, name in zip(axes[0], names, strict=True):
         one = table[table["phase"] == name]
         cost = one["cost"].to_numpy(float)
-        ax.scatter(one["trial"], cost, s=9, color=theme.COLOURS["trial"], linewidths=0, label="trial", zorder=3, clip_on=False)  # fmt: skip
-        ax.step(one["trial"], one["best"], where="post", color=theme.COLOURS["simulated"], linewidth=theme.DATA_LINE, label="best so far", zorder=4)  # fmt: skip
+        ax.scatter(one["trial"], cost, s=9, color=style.colours.trial, linewidths=0, label="trial", zorder=3, clip_on=False)  # fmt: skip
+        ax.step(one["trial"], one["best"], where="post", color=style.colours.simulated, linewidth=style.data_line_width, label="best so far", zorder=4)  # fmt: skip
         kept = one[one["kept"]]
         if len(kept):
             _star(ax, kept["trial"].iloc[0], kept["cost"].iloc[0])
-        if cost.min() > 0 and cost.max() / cost.min() > LOG_SPAN:
+        if cost.min() > 0 and cost.max() / cost.min() > style.log_span:
             ax.set_yscale("log")
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         theme.dress(ax, "Trial", "Cost")
@@ -552,14 +564,20 @@ def calibration_progress(
 
 
 def calibration_landscape(
-    session: Session, *, phase: Phase = None, site: Site = None, width: theme.Width = "double"
+    session: Session,
+    *,
+    phase: Phase = None,
+    site: Site = None,
+    good_cost_share: GoodShare = 0.1,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The cost over each pair of parameters of a phase.
 
     The axes are the ones of the search, between its bounds. The kept trial is a star and the good
     trials are ringed.
     """
-    table = calibration_landscape_table(session, phase, site)
+    table = calibration_landscape_table(session, phase, site, good_cost_share=good_cost_share)
     row = phase_of(session, phase, site)
     names = [c for c in table.columns if c not in ("trial", "cost", "kept", "good")]
     count = len(names) - 1
@@ -569,8 +587,8 @@ def calibration_landscape(
     if low == high:
         low, high = (low / 2, high * 2) if low > 0 else (low - 0.5, high + 0.5)
     # a log colour scale needs strictly positive costs: a zero or negative cost is linear
-    norm = LogNorm(low, high) if low > 0 and high / low > LOG_SPAN else Normalize(low, high)
-    fig, axes = theme.new_figure(width, 0.8, count, count)
+    norm = LogNorm(low, high) if low > 0 and high / low > style.log_span else Normalize(low, high)
+    fig, axes = theme.new_figure(width, 0.8, count, count, style=style)
     points = None
     for i in range(1, len(names)):
         for j in range(i, count):
@@ -579,7 +597,7 @@ def calibration_landscape(
             ax, x, y = axes[i - 1, j], names[j], names[i]
             points = ax.scatter(table[x], table[y], c=costs, cmap=colour_map("viridis"), norm=norm, s=12, linewidths=0, zorder=3, clip_on=False)  # fmt: skip
             good = table["good"].to_numpy(dtype=bool)
-            ax.scatter(table.loc[good, x], table.loc[good, y], s=60, facecolors="none", edgecolors=theme.COLOURS["best"], linewidths=0.8, label=good_label(widths_of(row)), zorder=4)  # fmt: skip
+            ax.scatter(table.loc[good, x], table.loc[good, y], s=60, facecolors="none", edgecolors=style.colours.best, linewidths=0.8, label=good_label(widths_of(row), good_cost_share), zorder=4)  # fmt: skip
             kept = table["kept"].to_numpy(dtype=bool)
             if kept.any():
                 _star(ax, table.loc[kept, x].iloc[0], table.loc[kept, y].iloc[0])
@@ -592,8 +610,8 @@ def calibration_landscape(
             theme.title(ax, left=phase_title(row, session))
     shown_axes = [ax for ax in axes.flat if ax.get_visible()]
     bar = fig.colorbar(points, ax=shown_axes, fraction=0.05, pad=0.02, aspect=30)
-    bar.set_label("Cost", fontsize=theme.TEXT)
-    bar.ax.tick_params(labelsize=theme.SMALL)
+    bar.set_label("Cost", fontsize=style.text_size)
+    bar.ax.tick_params(labelsize=style.small_text_size)
     theme.legend(shown_axes[0])
     return signed(fig, session)
 
@@ -605,6 +623,7 @@ def root_search(
     site: Site = None,
     against: Against = "ratio",
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The signed gap between the simulated and the mapped network against the searched parameter.
 
@@ -626,17 +645,17 @@ def root_search(
     with_distances = bool(table["d_so"].notna().any() and table["d_os"].notna().any())
     # two panels do not fit a column of 85 mm
     wide = "double" if with_distances and width == "single" else width
-    fig, axes = theme.new_figure(wide, 0.9, 1, 2 if with_distances else 1)
+    fig, axes = theme.new_figure(wide, 0.9, 1, 2 if with_distances else 1, style=style)
     ax = axes[0, 0]
     order = np.argsort(x.to_numpy(float))
     walked, gaps = x.to_numpy(float)[order], table["signed"].to_numpy(float)[order]
-    ax.plot(walked, gaps, "o-", color=theme.COLOURS["simulated"], markersize=3, label="signed gap", zorder=3)  # fmt: skip
-    ax.axhline(0.0, color=theme.INK, linewidth=theme.LINE, zorder=2)
+    ax.plot(walked, gaps, "o-", color=style.colours.simulated, markersize=3, label="signed gap", zorder=3)  # fmt: skip
+    ax.axhline(0.0, color=style.colours.ink, linewidth=style.line_width, zorder=2)
     if bracket is not None:
-        ax.axvspan(bracket[0], bracket[1], color=theme.COLOURS["band"], alpha=0.6, linewidth=0, label="closing bracket", zorder=1)  # fmt: skip
+        ax.axvspan(bracket[0], bracket[1], color=style.colours.band, alpha=0.6, linewidth=0, label="closing bracket", zorder=1)  # fmt: skip
     kept = table["kept"].to_numpy(dtype=bool)
     if kept.any():
-        ax.axvline(x[kept].iloc[0], color=theme.COLOURS["best"], linestyle="--", linewidth=theme.DATA_LINE, label="kept value", zorder=2)  # fmt: skip
+        ax.axvline(x[kept].iloc[0], color=style.colours.best, linestyle="--", linewidth=style.data_line_width, label="kept value", zorder=2)  # fmt: skip
     if scale == "log":
         ax.set_xscale("log")
     if use_ratio:
@@ -651,8 +670,8 @@ def root_search(
     if with_distances:
         second = axes[0, 1]
         for column, label, colour in (
-            ("d_so", "simulated to observed", theme.COLOURS["simulated"]),
-            ("d_os", "observed to simulated", theme.COLOURS["best"]),
+            ("d_so", "simulated to observed", style.colours.simulated),
+            ("d_os", "observed to simulated", style.colours.best),
         ):
             second.plot(walked, table[column].to_numpy(float)[order], "o-", color=colour, markersize=3, label=label)  # fmt: skip
         second.set_xscale(ax.get_xscale())
@@ -664,7 +683,12 @@ def root_search(
 
 
 def parameter_costs(
-    session: Session, *, phase: Phase = None, site: Site = None, width: theme.Width = "double"
+    session: Session,
+    *,
+    phase: Phase = None,
+    site: Site = None,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The cost against each parameter of the phase, one panel each, with the interval found shaded.
 
@@ -674,22 +698,22 @@ def parameter_costs(
     table = parameter_costs_table(session, row["name"], site)
     names = [c for c in table.columns if c not in ("trial", "cost", "kept", "good")]
     bounds, widths = table.attrs["bounds"], table.attrs["widths"]
-    fig, axes = theme.new_figure(width, 0.7, 1, len(names))
+    fig, axes = theme.new_figure(width, 0.7, 1, len(names), style=style)
     for k, (ax, name) in enumerate(zip(axes[0], names, strict=True)):
         one = table.dropna(subset=[name])
         missing = len(table) - len(one)
-        ax.scatter(one[name], one["cost"], s=9, color=theme.COLOURS["trial"], linewidths=0, label="trial", zorder=3, clip_on=False)  # fmt: skip
+        ax.scatter(one[name], one["cost"], s=9, color=style.colours.trial, linewidths=0, label="trial", zorder=3, clip_on=False)  # fmt: skip
         found = widths.get(name)
         if _usable_one(found):
             lo = float(found["low"]) if found.get("low") is not None else bounds[name][0]
             hi = float(found["high"]) if found.get("high") is not None else bounds[name][1]
-            ax.axvspan(lo, hi, color=theme.COLOURS["band"], alpha=0.6, linewidth=0, label="interval found", zorder=1)  # fmt: skip
+            ax.axvspan(lo, hi, color=style.colours.band, alpha=0.6, linewidth=0, label="interval found", zorder=1)  # fmt: skip
         kept = table[table["kept"]]
         if len(kept) and np.isfinite(kept[name].iloc[0]):
             _star(ax, kept[name].iloc[0], kept["cost"].iloc[0])
         if bounds[name][2] == "log":
             ax.set_xscale("log")
-        if one["cost"].min() > 0 and one["cost"].max() / one["cost"].min() > LOG_SPAN:
+        if one["cost"].min() > 0 and one["cost"].max() / one["cost"].min() > style.log_span:
             ax.set_yscale("log")
         ax.set_xlim(bounds[name][0], bounds[name][1])
         theme.dress(ax, axis_label(session, name), "Cost")
@@ -710,22 +734,29 @@ def parameter_values(
     phase: Phase = None,
     site: Site = None,
     bins: Annotated[int, "bins of the histograms, over the whole range of the search"] = 12,
+    few_trials: Annotated[
+        int, "below this many values, one tick per value is drawn and no histogram", expert(ge=1)
+    ] = 10,
+    good_cost_share: GoodShare = 0.1,
     width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """One histogram per parameter: the sample a Bayesian method gave, else the good trials.
 
-    The bins cover the whole range of the search, so that one value fills one bin; below `FEW_TRIALS`
+    The bins cover the whole range of the search, so that one value fills one bin; below `few_trials`
     values, one tick is drawn per value and no histogram. The bounds of the search are the limits of
     the axis.
     """
     if bins < 1:
         raise DisplayError(f"bins takes one bin at least, got {bins}", code="E700")
     row = phase_of(session, phase, site)
-    table = parameter_values_table(session, row["name"], site)
+    table = parameter_values_table(session, row["name"], site, good_cost_share=good_cost_share)
     names = list(row["parameters"])
     bounds, every = bounds_of(row), trials_of(session, row["name"], site)
-    label = "sample" if row.get("sample") is not None else good_label(widths_of(row))
-    fig, axes = theme.new_figure(width, 0.7, 1, len(names))
+    label = (
+        "sample" if row.get("sample") is not None else good_label(widths_of(row), good_cost_share)
+    )
+    fig, axes = theme.new_figure(width, 0.7, 1, len(names), style=style)
     for k, (ax, name) in enumerate(zip(axes[0], names, strict=True)):
         low, high, scale = bounds[name]
         edges = (
@@ -737,26 +768,26 @@ def parameter_values(
         for values, colour, text in (
             (
                 pd.to_numeric(every[name], errors="coerce").dropna().to_numpy(float),
-                theme.COLOURS["trial"],
+                style.colours.trial,
                 "every trial",
             ),
             (
                 pd.to_numeric(table[name], errors="coerce").dropna().to_numpy(float),
-                theme.COLOURS["simulated"],
+                style.colours.simulated,
                 label,
             ),
         ):
             if not values.size:
                 continue
             drawn.append(values.size)
-            if values.size >= FEW_TRIALS:
+            if values.size >= few_trials:
                 ax.hist(values, bins=edges, weights=np.full(values.size, 100.0 / values.size), color=colour, alpha=0.6 if text == "every trial" else 1.0, label=text)  # fmt: skip
             else:
                 ax.plot(values, np.zeros(values.size), linestyle="none", marker="|", markersize=12, color=colour, label=text, clip_on=False)  # fmt: skip
         if scale == "log":
             ax.set_xscale("log")
         ax.set_xlim(low, high)
-        share = any(size >= FEW_TRIALS for size in drawn)
+        share = any(size >= few_trials for size in drawn)
         if not share:
             ax.set_yticks([])
             ax.set_ylim(-0.5, 1.0)  # a rug of ticks, at the bottom of the panel
@@ -769,17 +800,23 @@ def parameter_values(
 
 
 def fitted_series(
-    session: Session, *, phase: Phase = None, site: Site = None, width: theme.Width = "double"
+    session: Session,
+    *,
+    phase: Phase = None,
+    site: Site = None,
+    good_cost_share: GoodShare = 0.1,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The measured series of a phase, the kept trial and the band of the good trials.
 
     The series are drawn as steps over their period, and the calibration and check periods are
     shaded up to their last day, a period the series hold no value of is not shaded.
     """
-    table = fitted_series_table(session, phase=phase, site=site)
+    table = fitted_series_table(session, phase=phase, site=site, good_cost_share=good_cost_share)
     periods = table.attrs["periods"]
     groups = list(dict.fromkeys(zip(table["target"], table["station"], strict=True)))
-    fig, axes = theme.new_figure(width, 0.45, len(groups))
+    fig, axes = theme.new_figure(width, 0.45, len(groups), style=style)
     for k, (ax, (target, station)) in enumerate(zip(axes[:, 0], groups, strict=True)):
         one = table[(table["target"] == target) & (table["station"] == station)].copy()
         how = shown(str(one["variable"].iloc[0]))
@@ -787,13 +824,13 @@ def fitted_series(
         edges = np.append(one["start"].to_numpy(), one["end"].to_numpy()[-1])
         low = np.append(one["low"].to_numpy(), one["low"].to_numpy()[-1])
         high = np.append(one["high"].to_numpy(), one["high"].to_numpy()[-1])
-        ax.fill_between(edges, low, high, step="post", color=theme.COLOURS["band"], linewidth=0, label=table.attrs["good"], zorder=2)  # fmt: skip
-        steps(ax, one, one["kept"], theme.COLOURS["simulated"], label="kept trial", zorder=3)  # fmt: skip
-        ax.plot(middle_of(one), one["observed"], ".", color=theme.COLOURS["observed"], markersize=4, label="measured", zorder=4)  # fmt: skip
+        ax.fill_between(edges, low, high, step="post", color=style.colours.band, linewidth=0, label=table.attrs["good"], zorder=2)  # fmt: skip
+        steps(ax, one, one["kept"], style.colours.simulated, label="kept trial", zorder=3)  # fmt: skip
+        ax.plot(middle_of(one), one["observed"], ".", color=style.colours.observed, markersize=4, label="measured", zorder=4)  # fmt: skip
         period, check = periods.get(str(target), (None, None))
         for dates, colour, label in (
-            (period, theme.COLOURS["unsaturated"], "calibration period"),
-            (check, theme.COLOURS["band"], "check period"),
+            (period, style.colours.unsaturated, "calibration period"),
+            (check, style.colours.band, "check period"),
         ):
             if not dates:
                 continue
@@ -812,7 +849,8 @@ def fitted_series(
 def signed(fig: Figure, session: Session) -> Figure:
     """The figure with a line under it: the session, its state and the version of HydroModPy."""
     text = f"{session.name} · HydroModPy {version('hydromodpy')} · {session.status}"
-    fig.supxlabel(text, fontsize=5, color=theme.MUTED)
+    style = theme.style_of(fig)
+    fig.supxlabel(text, fontsize=style.tiny_size, color=style.colours.muted)
     return fig
 
 

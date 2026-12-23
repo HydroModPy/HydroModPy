@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.errors import MeshError
 from hydromodpy.events import warn
@@ -33,15 +32,11 @@ from hydromodpy.model.layers import (
     check_interfaces,
     layer_stack,
 )
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, needs_one, user
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.streams import active_channel
 from hydromodpy.units import Length
 
-DEFAULT_THICKNESS_M = 50.0  # aquifer thickness of a model that gives none, weathered bedrock
-FLAT_MIN_GAP = 1.0  # min aquifer thickness (m) where terrain approaches a flat substratum
-MIN_PIXELS_PER_CELL = 2.0  # under it a zonal top on a regular grid is a checkerboard of pixels
-COLUMN_SHARE = 0.1  # min fraction of centre column kept before bottom tracks a lowered top
 GRID_MATCH_RTOL = 1e-9  # relative tolerance on bounds and step sizes vs DEM
 
 
@@ -70,11 +65,11 @@ def bottom_of(
     top: np.ndarray, options: ColumnOptions, nodata: float, maps: Mapping[str, np.ndarray]
 ) -> np.ndarray:
     """Aquifer base altitude (m) on the DEM grid; nodata cells keep the sentinel."""
-    rule = options.bottom or options.thickness or Thickness(value=DEFAULT_THICKNESS_M)
+    rule = options.bottom or options.thickness or Thickness(value=options.assumed_thickness)
     if rule.map is None:
         if isinstance(rule, Thickness):
             return surface.shifted_down(top, rule.value, nodata)
-        return surface.flat_like(top, rule.value, FLAT_MIN_GAP, nodata)
+        return surface.flat_like(top, rule.value, rule.min_thickness, nodata)
     return surface.raster_bottom(
         top,
         maps[rule.map],
@@ -92,8 +87,12 @@ def bottom_under_lowered_top(
     bottom: np.ndarray,
     min_thickness: float,
     nodata: float,
+    kept_share: float,
 ) -> np.ndarray:
-    """Lower `bottom` to keep the centre-sampled thickness when a lowered top squeezes the column."""
+    """Lower `bottom` to keep the centre-sampled thickness when a lowered top squeezes the column.
+
+    It does so where less than `kept_share` of that thickness, or `min_thickness` (m), is left.
+    """
     valid = (
         np.isfinite(top)
         & np.isfinite(bottom)
@@ -103,7 +102,7 @@ def bottom_under_lowered_top(
         & (centroid_top > nodata)
     )
     column = np.maximum(centroid_top - bottom, float(min_thickness))
-    floor = np.maximum(float(min_thickness), COLUMN_SHARE * column)
+    floor = np.maximum(float(min_thickness), kept_share * column)
     follows = valid & (top < centroid_top) & (top - bottom < floor)
     return np.where(follows, top - column, bottom) if follows.any() else bottom
 
@@ -205,9 +204,9 @@ def _zonal_regular_top(
     A cell the resample left without data stays so, hence `idomain` does not move. A lowered
     top is raised back `min_thickness_m` above the bottom, which keeps the resample.
     """
-    if site.dem.size < MIN_PIXELS_PER_CELL * grid.n_cells * (1.0 - GRID_MATCH_RTOL):
+    if site.dem.size < sampling.pixels_per_cell * grid.n_cells * (1.0 - GRID_MATCH_RTOL):
         warn(
-            f"[model.top]: a grid cell covers fewer than {MIN_PIXELS_PER_CELL:g} DEM pixels, "
+            f"[model.top]: a grid cell covers fewer than {sampling.pixels_per_cell:g} DEM pixels, "
             "the resampled top is kept; coarsen [mesh] cell_size",
         )
         return top
@@ -313,7 +312,9 @@ def _surfaces_on_cells(
         top = _zonal_top(grid, site, centroid_top, sampling)
     else:
         top = _lower_crossing_cells(grid, site, centroid_top, bottom, nodata)
-    bottom = bottom_under_lowered_top(top, centroid_top, bottom, sampling.min_thickness, nodata)
+    bottom = bottom_under_lowered_top(
+        top, centroid_top, bottom, sampling.min_thickness, nodata, sampling.kept_share
+    )
     return top, bottom, {name: surface.sample_bilinear(v, frame, x, y) for name, v in bases.items()}
 
 
@@ -370,13 +371,33 @@ class Thickness(Options):
 
     shorthand = "value"
     choices = ({"value": (), "map": ("scale", "offset", "min_thickness")},)
+    ties = (needs_one(None, "value", "map"),)
 
-    value: Length | None = Field(None, gt=0, description="Uniform thickness, m.")
-    map: str | None = Field(None, description="Name of a map of [data.maps], thickness in m.")
-    scale: float = Field(1.0, gt=0, description="Factor on the map.")
-    offset: Length = Field(0.0, description="Added to the scaled map, m.")
-    min_thickness: Length = Field(
-        1.0, gt=0, description="Least thickness kept under the ground, m."
+    value: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the thickness comes from map",
+        examples=["30 m"],
+        description="Thickness of the aquifer, the same under every point of the ground.",
+    )
+    map: str | None = user(
+        None,
+        unset="the thickness is value",
+        examples=["weathered_thickness"],
+        description="Name of a map of [data.maps] that gives the thickness, in m.",
+    )
+    scale: float = user(
+        1.0, gt=0, unit="-", description="Factor on the map, one number to calibrate."
+    )
+    offset: Length = user(
+        0.0, unit="m", description="Thickness added to the map once it is scaled."
+    )
+    min_thickness: Length = expert(
+        1.0,
+        gt=0,
+        unit="m",
+        description="Least thickness of the aquifer, where the map gives less.",
     )
 
 
@@ -384,13 +405,29 @@ class Bottom(Options):
     """[model.bottom] the altitude of the aquifer bottom: one value, or a map."""
 
     shorthand = "value"
-    choices = ({"value": (), "map": ("offset", "min_thickness")},)
+    choices = ({"value": ("min_thickness",), "map": ("offset", "min_thickness")},)
+    ties = (needs_one(None, "value", "map"),)
 
-    value: Length | None = Field(None, description="Flat bottom, m, kept 1 m under low ground.")
-    map: str | None = Field(None, description="Name of a map of [data.maps], altitude in m.")
-    offset: Length = Field(0.0, description="Added to the map, m.")
-    min_thickness: Length = Field(
-        1.0, gt=0, description="Least thickness kept under the ground, m."
+    value: Length | None = user(
+        None,
+        unit="m",
+        unset="the altitude comes from map",
+        examples=["-20 m"],
+        description="Altitude of a flat bottom.",
+    )
+    map: str | None = user(
+        None,
+        unset="the altitude is value",
+        examples=["substratum"],
+        description="Name of a map of [data.maps] that gives the altitude of the bottom, in m.",
+    )
+    offset: Length = user(0.0, unit="m", description="Height added to the map.")
+    min_thickness: Length = expert(
+        1.0,
+        gt=0,
+        unit="m",
+        description="Least thickness of the aquifer. Where the ground comes closer to the bottom, "
+        "the bottom goes down.",
     )
 
 
@@ -401,18 +438,56 @@ class TopOptions(Options):
     cell instead, and `channel` the stream pixels of a cell that holds some.
     """
 
-    statistic: Literal["mean", "median", "min", "max", "p10", "p25"] | None = Field(
-        None, description="Statistic of the pixels of a cell without stream. Unset: the centre."
+    statistic: Literal["mean", "median", "min", "max", "p10", "p25"] | None = expert(
+        None,
+        unset="the altitude of the DEM at the centre of the cell",
+        examples=["median"],
+        description="Statistic of the DEM pixels of a cell without a stream. p10 and p25 are the "
+        "10 % and 25 % lowest altitudes.",
     )
-    channel: Literal["min", "p10", "p25", "median", "mean", "none"] = Field(
-        "min", description="Statistic of the stream pixels of a cell, or none to ignore them."
+    channel: Literal["min", "p10", "p25", "median", "mean", "none"] = expert(
+        "min",
+        description="Statistic of the stream pixels of a cell that holds some, read with a "
+        "statistic. none treats them as the other pixels.",
     )
-    channel_buffer: int = Field(0, ge=0, description="Dilation of the stream pixels, in pixels.")
-    spike_guard: Length = Field(
-        2.0, ge=0, description="Gap to the centre that reverts a cell to it, m; 0 is off."
+    channel_buffer: int = expert(
+        0, ge=0, unit="pixels", description="Width added on each side of the stream pixels."
     )
-    min_pixels: int = Field(3, ge=1, description="Pixels a statistic needs.")
-    min_thickness: Length = Field(0.1, ge=0, description="Thickness kept under a lowered top, m.")
+    spike_guard: Length = expert(
+        2.0,
+        ge=0,
+        unit="m",
+        description="A cell whose statistic is further than this from the altitude at its centre "
+        "takes the altitude at its centre. 0 keeps every statistic.",
+    )
+    min_pixels: int = dev(
+        3,
+        ge=1,
+        unit="pixels",
+        description="Fewest pixels a cell needs for a statistic. With fewer it takes the altitude "
+        "at its centre.",
+    )
+    pixels_per_cell: float = dev(
+        2.0,
+        gt=0,
+        unit="-",
+        description="Fewest DEM pixels per cell, on average, for a statistic on a regular grid. "
+        "Under it some cells hold one pixel and others two, and the top looks like a checkerboard.",
+    )
+    min_thickness: Length = expert(
+        0.1,
+        ge=0,
+        unit="m",
+        description="Thickness kept under a top that a statistic or a stream lowered.",
+    )
+    kept_share: float = dev(
+        0.1,
+        ge=0,
+        le=1,
+        unit="-",
+        description="A lowered top moves the bottom down with it when less than this share of the "
+        "thickness is left. 0 moves the bottom only to keep min_thickness.",
+    )
 
     short_form = {"const": "cell_centre"}
 
@@ -432,12 +507,33 @@ class ColumnOptions(Options):
 
     choices = ({"thickness": (), "bottom": ()},)
 
-    thickness: Thickness | None = Field(
-        None, description="Aquifer thickness, 50 m when neither it nor a bottom is written."
+    thickness: Thickness | None = user(
+        None,
+        unset="the bottom is written, else assumed_thickness",
+        examples=["30 m", {"map": "weathered_thickness"}],
+        description="Thickness of the aquifer under the ground.",
     )
-    bottom: Bottom | None = Field(None, description="Altitude of the aquifer bottom.")
-    layers: Layers = Field(default_factory=Layers, description="Layers of the column.")
-    top: TopOptions = Field(default_factory=TopOptions, description="Top of a cell.")
+    bottom: Bottom | None = user(
+        None,
+        unset="the bottom is the ground less the thickness",
+        examples=["-20 m", {"map": "substratum"}],
+        description="Altitude of the bottom of the aquifer.",
+    )
+    assumed_thickness: Length = expert(
+        50.0,
+        gt=0,
+        unit="m",
+        description="Thickness of the aquifer when neither thickness nor bottom is written. 50 m "
+        "is the order of a weathered bedrock.",
+    )
+    layers: Layers = user(
+        default_factory=Layers,
+        examples=[3, {"n": 5, "growth": 1.5}],
+        description="Layers the aquifer is cut in, from the ground to the bottom.",
+    )
+    top: TopOptions = expert(
+        default_factory=TopOptions, description="How the top of a cell is read from the DEM."
+    )
 
     @property
     def map_names(self) -> tuple[str, ...]:

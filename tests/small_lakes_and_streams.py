@@ -16,7 +16,7 @@ from hydromodpy.model.lake_cells import apply_lake_mask
 from hydromodpy.model.lakes import Lake, Outlet, lake_connections
 from hydromodpy.model.streams import ReachNetwork
 from hydromodpy.model.transfers import Transfer
-from hydromodpy.solvers.modflow6.packages import Options
+from hydromodpy.solvers.modflow6.options import Options
 from hydromodpy.time import TimeAxis
 
 RAIN_M_S = 1.0e-7

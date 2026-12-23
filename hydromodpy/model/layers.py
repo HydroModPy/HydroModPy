@@ -19,10 +19,10 @@ from math import isclose
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, user
 from hydromodpy.units import Length
 
 NODATA_M = -9999.0
@@ -177,12 +177,45 @@ class SurfaceLayer(Options):
 
     choices = ({"thickness": (), "depth": (), "altitude": (), "map": ()},)
 
-    name: str = Field(description="Name of the layer, the one its properties are given under.")
-    thickness: Length | None = Field(None, gt=0, description="Thickness under the layer above, m.")
-    depth: Length | None = Field(None, gt=0, description="Depth of the base below the ground, m.")
-    altitude: Length | None = Field(None, description="Altitude of the base, m.")
-    map: str | None = Field(None, description="Name of a map of [data.maps], base altitude in m.")
-    min_thickness: Length = Field(0.1, gt=0, description="Thickness under which it pinches out, m.")
+    name: str = user(
+        examples=["weathered"],
+        description="Name of the layer, the one its properties are given under.",
+    )
+    thickness: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["10 m"],
+        description="Thickness of the layer, which puts its base under the layer above.",
+    )
+    depth: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["15 m"],
+        description="Depth of the base of the layer under the ground.",
+    )
+    altitude: Length | None = user(
+        None,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["40 m"],
+        description="Altitude of a flat base of the layer.",
+    )
+    map: str | None = user(
+        None,
+        unset="the base is placed another way",
+        examples=["fissured_base"],
+        description="Name of a map of [data.maps] that gives the altitude of the base, in m.",
+    )
+    min_thickness: Length = user(
+        0.1,
+        gt=0,
+        unit="m",
+        description="Thickness under which the layer pinches out on a cell, see pinch_out.",
+    )
 
     @property
     def has_base(self) -> bool:
@@ -196,19 +229,50 @@ class Layers(Options):
     shorthand = "n"
     choices = ({"n": ("growth",), "shares": (), "surfaces": ("pinch_out",)},)
 
-    n: int | None = Field(None, ge=1, description="Number of layers, 1 when nothing is written.")
-    growth: float | None = Field(
-        None, gt=1, description="Ratio of the thickness of a layer to the one above."
+    n: int | None = user(
+        None,
+        ge=1,
+        unit="-",
+        unset="1 layer, or as many as shares or surfaces give",
+        examples=[3],
+        description="Number of layers, of the same thickness unless growth is written.",
     )
-    shares: list[float] | None = Field(
-        None, min_length=1, description="Share of the column per layer, they sum to 1."
+    growth: float | None = user(
+        None,
+        gt=1,
+        unit="-",
+        unset="the layers have the same thickness",
+        examples=[1.5],
+        description="Ratio of the thickness of a layer to the one above, for thin layers near the "
+        "ground.",
     )
-    surfaces: list[SurfaceLayer] | None = Field(
-        None, min_length=1, description="Named layers, from the top down."
+    shares: list[float] | None = user(
+        None,
+        min_length=1,
+        unit="-",
+        unset="the layers follow n",
+        examples=[[0.2, 0.3, 0.5]],
+        description="Share of the thickness each layer takes, from the top down. They sum to 1.",
     )
-    pinch_out: Literal["pass_through", "keep_min_thickness"] = Field(
+    shares_tolerance: float = dev(
+        1e-6,
+        ge=0,
+        lt=1,
+        unit="-",
+        description="Gap to 1 allowed on the sum of shares, for shares written with few digits.",
+    )
+    surfaces: list[SurfaceLayer] | None = user(
+        None,
+        min_length=1,
+        unset="the layers follow n",
+        examples=[[{"name": "weathered", "thickness": "10 m"}, {"name": "fissured"}]],
+        description="Named layers from the top down, each with its base. The last one ends on the "
+        "bottom of the aquifer.",
+    )
+    pinch_out: Literal["pass_through", "keep_min_thickness"] = user(
         "pass_through",
-        description="A layer too thin lets water through, or keeps its min_thickness.",
+        description="What a layer of surfaces becomes where it is thinner than its min_thickness: "
+        "it lets the water through, or it keeps min_thickness and pushes the layers under it down.",
     )
 
     @property
@@ -230,20 +294,22 @@ class Layers(Options):
             return {**value, "n": 1}
         return value
 
-    @field_validator("shares")
-    @classmethod
-    def _shares_of_one_column(cls, value: list[float] | None) -> list[float] | None:
+    @model_validator(mode="after")
+    def _shares_of_one_column(self) -> Layers:
+        """The shares are positive and sum to 1."""
+        value, gap = self.shares, self.shares_tolerance
         if value is None:
-            return None
-        if any(v <= 0 for v in value) or not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=1e-6):
+            return self
+        if any(v <= 0 for v in value) or not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=gap):
             raise ValueError(
                 f"the shares must be positive and sum to 1, they sum to {sum(value):g}"
             )
-        return value
+        return self
 
     @field_validator("surfaces")
     @classmethod
     def _each_base_but_the_last(cls, value: list[SurfaceLayer] | None) -> list[SurfaceLayer] | None:
+        """Each layer of surfaces has its own name and places its base, the last one excepted."""
         if value is None:
             return None
         names = [layer.name for layer in value]

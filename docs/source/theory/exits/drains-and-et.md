@@ -32,22 +32,24 @@ draws water at the full rate $E^\mathrm{et}_n$ when the head is at or above the 
 $z_\mathrm{et}$, and at a rate that falls linearly to zero at the depth $d_\mathrm{ext}$ below
 it (input guides: [EVTA](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evta.html),
 [EVT](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evt.html)). HydroModPy chooses the
-rate, the surface and the depth from three cases, the same for both solvers.
+rate, the surface and the depth from what the package takes, the same for both solvers.
 
-| Case | Rate $E^\mathrm{et}_n$ | Surface $z_\mathrm{et}$ | Depth $d_\mathrm{ext}$ |
+| What is taken | Rate $E^\mathrm{et}_n$ | Surface $z_\mathrm{et}$ | Depth $d_\mathrm{ext}$ |
 |---|---|---|---|
-| A negative recharge and no `[model.evapotranspiration]` table | the deficit $N^-_k$ | the top of the highest active layer | 1 m |
-| A `[model.evapotranspiration]` table | the potential rate, plus the deficit | $z_{\mathrm{top},n} - o_\mathrm{et}$ | {toml}`model.evapotranspiration.extinction_depth`, 2 m |
-| A soil reservoir | the demand the soil left unmet | $z^d_n - o_\mathrm{et}$ | {toml}`model.evapotranspiration.extinction_depth`, 2 m |
+| A negative recharge alone | the deficit $N^-_k$ | $z_{\mathrm{top},n} - o_\mathrm{et}$ | 1 m |
+| A potential rate | that rate, plus the deficit | $z_{\mathrm{top},n} - o_\mathrm{et}$ | 2 m |
+| The demand a soil left | the demand the soil left unmet | $z^d_n - o_\mathrm{et}$ | 2 m |
 
 $z^d_n$ is the drain elevation of the cell (below): the top of the column, lowered by half the
 band when there is one. The surface of the soil residual sits there because the soil has already
 taken the demand it could, and what is left may only draw from water that would otherwise reach
 the drain.
 
-The offset $o_\mathrm{et}$ is {toml}`model.evapotranspiration.surface_offset`. A written value
-wins. Unset, it is 0 m with a soil, where the reference is the drain elevation, and 2 m under a
-written or loaded rate, where the reference is the topographic surface. This 2 m comes from no
+The depth is {toml}`model.evapotranspiration.extinction_depth` and the offset $o_\mathrm{et}$ is
+{toml}`model.evapotranspiration.surface_offset`. A written value wins, and the depths of the table
+are the ones used without it. Unset, the offset is 0 m for a negative recharge alone and with a
+soil, where the reference is the drain elevation. It is 2 m under a written or loaded rate, where
+the reference is the topographic surface. This 2 m comes from no
 source: it reproduces the first versions of HydroModPy. The potential rate is
 {toml}`model.evapotranspiration.rate`, or else `[data.pet]`.
 

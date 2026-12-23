@@ -191,9 +191,9 @@ key states. With `"refuse"`, a negative rate stops the run.
 Boussinesq and the linear reservoir have no evapotranspiration, so they refuse a model with a
 deficit.
 
-The deficit is drawn from the water table of each cell, from the top of the column down to the
-extinction depth of 1 m, or added to the potential rate when a
-`[model.evapotranspiration]` table is written. Nothing is taken under the sea, a `stream` head or
+The deficit is drawn from the water table of each cell, from the top of the column down to an
+extinction depth of 1 m, or added to the potential rate when there is one. The two depths are
+keys of `[model.evapotranspiration]`. Nothing is taken under the sea, a `stream` head or
 a lake ({doc}`exits/drains-and-et`).
 
 (forcing-solver)=
@@ -208,7 +208,7 @@ constant during a stress period. The packages are documented by MODFLOW:
 ({cite:p}`harbaugh2005,niswonger2011`). What HydroModPy decides is which rate reaches the
 evapotranspiration package:
 
-- With a `[model.evapotranspiration]` table, the potential rate of the key
+- With a potential rate, the one of the key
   {toml}`model.evapotranspiration.rate`, or else of `[data.pet]`, plus the deficit of
   {ref}`forcing-negative`. The surface is {toml}`model.evapotranspiration.surface_offset`
   under the ground and the depth is {toml}`model.evapotranspiration.extinction_depth`.

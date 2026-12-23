@@ -63,8 +63,10 @@ def test_options_come_before_the_first_function(name):
     """A reader finds the options at the same place in every file, just after the constants."""
     options = {**SOLVERS, **TRANSPORTS}[name].Options
     tree = ast.parse(Path(inspect.getfile(options)).read_text(encoding="utf-8"))
-    first = next(node for node in tree.body if isinstance(node, ast.FunctionDef | ast.ClassDef))
-    assert first.name == "Options"
+    blocks = [node for node in tree.body if isinstance(node, ast.FunctionDef | ast.ClassDef)]
+    at = next(i for i, node in enumerate(blocks) if node.name == "Options")
+    # only the tables of numbers the options hold may stand above them
+    assert all([base.id for base in node.bases] == ["Numbers"] for node in blocks[:at])
 
 
 @pytest.mark.parametrize("name", NAMES)

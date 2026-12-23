@@ -2,6 +2,10 @@
 
 One `requests.Session` per public call, never trusting the environment; each redirect hop
 is checked against `call.bounds`.
+
+The numbers of the network and the address of each service are the table [data.network], which
+the call carries in `call.network`. None of them changes a result. A limit of the call holds
+over the table: the smaller of the two is taken.
 """
 
 from __future__ import annotations
@@ -19,16 +23,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
+from pydantic import model_validator
+
 from hydromodpy.call import Call, OutOfBounds, host_key, require_host
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import count
+from hydromodpy.options import Numbers, dev, expert
 
-RETRIES = 4
-BACKOFF_S = 0.5
-BACKOFF_CAP_S = 30.0
 RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-MAX_HOPS = 5
 CHUNK = 64 * 1024
 SIGNATURE_KEYS = frozenset({"x-amz-signature", "signature", "token", "sig"})
 """Query keys of a signed URL. A user URL that carries one is refused."""
@@ -131,7 +134,256 @@ def guard_url(
     guard_host(call, parts.hostname or "", what=f"fetch guard for {url}", resolve_dns=resolve_dns)
 
 
-def _delay(attempt: int, retry_after: str | None, backoff: float) -> float:
+class ServiceAddresses(Numbers):
+    """[data.network.addresses] where each web service of the data sources answers.
+
+    A service that moves is repaired by one line here. The hosts of the call still decide what a
+    run may reach.
+    """
+
+    hubeau: str = dev(
+        "https://hubeau.eaufrance.fr/api",
+        description="Hub'Eau: gauging stations, piezometers, flow states and water quality.",
+    )
+    sim2: str = dev(
+        "https://api.geosas.fr/edr/collections/safran-isba/cube",
+        description="GeoSAS cube of the SIM2 climate reanalysis.",
+    )
+    geoplateforme_downloads: str = dev(
+        "https://data.geopf.fr/telechargement",
+        description="IGN Geoplateforme downloads: the BD ALTI and the OCS GE.",
+    )
+    geoplateforme_wms: str = dev(
+        "https://data.geopf.fr/wms-r/wms",
+        description="IGN Geoplateforme raster service, which draws the RGE ALTI.",
+    )
+    geoplateforme_wfs: str = dev(
+        "https://data.geopf.fr/wfs/ows",
+        description="IGN Geoplateforme vector service, which serves the BD TOPO.",
+    )
+    sandre_rivers: str = dev(
+        "https://services.sandre.eaufrance.fr/geo/sandre",
+        description="Sandre vector service of the BD Topage rivers.",
+    )
+    sandre_obstacles: str = dev(
+        "https://services.sandre.eaufrance.fr/geo/obs",
+        description="Sandre vector service of the obstacles to flow (ROE).",
+    )
+    eu_hydro: str = dev(
+        "https://image.discomap.eea.europa.eu/arcgis/rest/services"
+        "/EUHydro/EUHydro_RiverNetworkDatabase/MapServer",
+        description="European Environment Agency map server of the EU-Hydro rivers.",
+    )
+    overpass: str = dev(
+        "https://overpass-api.de/api/interpreter",
+        description="Overpass server of the OpenStreetMap waterways.",
+    )
+    brgm_maps: str = dev(
+        "https://infoterre.brgm.fr/telechargements/BDCharm50",
+        description="BRGM folder of the geological map archives.",
+    )
+    worldcover: str = dev(
+        "https://esa-worldcover.s3.eu-central-1.amazonaws.com",
+        description="Store of the ESA WorldCover land cover tiles.",
+    )
+    shom_tides: str = dev(
+        "https://services.data.shom.fr/maregraphie",
+        description="SHOM service of the tide gauges.",
+    )
+
+    @model_validator(mode="after")
+    def _guarded(self) -> ServiceAddresses:
+        """A service address is an https URL without a password or a signature in it."""
+        for name, url in self:
+            try:
+                guard_url(Call.local("."), url, resolve_dns=False)
+            except ConfigError as error:
+                raise ValueError(f"{name}: {error.message}") from error
+        return self
+
+
+class NetworkNumbers(Numbers):
+    """[data.network] how the data sources use the network. No number here changes a result.
+
+    A project file may make a wait or a download shorter than the call allows, never longer.
+    """
+
+    answer_time_limit: float = expert(
+        30.0,
+        gt=0,
+        le=3600,
+        unit="s",
+        description="Longest wait for one request that has no limit of its own below, such as "
+        "a download. Raise it on a slow connection.",
+    )
+    station_time_limit: float = expert(
+        60.0,
+        gt=0,
+        le=3600,
+        unit="s",
+        description="Longest wait for one request to Hub'Eau or to the SHOM.",
+    )
+    climate_time_limit: float = expert(
+        120.0,
+        gt=0,
+        le=3600,
+        unit="s",
+        description="Longest wait for the SIM2 climate cube. A long period over a large box "
+        "takes longer.",
+    )
+    crossing_time_limit: float = expert(
+        120.0,
+        gt=0,
+        le=3600,
+        unit="s",
+        description="Longest wait for one request of roads, railways or obstacles to flow.",
+    )
+    river_time_limit: float = expert(
+        300.0,
+        gt=0,
+        le=3600,
+        unit="s",
+        description="Longest wait for one request of a river network (BD Topage, EU-Hydro, "
+        "OpenStreetMap).",
+    )
+    retries: int = expert(
+        4,
+        ge=0,
+        le=10,
+        description="New tries after a request that failed, or that the server asks to repeat.",
+    )
+    retry_wait: float = dev(
+        0.5,
+        ge=0,
+        le=60,
+        unit="s",
+        description="Wait before the first new try when the server names none. It doubles at "
+        "each try.",
+    )
+    longest_retry_wait: float = dev(
+        30.0,
+        ge=0,
+        le=300,
+        unit="s",
+        description="No wait between two tries is longer, the one a server asks included.",
+    )
+    retry_spread: float = dev(
+        0.25,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Random share added to a wait, so that many runs do not come back to a "
+        "server at the same moment.",
+    )
+    redirects: int = dev(
+        5,
+        ge=0,
+        le=20,
+        description="Redirections followed from one address before the request is refused.",
+    )
+    largest_download: int | None = expert(
+        None,
+        gt=0,
+        unit="bytes",
+        unset="the limit of the call",
+        examples=[500_000_000],
+        description="Largest file one download may write. The limit of the call still holds "
+        "when this number is larger, 2 GiB unless the command line says another.",
+    )
+    shared_download_wait: float = expert(
+        3600.0,
+        gt=0,
+        le=86400,
+        unit="s",
+        description="Longest wait for another process that is downloading the same data.",
+    )
+    request_pause: float = dev(
+        0.5,
+        ge=0,
+        le=60,
+        unit="s",
+        description="Pause between the parts of a long discharge series, which Hub'Eau asks for.",
+    )
+    page_records: int = dev(
+        1000,
+        ge=1,
+        le=20_000,
+        description="Records asked in one page of the ONDE flow states. Every page is read.",
+    )
+    empty_pages: int = dev(
+        3,
+        ge=1,
+        le=100,
+        description="Empty pages in a row after which the reading of a vector service stops. "
+        "A count short of the announced one is then refused.",
+    )
+    most_features: int = dev(
+        2_000_000,
+        ge=1,
+        description="EU-Hydro is refused past this number of features, so that a server which "
+        "repeats its pages cannot keep a run going for ever.",
+    )
+    tile_pixels: int = dev(
+        2500,
+        ge=64,
+        le=5000,
+        unit="pixels",
+        description="Side of one RGE ALTI tile asked to the IGN. A larger tile means fewer "
+        "requests.",
+    )
+    tile_attempts: int = dev(
+        2,
+        ge=1,
+        le=10,
+        description="Times an RGE ALTI tile that cannot be read is asked.",
+    )
+    tile_origin_tolerance: float = dev(
+        1e-6,
+        ge=0,
+        le=1,
+        unit="m",
+        description="An RGE ALTI tile whose origin differs more than this from the one asked is "
+        "refused.",
+    )
+    listing_entries: int = dev(
+        50,
+        ge=1,
+        le=1000,
+        description="Entries asked of the Geoplateforme list of the BD ALTI archives of one "
+        "department.",
+    )
+    station_request_days: int = dev(
+        20_000,
+        ge=1,
+        le=20_000,
+        unit="days",
+        description="Days of discharge asked in one request. A longer period is cut in parts. "
+        "Hub'Eau gives at most 20 000 values at once.",
+    )
+    sea_level_request_days: int = dev(
+        31,
+        ge=1,
+        le=31,
+        unit="days",
+        description="Days of sea level asked to the SHOM in one request.",
+    )
+    addresses: ServiceAddresses = dev(
+        ServiceAddresses(), description="Where each web service of the data sources answers."
+    )
+
+
+def network_of(call: Call) -> NetworkNumbers:
+    """[data.network] of the run, its defaults for a call a script made."""
+    return NetworkNumbers() if call.network is None else call.network
+
+
+def _time_limit(call: Call, asked: float) -> float:
+    """The wait for one request: the one asked, never past the one of the call."""
+    limit = call.bounds.timeout_s
+    return asked if limit is None else min(asked, limit)
+
+
+def _delay(attempt: int, retry_after: str | None, network: NetworkNumbers) -> float:
     """The wait before the next try: the one the server asked, else an exponential backoff."""
     if retry_after:
         text = retry_after.strip()
@@ -144,9 +396,9 @@ def _delay(attempt: int, retry_after: str | None, backoff: float) -> float:
                 when = None
             seconds = None if when is None else max(0.0, when.timestamp() - time.time())
         if seconds is not None and seconds >= 0:
-            return min(seconds, BACKOFF_CAP_S)
-    base = min(BACKOFF_CAP_S, backoff * 2**attempt)
-    return base + random.SystemRandom().uniform(0, base * 0.25)
+            return min(seconds, network.longest_retry_wait)
+    base = min(network.longest_retry_wait, network.retry_wait * 2**attempt)
+    return base + random.SystemRandom().uniform(0, base * network.retry_spread)
 
 
 def _session() -> Any:
@@ -157,10 +409,12 @@ def _session() -> Any:
     return session
 
 
-def _once(session: Any, call: Call, method: str, url: str, kw: dict, backoff: float, retries: int):
-    """One request with its retries and its backoff."""
+def _once(session: Any, call: Call, method: str, url: str, kw: dict):
+    """One request with its retries, each after a longer wait."""
     import requests
 
+    network = network_of(call)
+    retries = network.retries
     for attempt in range(retries + 1):
         try:
             resp = session.request(method, url, allow_redirects=False, **kw)
@@ -171,10 +425,10 @@ def _once(session: Any, call: Call, method: str, url: str, kw: dict, backoff: fl
                     "Check the connection and try again",
                     code="E205",
                 ) from error
-            time.sleep(_delay(attempt, None, backoff))
+            time.sleep(_delay(attempt, None, network))
             continue
         if resp.status_code in RETRY_STATUSES and attempt < retries:
-            delay = _delay(attempt, resp.headers.get("Retry-After"), backoff)
+            delay = _delay(attempt, resp.headers.get("Retry-After"), network)
             resp.close()
             time.sleep(delay)
             continue
@@ -191,8 +445,6 @@ def _send(
     pinned: bool = False,
     follow: bool = True,
     redirected: bool = False,
-    backoff: float = BACKOFF_S,
-    retries: int = RETRIES,
     timeout: float | None = None,
     **kw: Any,
 ):
@@ -201,17 +453,19 @@ def _send(
     `redirected` says that a server gave this URL: it may then carry the signature of a store.
     """
     guard_url(call, url, pinned=pinned, check_signatures=not redirected)
-    kw["timeout"] = timeout if timeout is not None else call.bounds.timeout_s
+    network = network_of(call)
+    kw["timeout"] = _time_limit(call, network.answer_time_limit if timeout is None else timeout)
     current = url
-    for hop in range(MAX_HOPS + 1):
-        resp = _once(session, call, method, current, kw, backoff, retries)
+    for hop in range(network.redirects + 1):
+        resp = _once(session, call, method, current, kw)
         target = resp.headers.get("Location")
         if not (follow and resp.status_code in REDIRECT_STATUSES and target):
             return resp
-        if hop >= MAX_HOPS:
+        if hop >= network.redirects:
             resp.close()
             raise DataError(
-                f"HTTP {method} {url} exceeded {MAX_HOPS} redirects. Check the URL", code="E205"
+                f"HTTP {method} {url} exceeded {network.redirects} redirects. Check the URL",
+                code="E205",
             )
         resp.close()
         current = urljoin(current, target)
@@ -227,7 +481,6 @@ def get(
     *,
     headers: dict[str, str] | None = None,
     timeout: float | None = None,
-    backoff: float = BACKOFF_S,
 ):
     """GET a URL and return the response, whatever its status, with its body read."""
     session = _session()
@@ -240,16 +493,15 @@ def get(
             params=params,
             headers=headers,
             timeout=timeout,
-            backoff=backoff,
         )
     finally:
         session.close()
 
 
-def _json(session: Any, call: Call, url: str, params, timeout, backoff):
+def _json(session: Any, call: Call, url: str, params, timeout):
     import requests
 
-    resp = _send(session, call, "GET", url, params=params, timeout=timeout, backoff=backoff)
+    resp = _send(session, call, "GET", url, params=params, timeout=timeout)
     try:
         if resp.status_code == 404:
             return None
@@ -273,12 +525,11 @@ def get_json(
     params: dict[str, Any] | None = None,
     *,
     timeout: float | None = None,
-    backoff: float = BACKOFF_S,
 ):
     """GET a JSON document. None on a 404 and only on a 404: any other failure raises E204."""
     session = _session()
     try:
-        return _json(session, call, url, params, timeout, backoff)
+        return _json(session, call, url, params, timeout)
     except DataError as error:
         if error.code == "E205":  # the transport gave up: the service refused
             raise DataError(f"HTTP GET {url} failed: {error.message}", code="E204") from error
@@ -292,20 +543,20 @@ def pages(
     url: str,
     params: dict[str, Any] | None = None,
     *,
-    size: int = 1000,
+    size: int | None = None,
     data_key: str = "data",
     count_key: str = "count",
     timeout: float | None = None,
-    backoff: float = BACKOFF_S,
 ) -> list[dict]:
     """Collect every record of a paged JSON endpoint (`size` and `page` from 1, ONDE style)."""
+    size = network_of(call).page_records if size is None else size
     query = {**(params or {}), "size": size, "page": 1}
     records: list[dict] = []
     last = 1
     session = _session()
     try:
         while query["page"] <= last:
-            payload = _json(session, call, url, dict(query), timeout, backoff)
+            payload = _json(session, call, url, dict(query), timeout)
             if payload is None:
                 break
             found = payload.get(data_key, [])
@@ -327,13 +578,14 @@ def _disposition_name(header: str | None) -> str | None:
     return PurePosixPath(name.replace("\\", "/")).name or None if name else None
 
 
-def resolve(call: Call, url: str, *, pinned: bool = False, backoff: float = BACKOFF_S) -> Resolved:
+def resolve(call: Call, url: str, *, pinned: bool = False) -> Resolved:
     """Follow the redirects of a HEAD request, the guards at every hop, and keep its headers."""
     session = _session()
     try:
         guard_url(call, url, pinned=pinned)
         current, etag, modified, length = url, None, None, None
-        for hop in range(MAX_HOPS + 1):
+        redirects = network_of(call).redirects
+        for hop in range(redirects + 1):
             resp = _send(
                 session,
                 call,
@@ -342,7 +594,6 @@ def resolve(call: Call, url: str, *, pinned: bool = False, backoff: float = BACK
                 pinned=pinned,
                 follow=False,
                 redirected=hop > 0,
-                backoff=backoff,
             )
             etag = resp.headers.get("ETag") or etag
             modified = resp.headers.get("Last-Modified") or modified
@@ -352,26 +603,27 @@ def resolve(call: Call, url: str, *, pinned: bool = False, backoff: float = BACK
             resp.close()
             if resp.status_code not in REDIRECT_STATUSES or not target:
                 return Resolved(current, etag, modified, length)
-            if hop >= MAX_HOPS:
+            if hop >= redirects:
                 break
             current = urljoin(current, target)
             guard_url(call, current, pinned=pinned, check_signatures=False)
         raise DataError(
-            f"too many redirects for {url} (more than {MAX_HOPS}). Check the URL", code="E205"
+            f"too many redirects for {url} (more than {redirects}). Check the URL", code="E205"
         )
     finally:
         session.close()
 
 
-def download(
-    call: Call, url: str, path: Path | str, sha256: str | None = None, *, backoff: float = BACKOFF_S
-) -> Fetched:
+def download(call: Call, url: str, path: Path | str, sha256: str | None = None) -> Fetched:
     """Download a URL to `path`: atomic, under the byte ceiling, and checked against `sha256`."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    final = resolve(call, url, pinned=bool(sha256), backoff=backoff)
+    final = resolve(call, url, pinned=bool(sha256))
     partial = target.with_name(f".{target.name}.{os.getpid()}.part")
     ceiling = call.bounds.max_download_bytes
+    asked = network_of(call).largest_download
+    if asked is not None:
+        ceiling = min(ceiling, asked)
     session = _session()
     try:
         resp = _send(
@@ -383,7 +635,6 @@ def download(
             follow=False,
             redirected=final.url != url,
             stream=True,
-            backoff=backoff,
         )
         try:
             if not 200 <= resp.status_code < 300:
@@ -399,8 +650,9 @@ def download(
                         total += len(chunk)
                         if total > ceiling:
                             raise ConfigError(
-                                f"download of {url} exceeded the byte ceiling ({ceiling} bytes) of the call. "
-                                "Raise max_download_bytes in the bounds",
+                                f"download of {url} exceeded the byte ceiling ({ceiling} bytes). "
+                                "Raise [data.network] largest_download, or max_download_bytes "
+                                "in the bounds of the call",
                                 code="E107",
                             )
                         sink.write(chunk)

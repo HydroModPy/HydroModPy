@@ -116,12 +116,11 @@ def notch(
         bed_reach=bed_reach_m,
         max_depth=max_depth_m,
         snap_radius=snap_radius_m,
+        plan_passes=max_passes,
     )
     channel = Channel(valley.streams, valley.d8, valley.acc, valley.network, 0.0)
     report = NotchReport(parameters={})
-    out, _ = notch_array(
-        valley.dem, -9999.0, TRANSFORM, channel, crossings, options, report, lakes, max_passes
-    )
+    out, _ = notch_array(valley.dem, -9999.0, TRANSFORM, channel, crossings, options, report, lakes)
     return out, report
 
 

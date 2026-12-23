@@ -84,7 +84,7 @@ def test_a_memory_that_is_no_memory_is_refused():
 
 
 def test_cases_and_a_design_are_two_ways_to_write_the_cases():
-    with pytest.raises(ValidationError, match="keep one of them"):
+    with pytest.raises(ValidationError, match="cases and design say the same thing, keep one"):
         SitesOptions(table="sites.csv", cases={"low": {}}, design={"n": 2})
 
 

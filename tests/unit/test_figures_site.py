@@ -18,6 +18,7 @@ from hydromodpy.data.geology import GeologyLoaded
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DisplayError
 from hydromodpy.figures import site as sf
+from hydromodpy.figures import theme
 from hydromodpy.runs.run import Run
 from hydromodpy.terrain.dem import SyntheticDomain, synthetic_site
 
@@ -353,8 +354,6 @@ def raster_geology(codes, labels, shape=(20, 20), cell=50.0):
 def test_the_raster_geology_has_one_colour_per_class_and_no_data_only_for_no_data(site):
     from matplotlib.colors import to_rgba
 
-    from hydromodpy.figures import theme
-
     codes = np.where(np.arange(20)[None, :] < 10, 1, 2)  # 1 left, 2 right, on 20 x 20 pixels
     codes[0, 0] = 0  # a pixel with no class
     fig = sf.site_map(
@@ -363,13 +362,13 @@ def test_the_raster_geology_has_one_colour_per_class_and_no_data_only_for_no_dat
     drawn = fig.axes[0].images[0]
     assert drawn.get_interpolation() == "nearest"  # bilinear would invent classes at edges
     assert drawn.cmap.N == 2  # one colour per class, whatever their number
-    assert list(drawn.cmap.colors) == list(theme.SERIES_COLOURS[:2])
+    assert list(drawn.cmap.colors) == list(theme.Style().series_colours[:2])
     assert len(drawn.norm.boundaries) == 3  # two bins, one per class
     assert to_rgba(drawn.cmap(drawn.norm(1.0))) == to_rgba(
-        theme.SERIES_COLOURS[0]
+        theme.Style().series_colours[0]
     )  # class 1 keeps its colour
     assert to_rgba(drawn.cmap.get_bad()) == to_rgba(
-        theme.COLOURS["no_data"]
+        theme.Style().colours.no_data
     )  # no-data for no-data only
     labels = [t.get_text() for t in fig.legends[0].get_texts()]
     assert labels == ["Sand", "Clay"]
@@ -378,14 +377,12 @@ def test_the_raster_geology_has_one_colour_per_class_and_no_data_only_for_no_dat
 def test_the_raster_geology_with_one_class_draws_it_not_the_no_data_colour(site):
     from matplotlib.colors import to_rgba
 
-    from hydromodpy.figures import theme
-
     codes = np.full((20, 20), 5.0)
     codes[0, :] = 0
     fig = sf.site_map(site, {"geology": raster_geology(codes, {"5": "Granite"})}, show="geology")
     drawn = fig.axes[0].images[0]
-    assert drawn.cmap.N == 1 and drawn.cmap.colors == [theme.SERIES_COLOURS[0]]
-    assert to_rgba(drawn.cmap(drawn.norm(5.0))) == to_rgba(theme.SERIES_COLOURS[0])
+    assert drawn.cmap.N == 1 and drawn.cmap.colors == [theme.Style().series_colours[0]]
+    assert to_rgba(drawn.cmap(drawn.norm(5.0))) == to_rgba(theme.Style().series_colours[0])
     assert [t.get_text() for t in fig.legends[0].get_texts()] == ["Granite"]
 
 
@@ -393,8 +390,6 @@ def test_the_vector_geology_draws_each_polygon_with_its_holes(site):
     import geopandas as gpd
     from matplotlib.colors import to_rgba
     from shapely.geometry import box
-
-    from hydromodpy.figures import theme
 
     holed = box(0, 0, 1000, 1000).difference(box(400, 400, 600, 600))  # Sand with a hole
     frame = gpd.GeoDataFrame(
@@ -410,8 +405,8 @@ def test_the_vector_geology_draws_each_polygon_with_its_holes(site):
     assert len(ax.patches) == 2  # one PathPatch per polygon, not one flat fill per unit
     small, big = sorted(ax.patches, key=lambda p: len(p.get_path().vertices))
     assert len(big.get_path().vertices) == 10  # 5 points of the exterior ring + 5 of the hole
-    assert to_rgba(big.get_facecolor()) == to_rgba(theme.SERIES_COLOURS[0])
-    assert to_rgba(small.get_facecolor()) == to_rgba(theme.SERIES_COLOURS[1])
+    assert to_rgba(big.get_facecolor()) == to_rgba(theme.Style().series_colours[0])
+    assert to_rgba(small.get_facecolor()) == to_rgba(theme.Style().series_colours[1])
     assert [t.get_text() for t in fig.legends[0].get_texts()] == ["Sand", "Clay"]
 
 
@@ -427,14 +422,14 @@ def test_the_card_geology_reads_the_vector_shares(site, data):
     data["geology"] = GeologyLoaded(
         "geology", features=frame, code_field="zone", values={"1": "Sand", "2": "Clay"}
     )
-    value = dict(sf._card_rows(site, data))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
     assert "Sand 60 %" in value and "Clay 40 %" in value  # the shares of the catchment
 
 
 def test_the_card_geology_reads_the_raster_classes_too(site, data):
     codes = np.where(np.arange(20)[None, :] < 12, 1, 2)  # 240 pixels of 1, 160 of 2
     data["geology"] = raster_geology(codes, {"1": "Sand", "2": "Clay"})
-    value = dict(sf._card_rows(site, data))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
     assert "Sand 60 %" in value and "Clay 40 %" in value  # the class counts inside the outline
 
 
@@ -450,7 +445,7 @@ def test_the_card_wraps_long_names_and_says_how_many_units_are_left_out(site, da
         {"zone": [str(i + 1) for i in range(6)]}, geometry=zones, crs="EPSG:2154"
     )
     data["geology"] = GeologyLoaded("geology", features=frame, code_field="zone", values=labels)
-    value = dict(sf._card_rows(site, data))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
     lines = value.split("\n")
     assert len(lines) > 4  # each unit wraps on its own line(s), the value does not run off
     assert any("and 2 more units" in line for line in lines)  # the units left out are counted
@@ -458,7 +453,7 @@ def test_the_card_wraps_long_names_and_says_how_many_units_are_left_out(site, da
 
 
 def test_the_card_numbers_are_the_hand_worked_ones(site, data):
-    rows = dict(sf._card_rows(site, data))
+    rows = dict(sf._card_rows(site, data, sf.OverviewFigures()))
     assert rows["Area"] == "1.00 km²"  # the 1000 m x 1000 m watershed
     assert rows["Altitude"] == "20 to 25 m"  # the plane of the synthetic DEM
     assert rows["Mean slope"] == "0.5 %"  # 5 m over 1000 m
@@ -478,7 +473,7 @@ def test_the_card_counts_a_stream_line_once(site, data):
         crs="EPSG:2154",
     )
     data["hydrography"] = Loaded("hydrography", features=lines)
-    rows = dict(sf._card_rows(site, data))
+    rows = dict(sf._card_rows(site, data, sf.OverviewFigures()))
     assert rows["Stream length"] == "1.6 km"  # the union, 2 x 800 m, not the sum 2.4 km
     assert rows["Drainage density"] == "1.60 km/km²"
 
@@ -613,7 +608,8 @@ def test_the_intermittence_dots_carry_the_state_of_each_visit(site, data):
     offsets = coll.get_offsets()
     assert np.allclose(offsets[:, 0], date2num(pd.to_datetime(STAMPS)))  # x is the visit date
     assert np.allclose(offsets[:, 1], values)  # y is the state of the visit
-    colours = {code: to_rgba(colour) for code, _label, colour in sf.ONDE_STATES}
+    named = theme.Style().colours
+    colours = {code: to_rgba(getattr(named, key)) for code, _label, key in sf.ONDE_STATES}
     for point, value in enumerate(values):
         assert to_rgba(coll.get_facecolors()[point]) == colours[int(value)]
 
@@ -632,11 +628,11 @@ def test_the_card_table_gets_the_height_its_rows_need(site, data):
     wide = dataclasses.replace(base, name="wide", polygons={"watershed": base.outline})
     for one in (site, wide):  # a square domain and a wide one
         fig = sf.site_card(one, data)
-        rows = sf._card_rows(one, data)
+        rows = sf._card_rows(one, data, sf.OverviewFigures())
         card_ax = next(ax for ax in fig.axes if len(ax.texts) > 3)
         fig.draw_without_rendering()
         height_in = card_ax.get_position().height * fig.get_size_inches()[1]
-        assert height_in >= 0.85 * sf.CARD_ROW_IN * sf._n_lines(rows)
+        assert height_in >= 0.85 * theme.Style().card_row_height * sf._n_lines(rows)
 
 
 def test_every_option_of_the_site_figures_carries_a_sentence():
@@ -690,14 +686,13 @@ def test_the_id_card_draws_the_lakes(scratch):
     from matplotlib.collections import PolyCollection
     from matplotlib.colors import to_rgba
 
-    from hydromodpy.figures import theme
     from tests.unit.test_derive import make_derive_run
 
     run = make_derive_run(scratch)  # open_water on cell 11
     fig = sf.id_card(run)
     assert any(
         isinstance(coll, PolyCollection)
-        and np.allclose(coll.get_facecolor()[0], to_rgba(theme.COLOURS["lake"]))
+        and np.allclose(coll.get_facecolor()[0], to_rgba(theme.Style().colours.lake))
         for coll in fig.axes[0].collections
     )
 

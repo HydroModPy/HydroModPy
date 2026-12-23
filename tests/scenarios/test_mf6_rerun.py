@@ -20,7 +20,7 @@ import pytest
 from hydromodpy.errors import SolverError
 from hydromodpy.model import changed
 from hydromodpy.model.boundaries import Drain
-from hydromodpy.model.initial import CyclicStart, SteadyStart
+from hydromodpy.model.initial import CyclicSpinupStrategy, CyclicStart, SteadyStart
 from hydromodpy.model.wells import Well
 from hydromodpy.pipeline.prepare import prepare, solver_of
 from hydromodpy.solvers import LABEL_FIELDS, solve
@@ -163,7 +163,9 @@ def test_a_rerun_of_one_change_gives_a_new_build_bit_for_bit(
     npf = again.native["gwf"].get_package("NPF").filename
     disv = again.native["gwf"].get_package("DISV").filename
     moved = changed(old.model, other) - LABEL_FIELDS
-    for pname in rerun.changed_packages(other, moved):  # each rewritten input broke its link
+    for pname in rerun.changed_packages(
+        other, moved, options
+    ):  # each rewritten input broke its link
         name = again.native["gwf"].get_package(pname).filename
         assert not (again.folder / name).samefile(old.folder / name)
     assert npf  # the package names above resolve
@@ -256,7 +258,7 @@ def test_a_change_the_rerun_cannot_hold_needs_a_build(base):
         {"K22": model.K * 0.5},
         {"angles": tilted},
         {"K_over_Kv": 2.0},
-        {"initial": CyclicStart()},
+        {"initial": CyclicStart(CyclicSpinupStrategy(4, 0.01))},
         {"recharge": per_cell},  # by cell instead of uniform
         {"recharge": None},
         {"boundaries": (dataclasses.replace(drain, elevation=drain.elevation + 1.0),)},

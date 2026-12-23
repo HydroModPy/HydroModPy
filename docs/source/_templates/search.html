@@ -24,6 +24,12 @@
       <pagefind-config bundle-path="./"></pagefind-config>
       <pagefind-input placeholder="Search the documentation" autofocus></pagefind-input>
       <pagefind-filter-dropdown filter="door" label="Door"></pagefind-filter-dropdown>
+      {#- The keys of a project file come first, ranked as on the page of the parameters. #}
+      <section class="hmp-found-keys" id="hmp-found-keys" hidden>
+        <h2>Keys of a project file</h2>
+        <ol class="hmp-results"></ol>
+        <p><a href="{{ pathto('reference/parameters/index') }}">All the keys</a></p>
+      </section>
       <pagefind-summary></pagefind-summary>
       <pagefind-results></pagefind-results>
     </div>
@@ -51,7 +57,20 @@
   </style>
   <script type="module" src="{{ pathto('pagefind/pagefind-component-ui.js', 1) }}"></script>
   <script type="module">
+    import { find, prepare, resultOf } from "./{{ pathto('_static/js/hmp-keys.js', 1) }}";
     const box = document.getElementById("hmp-search");
+    const keys = document.getElementById("hmp-found-keys");
+    const root = document.documentElement.dataset.content_root || "./";
+    const records = fetch(root + "_static/keys.json").then((r) => r.json()).then(prepare);
+    const showKeys = async (term) => {
+      const found = find(await records, term || "");
+      const best = found.slice(0, 5);
+      keys.hidden = best.length === 0;
+      keys.querySelector("ol").replaceChildren(...best.map((record) => resultOf(record, root)));
+      const all = keys.querySelector("a");
+      all.textContent = found.length > 5 ? `All ${found.length} keys` : "All the keys";
+      all.search = "?q=" + encodeURIComponent(term || "");
+    };
     // The components read their dark colors from data-pf-theme; the theme
     // keeps its mode on <html data-theme>.
     const follow = () => {
@@ -88,7 +107,9 @@
       // lists them all before the page that explains a calibration.
       instance.pagefindOptions.ranking = { metaWeights: { title: 0.25 } };
       if (query) instance.triggerSearch(query);
+      instance.on("search", (term) => showKeys(term));
     }
+    if (query) showKeys(query);
     if (query) {
       requestAnimationFrame(() => {
         const input = box.querySelector("pagefind-input input");

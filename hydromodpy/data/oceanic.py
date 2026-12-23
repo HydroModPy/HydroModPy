@@ -21,7 +21,7 @@ from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert
 from hydromodpy.units import Length
 
 from . import http
@@ -40,38 +40,48 @@ from .source import (
 )
 from .stations import haversine_km
 
-API_BASE = "https://services.data.shom.fr/maregraphie"
-CHUNK_DAYS = 31
-
 
 class SeaLevelFile(FileOptions):
     """A folder of sea level chronicles with their location file, or one chronicle."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="Folder of chronicles and its location file, or one .csv.")
+    path: Path = Field(
+        examples=["data:sea_level"],
+        description="Folder of chronicles and its location file, or one .csv.",
+    )
 
 
 class SeaLevelConstant(Options):
     """A fixed mean sea level over the whole run."""
 
     source: Literal["constant"] = "constant"
-    value: Length = Field(description="Mean sea level in m.")
+    value: Length = Field(
+        examples=[0.0],
+        description="Mean sea level above the vertical reference, the same every day.",
+    )
 
 
 class SeaLevelShom(StationSearch):
     """The hourly sea level of a SHOM tide gauge, in m above the vertical reference."""
 
     source: Literal["shom"] = "shom"
-    require_observations: bool = Field(True, description="Refuse a gauge that answers nothing.")
+    require_observations: bool = expert(
+        True, description="Refuse the run when a tide gauge has no value over the period."
+    )
 
 
 class SeaLevelData(Window):
-    """[data.sea_level]"""
+    """[data.sea_level] the level of the sea at the coast."""
 
     variable: ClassVar[str] = "sea_level"
     sources: list[
         Annotated[SeaLevelFile | SeaLevelConstant | SeaLevelShom, Field(discriminator="source")]
-    ] = Field(min_length=1, description="At least one sea level source.")
+    ] = Field(
+        min_length=1,
+        examples=[[{"source": "shom"}]],
+        description="Where the sea level comes from: a tide gauge of the SHOM, files or a "
+        "constant.",
+    )
 
 
 # -- constant -------------------------------------------------------------------------------
@@ -117,10 +127,17 @@ def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
 # -- SHOM -----------------------------------------------------------------------------------
 
 
+def _get(call: Call, path: str):
+    """The answer of one request to the SHOM service, `path` under its address."""
+    network = http.network_of(call)
+    url = f"{network.addresses.shom_tides}/{path}"
+    return http.get_json(call, url, timeout=network.station_time_limit)
+
+
 def _gauges(call: Call):
     import pandas as pd
 
-    found = http.get_json(call, f"{API_BASE}/service/tidegauges", timeout=60.0)
+    found = _get(call, "service/tidegauges")
     return pd.DataFrame(found if found is not None else [])
 
 
@@ -149,21 +166,22 @@ def _find_nearest(gauges, *, lat: float, lon: float, radius_km: float | None) ->
 
 
 def _download(call: Call, gauge: str, start: datetime, end: datetime):
-    """The hourly series of a gauge in windows of 31 days, shifted to the vertical reference."""
+    """The hourly series of a gauge in parts of `sea_level_request_days`, on the vertical reference."""
     import pandas as pd
 
-    info = http.get_json(call, f"{API_BASE}/service/completetidegauge/{gauge}", timeout=60.0)
+    info = _get(call, f"service/completetidegauge/{gauge}")
+    days = http.network_of(call).sea_level_request_days
     zh_ref = float(info["verticalRef"]["zh_ref"])
     chunks = []
     current = start
     while current <= end:
-        chunk_end = min(current + timedelta(days=CHUNK_DAYS - 1), end)
-        url = (
-            f"{API_BASE}/observation/json/{gauge}?sources=3"
+        chunk_end = min(current + timedelta(days=days - 1), end)
+        query = (
+            f"observation/json/{gauge}?sources=3"
             f"&dtStart={current:%Y-%m-%d}T00%3A00%3A00Z"
             f"&dtEnd={chunk_end:%Y-%m-%d}T23%3A00%3A00Z&interval=60"
         )
-        data = (http.get_json(call, url, timeout=60.0) or {}).get("data", [])
+        data = (_get(call, query) or {}).get("data", [])
         if data:
             chunks.append(pd.DataFrame(data).reindex(columns=["timestamp", "value"]))
         current = chunk_end + timedelta(days=1)

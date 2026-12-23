@@ -55,7 +55,7 @@ from hydromodpy.model.climate import (
     stations_on_cells,
     uniform_grid,
 )
-from hydromodpy.model.column import DEFAULT_THICKNESS_M, Column, top_active_layer
+from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.descent import Descent, closed_depressions, descent_of
 from hydromodpy.model.initial import PriorState, initial_of
 from hydromodpy.model.lake_bed import LakeBed, carve_lake_bed
@@ -118,6 +118,7 @@ from hydromodpy.model.transfers import (
 from hydromodpy.model.wells import Well, build_wells
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.reaches import ReachRule, reach_traces
+from hydromodpy.terrain.routing import DescentNumbers
 from hydromodpy.time import TimeAxis
 from hydromodpy.units import to_si
 
@@ -215,6 +216,7 @@ def build(
     traces: dict | None = None,
     before: Model | None = None,
     soil: SoilProduct | None = None,
+    descent_numbers: DescentNumbers = DescentNumbers(),
 ) -> Model:
     """Assemble the `Model` of a site from the `[model]` section and the data of the run.
 
@@ -256,6 +258,7 @@ def build(
             site=site,
             extent=extent,
             spillway_seeds=spillways,
+            numbers=descent_numbers,
         )
 
     # 5. The streams, then the drains on the ground that is left, then the wells.
@@ -289,7 +292,8 @@ def build(
 
     thickness = None
     if options.bottom is None:
-        thickness = DEFAULT_THICKNESS_M if options.thickness is None else options.thickness.value
+        given_thickness = options.thickness is not None
+        thickness = options.thickness.value if given_thickness else options.assumed_thickness
     return frozen(
         Model(
             grid=grid,
@@ -417,6 +421,8 @@ def dig_the_lakes(given: Given, column: Column) -> tuple[Column, LakesOnMesh]:
         lines.polygons,
         wall_lines={name: wall.line for name, wall in lines.walls.items()},
         fill_enclosed={name: bool(lake.fill_enclosed_cells) for name, lake in options.items()},
+        footprints={name: lake.footprint for name, lake in options.items()},
+        layings={name: wall.options.laying for name, wall in lines.walls.items()},
     )
     column, beds = carve_lake_bed(
         column,
@@ -589,7 +595,11 @@ def traces_on_the_dem(given: Given, lakes: LakesOnMesh) -> dict:
     if any(k not in rasters for k in ("dem_stream_link_id_full", "dem_acc_cells")):
         return {}
     rules = {
-        name: ReachRule(min_slope=stream.min_slope, min_reach_length_m=stream.min_reach_length)
+        name: ReachRule(
+            min_slope=stream.min_slope,
+            min_reach_length_m=stream.min_reach_length,
+            max_gap_cells=stream.tolerances.longest_gap,
+        )
         for name, stream in given.options.streams.items()
         if not stream.reaches
     }
@@ -639,8 +649,10 @@ def climate_on_the_aquifer(
     record, on_cells = _records_or_cells(given, "recharge", rule)
     soil_runoff = unmet_etp = None
     if options.soil is not None:
-        balance = soil or soil_of(given.loaded, options.soil, time, given.site)
-        on_cells, unmet_etp, soil_runoff = _soil_on_cells(given, balance, rule.interpolation)
+        balance = soil or soil_of(
+            given.loaded, options.soil, time, given.site, options.weather_limits
+        )
+        on_cells, unmet_etp, soil_runoff = _soil_on_cells(given, balance, rule)
     rates = recharge_rates(
         rule,
         time,
@@ -650,6 +662,7 @@ def climate_on_the_aquifer(
         no_recharge=lakes.on_lake,
         folder=given.folder,
         policy=given.policy,
+        limits=options.weather_limits,
     )
     native = None
     if record is not None and options.soil is None:
@@ -665,7 +678,7 @@ def climate_on_the_aquifer(
             "[data] pet or [model.soil], or remove it",
             code="E102",
         )
-    if etp_options is not None:
+    if etp_options is not None and not no_rate:
         etp_record, etp_cells = _records_or_cells(given, "pet", etp_options)
         etp = etp_rates(etp_options, time, n, etp_record, etp_cells, given.folder, given.policy)
     open_water = lakes.on_lake.copy()
@@ -705,17 +718,24 @@ def _records_or_cells(given: Given, variable: str, options) -> tuple:
     if grids:
         label = f"[data.{variable}]"
         return None, grids_on_cells(
-            grids, time, grid, options.interpolation, policy=policy, peak_label=label
+            grids,
+            time,
+            grid,
+            options.interpolation,
+            policy=policy,
+            peak_label=label,
+            idw=options.idw,
+            limits=given.options.weather_limits,
         )
     if options.spread == "distributed" and item.records and not lumped:
         return None, stations_on_cells(
-            item.records, time, grid, options.interpolation, policy=policy
+            item.records, time, grid, options.interpolation, policy=policy, idw=options.idw
         )
     return item.records or None, None
 
 
 def _soil_on_cells(
-    given: Given, balance: SoilProduct, method
+    given: Given, balance: SoilProduct, rule: RechargeOptions
 ) -> tuple[np.ndarray, np.ndarray, Gridded]:
     """The recharge and the unmet ETP of the soil balance on the cells, and its gridded runoff."""
 
@@ -724,7 +744,12 @@ def _soil_on_cells(
 
     def on_cells(values: np.ndarray) -> np.ndarray:
         rates = grids_on_cells(
-            [gridded(values)], given.time, given.grid, method, policy=given.policy
+            [gridded(values)],
+            given.time,
+            given.grid,
+            rule.interpolation,
+            policy=given.policy,
+            idw=rule.idw,
         )
         return np.asarray(rates, dtype=float)
 
@@ -853,7 +878,9 @@ def lakes_and_walls(
     ]
     barriers = wall_rows(walls, grid, column, on_mesh.cells) + barrier_rows(lines, grid, column)
     sealed = {
-        name: sealed_pairs(grid, wall.line, on_mesh.cells.get(name, ()), wall.trace)
+        name: sealed_pairs(
+            grid, wall.line, on_mesh.cells.get(name, ()), wall.trace, wall.options.laying
+        )
         for name, wall in walls.items()
     }
     lakes = lake_records(

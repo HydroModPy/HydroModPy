@@ -187,7 +187,7 @@ wins. Gmsh does not give the same triangulation to the bit across builds.
 
 Gmsh reads a size as the length of an edge, so the engine multiplies each size it gives to Gmsh
 by a factor measured for the algorithm ({toml}`mesh.algorithm`): 1.62 for `delaunay`, 1.58 for
-`meshadapt` and 1.52 for `frontal`. A triangle then has an edge about 1.5 times longer than
+`meshadapt` and 1.52 for `frontal`. The key {toml}`mesh.triangle.edge_per_cell` gives another one. A triangle then has an edge about 1.5 times longer than
 {toml}`mesh.cell_size`, and the count follows $A_\Omega/\ell^2$ ({ref}`mesh-budget`). When the
 request has a size field, the planner also resamples the lines on it, because Gmsh keeps every
 vertex it receives. The corners of the barriers stay fixed vertices. With lines in the request,
@@ -230,7 +230,7 @@ $$
 $$ (eq-nonorthogonality)
 
 Over the edges shared by two cells, the code keeps the median, the 95th and 99th percentiles,
-the maximum and the share of angles above 30 degrees. The effect on the flux and the XT3D
+the maximum and the share of angles above {toml}`mesh.quality.skewed_angle`, 30 degrees. The effect on the flux and the XT3D
 trigger are on {doc}`solvers/xt3d-on-irregular-disv-meshes`. For example, the two triangles of
 a $2 \times 1$ rectangle cut along its diagonal have their centers at $(2/3, 1/3)$ and
 $(4/3, 2/3)$, so $\cos\varphi = 4/5$ and $\varphi \approx 36.9^\circ$. The four corners of the

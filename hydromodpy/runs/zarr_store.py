@@ -26,18 +26,15 @@ from hydromodpy.io import write_parquet
 from hydromodpy.options import Options
 from hydromodpy.store import (
     FORMAT,
-    KEPT_MANTISSA_BITS,
     TABLES,
     Precision,
+    StorageOptions,
     arrow_schema,
     check_field,
     conform,
     mask_sentinels,
     stored,
 )
-
-CHUNK_BYTES = 1 << 20
-"""Target size of a chunk of a time-varying field."""
 
 TIME_ATTRS = {
     "units": "seconds since 1970-01-01T00:00:00Z",
@@ -78,16 +75,44 @@ QUANTIZATION_ATTRS = {
 class Study(Options):
     """[study] ACDD-1.3 discovery metadata attached to the run store."""
 
-    title: str | None = OptionField(None, description="Short title of the modelling study.")
-    objective: str | None = OptionField(None, description="Scientific summary of the study.")
-    site: str | None = OptionField(None, description="Name of the place, as people write it.")
-    reference: str | None = OptionField(None, description="Page or paper that describes the site.")
-    keywords: list[str] = OptionField(default_factory=list, description="Words to find it by.")
-    creators: list[str] = OptionField(default_factory=list, description="Authors of the study.")
-    contact: str | None = OptionField(None, description="Contact email or address.")
-    license: str | None = OptionField(None, description="License identifier or URL.")
-    doi: str | None = OptionField(None, description="Digital Object Identifier of the study.")
-    attribution: str | None = OptionField(None, description="Funding or data acknowledgement.")
+    title: str | None = OptionField(
+        None, description="Short title of the study.", examples=["Drying of the upper Nançon"]
+    )
+    objective: str | None = OptionField(
+        None,
+        description="What the study looks for, in a few sentences.",
+        examples=["Find how far the streams dry in summer."],
+    )
+    site: str | None = OptionField(
+        None, description="Name of the place, as people write it.", examples=["Nançon at Lécousse"]
+    )
+    reference: str | None = OptionField(
+        None,
+        description="Page or paper that describes the site.",
+        examples=["https://doi.org/10.5194/hess-30-5571-2026"],
+    )
+    keywords: list[str] = OptionField(
+        default_factory=list,
+        description="Words to find the run by.",
+        examples=[["groundwater", "low flow"]],
+    )
+    creators: list[str] = OptionField(
+        default_factory=list, description="Authors of the study.", examples=[["Ada Rivière"]]
+    )
+    contact: str | None = OptionField(
+        None, description="Where to write to the authors.", examples=["name@university.org"]
+    )
+    license: str | None = OptionField(
+        None, description="License of the results, by its name or its page.", examples=["CC-BY-4.0"]
+    )
+    doi: str | None = OptionField(
+        None, description="DOI of the study.", examples=["10.5281/zenodo.1234567"]
+    )
+    attribution: str | None = OptionField(
+        None,
+        description="Who paid for the study, and who gave the data.",
+        examples=["Records of Hub'Eau, relief of the IGN"],
+    )
 
 
 def acdd_attributes(study: Study | None, run_id: str) -> dict[str, object]:
@@ -130,21 +155,21 @@ def _clean_attrs(attrs: dict[str, object]) -> dict[str, object]:
     return out
 
 
-def chunks(shape: tuple[int, ...], itemsize: int) -> tuple[int, ...]:
-    """Chunks of about 1 MiB: whole time steps when one fits, else a slice of cells."""
+def chunks(shape: tuple[int, ...], itemsize: int, chunk_bytes: int) -> tuple[int, ...]:
+    """Chunks of about `chunk_bytes`: whole time steps when one fits, else a slice of cells."""
     n_t, rest = shape[0], tuple(max(1, size) for size in shape[1:])
     per_step = int(np.prod(rest)) * itemsize
-    if per_step <= CHUNK_BYTES:
-        return (max(1, min(n_t, CHUNK_BYTES // max(per_step, 1))), *rest)
+    if per_step <= chunk_bytes:
+        return (max(1, min(n_t, chunk_bytes // max(per_step, 1))), *rest)
     inner = int(np.prod(rest[:-1])) * itemsize
-    return (1, *rest[:-1], max(1, CHUNK_BYTES // inner))
+    return (1, *rest[:-1], max(1, chunk_bytes // inner))
 
 
-def blosc():
+def blosc(level: int):
     """The codec of a time-varying field: Blosc zstd, bit shuffle, no fixed block size."""
     from zarr.codecs import BloscCodec
 
-    return BloscCodec(cname="zstd", clevel=5, shuffle="bitshuffle", blocksize=0)
+    return BloscCodec(cname="zstd", clevel=level, shuffle="bitshuffle", blocksize=0)
 
 
 @dataclass
@@ -156,6 +181,7 @@ class FolderStore:
     n_cells: int
     n_layers: int
     precision: Precision = "compact"
+    storage: StorageOptions = StorageOptions()
     footer: dict[str, str] = field(default_factory=dict)
     defaults: dict[str, dict[str, object]] = field(default_factory=dict)
     study: Study | None = None
@@ -275,14 +301,21 @@ class FolderStore:
         key = name if species is None else f"{name}_{solute_slug(species)}"
         group = self.root()
         timed = f.shape.startswith("time")
-        data = stored(values, self.precision) if timed else mask_sentinels(values)
+        data = (
+            stored(values, self.precision, self.storage.mantissa_bits)
+            if timed
+            else mask_sentinels(values)
+        )
         if timed and self.n_time is None:
             raise ValueError(f"write_time before the time-varying field {name}")
         if key not in group:
             shape = (self.n_time, *data.shape[1:]) if timed else data.shape
             rounded = timed and data.dtype == np.float32 and self.precision == "compact"
             kw = (
-                {"compressors": [blosc()], "chunks": chunks(shape, data.dtype.itemsize)}
+                {
+                    "compressors": [blosc(self.storage.compression_level)],
+                    "chunks": chunks(shape, data.dtype.itemsize, self.storage.chunk_bytes),
+                }
                 if timed
                 else {}
             )
@@ -305,7 +338,7 @@ class FolderStore:
             if rounded:
                 attrs |= {
                     "quantization": "quantization_info",
-                    "quantization_nsb": KEPT_MANTISSA_BITS,
+                    "quantization_nsb": self.storage.mantissa_bits,
                 }
                 if "quantization_info" not in group:
                     info = group.create_array("quantization_info", shape=(), dtype="int32")
@@ -389,7 +422,7 @@ class FolderStore:
                 dtype="float64",
                 fill_value=np.nan,
                 dimension_names=list(dimension_names),
-                compressors=[blosc()],
+                compressors=[blosc(self.storage.compression_level)],
             )
         if data.size:
             array[...] = data
@@ -422,7 +455,13 @@ class FolderStore:
             **self.footer,
         }
         try:
-            write_parquet(path, frame.reset_index(drop=True), meta, schema=arrow_schema(name))
+            write_parquet(
+                path,
+                frame.reset_index(drop=True),
+                meta,
+                schema=arrow_schema(name),
+                compression_level=self.storage.compression_level,
+            )
         except (pa.ArrowInvalid, pa.ArrowTypeError) as error:
             raise ResultsError(
                 f"table {name} does not fit its columns in TABLES ({error}), fix the frame",

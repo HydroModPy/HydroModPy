@@ -40,6 +40,9 @@ inside functions, and its failure names the import to move.
 3. A concept has one definition, in the file that computes it: the function, its Pydantic
    options class with units and bounds in `Field`, and its line in the dict at the end of the
    file. The TOML schema, the docs, the command line and the refusals read that class.
+   Every number a user could want to change is a key of that class, declared with
+   `user(...)`, `expert(...)` or `dev(...)`, and its page of the docs is written from there.
+   Keys that depend on one another are declared there too, see below.
 4. The `Model` is what every solver reads. It is a frozen dataclass in SI units, with
    read-only arrays and no method. A hypothesis is
    `dataclasses.replace(model, K=...)`.
@@ -74,6 +77,48 @@ inside functions, and its failure names the import to move.
     `events.note(text)`. The listeners of the run decide where the text goes, so `logging` is
     never imported and only the command line prints. `registry.py`, `io.py` and `platform.py`
     raise a Python warning, which the command line hands to the run.
+
+## The keys of a project
+
+A key says all there is to know about it in one place, and the refusals, `hmp explain`, the JSON
+schema an editor reads and the page of the key are made from it.
+
+```python
+class Options(options.Options):
+    """[mesh.example] what this table sets, in one sentence."""
+
+    ties = (
+        needs("slope", "length"),
+        refuses("depth", "layers", why="which already set the depth"),
+        rises("smallest", "largest"),
+    )
+
+    length: Length | None = user(None, unset="the size of the cell", description="...")
+    closure: Length = expert(1e-3, gt=0, description="...")
+    corner_angle: float = dev(20.0, unit="degrees", gt=0, lt=90, description="...")
+```
+
+- `user` is a choice of the study: a property, a date, a source.
+- `expert` changes how the result is computed: a tolerance, a scheme, a threshold.
+- `dev` is for someone who works on the method. Its default holds for every known case.
+
+The numbers of one algorithm go together in a table of their own, a `Numbers` class, and the
+function receives it as an argument. A unit, a physical constant, the coefficient of a published
+law or the code of a file format is not a choice. It stays in the code, with a line in
+`tests/architecture/fixed_numbers.tsv` that says why, and
+{doc}`../reference/parameters/numbers` shows them all. `tests/architecture/test_numbers.py`
+refuses a number that is neither.
+
+The rules between keys have one form each:
+
+| Rule | Written as |
+|---|---|
+| One key means nothing without another | `needs("a", "b")`, or `needs_one("a", "b", "c")` |
+| Two keys do not go together | `refuses("a", "b")` |
+| Values that must grow | `rises("a", "b")` |
+| The keys that belong to one choice | `choices` |
+| Anything else inside a table | a Pydantic validator, whose docstring is the rule in one sentence |
+| A rule between two sections | a function of `config/check.py` |
 
 ## The path of one run
 

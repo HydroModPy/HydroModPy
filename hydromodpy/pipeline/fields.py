@@ -407,7 +407,7 @@ def _write_terrain(store: FolderStore, site: Site) -> None:
             dims,
             attrs,
             fill_value=fill,
-            compressors=[blosc()],
+            compressors=[blosc(store.storage.compression_level)],
         )
 
 

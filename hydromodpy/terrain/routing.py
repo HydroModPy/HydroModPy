@@ -18,10 +18,27 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydromodpy.errors import TerrainError
+from hydromodpy.options import Numbers, dev, expert
+from hydromodpy.units import Length
 
-# Rings of neighbours the outlet may move across to reach the most drained cell: the
-# `SnapPourPoints` distance, a five-by-five window on a quad mesh.
-OUTLET_SNAP_RINGS = 2
+
+class DescentNumbers(Numbers):
+    """[site.descent] how water is followed down the ground of the mesh."""
+
+    fill_rise: Length = dev(
+        1.0e-3,
+        gt=0.0,
+        description="Rise added at each step inside a filled depression, so water still finds a "
+        "way down across the flat floor. A larger value moves the filled ground farther from "
+        "the real one.",
+    )
+    snap_rings: int = expert(
+        2,
+        ge=0,
+        unit="cells",
+        description="Rings of neighbour cells the outlet may move across to reach the most "
+        "drained cell. 2 is a window of 5 by 5 cells on a regular grid.",
+    )
 
 
 def _bad_input(message: str) -> TerrainError:
@@ -403,7 +420,7 @@ def resolve_outlet(
     within: np.ndarray | None = None,
     near: tuple[float, float] | None = None,
     adjacency: list[set[int]] | None = None,
-    rings: int = OUTLET_SNAP_RINGS,
+    rings: int = DescentNumbers().snap_rings,
     cell_area_m2: np.ndarray | None = None,
 ) -> int:
     """The closing cell of the catchment: the most drained one. With `near`, the search

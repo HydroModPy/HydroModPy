@@ -32,6 +32,7 @@ from matplotlib.figure import Figure
 
 from hydromodpy.errors import DisplayError, NotFoundError, nearest
 from hydromodpy.fields import FIELDS, SERIES
+from hydromodpy.options import expert
 from hydromodpy.runs.run import Run
 
 from . import theme
@@ -40,6 +41,11 @@ from .timeseries import days_axis, on_axis, time_bounds_of
 from .zones import Zone, zone_area, zone_cells, zone_of
 
 Unit = Annotated[Literal["mm/day", "m3/s"], "mm/day over the area of the zone, or m3/s"]
+DivideShare = Annotated[
+    float,
+    "share of the largest term above which the flow across the divide is drawn",
+    expert(ge=0.0, le=1.0, unit="-"),
+]
 
 ZONES = ("catchment", "domain")
 """The zones a run can be summed over, the ones `zones.py` gives."""
@@ -53,7 +59,6 @@ routes, not a loss of the aquifer."""
 ZERO_SHARE = 1.0e-12  # a term below this share of the largest one stays at zero and is left out
 DIVIDE_TERM = "across_the_divide"
 """The closing term of the catchment, found by difference, drawn as "Across the divide"."""
-DIVIDE_SHARE = 1.0e-3  # above this share of the largest term, the divide term is drawn
 
 
 # -- the numbers: the tables -------------------------------------------------------------------
@@ -100,7 +105,9 @@ def mean_of_periods(values: np.ndarray, lengths: np.ndarray) -> float:
     return float(np.sum(values[held] * lengths[held]) / total) if total > 0.0 else float("nan")
 
 
-def water_budget_table(run: Run, *, zone: Zone = "catchment") -> pd.DataFrame:
+def water_budget_table(
+    run: Run, *, zone: Zone = "catchment", divide_share: DivideShare = 1.0e-3
+) -> pd.DataFrame:
     """The budget terms of a zone along time and their mean over the run, in m3/s.
 
     One row per period and term, with `start` and `end` on the axis of the figure, `term`,
@@ -109,8 +116,8 @@ def water_budget_table(run: Run, *, zone: Zone = "catchment") -> pd.DataFrame:
     sides over the run, each period weighted by its length and a period the solver did not save
     left out. The elastic and yield storage are one `budget_storage` term, and a term that stays
     at zero is left out. Over the catchment, the closing term `across_the_divide` (found by
-    difference, the negative sum of the other terms) is added when it is above 0.1 % of the
-    largest term; over the domain there is none.
+    difference, the negative sum of the other terms) is added when it is above `divide_share`
+    of the largest term; over the domain there is none.
     """
     if zone not in ZONES:
         raise DisplayError(f"{run.name} has no zone {zone!r}{nearest(zone, ZONES)}", code="E700")
@@ -154,7 +161,7 @@ def water_budget_table(run: Run, *, zone: Zone = "catchment") -> pd.DataFrame:
     # domain has no divide, and what is left is the closure error of the solver
     if name == "catchment" and not np.array_equal(zone_cells(run), zone_cells(run, "domain")):
         residual = -np.sum([inflow[t] - outflow[t] for t in order], axis=0)
-        if peak_of(residual) > DIVIDE_SHARE * largest:
+        if peak_of(residual) > divide_share * largest:
             order.append(DIVIDE_TERM)
             inflow[DIVIDE_TERM] = np.maximum(residual, 0.0)
             outflow[DIVIDE_TERM] = np.maximum(-residual, 0.0)
@@ -192,19 +199,25 @@ def budget_error_table(run: Run) -> pd.DataFrame:
 
 
 def water_budget(
-    run: Run, *, zone: Zone = "catchment", unit: Unit = "mm/day", width: theme.Width = "double"
+    run: Run,
+    *,
+    zone: Zone = "catchment",
+    unit: Unit = "mm/day",
+    divide_share: DivideShare = 1.0e-3,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The budget terms of a zone along time as stacked steps, and their mean over the run.
 
     Above zero what enters the aquifer, below what leaves it, a term that does both in the same
     period keeps its two sides. `unit="mm/day"` draws the terms over the area of the zone,
     `unit="m3/s"` the flows of the table. Over the catchment the closing term "Across the divide"
-    is drawn when it is above 0.1 % of the largest term; over the domain there is none. A steady
-    run draws only the means.
+    is drawn when it is above `divide_share` of the largest term; over the domain there is none.
+    A steady run draws only the means.
     """
     if unit not in UNITS:
         raise DisplayError(f"unit {unit!r} is not drawn{nearest(unit, UNITS)}", code="E700")
-    table = water_budget_table(run, zone=zone)
+    table = water_budget_table(run, zone=zone, divide_share=divide_share)
     name = table.attrs["zone"]
     if unit == "mm/day":
         factor = MM_PER_DAY / zone_area(run, name)
@@ -212,12 +225,14 @@ def water_budget(
     else:
         factor, unit_text = 1.0, shown("discharge").unit
     terms = list(dict.fromkeys(table["term"]))
-    colours = term_colours(terms)
+    colours = term_colours(terms, style)
     data = run.dataset()
     flags = np.asarray(data["period_steady"].values) if "period_steady" in data else None
     steady = table["start"].nunique() == 1 or (flags is not None and bool(np.all(flags)))
     # the two panels do not share their x axis: time on the steps, term names on the means
-    fig, axes = theme.new_figure(width, 0.45 if steady else 0.80, 1, 1 if steady else 2)
+    fig, axes = theme.new_figure(
+        width, 0.45 if steady else 0.80, 1, 1 if steady else 2, style=style
+    )
     panel = axes[:, 0] if steady else axes[0]
     if not steady:
         stack_steps(panel[0], table, terms, factor, colours)
@@ -233,9 +248,9 @@ def water_budget(
         np.asarray([first.loc[t, "mean_in"] + first.loc[t, "mean_out"] for t in terms]) * factor
     )
     means.bar(x, heights, bottom=bottom, color=[colours[t] for t in terms], width=0.8)
-    means.axhline(0.0, color=theme.INK, linewidth=theme.LINE)
+    means.axhline(0.0, color=style.colours.ink, linewidth=style.line_width)
     means.set_xticks(x, [label_of(term) for term in terms], rotation=30, ha="right")
-    means.tick_params(axis="x", labelsize=theme.SMALL)
+    means.tick_params(axis="x", labelsize=style.small_text_size)
     theme.dress(
         means,
         xlabel="positive enters the aquifer, negative leaves it",
@@ -246,16 +261,18 @@ def water_budget(
     return theme.signed(fig, run)
 
 
-def budget_error(run: Run, *, width: theme.Width = "double") -> Figure:
+def budget_error(
+    run: Run, *, width: theme.Width = "double", style: theme.Look = theme.Style()
+) -> Figure:
     """The closure error of the solver at each period, in percent, one panel per quantity."""
     table = budget_error_table(run)
     quantities = list(dict.fromkeys(table["quantity"]))
-    fig, axes = theme.new_figure(width, 0.36, len(quantities), 1, sharex=True)
+    fig, axes = theme.new_figure(width, 0.36, len(quantities), 1, sharex=True, style=style)
     for ax, quantity in zip(axes[:, 0], quantities, strict=True):
         held = table[table["quantity"] == quantity]
         edges = np.append(held["start"].to_numpy(), held["end"].to_numpy()[-1])
-        ax.stairs(held["percent_error"].to_numpy(float), edges, color=theme.COLOURS["other"], linewidth=theme.DATA_LINE)  # fmt: skip
-        ax.axhline(0.0, color=theme.INK, linewidth=theme.LINE)
+        ax.stairs(held["percent_error"].to_numpy(float), edges, color=style.colours.other, linewidth=style.data_line_width)  # fmt: skip
+        ax.axhline(0.0, color=style.colours.ink, linewidth=style.line_width)
         theme.dress(ax, ylabel="Closure error (%)")
         worst = float(np.nanmax(np.abs(held["percent_error"])))
         theme.title(ax, left=quantity, right=f"max |{worst:.3g} %|")
@@ -281,8 +298,9 @@ def stack_steps(
     positive part of the net `flux` goes above and its negative part below. A period without a row
     leaves a gap. `colours` gives the colour of each term, `term_colours` builds one when it is None.
     """
+    style = theme.style_of(ax)
     if colours is None:
-        colours = term_colours(terms)
+        colours = term_colours(terms, style)
     one = table[table["term"] == terms[0]]
     edges = np.append(one["start"].to_numpy(), one["end"].to_numpy()[-1])
     if {"flux_in", "flux_out"} <= set(table.columns):
@@ -298,7 +316,7 @@ def stack_steps(
         colour = colours[term]
         top = fill_step(ax, edges, top, entering[term] * factor, colour, label_of(term))
         bottom = fill_step(ax, edges, bottom, leaving[term] * factor, colour)
-    ax.axhline(0.0, color=theme.INK, linewidth=theme.LINE)
+    ax.axhline(0.0, color=style.colours.ink, linewidth=style.line_width)
 
 
 def fill_step(
@@ -334,7 +352,7 @@ def label_of(term: str) -> str:
     return row.label if row is not None else term.replace("budget_", "").replace("_", " ")
 
 
-def term_colours(terms: list[str]) -> dict[str, str]:
+def term_colours(terms: list[str], style: theme.Look = theme.Style()) -> dict[str, str]:
     """One colour per term: its colour name in `TERMS` when it has one, else the series palette.
 
     Two terms of a run never share a colour: a name already taken by another term sends the next
@@ -344,7 +362,7 @@ def term_colours(terms: list[str]) -> dict[str, str]:
     taken: set[str] = set()
     for term in terms:
         name = TERMS.get(term)
-        colour = theme.COLOURS[name] if name is not None else None
+        colour = getattr(style.colours, name) if name is not None else None
         if colour is not None and colour not in taken:
             colours[term] = colour
             taken.add(colour)
@@ -352,8 +370,8 @@ def term_colours(terms: list[str]) -> dict[str, str]:
         if term in colours:
             continue
         colours[term] = next(
-            (c for c in theme.SERIES_COLOURS if c not in taken),
-            theme.SERIES_COLOURS[rank % len(theme.SERIES_COLOURS)],
+            (c for c in style.series_colours if c not in taken),
+            style.series_colours[rank % len(style.series_colours)],
         )
         taken.add(colours[term])
     return colours
@@ -374,7 +392,7 @@ TERMS = {
     "budget_surface_excess": None,
     "budget_storage": "storage",
 }
-"""The budget terms in stacking order, each with its colour name in `theme.COLOURS`; None takes the
+"""The budget terms in stacking order, each with its colour name in `figure_style.Colours`; None takes the
 series palette, for the terms that have no colour of their own."""
 LABELS = {DIVIDE_TERM: "Across the divide"}
 """The labels written for the terms that have no field or series to name them."""

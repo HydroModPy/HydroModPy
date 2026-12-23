@@ -30,12 +30,7 @@ from hydromodpy.errors import NotFoundError, TerrainError
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.cells import line_crossing_cell_mask, vector_cell_mask
 from hydromodpy.model import Model
-from hydromodpy.runs.network_options import (
-    DEFAULT_SEEPAGE_THRESHOLD,
-    DEFAULT_VISIBLE_FLOW,
-    NetworkOptions,
-    parse_visible_flow,
-)
+from hydromodpy.runs.network_options import MapWarnings, NetworkOptions, parse_visible_flow
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.score import steps_in
 from hydromodpy.scoring import METRICS, distance_gap, distance_mean
@@ -68,17 +63,6 @@ from hydromodpy.terrain.network_heads import (
 )
 from hydromodpy.terrain.streams import cut_network, table_name
 from hydromodpy.time import lengths
-
-ALPHA_CLOSURE_WARNING = 0.90
-"""Agreement of the mapped network with its own downslope closure inside the catchment, below
-which the distances carry a map-versus-top disagreement."""
-
-CLIPPING_WARNING_SHARE = 0.10
-"""Share of the mapped cells outside the scored catchment above which the whole-mesh closure
-ratio is reported as unreadable."""
-
-CLIPPING_WARNING_GAP = 0.05
-"""Minimum move of the closure ratio by the clipping for the report to fire."""
 
 SECONDS_PER_DAY = 86_400.0
 
@@ -291,6 +275,7 @@ def prepare_network(
         delineated_outlet_xy=outlet_xy,
         diagonal_neighbors=options.neighbours == "D8",
         observed_position_accuracy_m=options.position_accuracy,
+        descent=options.descent,
     )
     if options.drawn_by == "heads":
         if frame is None:
@@ -307,6 +292,7 @@ def prepare_network(
             cut_outline=polygon if polygon is not None and options.clip_to_catchment else None,
             cut_crs=grid.crs,
             forced_cells=ground.dam_foot,
+            map_lines=options.map_lines,
         )
         settings = HeadsSettings(
             snap_radius_m=options.heads_radius, min_drained_area_m2=options.heads_min_area
@@ -339,7 +325,7 @@ def prepare_network(
         validity=validity,
         accuracy_m=validity.length_m,
         catchment_polygon=polygon,
-        verdict=_geometry_verdict(geometry),
+        verdict=_geometry_verdict(geometry, options.map_warnings),
     )
 
 
@@ -359,16 +345,16 @@ def under_recharge(prepared: PreparedNetwork, model: Model) -> PreparedNetwork:
     return replace(prepared, geometry=moved)
 
 
-def _geometry_verdict(geometry: NetworkGeometry) -> tuple[str, ...]:
+def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple[str, ...]:
     """The warnings of the drawn map, in words: its closure and how much of it was clipped."""
     verdict: list[str] = []
     alpha = geometry.alpha_obs_closure
     alpha_catchment = geometry.alpha_obs_closure_catchment
     outside = geometry.frac_obs_outside_catchment
-    if np.isfinite(alpha_catchment) and alpha_catchment < ALPHA_CLOSURE_WARNING:
+    if np.isfinite(alpha_catchment) and alpha_catchment < warnings.closure_threshold:
         verdict.append(
             f"the mapped network closes on {alpha_catchment:.2f} of its cells inside the "
-            f"catchment, below {ALPHA_CLOSURE_WARNING:.2f}, so the distances carry a "
+            f"catchment, below {warnings.closure_threshold:.2f}, so the distances carry a "
             "map-versus-top disagreement on top of the hydrogeology"
         )
     gap = (
@@ -376,7 +362,7 @@ def _geometry_verdict(geometry: NetworkGeometry) -> tuple[str, ...]:
         if np.isfinite(alpha_catchment) and np.isfinite(alpha)
         else float("nan")
     )
-    if np.isfinite(gap) and outside > CLIPPING_WARNING_SHARE and gap > CLIPPING_WARNING_GAP:
+    if np.isfinite(gap) and outside > warnings.clipping_share and gap > warnings.clipping_gap:
         verdict.append(
             f"{100.0 * outside:.0f}% of the mapped cells sit outside the scored catchment and "
             f"move the closure ratio by {gap:.3f} ({alpha:.3f} on the mesh against "
@@ -617,19 +603,23 @@ def _release_and_bounds(run: Run) -> tuple[np.ndarray, np.ndarray | None]:
 def flowing_of_run(
     run: Run,
     *,
-    visible_flow: str = DEFAULT_VISIBLE_FLOW,
-    seepage_threshold: float = DEFAULT_SEEPAGE_THRESHOLD,
+    visible_flow: str | None = None,
+    seepage_threshold: float | None = None,
 ) -> tuple[np.ndarray, NetworkGeometry]:
     """The cells that flow at each saved step of a run, (time, face), without a mapped network.
 
     A cell seeps above `seepage_threshold` times the mean recharge, and flows when the release
-    routed to it reaches `visible_flow`. The geometry holds the graph, the outlet and the catchment.
+    routed to it reaches `visible_flow`. Both default to the ones of `NetworkOptions`. The geometry
+    holds the graph, the outlet and the catchment.
     """
     ground = ground_of_run(run)
-    options = NetworkOptions(seepage_threshold=seepage_threshold, max_catchment_mismatch=False)
+    asked = {"visible_flow": visible_flow, "seepage_threshold": seepage_threshold}
+    options = NetworkOptions(
+        max_catchment_mismatch=False, **{k: v for k, v in asked.items() if v is not None}
+    )
     geometry = prepare_network(ground, ground.active, options).geometry
     release, _ = _release_and_bounds(run)
-    visible, outlet_share = parse_visible_flow(visible_flow)
+    visible, outlet_share = parse_visible_flow(options.visible_flow)
     state = flowing_cells(
         release,
         threshold_m3_s=geometry.threshold_m3_s,

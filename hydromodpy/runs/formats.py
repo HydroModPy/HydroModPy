@@ -27,9 +27,6 @@ from hydromodpy.fields import FIELDS, cf_attributes
 from hydromodpy.grid import Grid, locate
 from hydromodpy.runs.run import Run
 
-MAX_GEOTIFF_PIXELS = 100_000_000
-"""A raster of more pixels is refused: it would be gigabytes for one field."""
-
 SHAPEFILE_NAME = 10
 """A Shapefile column name holds at most ten characters."""
 
@@ -93,6 +90,7 @@ class WriteContext:
     crs: str | None
     resolution: float | None
     nodata: float
+    max_pixels: int = 100_000_000
 
     @property
     def reduced(self) -> Reduced:
@@ -217,10 +215,10 @@ def write_geotiff(ctx: WriteContext) -> list[Path]:
     # a rounding of the last digit is not one more pixel
     width = int(np.ceil((xmax - xmin) / resolution - 1e-6))
     height = int(np.ceil((ymax - ymin) / resolution - 1e-6))
-    if width * height > MAX_GEOTIFF_PIXELS:
+    if width * height > ctx.max_pixels:
         raise ConfigError(
             f"a raster of {width * height:,} pixels at {resolution:g} m is above the "
-            f"{MAX_GEOTIFF_PIXELS:,} allowed: give a coarser resolution",
+            f"{ctx.max_pixels:,} allowed: give a coarser resolution or raise max_pixels",
             code="E101",
         )
     px = xmin + (np.arange(width) + 0.5) * resolution

@@ -31,7 +31,9 @@ from matplotlib.figure import Figure
 
 from hydromodpy.budget import SURFACE_TERMS
 from hydromodpy.errors import DisplayError, NotFoundError, nearest
+from hydromodpy.figure_style import Percent
 from hydromodpy.grid import locate
+from hydromodpy.options import dev, expert, user
 from hydromodpy.runs.run import Run
 
 from . import theme
@@ -40,17 +42,27 @@ from .maps import USUAL, cell_values, draw_cells, in_shown_unit
 from .quantities import KNOWN, SHOWN, colour_map, norm_of, shown
 from .zones import saturated_thickness, zone_cells
 
-Transport = Annotated[str | None, "the transport to draw, the only one of the run when unset"]
+Transport = Annotated[
+    str | None,
+    "the transport to draw, the only one of the run when unset",
+    user(unset="the only one"),
+]
 Variable = Annotated[
-    str | None, "a field under the paths, by its name in FIELDS; unset, the paths alone", KNOWN
+    str | None,
+    "a field under the paths, by its name in FIELDS; unset, the paths alone",
+    user(unset="the paths alone"),
+    KNOWN,
 ]
 Time = Annotated[str, 'date of the backdrop, "first" or "last"']
 Limits = Annotated[
     tuple[float, float] | None,
     "ends of the colour scale, in years; unset, a percentile of the times",
+    user(unset="a percentile of the times", unit="years"),
 ]
 PathScale = Annotated[
-    Literal["linear", "log"] | None, "scale of the path colours, linear when unset"
+    Literal["linear", "log"] | None,
+    "scale of the path colours, linear when unset",
+    user(unset="linear"),
 ]
 Scale = Annotated[Literal["linear", "log"], "scale of the map colours, log"]
 Overlays = Annotated[
@@ -58,18 +70,18 @@ Overlays = Annotated[
     "what is drawn over the map, beside the paths: outline, streams, ...",
     KNOWN_OVERLAYS,
 ]
+MinReleaseCells = Annotated[
+    int,
+    "fewest release cells that let the travel time of the other cells be interpolated",
+    dev(ge=3),
+]
 
 PATH_OVERLAYS = ("outline", "streams", "outlet", "seepage", "wells")
 """The overlays of a path map that names none: no relief, and where the paths end."""
 TRAVEL_OVERLAYS = (*USUAL, "seepage")
 """The overlays of a travel-time map that names none: the seepage cells are where the water leaves."""
 
-MAX_DRAWN_PATHS = 350  # paths drawn at most in each group; beyond, a seeded draw keeps some
-CLIP_PERCENT = 99.0  # percentile of the end travel times the colour scale of the paths stops at
-MAP_PERCENTILES = (2.0, 98.0)  # percentiles of the values the colour scale of travel_time spans
-MIN_RELEASE_CELLS = 4  # fewest release cells that let the other cells be interpolated
 STILL_IN_AQUIFER = 10  # `istatus` of a particle stopped at the stop time, still in the aquifer
-THIN_SEED = 0  # seed of the draw that thins the paths, fixed so a run always draws the same ones
 
 
 # -- the numbers ------------------------------------------------------------------------------
@@ -284,7 +296,9 @@ def residence_times_table(run: Run, transport: Transport = None) -> pd.DataFrame
     return out
 
 
-def travel_time_table(run: Run, transport: Transport = None) -> pd.DataFrame:
+def travel_time_table(
+    run: Run, transport: Transport = None, *, min_release_cells: MinReleaseCells = 4
+) -> pd.DataFrame:
     """The time the water released in each cell takes to leave the aquifer, one row per cell, s.
 
     The travel time of the particle released in the cell (the mean when there are several),
@@ -319,7 +333,7 @@ def travel_time_table(run: Run, transport: Transport = None) -> pd.DataFrame:
             held = (counts > 0) & active
             field[held] = sums[held] / counts[held]
             fill = active & ~held
-            if MIN_RELEASE_CELLS <= int(held.sum()) and fill.any():
+            if min_release_cells <= int(held.sum()) and fill.any():
                 try:
                     field[fill] = griddata(
                         grid.centres[held], field[held], grid.centres[fill], method="linear"
@@ -341,11 +355,11 @@ def travel_time_table(run: Run, transport: Transport = None) -> pd.DataFrame:
 # -- the figures ------------------------------------------------------------------------------
 
 
-def _thin(count: int, rng: np.random.Generator) -> np.ndarray:
-    """The indices kept among `count` paths: all of them, or a seeded draw of at most MAX_DRAWN_PATHS."""
-    if count <= MAX_DRAWN_PATHS:
+def _thin(count: int, rng: np.random.Generator, most: int) -> np.ndarray:
+    """The indices kept among `count` paths: all of them, or a seeded draw of at most `most`."""
+    if count <= most:
         return np.arange(count)
-    return np.sort(rng.choice(count, MAX_DRAWN_PATHS, replace=False))
+    return np.sort(rng.choice(count, most, replace=False))
 
 
 def particle_tracks(
@@ -360,15 +374,31 @@ def particle_tracks(
     ends: Annotated[
         bool, "mark where the water of each path enters and leaves the aquifer"
     ] = False,
+    max_paths: Annotated[
+        int,
+        "most paths drawn in the catchment, and most outside it; beyond, a seeded draw keeps some",
+        expert(ge=1),
+    ] = 350,
+    clip_percentile: Annotated[
+        float,
+        "percentile of the travel times where the colour scale of the paths stops, when limits is unset",
+        expert(gt=0.0, le=100.0, unit="%"),
+    ] = 99.0,
+    seed: Annotated[
+        int,
+        "seed of the draw that thins the paths: the same seed always draws the same ones",
+        dev(ge=0),
+    ] = 0,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The paths of the particles, coloured by the age of the water along each path.
 
     The paths released in the catchment are coloured by the age, the others are light grey. With
     `ends`, a dot marks where the water enters the aquifer and a cross where it leaves. With `variable`
     the paths are drawn in one colour over that field at `time`, and `limits` and `scale` set its
-    colours. Beyond 350 paths of a kind, a seeded draw keeps some and the title says how many of how
-    many are drawn.
+    colours. Beyond `max_paths` paths of a kind, a seeded draw keeps some and the title says how many
+    of how many are drawn.
     """
     label = _label_of(run, transport)
     backward = tracked_backward(run, label)
@@ -384,7 +414,7 @@ def particle_tracks(
     paths = [by_particle[p] for p in moved.index]
     period = run.period(time)
     back = backdrop_at(run, overlays, period)
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     age_how = replace(SHOWN["duration"], label="Age of the water")
 
@@ -405,9 +435,10 @@ def particle_tracks(
     inside[known] = catchment[cells[known]]
     if not inside.any():
         inside[:] = True  # no particle released in the catchment: every path is coloured
-    rng = np.random.default_rng(THIN_SEED)
+    rng = np.random.default_rng(seed)
     in_all, out_all = np.flatnonzero(inside), np.flatnonzero(~inside)
-    in_kept, out_kept = in_all[_thin(len(in_all), rng)], out_all[_thin(len(out_all), rng)]
+    in_kept = in_all[_thin(len(in_all), rng, max_paths)]
+    out_kept = out_all[_thin(len(out_all), rng, max_paths)]
     drawn = np.concatenate([in_kept, out_kept])
 
     if variable is None:
@@ -432,13 +463,13 @@ def particle_tracks(
     if variable is None:
         oldest = moved["travel_time"].to_numpy()[in_kept] * age_how.factor
         if limits is None and scale != "log":
-            high = float(np.percentile(oldest, CLIP_PERCENT))
+            high = float(np.percentile(oldest, clip_percentile))
             limits = (0.0, high if high > 0.0 else 1.0)
         norm, extend = norm_of(ages, age_how, limits, scale == "log")
         lines = LineCollection(
             segments[order],
             array=ages[order],
-            cmap=colour_map(age_how.colours),
+            cmap=colour_map(age_how.colours, style.ramps),
             norm=norm,
             linewidths=0.8,
             capstyle="round",
@@ -450,7 +481,7 @@ def particle_tracks(
     else:
         ax.add_collection(
             LineCollection(
-                segments, color=theme.COLOURS["pathline"], linewidths=0.5, alpha=0.8, zorder=6
+                segments, color=style.colours.pathline, linewidths=0.5, alpha=0.8, zorder=6
             )
         )
         left_title = shown(variable).title
@@ -459,7 +490,7 @@ def particle_tracks(
         ax.add_collection(
             LineCollection(
                 outside,
-                color=theme.SERIES_COLOURS[-1],  # light grey, the colour of no series
+                color=style.series_colours[-1],  # light grey by default, the last series colour
                 linewidths=0.5,
                 alpha=0.7,
                 zorder=5,
@@ -472,8 +503,8 @@ def particle_tracks(
     theme.title(ax, age_how.label if variable is None else left_title, right)
     if ends:
         for marker, record, colour, text in (
-            ("o", -1 if backward else 0, theme.SERIES_COLOURS[2], "enters"),
-            ("X", 0 if backward else -1, theme.COLOURS["outlet"], "leaves"),
+            ("o", -1 if backward else 0, theme.colours(3, style)[2], "enters"),
+            ("X", 0 if backward else -1, style.colours.outlet, "leaves"),
         ):
             x, y = np.asarray([paths[i][record, :2] for i in drawn]).T
             ax.plot(x, y, marker, ms=2, color=colour, mec="none", ls="none", label=text, zorder=12)
@@ -492,7 +523,14 @@ def travel_time(
     overlays: Overlays = TRAVEL_OVERLAYS,
     limits: Limits = None,
     scale: Scale = "log",
+    colour_percentiles: Annotated[
+        tuple[Percent, Percent],
+        "percentiles of the values that the colour scale spans, when limits is unset",
+        expert(unit="%"),
+    ] = (2.0, 98.0),
+    min_release_cells: MinReleaseCells = 4,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """A map of the time the water released in each cell takes to leave the aquifer, in years, log scale.
 
@@ -500,7 +538,7 @@ def travel_time(
     cell whose particle is still in the aquifer at the end of the tracking is counted in the title
     and left blank.
     """
-    table = travel_time_table(run, transport)
+    table = travel_time_table(run, transport, min_release_cells=min_release_cells)
     label, backward = table.attrs["transport"], table.attrs["backward"]
     seconds = table["travel_time"].to_numpy()
     if not np.isfinite(seconds).any():
@@ -514,9 +552,9 @@ def travel_time(
     held = values[back.active]
     held = held[np.isfinite(held) & (held > 0)]
     if limits is None:
-        limits = tuple(float(np.percentile(held, p)) for p in MAP_PERCENTILES)
+        limits = tuple(float(np.percentile(held, p)) for p in colour_percentiles)
     norm, extend = norm_of(values[back.active], how, limits, scale == "log")
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     drawn = draw_cells(ax, back, values, how, norm)
     overlay(ax, back, overlays)
@@ -530,7 +568,11 @@ def travel_time(
 
 
 def residence_times(
-    run: Run, *, transport: Transport = None, width: theme.Width = "single"
+    run: Run,
+    *,
+    transport: Transport = None,
+    width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """The distribution of the residence times of the particles, against the exponential law.
 
@@ -554,14 +596,14 @@ def residence_times(
     order = np.argsort(years)
     years, weights = years[order], weights[order]
     total = weights.sum()
-    fig, axes = theme.new_figure(width, 0.75)
+    fig, axes = theme.new_figure(width, 0.75, style=style)
     ax = axes[0, 0]
     ax.step(
         np.r_[0.0, years],
         np.r_[1.0, 1.0 - np.cumsum(weights) / total],
         where="post",
-        color=theme.COLOURS["simulated"],
-        lw=theme.DATA_LINE,
+        color=style.colours.simulated,
+        lw=style.data_line_width,
         label=f"particles (n = {len(left)})",
     )
     turnover = table.attrs["turnover_s"] * how.factor
@@ -571,21 +613,21 @@ def residence_times(
             grid,
             np.exp(-grid / turnover),
             "--",
-            color=theme.COLOURS["other"],
-            lw=theme.DATA_LINE,
+            color=style.colours.other,
+            lw=style.data_line_width,
             label=f"exponential {turnover:.3g} yr",
         )
     else:
         theme.note(ax, table.attrs["turnover_why"], x=0.02, y=0.98)
-    for value, name, style in (
+    for value, name, dashes in (
         (table.attrs["mean_s"] * how.factor, "mean", "-"),
         (table.attrs["median_s"] * how.factor, "median", ":"),
     ):
         ax.axvline(
             value,
-            color=theme.COLOURS["reference"],
-            ls=style,
-            lw=theme.DATA_LINE,
+            color=style.colours.reference,
+            ls=dashes,
+            lw=style.data_line_width,
             label=f"{name} {value:.3g} yr",
         )
     shares = weights / total

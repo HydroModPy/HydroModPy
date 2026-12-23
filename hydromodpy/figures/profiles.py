@@ -12,19 +12,29 @@ the table carries it. A run solved without `--profile` has no table and is refus
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 from matplotlib.figure import Figure
 
 from hydromodpy.errors import DisplayError, NotFoundError
+from hydromodpy.options import dev
 from hydromodpy.runs.run import Run
 
 from . import theme
 
-ROW_HEIGHT = 0.055
-"""Height of one bar as a share of the width of the figure, so a long profile stays readable."""
 
-
-def profile(run: Run, *, width: theme.Width = "double") -> Figure:
+def profile(
+    run: Run,
+    *,
+    bar_height: Annotated[
+        float,
+        "height of one bar as a share of the width of the figure, so a long profile stays readable",
+        dev(gt=0.0, unit="-"),
+    ] = 0.055,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+) -> Figure:
     """The time of each step of the run as horizontal bars, nested under their parent.
 
     One bar per span of `run.profile()`, a parent above its children, labelled with its path
@@ -58,9 +68,9 @@ def profile(run: Run, *, width: theme.Width = "double") -> Figure:
         for path, depth in zip(timed["path"], timed["depth"], strict=True)
     ]
     y = np.arange(len(timed))[::-1]
-    fig, axes = theme.new_figure(width, min(1.2, ROW_HEIGHT * len(timed) + 0.25))
+    fig, axes = theme.new_figure(width, min(1.2, bar_height * len(timed) + 0.25), style=style)
     ax = axes[0, 0]
-    ax.barh(y, timed["total_s"], color=theme.COLOURS["simulated"], height=0.8)
+    ax.barh(y, timed["total_s"], color=style.colours.simulated, height=0.8)
     for row, yi in zip(timed.itertuples(), y, strict=True):
         share = f"{100.0 * row.total_s / total:.1f} %" if total > 0 else "0.0 %"
         counted = f"   x{int(row.n)}" if row.n is not None and np.isfinite(row.n) else ""
@@ -69,10 +79,10 @@ def profile(run: Run, *, width: theme.Width = "double") -> Figure:
             yi,
             share + counted,
             va="center",
-            fontsize=theme.SMALL,
-            color=theme.MUTED,
+            fontsize=style.small_text_size,
+            color=style.colours.muted,
         )
-    ax.set_yticks(y, labels, fontsize=theme.SMALL)
+    ax.set_yticks(y, labels, fontsize=style.small_text_size)
     ax.set_xlim(right=total * 1.18 if total > 0 else 1.0)  # room for the share of the longest bar
     theme.dress(ax, xlabel="Time (s)", ylabel="", grid=True)
     theme.title(ax, left="Time of each step of the run", right=f"total {total:.2f} s")

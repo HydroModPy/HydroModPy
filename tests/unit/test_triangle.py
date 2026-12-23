@@ -19,7 +19,7 @@ from hydromodpy.mesh.inputs import LineFamily, MeshPlan, RasterGrid, SizeField, 
 from hydromodpy.mesh.options import MeshOptions
 from hydromodpy.mesh.triangle import (
     ENGINES,
-    algorithm_of,
+    edge_per_cell,
     embedded_lines,
     triangle,
     triangulate,
@@ -202,9 +202,11 @@ def test_a_group_edge_off_the_mesh_is_refused():
         triangle(READ, read_plan(bad))
 
 
-def test_the_algorithm_is_delaunay_by_default():
-    assert algorithm_of(READ) == "delaunay"
-    assert algorithm_of(MeshOptions(engine="triangle", algorithm="frontal")) == "frontal"
+def test_the_triangle_side_follows_the_algorithm_unless_it_is_asked():
+    assert READ.algorithm == "delaunay" and edge_per_cell(READ) == 1.62
+    assert edge_per_cell(MeshOptions(engine="triangle", algorithm="frontal")) == 1.52
+    asked = MeshOptions(engine="triangle", triangle={"edge_per_cell": 1.4})
+    assert edge_per_cell(asked) == 1.4
     assert ENGINES == {"triangle": triangle}
 
 

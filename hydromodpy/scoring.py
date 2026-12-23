@@ -27,15 +27,70 @@ import numpy as np
 
 from hydromodpy.events import warn
 from hydromodpy.io import sha256_file
+from hydromodpy.options import Numbers, dev, expert, rises
+from hydromodpy.units import Days
 
 METRIC_RULE_VERSION = "2"  # bump it when a score stops being comparable
-LOG_FLOOR_FRACTION = 0.01  # share of the median positive observation the log offset takes
 SPREAD_FLOOR = 1e-12  # relative spread below which a series is constant up to rounding
-GAP_SAMPLES = 1.5  # spacing, in samples, beyond which two neighbours lie across a gap
-RESERVOIR_INCREMENT_DAYS = 10.0  # a day-to-day increment is wrecked by a phase shift of days
 CYCLE_DAYS = 365.25
-DAILY_STEP_DAYS = (0.5, 1.5)  # median spacing, in days, of a series read as daily
-MIN_PIECE_DAYS = 15  # shortest stretch the baseflow filter reads: three blocks of five days
+BFI_BLOCK_DAYS = 5  # days of one block of the Wallingford filter
+BFI_TURNING_FACTOR = 0.9  # a block minimum is a turning point under its neighbours by this
+
+
+class MetricNumbers(Numbers):
+    """[calibration.targets.<name>.scoring] the numbers a metric reads beside the two series.
+
+    Each is a keyword argument of the metrics that read it, `Metric.reads` names them."""
+
+    ties = (rises("shortest_daily_step", "longest_daily_step"),)
+
+    log_floor_share: float = expert(
+        0.01,
+        ge=0.0,
+        unit="-",
+        description="nse_log: offset added before the logarithm, as a share of the median "
+        "positive observation. A larger value gives low flows less weight.",
+    )
+    increment_days: Days = expert(
+        10.0,
+        gt=0.0,
+        description="reservoir: days over which the change of the level is taken. A change from "
+        "one day to the next is ruined by a shift of a few days.",
+    )
+    gap_samples: float = dev(
+        1.5,
+        ge=1.0,
+        unit="time steps",
+        description="nse_delta and reservoir: two values farther apart than this lie across a "
+        "gap, and no change is taken between them.",
+    )
+    seasonal_share: float = expert(
+        0.5,
+        ge=0,
+        le=1,
+        unit="-",
+        description="reservoir: weight of the seasonal score, the score of the changes of the "
+        "level takes the rest.",
+    )
+    shortest_piece: int = expert(
+        15,
+        ge=3 * BFI_BLOCK_DAYS,
+        unit="days",
+        description="Baseflow index: a stretch of days shorter than this between two holes is "
+        "left out. The filter needs three blocks of 5 days.",
+    )
+    shortest_daily_step: Days = dev(
+        0.5,
+        gt=0.0,
+        description="Baseflow index: a series whose median spacing is below this is not read as "
+        "daily.",
+    )
+    longest_daily_step: Days = dev(
+        1.5,
+        gt=0.0,
+        description="Baseflow index: two values farther apart than this are not consecutive "
+        "days. A series whose median spacing is above it is not read as daily.",
+    )
 
 
 def align(sim, obs) -> tuple[np.ndarray, np.ndarray]:
@@ -72,15 +127,15 @@ def nse(sim, obs) -> float:
     return float(1.0 - float(np.sum((s - o) ** 2)) / denom)
 
 
-def log_floor(observed) -> float:
-    """Offset added before the logarithm: ``max(1e-9, 0.01 * median(obs > 0))``.
+def log_floor(observed, share: float = MetricNumbers().log_floor_share) -> float:
+    """Offset added before the logarithm: ``max(1e-9, share * median(obs > 0))``.
 
     With no positive observation the median counts as 1.
     """
     values = np.asarray(observed, dtype=float).ravel()
     positives = values[np.isfinite(values) & (values > 0.0)]
     median = float(np.median(positives)) if positives.size else 1.0
-    return max(1e-9, LOG_FLOOR_FRACTION * median)
+    return max(1e-9, share * median)
 
 
 def clip_negatives(sim, obs) -> tuple[np.ndarray, np.ndarray, int]:
@@ -98,18 +153,24 @@ def clip_negatives(sim, obs) -> tuple[np.ndarray, np.ndarray, int]:
     return np.clip(s, 0.0, None), np.clip(o, 0.0, None), n_clipped
 
 
-def nse_log(sim, obs, *, eps: float | None = None) -> float:
+def nse_log(
+    sim,
+    obs,
+    *,
+    eps: float | None = None,
+    log_floor_share: float = MetricNumbers().log_floor_share,
+) -> float:
     """``nse`` on the logarithms, ``nse(log(sim + eps), log(obs + eps))``.
 
     Negatives are clipped to zero first, so low flows weigh like peaks. Without
-    ``eps`` the offset is ``log_floor`` of the clipped observations.
+    ``eps`` the offset is ``log_floor`` of the clipped observations, with ``log_floor_share``.
     """
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
     s, o, _ = clip_negatives(s, o)
     if eps is None:
-        eps = log_floor(o)
+        eps = log_floor(o, log_floor_share)
     return nse(np.log(s + eps), np.log(o + eps))
 
 
@@ -231,17 +292,18 @@ def _align_on_time(sim, obs, times) -> tuple[np.ndarray, np.ndarray, np.ndarray]
     return s[mask], o[mask], t[mask]
 
 
-def _increments(sim, obs, step: int, times=None) -> tuple[np.ndarray, np.ndarray]:
+def _increments(sim, obs, step: int, times, gap_samples: float) -> tuple[np.ndarray, np.ndarray]:
     """Increments over ``step`` samples, ``x[i + step] - x[i]``, never across a gap.
 
     ``step`` is a tolerance, not a smoothing: a day-to-day increment is destroyed by a
     phase shift of two or three days even when the model fills and empties correctly.
-    Each run of contiguous samples is differenced on its own.
+    Each run of contiguous samples is differenced on its own, a run being cut where two
+    samples lie more than ``gap_samples`` apart.
     """
     sim, obs, t = _align_on_time(sim, obs, times)
     step = max(1, int(step))
     spacing = np.diff(t)
-    breaks = np.flatnonzero((spacing <= 0.0) | (spacing > GAP_SAMPLES)) + 1
+    breaks = np.flatnonzero((spacing <= 0.0) | (spacing > gap_samples)) + 1
     d_sim: list[np.ndarray] = []
     d_obs: list[np.ndarray] = []
     for s_run, o_run in zip(np.split(sim, breaks), np.split(obs, breaks), strict=True):
@@ -253,13 +315,20 @@ def _increments(sim, obs, step: int, times=None) -> tuple[np.ndarray, np.ndarray
     return np.concatenate(d_sim), np.concatenate(d_obs)
 
 
-def nse_delta_samples(sim, obs, *, step: int = 1, times=None) -> float:
+def nse_delta_samples(
+    sim,
+    obs,
+    *,
+    step: int = 1,
+    times=None,
+    gap_samples: float = MetricNumbers().gap_samples,
+) -> float:
     """``nse`` on the increments ``d = x[i + step] - x[i]`` instead of on the level.
 
     A level is an integral and hides compensating flux errors, which its increments
     show. Use it beside a level metric: it is blind to the absolute stage.
     """
-    d_sim, d_obs = _increments(sim, obs, step, times)
+    d_sim, d_obs = _increments(sim, obs, step, times, gap_samples)
     if d_sim.size == 0:
         return float("nan")
     denominator = float(np.sum((d_obs - d_obs.mean()) ** 2))
@@ -324,11 +393,11 @@ def _cycle_samples(sample_days: float | None) -> float:
     return 365.0 if sample_days is None else CYCLE_DAYS / float(sample_days)
 
 
-def _increment_samples(sample_days: float | None) -> int:
+def _increment_samples(sample_days: float | None, increment_days: float) -> int:
     """Samples in the increment window of the reservoir score."""
     if sample_days is None:
-        return int(RESERVOIR_INCREMENT_DAYS)
-    return max(1, round(RESERVOIR_INCREMENT_DAYS / float(sample_days)))
+        return int(increment_days)
+    return max(1, round(increment_days / float(sample_days)))
 
 
 def nse_seasonal(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
@@ -341,24 +410,47 @@ def nse_seasonal(sim, obs, *, sample_days: float | None = None, times_days: Any 
     )
 
 
-def nse_delta(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+def nse_delta(
+    sim,
+    obs,
+    *,
+    sample_days: float | None = None,
+    times_days: Any = None,
+    gap_samples: float = MetricNumbers().gap_samples,
+) -> float:
     """``nse_delta_samples`` from one sample to the next, never across a gap of the dates."""
-    return nse_delta_samples(sim, obs, times=sample_positions(times_days, sample_days))
+    positions = sample_positions(times_days, sample_days)
+    return nse_delta_samples(sim, obs, times=positions, gap_samples=gap_samples)
 
 
-def reservoir(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+def reservoir(
+    sim,
+    obs,
+    *,
+    sample_days: float | None = None,
+    times_days: Any = None,
+    increment_days: float = MetricNumbers().increment_days,
+    gap_samples: float = MetricNumbers().gap_samples,
+    seasonal_share: float = MetricNumbers().seasonal_share,
+) -> float:
     """Half seasonal efficiency on the level, half efficiency on its increments.
 
     Built for an impounded level, where the plain NSE is beaten by the seasonal cycle
-    and compensating flux errors cancel in the level. Equal weights, no tuning knob.
-    The increments span ``RESERVOIR_INCREMENT_DAYS``, or one sample on a coarser series.
+    and compensating flux errors cancel in the level. ``seasonal_share`` weighs the first.
+    The increments span ``increment_days``, or one sample on a coarser series.
     """
     positions = sample_positions(times_days, sample_days)
     seasonal = nse_seasonal_samples(sim, obs, period=_cycle_samples(sample_days), times=positions)
-    increments = nse_delta_samples(sim, obs, step=_increment_samples(sample_days), times=positions)
+    increments = nse_delta_samples(
+        sim,
+        obs,
+        step=_increment_samples(sample_days, increment_days),
+        times=positions,
+        gap_samples=gap_samples,
+    )
     if not np.isfinite(seasonal) or not np.isfinite(increments):
         return float("nan")
-    return 0.5 * float(seasonal) + 0.5 * float(increments)
+    return seasonal_share * float(seasonal) + (1.0 - seasonal_share) * float(increments)
 
 
 def wallingford(discharge) -> np.ndarray:
@@ -370,16 +462,17 @@ def wallingford(discharge) -> np.ndarray:
     the last one.
     """
     q = np.asarray(discharge, dtype=np.float64)
-    n_blocks = q.size // 5
+    n_blocks = q.size // BFI_BLOCK_DAYS
     if n_blocks < 3:
         return np.full(q.size, np.nan)
-    blocks = q[: n_blocks * 5].reshape(n_blocks, 5)
+    blocks = q[: n_blocks * BFI_BLOCK_DAYS].reshape(n_blocks, BFI_BLOCK_DAYS)
     minima = blocks.min(axis=1)
-    where = np.arange(n_blocks) * 5 + blocks.argmin(axis=1)
+    where = np.arange(n_blocks) * BFI_BLOCK_DAYS + blocks.argmin(axis=1)
     turning = [
         b
         for b in range(1, n_blocks - 1)
-        if 0.9 * minima[b] <= minima[b - 1] and 0.9 * minima[b] <= minima[b + 1]
+        if BFI_TURNING_FACTOR * minima[b] <= minima[b - 1]
+        and BFI_TURNING_FACTOR * minima[b] <= minima[b + 1]
     ]
     baseflow = np.full(q.size, np.nan)
     if len(turning) < 2:
@@ -390,16 +483,22 @@ def wallingford(discharge) -> np.ndarray:
     return baseflow
 
 
-def _pieces(times_days: np.ndarray) -> list[slice]:
+def _pieces(times_days: np.ndarray, shortest: int, longest_step: float) -> list[slice]:
     """Stretches of consecutive days, cut where a day is missing."""
-    cuts = np.flatnonzero(np.diff(times_days) > 1.5) + 1
+    cuts = np.flatnonzero(np.diff(times_days) > longest_step) + 1
     bounds = np.concatenate([[0], cuts, [times_days.size]])
-    return [
-        slice(a, b) for a, b in zip(bounds[:-1], bounds[1:], strict=True) if b - a >= MIN_PIECE_DAYS
-    ]
+    return [slice(a, b) for a, b in zip(bounds[:-1], bounds[1:], strict=True) if b - a >= shortest]
 
 
-def baseflow_indices(sim, obs, *, times_days=None) -> tuple[float, float]:
+def baseflow_indices(
+    sim,
+    obs,
+    *,
+    times_days=None,
+    shortest_piece: int = MetricNumbers().shortest_piece,
+    shortest_daily_step: float = MetricNumbers().shortest_daily_step,
+    longest_daily_step: float = MetricNumbers().longest_daily_step,
+) -> tuple[float, float]:
     """The baseflow index of ``sim`` and of ``obs`` on the same days, NaN unless daily.
 
     The index is ``sum(baseflow) / sum(discharge)`` over the days where both baselines
@@ -415,13 +514,13 @@ def baseflow_indices(sim, obs, *, times_days=None) -> tuple[float, float]:
     )
     keep = np.isfinite(s) & np.isfinite(o) & np.isfinite(days)
     s, o, days = s[keep], o[keep], days[keep]
-    if s.size < MIN_PIECE_DAYS:
+    if s.size < shortest_piece:
         return float("nan"), float("nan")
     step = float(np.median(np.diff(days)))
-    if not DAILY_STEP_DAYS[0] <= step <= DAILY_STEP_DAYS[1]:
+    if not shortest_daily_step <= step <= longest_daily_step:
         return float("nan"), float("nan")
     sums = np.zeros(4)
-    for piece in _pieces(days):
+    for piece in _pieces(days, shortest_piece, longest_daily_step):
         base_sim, base_obs = wallingford(s[piece]), wallingford(o[piece])
         both = np.isfinite(base_sim) & np.isfinite(base_obs)
         sums += (
@@ -442,21 +541,35 @@ def _days_of(sim, sample_days: float | None, times_days: Any) -> Any:
     return times_days
 
 
-def bfi_gap(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
+def bfi_gap(
+    sim,
+    obs,
+    *,
+    sample_days: float | None = None,
+    times_days: Any = None,
+    shortest_piece: int = MetricNumbers().shortest_piece,
+    shortest_daily_step: float = MetricNumbers().shortest_daily_step,
+    longest_daily_step: float = MetricNumbers().longest_daily_step,
+) -> float:
     """Simulated minus observed baseflow index; positive when the stream leans on its aquifer.
 
     Blind to volume and timing, so it qualifies a fit and never replaces one. NaN unless
     the series is daily.
     """
     simulated, observed = baseflow_indices(
-        sim, obs, times_days=_days_of(sim, sample_days, times_days)
+        sim,
+        obs,
+        times_days=_days_of(sim, sample_days, times_days),
+        shortest_piece=shortest_piece,
+        shortest_daily_step=shortest_daily_step,
+        longest_daily_step=longest_daily_step,
     )
     return float(simulated - observed)
 
 
-def bfi_error(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
-    """The absolute value of ``bfi_gap``, a cost a calibration can minimize."""
-    return float(abs(bfi_gap(sim, obs, sample_days=sample_days, times_days=times_days)))
+def bfi_error(sim, obs, **keywords: Any) -> float:
+    """The absolute value of ``bfi_gap``, a cost a calibration can minimize, same keywords."""
+    return float(abs(bfi_gap(sim, obs, **keywords)))
 
 
 def distance_pairs(values) -> list[tuple[float, float]]:
@@ -547,8 +660,9 @@ class Metric:
     """One metric row. ``fn(sim, obs)`` scores a pair.
 
     A ``dated`` metric also takes ``sample_days`` and ``times_days``. A ``network`` metric
-    takes the distances ``(D_so, D_os, ...)`` and no observations. ``run_rank`` orders the
-    run metrics of a sealed run, headline first.
+    takes the distances ``(D_so, D_os, ...)`` and no observations. ``reads`` names the keys
+    of `MetricNumbers` that ``fn`` takes as keyword arguments. ``run_rank`` orders the run
+    metrics of a sealed run, headline first.
     """
 
     fn: Callable[..., float]
@@ -563,6 +677,7 @@ class Metric:
     clips_negatives: bool = False
     dimensionless: bool = False
     consecutive: bool = False
+    reads: tuple[str, ...] = ()
 
 
 def _metric(fn, best, doc, **options) -> Metric:
@@ -632,14 +747,19 @@ def compute(
     *,
     sample_days: float | None = None,
     times_days: Any = None,
+    numbers: MetricNumbers = MetricNumbers(),
 ) -> float:
-    """The raw score of metric ``name``; the dates reach only the metrics that read them."""
+    """The raw score of metric ``name``; the dates and the ``numbers`` reach only the metrics
+    that read them."""
     metric = METRICS[name]
+    keywords = {key: getattr(numbers, key) for key in metric.reads}
     if metric.dated:
-        return float(metric.fn(sim, obs, sample_days=sample_days, times_days=times_days))
-    return float(metric.fn(sim, obs))
+        keywords |= {"sample_days": sample_days, "times_days": times_days}
+    return float(metric.fn(sim, obs, **keywords))
 
 
+_DELTA = ("gap_samples",)
+_BFI = ("shortest_piece", "shortest_daily_step", "longest_daily_step")
 # Row order is the table order of the registry, headline metrics first.
 # fmt: off
 METRICS: dict[str, Metric] = {
@@ -652,13 +772,15 @@ METRICS: dict[str, Metric] = {
     "mae": _metric(mae, "min", "Mean absolute error; less sensitive to outliers than RMSE.",
                    trial=True, run=True, run_rank=4),
     "nse_log": _metric(nse_log, "max", "NSE on logarithms; weights low flows like peaks.",
-                       trial=True, run=True, run_rank=3, clips_negatives=True, dimensionless=True),
+                       trial=True, run=True, run_rank=3, clips_negatives=True, dimensionless=True,
+                       reads=("log_floor_share",)),
     "nse_delta": _metric(nse_delta, "max", "NSE on the increments, where a level hides flux errors.",
-                         trial=True, dated=True, dimensionless=True),
+                         trial=True, dated=True, dimensionless=True, reads=_DELTA),
     "nse_seasonal": _metric(nse_seasonal, "max", "NSE against the seasonal cycle, not the mean.",
                             trial=True, dated=True, dimensionless=True),
     "reservoir": _metric(reservoir, "max", "Half nse_seasonal plus half nse_delta, for a lake level.",
-                         trial=True, dated=True, dimensionless=True),
+                         trial=True, dated=True, dimensionless=True,
+                         reads=("increment_days", "gap_samples", "seasonal_share")),
     "distance_gap": _metric(distance_gap, "min", "Simulated against mapped streams, zero at the crossing.",
                             series=("network",), trial=True, network=True),
     "distance_mean": _metric(distance_mean, "min", "Mean offset of simulated and mapped streams.",
@@ -675,8 +797,9 @@ METRICS: dict[str, Metric] = {
                         run=True, run_rank=10),
     "bfi_error": _metric(bfi_error, "min", "Gap between baseflow indices (daily discharge).",
                          series=("discharge",), trial=True, dated=True, dimensionless=True,
-                         consecutive=True),
+                         consecutive=True, reads=_BFI),
     "bfi_gap": _metric(bfi_gap, "zero", "Simulated minus observed baseflow index (daily discharge).",
-                       series=("discharge",), run=True, run_rank=11, dated=True, consecutive=True),
+                       series=("discharge",), run=True, run_rank=11, dated=True, consecutive=True,
+                       reads=_BFI),
 }
 # fmt: on

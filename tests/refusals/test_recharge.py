@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from hydromodpy.data.recharge import RechargeData
 from hydromodpy.data.source import Record
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.model import ModelOptions
 from hydromodpy.model.recharge import RULES, TRAITS, recharge_rates
 from hydromodpy.model.recharge_options import EtpOptions, RechargeOptions
 from hydromodpy.time import axis
@@ -44,16 +45,23 @@ MONTHS = axis("2003-01-01", "2003-03-31", 1, "month", first_period_steady=True)
         ({"unit": "mm/day"}, "remove it"),
         ({"value": 1.0, "unit": "m"}, "m"),
         ({"value": -1.0, "unit": "mm/day", "negative": "refuse"}, ">= 0"),
-        ({"value": 2000.0, "unit": "mm/day"}, "beyond any daily rainfall"),
         ({"value": 1.0, "values": [1.0], "unit": "mm/day"}, "keep one"),
         ({"interpolation": "spline"}, "nearest"),
         ({"spread": "evenly"}, "distributed"),
+        ({"idw": {"power": 1.0}}, 'interpolation = "idw"'),
         ({"factor": 2.0}, "Extra inputs are not permitted"),
     ],
 )
 def test_recharge_options_refuses(body, pattern):
     with pytest.raises(ValidationError, match=pattern):
         RechargeOptions.model_validate(body)
+
+
+def test_a_recharge_beyond_any_rain_is_refused_under_the_limit_of_the_project():
+    body = {"recharge": {"value": 2000.0, "unit": "mm/day"}}
+    with pytest.raises(ValidationError, match="beyond any daily rainfall"):
+        ModelOptions.model_validate(body)
+    ModelOptions.model_validate(body | {"weather_limits": {"max_rain": 3000.0}})
 
 
 @pytest.mark.parametrize(

@@ -38,10 +38,6 @@ from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.terrain.lakes import burn
 from hydromodpy.terrain.streams import SQUARE_METRES_PER_KM2
 
-DEFAULT_MIN_SLOPE = 1.0e-4
-# Guard against unexpected D8 cycles or unlinked gaps when walking below a link outlet.
-MAX_GAP_WALK_STEPS = 2000
-
 
 @dataclass(frozen=True)
 class Reach:
@@ -76,10 +72,13 @@ class ReachNetwork:
 
 @dataclass(frozen=True)
 class ReachRule:
-    """Reach constraints: dimensionless minimum bed slope and minimum reach length (m)."""
+    """Reach constraints: dimensionless minimum bed slope and minimum reach length (m), the
+    `min_slope` and `min_reach_length` of a [model.streams.<name>] table."""
 
-    min_slope: float = DEFAULT_MIN_SLOPE
+    min_slope: float = 1.0e-4
     min_reach_length_m: float = 0.0
+    # cells walked below a reach, past cells of no river, before it ends with nothing downstream
+    max_gap_cells: int = 2000
 
 
 def _downstream_cell(row: int, col: int, d8: np.ndarray) -> tuple[int, int] | None:
@@ -231,7 +230,7 @@ def _trace_downstream_target(
     link_id: np.ndarray,
     lake: np.ndarray | None,
     this_link: int,
-    max_steps: int = MAX_GAP_WALK_STEPS,
+    max_steps: int,
 ) -> tuple[str, tuple[int, int] | None]:
     """Walk the D8 pointer past non-stream gap cells to the next lake or distinct stream link."""
     step = _downstream_cell(outlet[0], outlet[1], d8)
@@ -260,6 +259,7 @@ def _downstream_target(
     link_id: np.ndarray,
     lake: np.ndarray | None,
     lake_label: np.ndarray | None,
+    max_steps: int,
 ) -> tuple[int | None, bool, int | None]:
     """Determine `(downstream_link, is_terminal_to_lake, lake_index)` for one link outlet."""
     next_cell = _downstream_cell(outlet[0], outlet[1], d8)
@@ -271,7 +271,7 @@ def _downstream_target(
     if next_cell is not None and int(link_id[next_cell]) > 0 and int(link_id[next_cell]) != link:
         return int(link_id[next_cell]), False, None
     # Immediate receiver is a non-stream gap cell; follow D8 until a stream link or lake.
-    kind, target = _trace_downstream_target(outlet, d8, link_id, lake, link)
+    kind, target = _trace_downstream_target(outlet, d8, link_id, lake, link, max_steps)
     if kind == "lake":
         index = None if lake_label is None else int(lake_label[target]) - 1
         return None, True, index
@@ -293,6 +293,7 @@ def _link_reaches(
     lake: np.ndarray | None,
     lake_label: np.ndarray | None,
     min_slope: float,
+    max_gap_cells: int,
     cell_area_km2: float,
 ) -> tuple[dict[int, dict], dict[int, int | None], dict[int, bool], dict[int, int | None]]:
     """Build reach attributes and downstream links, truncating links at lake shorelines."""
@@ -340,6 +341,7 @@ def _link_reaches(
             link_id=link_id,
             lake=lake,
             lake_label=lake_label,
+            max_steps=max_gap_cells,
         )
         downstream_link[link] = down
         terminal_to_lake[link] = to_lake
@@ -453,8 +455,9 @@ def reach_network(
     dem_res_m: float,
     strahler: np.ndarray | None = None,
     lake_mask: np.ndarray | None = None,
-    min_slope: float = DEFAULT_MIN_SLOPE,
+    min_slope: float = ReachRule.min_slope,
     min_reach_length_m: float = 0.0,
+    max_gap_cells: int = ReachRule.max_gap_cells,
 ) -> ReachNetwork:
     """Delineate an ordered `ReachNetwork` from aligned 2-D flow arrays on one regular grid.
 
@@ -487,6 +490,7 @@ def reach_network(
         lake=lake,
         lake_label=lake_label,
         min_slope=min_slope,
+        max_gap_cells=max_gap_cells,
         cell_area_km2=cell_area_km2,
     )
     if float(min_reach_length_m) > 0.0:
@@ -584,6 +588,7 @@ def reach_traces(
             lake_mask=lake_mask,
             min_slope=rule.min_slope,
             min_reach_length_m=rule.min_reach_length_m,
+            max_gap_cells=rule.max_gap_cells,
         )
         for network_id, rule in networks.items()
     }

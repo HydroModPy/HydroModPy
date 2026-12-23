@@ -2,8 +2,10 @@
 
 A figure is a function whose first argument is what it draws: a `run`, a calibration `session`, or the
 `sites` table of a campaign. The other arguments are its options, and `options_class` reads them in the
-signature: one type and one sentence each. So a project file is refused before the solve when it
-misspells an option, and a new figure needs no other declaration than its line in `FIGURES`.
+signature: one type and one sentence each, with `expert(...)` or `dev(...)` beside them for the level,
+the unit and the bounds. So a project file is refused before the solve when it misspells an option, and
+a new figure needs no other declaration than its line in `FIGURES`. The argument `style` is not an
+option of one figure: it is `[figures.style]`, the same for all.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from hydromodpy.options import Options
 from hydromodpy.runs.run import Run
 
 from . import FIGURES
-from .theme import DPI
+from .theme import Style, style_of
 
 SAVED_AS = ("png", "svg", "pdf")
 """The files a drawn figure is saved in. A figure of plotly is always an HTML page."""
@@ -50,6 +52,8 @@ def options_class(name: str) -> type[Options]:
     _, *options = inspect.signature(function, eval_str=True).parameters.values()
     fields = {}
     for option in options:
+        if option.name == "style":
+            continue
         kind, says = option.annotation, ""
         if get_origin(kind) is Annotated:
             kind, says, *bounds = get_args(kind)
@@ -104,15 +108,27 @@ def kind_of(subject: Any) -> str:
     return "session" if isinstance(subject, Session) else "sites"
 
 
-def draw(name: str, subject: Any, options: Mapping[str, Any] | None = None) -> Any:
-    """The figure `name` of a run, a session or a sites table, with its options checked."""
+def draw(
+    name: str,
+    subject: Any,
+    options: Mapping[str, Any] | None = None,
+    *,
+    style: Style | None = None,
+) -> Any:
+    """The figure `name` of a run, a session or a sites table, with its options checked.
+
+    `style` is the look of the figures. A figure that takes no `style` argument keeps its own.
+    """
     kind = subject_of(name)
     if kind_of(subject) != kind:
         article = {"run": "a run", "session": "a calibration session", "sites": "a table of sites"}
         raise DisplayError(f"{name} draws {article[kind]}", code="E700")
     known = options_of(name, options or {})
     given = {key: getattr(known, key) for key in known.model_fields_set}
-    return figure_named(name)(subject, **given)
+    function = figure_named(name)
+    if style is not None and "style" in inspect.signature(function).parameters:
+        given["style"] = style
+    return function(subject, **given)
 
 
 def write(figure: Any, path: Path, formats: Iterable[str] = ("png",)) -> list[Path]:
@@ -124,5 +140,5 @@ def write(figure: Any, path: Path, formats: Iterable[str] = ("png",)) -> list[Pa
         return [page]
     files = [path.with_name(f"{path.name}.{form}") for form in formats]
     for file in files:
-        figure.savefig(file, dpi=DPI)
+        figure.savefig(file, dpi=style_of(figure).print_dpi)
     return files

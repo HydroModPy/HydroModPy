@@ -19,7 +19,7 @@ from hydromodpy.errors import UsageError
 from hydromodpy.io import atomic_write_text
 
 from .case import play, record_of
-from .run import campaign_of, written
+from .run import campaign_of, scored, written
 
 
 def script(
@@ -83,7 +83,7 @@ def collect(project: ProjectBase, call: Call | None = None):
     campaign = campaign_of(project, project.call(call))
     records = {job.name: record_of(job) for job in campaign.jobs}
     ended = {
-        job.name: records[job.name]
+        job.name: scored(campaign, records[job.name])
         for job in campaign.jobs
         if records[job.name] and records[job.name]["digest"] == job.digest
     }

@@ -20,6 +20,7 @@ from pydantic import AfterValidator
 
 from hydromodpy.errors import DisplayError, nearest
 from hydromodpy.fields import FIELDS, SERIES
+from hydromodpy.figure_style import Ramps
 
 MM_PER_DAY = 86_400_000.0  # m/s to mm/day
 GRAMS_PER_DAY = 86_400_000.0  # kg/s to g/day
@@ -31,7 +32,7 @@ class Shown:
 
     unit: str = ""  # as matplotlib writes it, empty for a number without unit
     factor: float = 1.0  # SI to `unit`
-    colours: str = "viridis"  # a colour map of matplotlib, or one of RAMPS
+    colours: str = "viridis"  # a colour map of matplotlib, or one of `figure_style.Ramps`
     log: bool = False
     signed: bool = False  # both signs mean something, so zero is in the middle of the colours
     per_area: bool = False  # a flow per cell, drawn over the area of the cell
@@ -76,23 +77,12 @@ SHOWN = {
 }
 """One row per `quantity` of `fields.py`."""
 
-RAMPS: dict[str, tuple[str, float, float, float]] = {
-    # the base map of matplotlib, the share of it that is kept, and the white mixed into it
-    "relief": ("terrain", 0.22, 1.0, 0.0),  # without the blue of the sea
-    "water_level": ("GnBu_r", 0.0, 0.85, 0.0),  # without its white end
-    # blue where the water is near the ground and red where it is deep, pale enough to read the
-    # seepage cells and the pathlines drawn over it
-    "water_depth": ("jet", 0.0, 1.0, 0.5),
-    "water_age": ("plasma_r", 0.12, 1.0, 0.0),  # without the yellow lost on white paper
-}
-"""Colour maps cut from the ones of matplotlib."""
 
-
-def colour_map(name: str) -> Colormap:
-    """The colour map of a name of `RAMPS` or of matplotlib."""
-    if name not in RAMPS:
+def colour_map(name: str, ramps: Ramps = Ramps()) -> Colormap:
+    """The colour map of a name of `ramps` or of matplotlib."""
+    if name not in Ramps.model_fields:
         return colormaps[name]
-    base, low, high, white = RAMPS[name]
+    base, low, high, white = getattr(ramps, name)
     colours = colormaps[base](np.linspace(low, high, 256))
     colours[:, :3] += (1 - colours[:, :3]) * white
     return LinearSegmentedColormap.from_list(name, colours)

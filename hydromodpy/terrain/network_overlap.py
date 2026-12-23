@@ -15,8 +15,6 @@ from typing import Any
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.streams import line_parts, network_in_crs
 
-DEFAULT_TOLERANCE = 50.0  # m, the scale of a mapped stream against a 25 m or 50 m DEM
-
 
 @dataclass(frozen=True)
 class NetworkOverlap:
@@ -41,7 +39,7 @@ class NetworkOverlap:
     extra: Any  # GeoDataFrame, the candidate outside the widened reference
 
 
-def network_overlap(reference, candidate, tolerance: float = DEFAULT_TOLERANCE) -> NetworkOverlap:
+def network_overlap(reference, candidate, tolerance: float) -> NetworkOverlap:
     """Compare two GeoDataFrames of lines, in the projected system of the reference."""
     import geopandas as gpd
     import shapely

@@ -38,7 +38,7 @@ from hydromodpy.model.boundaries import Drain, DrainOptions
 from hydromodpy.model.dated import Series
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.properties import CONDUCTIVITY_IDS
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, rises, user
 from hydromodpy.registry import with_plugins
 from hydromodpy.runs.network import ground_of_model as network_ground
 from hydromodpy.runs.network import (
@@ -61,7 +61,14 @@ from hydromodpy.runs.score import (
     simulated,
     unit_kind,
 )
-from hydromodpy.scoring import METRIC_RULE_VERSION, METRICS, cost_of, log_floor, outside_metric
+from hydromodpy.scoring import (
+    METRIC_RULE_VERSION,
+    METRICS,
+    MetricNumbers,
+    cost_of,
+    log_floor,
+    outside_metric,
+)
 from hydromodpy.terrain.dem import Site
 from hydromodpy.time import starts
 from hydromodpy.units import Length, read_si, to_si
@@ -80,9 +87,6 @@ a K found while R moves is not one number."""
 
 ALL_STATIONS = "all"
 """The station of a score that several stations make."""
-
-GAUGED_SHARE_OF_A_YEAR = 0.9
-"""Share of a year a gauge has to cover for its water balance to count."""
 
 
 Period = tuple[date | str, date | str]
@@ -118,13 +122,26 @@ class TargetOptions(Options):
 
     metric: str = Field(
         description="How a miss is counted: a name of the metrics, or module:function, a function "
-        "of the simulated and the observed values that gives a cost."
+        "of the simulated and the observed values that gives a cost.",
+        examples=["nse_log"],
     )
-    weight: float = Field(
-        1.0, gt=0, description="Share in the cost when there are several targets."
+    weight: float = user(
+        1.0, gt=0, unit="-", description="Share in the cost when there are several targets."
     )
-    period: Period | None = Field(None, description="Days compared. Unset: the ones above.")
-    check_period: Period | None = Field(None, description="Days scored and not fitted.")
+    period: Period | None = user(
+        None,
+        description="First and last day compared, both included. The period of a phase replaces "
+        "it.",
+        unset="the days of [calibration]",
+        examples=[["2016-01-01", "2019-12-31"]],
+    )
+    check_period: Period | None = user(
+        None,
+        description="Days scored beside, which the search does not see. The one of a phase "
+        "replaces it.",
+        unset="the days of [calibration]",
+        examples=[["2020-01-01", "2020-12-31"]],
+    )
 
 
 # -- a series ---------------------------------------------------------------------------------------
@@ -141,40 +158,84 @@ class SeriesTarget(TargetOptions):
 
     kind: Literal["series"] = "series"
     observed: str | list[float | str] = Field(
-        description='A record, "data.discharge", or values in the order of the steps of the run.'
+        description='A record, "data.discharge", or values in the order of the steps of the run.',
+        examples=["data.discharge"],
     )
-    variable: str | None = Field(
-        None, description="What the model gives. Unset: what the record observes."
+    variable: str | None = user(
+        None,
+        description="What the model gives to compare, such as discharge, head or stage.",
+        unset="what the record observes",
+        examples=["head"],
     )
-    stations: list[str] | None = Field(
-        None, description="Stations of the record. Unset: all of them, or the gauge of [site]."
+    stations: list[str] | None = user(
+        None,
+        description="Stations of the record to compare.",
+        unset="all of them, or the gauge of [site]",
+        examples=[["J7364010"]],
     )
-    at: tuple[Length, Length] | None = Field(None, description="Easting and northing, m.")
-    cell: tuple[int, int, int] | None = Field(None, description="Layer, row and column, from 0.")
-    lake: str | None = Field(None, description="Lake of the model.")
-    boundary: str | None = Field(None, description="Fixed-head boundary, for what leaves there.")
-    layer: int | None = Field(None, ge=0, description="Layer of a head. Unset: the first active.")
-    snap: Length | None = Field(
+    at: tuple[Length, Length] | None = user(
+        None,
+        description="Easting and northing of the place compared, in the CRS of the site.",
+        unset="the coordinates of the station",
+        examples=[[364200.0, 6794500.0]],
+    )
+    cell: tuple[int, int, int] | None = expert(
+        None,
+        description="Layer, row and column of the cell compared, counted from 0.",
+        unset="the cell under the station",
+        examples=[[0, 12, 7]],
+    )
+    lake: str | None = user(
+        None,
+        description="Lake of the model whose series is compared.",
+        unset="no lake",
+        examples=["reservoir"],
+    )
+    boundary: str | None = user(
+        None,
+        description="Fixed-head boundary whose outflow is compared.",
+        unset="no boundary",
+        examples=["sea"],
+    )
+    layer: int | None = expert(
+        None,
+        ge=0,
+        description="Layer in which a head is read, counted from 0.",
+        unset="the first active layer",
+        examples=[1],
+    )
+    snap: Length | None = expert(
         None,
         gt=0,
-        description="Distance a gauge inside the catchment may move to reach its stream, m. "
+        description="Distance a gauge inside the catchment may move to reach its stream. "
         "Written, the discharge is the one of the cells that drain there.",
+        unset="one cell width, for a gauge read inside the catchment",
+        examples=["150 m"],
     )
-    when: Literal["all", "first", "last", "mean", "sum"] = Field(
-        "all", description="Steps the written values stand for."
+    when: Literal["all", "first", "last", "mean", "sum"] = expert(
+        "all", description="Which steps of the run the written values stand for."
     )
-    accuracy: float | str | None = Field(
-        None, description='Standard error of one measurement, "0.1 m".'
+    accuracy: float | str | None = user(
+        None,
+        description="Standard error of one measurement, in the unit of the variable or with its "
+        "own unit.",
+        unset="the standard deviation of the record",
+        examples=["0.1 m"],
     )
-    min_samples: int = Field(
+    min_samples: int = expert(
         1,
         ge=1,
         description="Fewest observations of each station that the model must give a value for. A "
         "trial with fewer fails.",
     )
+    scoring: MetricNumbers = expert(
+        MetricNumbers(), description="The numbers a metric reads beside the two series."
+    )
 
     @model_validator(mode="after")
     def _one_thing_to_compare(self) -> SeriesTarget:
+        """Written values need their variable and have no stations, a record is "data.<kind>" and
+        has its own dates, and the metric compares series."""
         if isinstance(self.observed, str):
             if not self.observed.startswith("data."):
                 raise ValueError(f'observed = "{self.observed}" is no record, write "data.<kind>"')
@@ -437,20 +498,21 @@ def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
     pairs = [o.against(v) for o, v in zip(ready.observed, values, strict=True)]
     _refuse_lost_dates(ready, pairs)
     parts, sizes = {}, {}
-    cost = _cost_of_pairs(metric, pairs)
+    numbers = ready.options.scoring
+    cost = _cost_of_pairs(metric, pairs, numbers)
     if ready.checked is not None:
         checks = [o.against(v) for o, v in zip(ready.checked, values, strict=True)]
-        parts["check"] = _cost_of_pairs(metric, checks)
+        parts["check"] = _cost_of_pairs(metric, checks, numbers)
         sizes["check"] = sum(pair.size for pair in checks)
     if len(pairs) > 1:
         parts |= {
-            place.name: _cost_of_pairs(metric, [pair])
+            place.name: _cost_of_pairs(metric, [pair], numbers)
             for place, pair in zip(ready.places, pairs, strict=True)
         }
         sizes |= {place.name: pair.size for place, pair in zip(ready.places, pairs, strict=True)}
     likelihood = None
     if ready.known_accuracy:
-        likelihood = sum(_log_likelihood(metric, pair, ready.accuracy) for pair in pairs)
+        likelihood = sum(_log_likelihood(metric, p, ready.accuracy, numbers) for p in pairs)
     return Misfit(
         cost,
         simulated=np.concatenate(
@@ -492,7 +554,7 @@ def metric_row(metric: str) -> Any:
     return METRICS[metric]
 
 
-def _cost_of_pairs(metric: str, pairs: list[Pairs]) -> float:
+def _cost_of_pairs(metric: str, pairs: list[Pairs], numbers: MetricNumbers) -> float:
     """The cost of the pairs of every station, on one pool or as the mean of the stations."""
     row = metric_row(metric)
     if row is None:
@@ -504,10 +566,10 @@ def _cost_of_pairs(metric: str, pairs: list[Pairs]) -> float:
                 np.concatenate([pair.observed for pair in pairs]),
             )
         ]
-    return float(np.mean([cost_of(metric, score_pairs(metric, pair)) for pair in pairs]))
+    return float(np.mean([cost_of(metric, score_pairs(metric, pair, numbers)) for pair in pairs]))
 
 
-def _log_likelihood(metric: str, pair: Pairs, accuracy: float) -> float:
+def _log_likelihood(metric: str, pair: Pairs, accuracy: float, numbers: MetricNumbers) -> float:
     """The logarithm of the probability of the measurements, for independent normal errors.
 
         ln L = -1/2 sum ((sim - obs) / accuracy)^2, up to a constant.
@@ -517,7 +579,7 @@ def _log_likelihood(metric: str, pair: Pairs, accuracy: float) -> float:
     """
     s, o = pair.simulated, pair.observed
     if metric == "nse_log":
-        floor = log_floor(o)
+        floor = log_floor(o, numbers.log_floor_share)
         accuracy = accuracy / (float(np.median(o)) + floor)
         s, o = np.log(np.maximum(s, 0.0) + floor), np.log(np.maximum(o, 0.0) + floor)
     return float(-0.5 * np.sum(((s - o) / accuracy) ** 2))
@@ -527,7 +589,7 @@ def _log_likelihood(metric: str, pair: Pairs, accuracy: float) -> float:
 
 
 def _refuse_check_period(options: Any) -> Any:
-    """Refuse a check on a target that has no series to score on other days."""
+    """check_period is read on a series target only, remove it here."""
     if options.check_period is not None:
         raise ValueError(f"check_period is read on a series, not on a {options.kind}: remove it")
     return options
@@ -546,7 +608,7 @@ class NetworkTarget(NetworkOptions, TargetOptions):
         description='Mapped streams: "data.hydrography", or "data.hydrography.permanent" for the '
         "reaches that flow all year.",
     )
-    metric: Literal["distance_gap", "distance_mean"] = Field(
+    metric: Literal["distance_gap", "distance_mean"] = expert(
         "distance_gap", description="What is made small: the gap, with its sign, or the distance."
     )
 
@@ -711,11 +773,56 @@ class BalanceTarget(TargetOptions):
     and of the gauge.
     """
 
+    ties = (rises("month_step", "year_step"),)
+
     kind: Literal["balance"] = "balance"
-    observed: str = Field("data.discharge", description="Record of the gauge.")
-    stations: list[str] | None = Field(None, description="The gauge, when several were loaded.")
-    metric: Literal["mean_gap"] = Field("mean_gap", description="Gap between the two means, m3/s.")
-    accuracy: float | str | None = Field(None, description="Standard error of the mean discharge.")
+    observed: str = Field(
+        "data.discharge", description="Record of the gauge that closes the water balance."
+    )
+    stations: list[str] | None = user(
+        None,
+        description="The gauge to close the balance on, when several were loaded.",
+        unset="the only gauge loaded",
+        examples=[["J7364010"]],
+    )
+    metric: Literal["mean_gap"] = expert(
+        "mean_gap", description="Gap between the two means of the discharge, in m3/s."
+    )
+    accuracy: float | str | None = user(
+        None,
+        description="Standard error of the mean discharge, in m3/s or with its own unit.",
+        unset="gauge_error of the mean discharge",
+        examples=["0.05 m3/s"],
+    )
+    gauge_error: float = expert(
+        0.05,
+        gt=0,
+        unit="-",
+        description="Share of the mean discharge taken as its standard error when accuracy is "
+        "unset: the usual error of a gauged volume.",
+    )
+    gauged_share: float = expert(
+        0.9,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Share of a calendar year the gauge has to cover for the year to count. A "
+        "lower share keeps more years, with more gaps in them.",
+    )
+    month_step: float = dev(
+        28.0,
+        gt=0,
+        unit="day",
+        description="Usual step of a record from which one value stands for its whole calendar "
+        "month. 28 days is the shortest month.",
+    )
+    year_step: float = dev(
+        300.0,
+        gt=0,
+        unit="day",
+        description="Usual step of a record from which one value stands for its whole calendar "
+        "year.",
+    )
 
     _no_check = model_validator(mode="after")(_refuse_check_period)
 
@@ -738,10 +845,6 @@ class ReadyBalance:
         kept = np.isfinite(self.observed.values)
         mean = np.average(self.observed.values[kept], weights=self.seconds[kept])
         return _one_number("catchment", float(mean))
-
-
-GAUGE_ERROR = 0.05
-"""Share of the mean discharge taken as its standard error: the usual error of a gauged volume."""
 
 
 def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBalance:
@@ -768,7 +871,7 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
     seconds = (ends - begins).astype(np.int64).astype(float)
     middle = begins + (ends - begins) // 2
     years = middle.astype("datetime64[Y]")
-    days = _gauged_days(series)
+    days = _gauged_days(series, options.month_step, options.year_step)
     period = np.minimum(np.searchsorted(ends, days, side="right"), ends.size - 1)
     inside = (days >= begins[0]) & (days < ends[-1]) & np.isfinite(values)[period]
     gauged = days[inside].astype("datetime64[Y]")
@@ -776,17 +879,19 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
     for year in np.unique(years):
         first, after = (np.datetime64(y, "D") for y in (year, year + np.timedelta64(1, "Y")))
         whole = (after - first).astype(int)
-        if np.count_nonzero(gauged == year) >= GAUGED_SHARE_OF_A_YEAR * whole:
+        if np.count_nonzero(gauged == year) >= options.gauged_share * whole:
             kept |= years == year
     if not kept.any():
         raise CalibrationError(
-            f"target {name}: the gauge covers no calendar year of the run at 90 %", code="E601"
+            f"target {name}: the gauge covers no calendar year of the run at "
+            f"{100 * options.gauged_share:g} %",
+            code="E601",
         )
     values = np.where(kept, values, np.nan)
     accuracy = (
         read_si(options.accuracy, "discharge")
         if options.accuracy is not None
-        else GAUGE_ERROR * float(np.nanmean(values))
+        else options.gauge_error * float(np.nanmean(values))
     )
     return ReadyBalance(
         options,
@@ -797,11 +902,11 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
     )
 
 
-def _gauged_days(series: Any) -> np.ndarray:
+def _gauged_days(series: Any, month_step: float, year_step: float) -> np.ndarray:
     """The days the record of a gauge holds a value for.
 
     A value stands for the usual step of its record, and for its calendar month or year when the
-    step is that long.
+    step is that long (`month_step` and `year_step` days).
     """
     import pandas as pd
 
@@ -809,11 +914,11 @@ def _gauged_days(series: Any) -> np.ndarray:
     if series.size > 1:
         step = float(np.median(np.diff(series.index.values)) / np.timedelta64(1, "D"))
     stamps = series.index[np.isfinite(series.to_numpy())]
-    if step < 28.0:
+    if step < month_step:
         first = stamps.normalize().values.astype("datetime64[D]")
         held = first[:, None] + np.arange(max(round(step), 1)).astype("timedelta64[D]")
         return np.unique(held)
-    spans = stamps.to_period("M" if step < 300.0 else "Y")
+    spans = stamps.to_period("M" if step < year_step else "Y")
     return np.unique(
         np.concatenate(
             [pd.date_range(span.start_time, span.end_time, freq="D").values for span in spans]

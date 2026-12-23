@@ -23,22 +23,18 @@ from hydromodpy.terrain.delineate import build_site, polygon_catchment, raw_buff
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.site import SiteOptions
 
-EDGE_MARGIN_M = 500.0
-"""Margin around a declared box or polygon, so its edges fall inside the DEM asked."""
-BOOTSTRAP_HALF_SIDE_M = 30_000.0
-"""Half side of the square asked around an outlet, whose catchment is not known yet."""
 DOWNLOAD_CRS = "EPSG:2154"
 
 
 def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tuple:
     """`(bbox, crs)` a DEM download is asked over, from the domain the project declares."""
     crs = site.crs or DOWNLOAD_CRS
+    m = site.dem_window.margin  # so the edges of the domain fall inside the DEM asked
     if site.bbox is not None:
-        m = EDGE_MARGIN_M
         return (site.bbox[0] - m, site.bbox[1] - m, site.bbox[2] + m, site.bbox[3] + m), crs
     if site.polygon is not None:
         shape, _ = polygon_catchment(site, crs)
-        margin = EDGE_MARGIN_M + raw_buffer_distance(shape, site.buffer)
+        margin = m + raw_buffer_distance(shape, site.buffer, site.buffer_outline)
         x0, y0, x1, y1 = (float(v) for v in shape.bounds)
         return (x0 - margin, y0 - margin, x1 + margin, y1 + margin), crs
     if site.outlet is None:
@@ -47,15 +43,16 @@ def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tu
             "declares none. Give an outlet, a polygon or a bbox, or a file source",
             code="E101",
         )
+    h = site.dem_window.outlet_reach  # the catchment of the outlet is not known yet
     if source == "rgealti" and resolution_m == 1.0:
         raise ConfigError(
             '[data.dem] rgealti at resolution = "1 m" cannot bootstrap the project: the '
-            f"{2 * BOOTSTRAP_HALF_SIDE_M / 1000:.0f} km box around the outlet would need "
+            f"{2 * h / 1000:.0f} km box around the outlet would need "
             "billions of pixels. Give a polygon or a bbox in [site], "
             'use resolution = "5 m", or give a file source',
             code="E101",
         )
-    h, x, y = BOOTSTRAP_HALF_SIDE_M, float(site.outlet[0]), float(site.outlet[1])
+    x, y = float(site.outlet[0]), float(site.outlet[1])
     return (x - h, y - h, x + h, y + h), DOWNLOAD_CRS
 
 
@@ -64,6 +61,7 @@ def dem_of(data, site: SiteOptions, call: Call) -> DemLoaded | None:
     if data.dem is None:
         return None
     spec = data.dem.sources[0]
+    call = replace(call, network=data.network)
     # only the RGE ALTI source asks a resolution; the other DEM sources read what they find
     resolution_m = spec.resolution if isinstance(spec, DemRgeAlti) else None
     bbox, crs = (None, None)

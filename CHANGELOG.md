@@ -37,6 +37,12 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp replay --strict` fails when a field differs from the first run.
 - `terrain.network_overlap` compares two line networks within a tolerance: matched, missing and extra lengths, F1 and Hausdorff distance, the numbers of `Run.hydrographic_network_comparison_metrics` in HydroModPy 2.
 - `[model.boundaries.ocean] level = "record"` makes the sea follow the loaded sea level, period by period.
+- Every number that sets how a result is computed is now a key of the project file, with a level: `user`, `expert` or `dev`. Nearly six hundred keys are new, for numbers written in the code before. They are in sub-tables next to what they act on, such as `[mesh.lines]`, `[mesh.quality]`, `[model.soil.budget]`, `[model.weather_limits]`, `[calibration.stopping]`, `[calibration.widths]`, `[data.network]`, `[solver.time_steps]`, `[solver.matrix_solver]` or `[solver.newton_solve]`. A project that writes none of them gives the same numbers. The units, the constants of physics and the coefficients of published laws stay in the code, and the documentation lists them with their reason. The places of labels inside a figure stay in its code too.
+- The options of MODFLOW 6, MODFLOW-NWT, MT3D-USGS, MODPATH and PRT that act on heads, concentrations or paths are keys too. The description of each ends with its name in the manual.
+- `[figures.style]` sets the colours, the sizes, the fonts and the resolution of every figure, and `hmp figure` and `hmp report` follow the one of the run they draw. `[figures.overview]` sets the overview.
+- `[[sites.windows]]` scores each site on other periods or months, `Run.score(months = [6, 7, 8, 9])` does it for one run. Nothing is solved again.
+- `[calibration.targets.<name>.scoring]` holds the numbers a metric reads beside the two series, such as the floor of the logarithm.
+- `hmp explain <key>` gives the level, an example line and the rules that tie a key to the others.
 
 ### Changed
 
@@ -72,6 +78,13 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[model.evapotranspiration]` that would remove no water is refused.
 - A flow solver declares the boundary classes it reads in `BOUNDARY_TYPES`. A plugin solver without it is refused a model that holds a boundary.
 - MODFLOW 6 warns when the K tensor is tilted and the thickness of the top layer varies.
+- Keys that depend on one another are checked together when the file is read, with one sentence for each rule. Written keys that nothing reads are refused, for example `[solver.time_steps]` without `ats`, `backflag` without `complexity = "specified"`, or `hdry` without `iphdry = 1`.
+- `tolerance_flux` and `tolerance_head` of the Boussinesq solver no longer take an empty value. Their default is 1e-9, the value used before.
+- `Bounds.timeout_s` also holds for the data sources that named their own wait.
+- A run made before is solved again when its project is played again, because the new keys enter the key of a solution.
+- In the mesh report of a run, `frac_gt_30` and `share_gt_30` are now `share_skewed`, `share_gt_1_5` is `share_uneven`, `n_cells_gt_0_25` is `n_cells_off_middle` and `n_triangles_lt_20` is `n_sharp_triangles`. In `reports.soil_budget.ru_closing`, the names that held 5 % or 10 mm are `rain_minus_bias_mm`, `rain_plus_bias_mm`, `gauge_minus_bias_mm`, `gauge_plus_bias_mm` and `evaporation_shift_mm`.
+- In a script, `theme.COLOURS` and the size constants of the figures are replaced by `theme.Style()`, and the options of MODFLOW 6 are in `hydromodpy.solvers.modflow6.options`.
+- The parameter pages of the documentation are made again. An explorer searches every key by name, by meaning, by unit or by level, and each key shows an example line, its default, its bounds and the keys it depends on.
 
 ### Fixed
 
@@ -221,6 +234,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - Travel times of MODFLOW 6 PRT were too long wherever a drain takes a part of the water of a cell. The recharge, the drains and the evaporation now cross the top face of their cell, as with MODPATH, so a particle leaves with the seepage. Example 11 goes from a mean of 6.3 to 1.2 years, for a pore volume over the flow of 1.3 years, and example 06 from a median of 3.0 to 0.8 years. Heads and budgets do not move.
 - Boussinesq with the PETSc closures: the budget holds the water dry cells lack as `budget_dry_deficit`, so it closes on the water really pumped, and the run warns.
 - Linear reservoir with only steady periods: no storage flux, and the stored depth is the one of the mean recharge of the period.
+- A `[model.evapotranspiration]` table that gives no rate, in a project with a negative recharge, no `[data.pet]` and no soil, no longer moves the surface of the uptake. It lowered it by 2 m and took an extinction depth of 2 m only because the table was there. It is now the same as without the table, 0 m and 1 m.
 
 ## [v2.0.2] - 2026-12-03
 

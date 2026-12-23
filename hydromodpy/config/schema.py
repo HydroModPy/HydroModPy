@@ -84,43 +84,53 @@ class ProjectBase(Options):
         return replace(call, data_root=folder)
 
 
+SECTIONS = {
+    "study": "Who did the study and why. A published run carries it in its metadata.",
+    "run": "The name of the run, its dates and what it keeps.",
+    "site": "Where the catchment is, from an outlet, a box, a polygon or a synthetic shape, and how its "
+    "terrain is prepared.",
+    "data": "The records and the maps the project reads. A table that is written is loaded.",
+    "mesh": "How the catchment is cut into cells.",
+    "model": "The aquifer: its properties, its layers, the water that enters and where it leaves.",
+    "solver": "The flow solver and its numerical options. `name` picks the solver.",
+    "transport": "Solutes and particles carried by the flow, one table per name.",
+    "calibration": "The parameters to fit, what they are compared with, and the search.",
+    "figures": "The figures drawn at the end of the run.",
+    "export": "Files written at the end of the run, one `[[export]]` table each.",
+    "sites": "Many catchments played with this project.",
+}
+"""What each section of a project file holds. The commands and the documentation read it."""
+
+
 @cache
 def project_class() -> type[ProjectBase]:
     """The class of a whole project."""
-    return create_model(
-        "Project",
-        __base__=ProjectBase,
-        __doc__="A whole project.",
-        study=(Study, Field(default_factory=Study, description="Who did the study, and why.")),
-        run=(RunOptions, Field(default_factory=RunOptions, description="Name, time, outputs.")),
-        site=(SiteOptions, Field(description="Where the catchment is.")),
-        data=(data_class(), Field(default_factory=data_class(), description="Records and maps.")),
-        mesh=(MeshOptions, Field(default_factory=MeshOptions, description="Cells of the model.")),
-        model=(ModelOptions, Field(default_factory=ModelOptions, description="The aquifer.")),
-        solver=(
-            options_class("flow"),
-            Field(
-                default_factory=known_solvers()[DEFAULT_SOLVER].Options, description="Flow solver."
-            ),
-        ),
-        transport=(
-            dict[FolderName, options_class("transport")],
-            Field(default_factory=dict, description="Solutes and particles carried by the flow."),
-        ),
-        calibration=(CalibrationOptions | None, Field(None, description="Parameters to fit.")),
-        figures=(
-            FiguresOptions,
-            Field(default_factory=FiguresOptions, description="Figures drawn at the end."),
-        ),
-        export=(
-            list[ExportOptions],
-            Field(default_factory=list, description="Files written at the end of the run."),
-        ),
-        sites=(
-            SitesOptions | None,
-            Field(None, description="Many catchments played with this project."),
-        ),
-    )
+    flow = known_solvers()[DEFAULT_SOLVER].Options
+    # each section: what it holds, and what makes it when a file leaves it out
+    classes = {
+        "study": (Study, Study),
+        "run": (RunOptions, RunOptions),
+        "site": (SiteOptions, None),
+        "data": (data_class(), data_class()),
+        "mesh": (MeshOptions, MeshOptions),
+        "model": (ModelOptions, ModelOptions),
+        "solver": (options_class("flow"), flow),
+        "transport": (dict[FolderName, options_class("transport")], dict),
+        "calibration": (CalibrationOptions | None, lambda: None),
+        "figures": (FiguresOptions, FiguresOptions),
+        "export": (list[ExportOptions], list),
+        "sites": (SitesOptions | None, lambda: None),
+    }
+    fields = {
+        name: (
+            holds,
+            Field(description=SECTIONS[name])
+            if absent is None
+            else Field(default_factory=absent, description=SECTIONS[name]),
+        )
+        for name, (holds, absent) in classes.items()
+    }
+    return create_model("Project", __base__=ProjectBase, __doc__="A whole project.", **fields)
 
 
 class _ProjectSchema(GenerateJsonSchema):

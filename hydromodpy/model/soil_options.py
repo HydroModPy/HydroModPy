@@ -13,11 +13,9 @@ import numpy as np
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from hydromodpy.model.soil_laws import LAWS
-from hydromodpy.options import Options
-from hydromodpy.units import parse, read_si, to_si
+from hydromodpy.options import Numbers, Options, dev, expert, needs, needs_one, rises, user
+from hydromodpy.units import Length, parse, read_si, to_si
 
-SPINUP_MIN_RUN_DAYS = 52 * 7  # 52 weekly periods cover 364 days
-READS_ALPHA = frozenset({"fao56"})
 _SOIL = "[model.soil]"
 
 
@@ -74,34 +72,72 @@ class SoilCapacity(Options):
 
     shorthand = "value"
     choices = ({"value": (), "map": ("mean",)},)
+    ties = (needs_one(None, "value", "map"),)
 
-    value: SoilDepth | None = Field(
-        None, ge=0.0, le=1000.0, description='Available water capacity with unit, e.g. "100 mm".'
+    value: SoilDepth | None = user(
+        None,
+        ge=0.0,
+        le=1000.0,
+        unit="mm",
+        unset="the capacity comes from map",
+        examples=["100 mm"],
+        description="Water the soil can hold for the plants, one depth for the whole catchment. "
+        "A larger capacity gives more evapotranspiration and less recharge.",
     )
-    map: str | None = Field(None, description="Name of a capacity map in [data.maps], in mm.")
-    mean: SoilDepth | None = Field(
-        None, ge=0.0, le=1000.0, description='Basin mean scaling the map, e.g. "120 mm".'
+    map: str | None = user(
+        None,
+        unset="the capacity is value, or the raster of [data.soil_capacity]",
+        examples=["ru_map"],
+        description="Name of a map of [data.maps] that gives the capacity of each pixel, in mm.",
     )
-
-    @model_validator(mode="after")
-    def _value_or_map(self) -> SoilCapacity:
-        if self.value is None and self.map is None:
-            raise ValueError('write a depth like "100 mm", or { map = "<name>" }')
-        if self.mean is not None and self.map is None:
-            raise ValueError("mean scales a capacity map: write map, or value alone")
-        return self
+    mean: SoilDepth | None = user(
+        None,
+        ge=0.0,
+        le=1000.0,
+        unit="mm",
+        unset="the values of the map as they are",
+        examples=["120 mm"],
+        description="Mean capacity over the catchment. The map is multiplied by one factor to "
+        "reach it, so it keeps its pattern.",
+    )
+    classes: int = expert(
+        10,
+        ge=1,
+        le=1000,
+        unit="-",
+        description="Number of soil columns in one weather cell, each with its share of the pixels "
+        "of the capacity map. On a SoilGrids map over 35 years, 10 columns stay within 1 mm/year "
+        "of 50. More columns follow the map more closely and take longer.",
+    )
 
 
 class SeasonalKc(Options):
     """Trapezoidal seasonal crop coefficient over the 365-day year (ESPERE, BRGM RP-69538-FR)."""
 
-    low: float = Field(ge=0.0, le=2.0, description="Out-of-season kc, -.")
-    high: float = Field(ge=0.0, le=2.0, description="Full-cover kc, -.")
-    months: tuple[int, int, int, int] = Field(description="Planting, cover, senescence, harvest.")
+    low: float = user(
+        ge=0.0,
+        le=2.0,
+        unit="-",
+        examples=[0.6],
+        description="Crop coefficient out of the season, from the harvest to the planting.",
+    )
+    high: float = user(
+        ge=0.0,
+        le=2.0,
+        unit="-",
+        examples=[1.15],
+        description="Crop coefficient while the plants cover the ground.",
+    )
+    months: tuple[int, int, int, int] = Field(
+        examples=[[4, 6, 8, 10]],
+        description="Four months: the planting, the full cover, the start of the drying and the "
+        "harvest. The coefficient goes in a straight line from one to the next.",
+    )
 
     @field_validator("months")
     @classmethod
     def _ordered_season(cls, months: tuple[int, ...]) -> tuple[int, ...]:
+        """months are four different months in the order of one season, which may cross the new year."""
         if any(not 1 <= m <= 12 for m in months) or len(set(months)) != 4:
             raise ValueError(f"months = {list(months)}: write four distinct months (1-12)")
         if sum(months[i] > months[(i + 1) % 4] for i in range(4)) != 1:
@@ -112,22 +148,157 @@ class SeasonalKc(Options):
 class SnowOptions(Options):
     """[model.soil.snow] linear snowpack accumulation and melt driven by daily temperature."""
 
-    melt_start: float = Field(0.0, ge=-10.0, le=10.0, description="Zero-melt temperature, degC.")
-    melt_full: float = Field(6.0, ge=-5.0, le=15.0, description="Full-melt temperature, degC.")
-
     short_form = {"const": True}
+    ties = (rises("melt_start", "melt_full"),)
+
+    melt_start: float = expert(
+        0.0,
+        ge=-10.0,
+        le=10.0,
+        unit="degC",
+        description="Mean daily temperature under which all the precipitation is snow and nothing "
+        "melts.",
+    )
+    melt_full: float = expert(
+        6.0,
+        ge=-5.0,
+        le=15.0,
+        unit="degC",
+        description="Mean daily temperature over which the whole snowpack melts in the day. "
+        "Between the two, the melted share grows in a straight line.",
+    )
 
     @classmethod
     def expand(cls, value: Any) -> Any:
         """`true` is the default snowpack."""
         return {} if value is True else value
 
+
+class SoilSettling(Numbers):
+    """[model.soil.settling] how the first year is repeated until the soil comes back to itself.
+
+    The start of the soil is unknown. The balance starts from a full soil and plays the first
+    year again and again, until a year ends with the water it started with.
+    """
+
+    tolerance: SoilDepth = expert(
+        0.1,
+        gt=0.0,
+        unit="mm",
+        examples=["0.1 mm"],
+        description="The soil has settled when no store of any column moves by this much from one "
+        "year to the next. A larger value stops sooner, on a start less sure.",
+    )
+    max_cycles: int = expert(
+        20,
+        ge=1,
+        unit="-",
+        description="Most repetitions of the first year. The run is refused when the soil has not "
+        "settled by then. A dry climate over a deep soil needs more.",
+    )
+    cycle_days: int = dev(
+        365,
+        ge=365,
+        unit="days",
+        description="Length of the period that is repeated, from the first day of the run. Keep "
+        "whole years, so each repetition holds every season once.",
+    )
+
+
+class SoilBudget(Numbers):
+    """[model.soil.budget] how the report of a run compares the soil with the gauge.
+
+    The report gives the recharge of other capacities, and the capacity whose recharge and runoff
+    add up to the gauged discharge. The flow model reads none of it.
+    """
+
+    ties = (rises("capacity_step", "largest_capacity"),)
+
+    capacities: tuple[SoilDepth, ...] = expert(
+        (50.0, 100.0, 150.0, 200.0, 250.0),
+        unit="mm",
+        examples=[["80 mm", "120 mm", "160 mm"]],
+        description="Capacities whose yearly recharge the report gives beside the one of the run. "
+        "The default ones are common on the French soil maps.",
+    )
+    largest_capacity: SoilDepth = expert(
+        1000.0,
+        gt=0.0,
+        unit="mm",
+        examples=["1000 mm"],
+        description="Largest capacity tried to close the budget against the gauge.",
+    )
+    capacity_step: SoilDepth = dev(
+        10.0,
+        gt=0.0,
+        unit="mm",
+        examples=["10 mm"],
+        description="Step between two capacities tried. The budget is taken as a straight line "
+        "within a step. A smaller step takes longer and more memory.",
+    )
+    gauged_share: Fraction = expert(
+        0.9,
+        gt=0.0,
+        le=1.0,
+        unit="-",
+        description="Share of its days a calendar year must have a gauged discharge on, to count.",
+    )
+    gauged_years: int = expert(
+        2,
+        ge=1,
+        unit="-",
+        description="Fewest gauged years to look for a capacity. One year says little, because the "
+        "water stored from one year to the next is as large as what is looked for.",
+    )
+    resamples: int = expert(
+        1000,
+        ge=1,
+        unit="-",
+        description="Number of times the gauged years are drawn again, with replacement, to give "
+        "the spread of the capacity.",
+    )
+    random_seed: int = dev(
+        0,
+        ge=0,
+        unit="-",
+        description="Seed of these draws. A fixed seed gives the same spread twice.",
+    )
+    spread: tuple[
+        Annotated[float, Field(ge=0.0, le=100.0)], Annotated[float, Field(ge=0.0, le=100.0)]
+    ] = expert(
+        (5.0, 95.0),
+        unit="%",
+        examples=[[10.0, 90.0]],
+        description="Two percentiles of the capacities drawn, the bounds of the spread.",
+    )
+    bias: Fraction = expert(
+        0.05,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        description="Relative error of the rain, then of the gauge, the capacity is looked for "
+        "again with. It shows how much of an error on the data the capacity takes in.",
+    )
+    evaporation_step: SoilDepth = expert(
+        10.0,
+        ge=0.0,
+        unit="mm/year",
+        examples=["20 mm"],
+        description="Water per year the water table is supposed to evaporate, to show how far it "
+        "moves the capacity.",
+    )
+    summer_months: tuple[Annotated[int, Field(ge=1, le=12)], ...] = expert(
+        (7, 8, 9),
+        min_length=1,
+        examples=[[6, 7, 8]],
+        description="Months of the mean summer recharge of the report.",
+    )
+
     @model_validator(mode="after")
-    def _melt_order(self) -> SnowOptions:
-        if self.melt_full <= self.melt_start:
-            raise ValueError(
-                f"melt_full ({self.melt_full:g}) must exceed melt_start ({self.melt_start:g}) degC"
-            )
+    def _ordered_spread(self) -> SoilBudget:
+        """The first percentile of spread is under the second one."""
+        if self.spread[0] >= self.spread[1]:
+            raise ValueError(f"spread = {list(self.spread)}: write the lower percentile first")
         return self
 
 
@@ -135,43 +306,133 @@ class SoilOptions(Options):
     """[model.soil] daily vertical soil water balance reservoir."""
 
     shorthand = "capacity"
+    ties = (
+        needs("alpha", ("method", "fao56")),
+        needs("settling", ("spinup", "first_year")),
+    )
 
     method: str = Field(
-        "fao56", description="Storage law: fao56, thornthwaite, dingman, edijatno_michel."
+        "fao56",
+        description="Law that shares the water of the soil between the evapotranspiration and the "
+        "recharge: fao56, thornthwaite, dingman or edijatno_michel.",
     )
     capacity: SoilCapacity = Field(
-        description='Available water capacity, e.g. "100 mm" or { map = "ru_map" }.'
+        examples=["100 mm", {"map": "ru_map"}],
+        description="Water the soil can hold for the plants: one depth, or a map of [data.maps].",
     )
-    alpha: Fraction = Field(
+    alpha: Fraction = expert(
         0.45,
         gt=0.0,
         le=1.0,
-        description="Share of capacity above which ETR runs at full rate (fao56 only), -.",
+        unit="-",
+        description="Share of the capacity above which the plants take all they ask for. Under it "
+        "the evapotranspiration falls with the water left. FAO-56 (table 22) gives 0.45 for "
+        "cereals. A larger value makes less evapotranspiration and more recharge.",
     )
-    kc: Annotated[float, Field(ge=0.0, le=2.0)] | SeasonalKc = Field(
-        1.0, description="Crop coefficient, -."
+    kc: Annotated[float, Field(ge=0.0, le=2.0)] | SeasonalKc = user(
+        1.0,
+        unit="-",
+        examples=[0.9, {"low": 0.6, "high": 1.15, "months": [4, 6, 8, 10]}],
+        description="Crop coefficient, which multiplies the potential evapotranspiration: one "
+        "number, or one that follows the season.",
     )
-    impervious_fraction: Fraction = Field(
-        0.0, ge=0.0, lt=1.0, description='Sealed surface share, e.g. "10 %" or 0.1.'
+    impervious_fraction: Fraction = user(
+        0.0,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        examples=["10 %"],
+        description="Share of the ground that is sealed. Its rain runs off the same day.",
     )
-    bypass_fraction: Fraction = Field(0.0, ge=0.0, lt=1.0, description="Soil bypass share, -.")
-    transit_time: SoilDays = Field(
-        0.0, ge=0.0, le=30.0, description='Recharge transit time with unit, e.g. "5 days".'
+    bypass_fraction: Fraction = expert(
+        0.0,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        examples=["5 %"],
+        description="Share of the rain that crosses the soil by cracks and large pores, and gives "
+        "nothing to the plants.",
     )
-    curve_number: float | None = Field(None, ge=30.0, le=98.0, description="SCS CN (AMC II), -.")
-    infiltration_ratio: Fraction = Field(
-        1.0, ge=0.0, le=1.0, description="Aquifer share of soil excess, -."
+    transit_time: SoilDays = user(
+        0.0,
+        ge=0.0,
+        le=30.0,
+        unit="days",
+        examples=["5 days"],
+        description="Mean time the water takes from the bottom of the soil to the water table. A "
+        "longer time smooths the recharge and keeps its volume.",
     )
-    runoff_time: SoilDays = Field(
-        1.0, ge=0.0, le=10.0, description='CN runoff routing time with unit, e.g. "1 day".'
+    curve_number: float | None = user(
+        None,
+        ge=30.0,
+        le=98.0,
+        unit="-",
+        unset="no runoff before the soil is full, or the map of [data.curve_number]",
+        examples=[75.0],
+        description="SCS curve number of the ground at a mean moisture (AMC II). A larger number "
+        "makes more runoff.",
     )
-    runoff_lag: SoilDays = Field(
-        0.0, ge=0.0, le=5.0, description='CN runoff travel lag with unit, e.g. "1 day".'
+    initial_abstraction: Fraction = expert(
+        0.2,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="Rain the ground keeps before any runoff in the curve number method, as a "
+        "share of the retention S. SCS (1972) gives 0.2, later studies often find 0.05. A smaller "
+        "value makes more runoff.",
     )
-    snow: SnowOptions | None = Field(
-        None, description="Optional snowpack: true or { melt_start, melt_full }."
+    infiltration_ratio: Fraction = user(
+        1.0,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        examples=["60 %"],
+        description="Share of the water that leaves the soil and reaches the aquifer. The rest "
+        "runs off.",
     )
-    spinup: Literal["first_year", "none"] = Field("first_year", description="Initial state mode.")
+    runoff_time: SoilDays = expert(
+        1.0,
+        ge=0.0,
+        le=10.0,
+        unit="days",
+        examples=["2 days"],
+        description="Mean time the runoff of the curve number takes to leave the ground. A longer "
+        "time spreads the floods.",
+    )
+    runoff_lag: SoilDays = expert(
+        0.0,
+        ge=0.0,
+        le=5.0,
+        unit="days",
+        examples=["1 day"],
+        description="Delay of the runoff of the curve number before it reaches the outlet. It "
+        "moves the floods and does not spread them.",
+    )
+    snow: SnowOptions | None = user(
+        None,
+        unset="all the precipitation is rain",
+        examples=[True, {"melt_start": -1.0, "melt_full": 4.0}],
+        description="Snowpack that holds the precipitation of the cold days. It reads "
+        "[data.temperature].",
+    )
+    spinup: Literal["first_year", "none"] = expert(
+        "first_year",
+        description="Start of the soil: the first year is repeated until the soil settles, or "
+        '"none" starts from a full soil.',
+    )
+    settling: SoilSettling = expert(
+        SoilSettling(), description="How the first year is repeated until the soil settles."
+    )
+    budget: SoilBudget = expert(
+        SoilBudget(), description="How the report of the run compares the soil with the gauge."
+    )
+    pixel_tolerance: Length = dev(
+        1.0,
+        ge=0.0,
+        unit="m",
+        description="The grids of the rain, of the potential evapotranspiration and of the "
+        "temperature are one grid when their pixel centres agree within this distance.",
+    )
 
     @field_validator("snow", mode="before")
     @classmethod
@@ -181,17 +442,10 @@ class SoilOptions(Options):
     @field_validator("method")
     @classmethod
     def _known_method(cls, method: str) -> str:
+        """method is the name of one of the storage laws."""
         if method not in LAWS:
             raise ValueError(f"method = {method!r} is unknown; choose from {', '.join(LAWS)}")
         return method
-
-    @model_validator(mode="after")
-    def _alpha_only_where_read(self) -> SoilOptions:
-        if "alpha" in self.model_fields_set and self.method not in READS_ALPHA:
-            raise ValueError(
-                f'alpha is read by {", ".join(sorted(READS_ALPHA))} only, not "{self.method}"'
-            )
-        return self
 
     @property
     def capacity_mm(self) -> float | None:
@@ -271,9 +525,10 @@ def refuse_a_soil_run_the_time_cannot_carry(model, run) -> str | None:
     if run.start is None:
         return f"{_SOIL} runs daily: write [run] start, end and step"
     run_days = (run.end - run.start).days + 1
-    if soil.spinup == "first_year" and run_days < SPINUP_MIN_RUN_DAYS:
+    shortest = soil.settling.cycle_days - 1  # 52 weekly periods cover 364 days
+    if soil.spinup == "first_year" and run_days < shortest:
         return (
-            f'{_SOIL} spinup = "first_year" needs >= {SPINUP_MIN_RUN_DAYS} days (got {run_days}): '
+            f'{_SOIL} spinup = "first_year" needs >= {shortest} days (got {run_days}): '
             'write [model.soil] spinup = "none" or widen [run] start/end'
         )
     if run.regime == "transient" and run.first_period == "steady":

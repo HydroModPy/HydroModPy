@@ -106,7 +106,7 @@ def test_two_geology_polygons_give_their_contact_to_the_voronoi_engine(scratch):
 
 
 def test_a_raster_geology_map_gives_no_contact(scratch):
-    from hydromodpy.data.source import Loaded
+    from hydromodpy.data.geology import GeologyLoaded
     from hydromodpy.terrain.dem import Raster
 
     folder = project(scratch, "raster_geo", "voronoi")
@@ -116,7 +116,7 @@ def test_a_raster_geology_map_gives_no_contact(scratch):
         "EPSG:2154",
         -9999.0,
     )
-    loaded = {"geology": Loaded("geology", rasters=(raster,))}
+    loaded = {"geology": GeologyLoaded("geology", rasters=(raster,))}
     _config, _call, _site, structures = steps_of(folder, loaded)
     assert structures.contacts is None
 

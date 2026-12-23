@@ -7,6 +7,7 @@ never rises downstream, the runoff is shared by length and sums to the declared 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,6 @@ from shapely.geometry import LineString
 from hydromodpy.grid import Chain, Grid, amend
 from hydromodpy.model.column import Column
 from hydromodpy.model.streams import (
-    MIN_PIECE_LENGTH_M,
     TRAITS,
     bed_profile,
     chain_pieces,
@@ -32,6 +32,7 @@ from hydromodpy.model.streams import (
 )
 from hydromodpy.model.streams_options import (
     ReachNetworkOptions,
+    ReachTolerances,
     ReachWidth,
 )
 from hydromodpy.time import TimeOptions, axis_of
@@ -58,6 +59,7 @@ def quad_grid(nrow: int, ncol: int, dx: float) -> Grid:
     return Grid(vertices=verts, cells=cells, centres=centres, engine="regular", shape=(nrow, ncol))
 
 
+SHORTEST = ReachTolerances().shortest_piece
 GRID = quad_grid(3, 4, 10.0)
 """Three rows of four 10 m cells on [0, 40] x [0, 30], row 0 north."""
 
@@ -103,7 +105,7 @@ def test_a_line_farther_than_a_cell_size_from_every_chain_cell_gets_no_piece():
 
 
 def test_a_line_shorter_than_the_smallest_share_stays_in_one_piece():
-    stub = LineString([(14.0, 15.0), (14.0 + 0.5 * MIN_PIECE_LENGTH_M, 15.0)])
+    stub = LineString([(14.0, 15.0), (14.0 + 0.5 * SHORTEST, 15.0)])
     [pieces] = chain_pieces(_with_river(MIDDLE_ROW), [stub], family="rivers")
     assert len(pieces) == 1
     assert pieces[0].length == pytest.approx(stub.length)
@@ -121,11 +123,11 @@ def test_a_line_off_the_mesh_crosses_no_cell():
 
 
 def test_a_line_that_grazes_a_corner_leaves_that_cell_out():
-    graze = 0.5 * MIN_PIECE_LENGTH_M
+    graze = 0.5 * SHORTEST
     line = LineString([(10.0 + graze, 0.0), (30.0 + graze, 20.0)])
     pieces = crossing_pieces(GRID, line)
     assert sum(p.length for p in pieces) == pytest.approx(line.length, abs=1e-5)
-    assert all(p.length >= MIN_PIECE_LENGTH_M for p in pieces)
+    assert all(p.length >= SHORTEST for p in pieces)
 
 
 @given(
@@ -145,7 +147,7 @@ def test_the_pieces_of_a_line_sum_to_its_length_inside_the_domain(x0, y0, dx, dy
     pieces = crossing_pieces(GRID, line)
     inside = line.intersection(box(0.0, 0.0, 40.0, 30.0))
     assert sum(p.length for p in pieces) == pytest.approx(inside.length, abs=1e-6)
-    assert all(p.length >= MIN_PIECE_LENGTH_M for p in pieces)
+    assert all(p.length >= SHORTEST for p in pieces)
     assert len({p.cell for p in pieces}) == len(pieces)
 
 
@@ -242,13 +244,42 @@ def test_bed_profile_keeps_the_targets_inside_their_cells():
     column = _column([100.0, 99.0, 98.0], [[90.0, 89.0, 88.0]])
     net = _network_3()
     solved = bed_profile(
-        net, column, min_slope=1e-4, bed_incision=None, max_bed_sag=5.0, location="t"
+        net,
+        column,
+        min_slope=1e-4,
+        bed_incision=None,
+        max_bed_sag=5.0,
+        bed_clearance=0.1,
+        location="t",
     )
     assert solved == pytest.approx([99.5, 98.5, 97.5])
     solved = bed_profile(
-        net, column, min_slope=1e-4, bed_incision=0.5, max_bed_sag=5.0, location="t"
+        net,
+        column,
+        min_slope=1e-4,
+        bed_incision=0.5,
+        max_bed_sag=5.0,
+        bed_clearance=0.1,
+        location="t",
     )
     assert solved == pytest.approx([99.5, 98.5, 97.5])
+
+
+def test_the_bed_keeps_its_clearance_above_the_bottom_of_the_cell():
+    column = _column([100.0, 99.0, 98.0], [[99.0, 98.0, 97.0]])
+    low = [98.0, 97.0, 96.0]  # targets under the cells, so the clearance decides
+    net = replace(_network_3(), rbth=np.full(3, 0.5), rtp=np.array(low))
+    for clearance in (0.1, 0.3):
+        solved = bed_profile(
+            net,
+            column,
+            min_slope=1e-4,
+            bed_incision=None,
+            max_bed_sag=5.0,
+            bed_clearance=clearance,
+            location="t",
+        )
+        assert solved == pytest.approx([99.5 + clearance, 98.5 + clearance, 97.5 + clearance])
 
 
 def test_bed_profile_caps_a_bed_above_its_own_ground():
@@ -256,7 +287,13 @@ def test_bed_profile_caps_a_bed_above_its_own_ground():
     net = _network_3()
     net = type(net)(**{**vars(net), "rtp": np.array([99.5, 99.9, 97.5])})
     solved = bed_profile(
-        net, column, min_slope=1e-4, bed_incision=None, max_bed_sag=5.0, location="t"
+        net,
+        column,
+        min_slope=1e-4,
+        bed_incision=None,
+        max_bed_sag=5.0,
+        bed_clearance=0.1,
+        location="t",
     )
     assert solved == pytest.approx([99.5, 99.0, 97.5])  # a bed never sits above its own cell top
 
@@ -285,7 +322,13 @@ def test_the_solved_bed_never_rises_downstream(rlen):
     ]
     net = freeze_network("net0", records, ReachNetworkOptions())
     solved = bed_profile(
-        net, column, min_slope=1e-4, bed_incision=0.5, max_bed_sag=5.0, location="t"
+        net,
+        column,
+        min_slope=1e-4,
+        bed_incision=0.5,
+        max_bed_sag=5.0,
+        bed_clearance=0.1,
+        location="t",
     )
     for i in range(n - 1):
         assert solved[i + 1] <= solved[i] + 1e-9  # the bed drops, never rises, downstream

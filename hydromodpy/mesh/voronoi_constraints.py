@@ -23,7 +23,7 @@ segment. The angle at `v` between the segment and the seed of its pair is `β` w
 `cos β = foot_along / R_v` (`seed_angle`).
 
 In canonical order (the rank of a seed is its cell id): one chain seed per node
-of each `cell` family line (rivers, thalwegs closer than half a cell share
+of each `cell` family line (rivers, thalwegs closer than `shared_river` share
 one), the mirror pair of each segment of a `face` family line with the tip of a
 free end, then the boundary seeds along each domain ring at the local size. A
 segment that cannot keep its pair (an acute sector, a river, a higher-priority
@@ -60,6 +60,8 @@ import numpy as np
 from hydromodpy.grid import Chain, polygon_rings, vertex_keys
 from hydromodpy.mesh.inputs import BARRIERS, LineFamily
 from hydromodpy.mesh.linework import positions_at_local_size
+from hydromodpy.mesh.numbers import PairNumbers
+from hydromodpy.mesh.options import MeshOptions
 from hydromodpy.mesh.voronoi_lines import (
     CIRCLE_SHRINK,
     REL_TOL,
@@ -85,7 +87,7 @@ from hydromodpy.mesh.voronoi_lines import (
 
 
 def build_face_graph(state: ConstraintState, face_lines: list[CanonicalLine]) -> None:
-    """Step 4: the vertices (one per millimetre key) and the oriented segments of every face line.
+    """Step 4: the vertices (one per vertex key) and the oriented segments of every face line.
 
     Fills `state.vertices`, `segment_nodes`, `segment_line`, `segment_index`,
     `segment_family`, `segment_length`, marks every segment conformal and every
@@ -95,7 +97,7 @@ def build_face_graph(state: ConstraintState, face_lines: list[CanonicalLine]) ->
         state.segment_seeds = np.empty((0, 2), dtype=np.int64)
         return
     coords = np.vstack([line.coords for line in face_lines])
-    keys = vertex_keys(coords)
+    keys = vertex_keys(coords, state.merge)
     _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
     order = np.argsort(first, kind="stable")
     rank = np.empty(first.size, dtype=np.int64)
@@ -133,14 +135,16 @@ def locate_shared_segments(state: ConstraintState) -> None:
     if not state.shared or not len(state.segment_nodes):
         return
     line_by_id = {line.line_id: line for line in state.lines}
-    node_of = {int(key): i for i, key in enumerate(vertex_keys(state.vertices).tolist())}
+    node_of = {
+        int(key): i for i, key in enumerate(vertex_keys(state.vertices, state.merge).tolist())
+    }
     segment_of = {(int(a), int(b)): k for k, (a, b) in enumerate(state.segment_nodes.tolist())}
     segments, families, reversed_ = [], [], []
     for stretch in state.shared:
         owner = line_by_id[stretch.owner_line_id]
         coords = owner.coords[:-1] if owner.closed else owner.coords
         path = _owner_path(coords, stretch.coords, owner.closed)
-        nodes = [node_of[int(key)] for key in vertex_keys(coords[path]).tolist()]
+        nodes = [node_of[int(key)] for key in vertex_keys(coords[path], state.merge).tolist()]
         for a, b in zip(nodes[:-1], nodes[1:], strict=True):
             forward = segment_of.get((a, b), -1)
             segment = forward if forward >= 0 else segment_of.get((b, a), -1)
@@ -188,8 +192,8 @@ def place_mirror_seeds(state: ConstraintState) -> None:
         state.radius = np.empty(0)
         return
     segment_nodes, length = state.segment_nodes, state.segment_length
-    start_radius = initial_radii(len(state.vertices), segment_nodes, length)
-    radius = enforce_lipschitz_radii(start_radius, segment_nodes, length)
+    start_radius = initial_radii(len(state.vertices), segment_nodes, length, state.pairs.radius)
+    radius = enforce_lipschitz_radii(start_radius, segment_nodes, length, state.pairs.radius_sweeps)
     sectors = _Sectors.of(state.vertices, segment_nodes)
     shared = _resolve_sectors(state, sectors, radius)
     state.radius = radius
@@ -319,9 +323,9 @@ class _Sectors:
 def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarray):
     """Settle the sectors at the multi-segment vertices.
 
-    A sector wider than the two seed angles plus `SECTOR_MARGIN_RAD` keeps the
+    A sector wider than the two seed angles plus `sector_margin` keeps the
     own mirror pair of each of its two segments. A sector whose chord is under
-    `MERGE_SHARE` of the shorter segment has no room beside the vertex circle:
+    `narrow_sector` of the shorter segment has no room beside the vertex circle:
     both segments yield (drop their pairs). The sectors in between hold one
     shared sector seed for both segments, unless it clashes at a shared far
     vertex or sits too far from the pair positions, in which case both segments
@@ -330,6 +334,7 @@ def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarr
     too. Returns the shared seeds as ``(xy, [(segment, side), ...])``.
     """
     vertices, segment_nodes, length = state.vertices, state.segment_nodes, state.segment_length
+    margin = math.radians(state.pairs.sector_margin)
     if not len(sectors.first_edge):
         return []
     _, _, foot_along, _ = _mirror_pairs(vertices, segment_nodes, radius)
@@ -337,14 +342,16 @@ def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarr
         radius, foot_along, length
     )
     sector_angle = sectors.sector_angle
-    keep = seed_angle_first + seed_angle_second <= sector_angle - SECTOR_MARGIN_RAD
+    keep = seed_angle_first + seed_angle_second <= sector_angle - margin
     seg_first, seg_second = (
         sectors.segment[sectors.first_edge],
         sectors.segment[sectors.second_edge],
     )
     apex = sectors.vertex[sectors.first_edge]
     shortest = np.minimum(length[seg_first], length[seg_second])
-    merge = ~keep & (radius[apex] * np.sin(0.5 * sector_angle) < MERGE_SHARE * shortest)
+    merge = ~keep & (
+        radius[apex] * np.sin(0.5 * sector_angle) < state.pairs.narrow_sector * shortest
+    )
     _drop_pairs(state, np.concatenate([seg_first[merge], seg_second[merge]]))
     assigned: dict[int, float] = {}
     candidates = []
@@ -390,7 +397,7 @@ def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarr
     side_first, side_second, seed_angle_first, seed_angle_second = sectors.sector_sides(
         radius, foot_along, length
     )
-    late = keep & (seed_angle_first + seed_angle_second > sector_angle - SECTOR_MARGIN_RAD)
+    late = keep & (seed_angle_first + seed_angle_second > sector_angle - margin)
     _drop_pairs(state, np.concatenate([seg_first[late], seg_second[late]]))
     return shared
 
@@ -435,40 +442,33 @@ def _place_free_end_seeds(state: ConstraintState) -> None:
     )
 
 
-# First guess of the vertex radius: this share of the longest incident segment,
-# below the segment lengths so eq. (1) needs only a small lowering.
-RADIUS_SHARE = 0.55
-# A sector keeps the own mirror pair of both its segments only when it is
-# wider than the two seed angles plus this margin; below that the two pairs
-# would crowd the vertex circle, so the sector shares one seed or yields.
-SECTOR_MARGIN_RAD = math.radians(10.0)
-# A sector whose chord is under this share of the shorter of its two segments
-# merges without a seed: no room for a sector seed beside the vertex circle.
-MERGE_SHARE = 0.15
-# Sweeps of the eq. (1) lowering; each sweep lowers every radius once along all
-# segments, 64 settles a whole line.
-LIPSCHITZ_SWEEPS = 64
-
-
-def initial_radii(n_nodes: int, segment_nodes: np.ndarray, length: np.ndarray) -> np.ndarray:
-    """`R_v = RADIUS_SHARE * max(d)` over the segments incident to each vertex [m]."""
+def initial_radii(
+    n_nodes: int,
+    segment_nodes: np.ndarray,
+    length: np.ndarray,
+    share: float = PairNumbers().radius,
+) -> np.ndarray:
+    """`R_v = share * max(d)` over the segments incident to each vertex [m]."""
     longest = np.zeros(n_nodes)
     np.maximum.at(longest, segment_nodes[:, 0], length)
     np.maximum.at(longest, segment_nodes[:, 1], length)
-    return RADIUS_SHARE * longest
+    return share * longest
 
 
 def enforce_lipschitz_radii(
-    radius: np.ndarray, segment_nodes: np.ndarray, length: np.ndarray
+    radius: np.ndarray,
+    segment_nodes: np.ndarray,
+    length: np.ndarray,
+    sweeps: int = PairNumbers().radius_sweeps,
 ) -> np.ndarray:
     """Lower the radii until the lower bound of eq. (1), ``|R_v - R_w| <= d``, holds on every segment.
 
     One sweep lowers each radius to `min(R_v, R_w + d)` over its segments; the
-    sweeps stop when nothing moves. Lengths [m]. Returns the lowered radii.
+    sweeps stop when nothing moves, or after `sweeps` of them. Lengths [m]. Returns the lowered radii.
     """
     current = np.array(radius, dtype=float)
     a, b = segment_nodes[:, 0], segment_nodes[:, 1]
-    for _ in range(LIPSCHITZ_SWEEPS):
+    for _ in range(sweeps):
         lowered = current.copy()
         np.minimum.at(lowered, a, current[b] + length)
         np.minimum.at(lowered, b, current[a] + length)
@@ -573,13 +573,6 @@ LAKE_FAMILY = "lakes"
 # Families whose mirror seeds a river must not displace: a lake shore or a
 # barrier keeps its pair against a river.
 RIVER_PROOF_FAMILIES = (LAKE_FAMILY, BARRIERS)
-# Two seeds closer than this share of the smaller local size conflict: their
-# cells would interleave.
-CONFLICT_SHARE = 0.05
-# A mirror seed within this share of the local size of a chain seed yields to
-# the river, unless it is river-proof: half the local size, so the mirror cell
-# would be smaller than the river cell and interleave with it.
-MIRROR_CHAIN_SHARE = 0.5
 # Role order when two seeds conflict: boundary, then chain, then mirror, then free end.
 _KEEP_PRIORITY = {
     SeedRole.BOUNDARY: 0,
@@ -593,7 +586,7 @@ def resolve_conflicts(state: ConstraintState) -> None:
     """Step 7: apply the conflict rules until none fires, then remap the chains.
 
     The rules, in this order: mirror and free-end seeds must lie inside the
-    domain; two seeds closer than `CONFLICT_SHARE` of the smaller size drop the
+    domain; two seeds closer than `conflict` of the smaller size drop the
     lower-priority one; a mirror seed near a chain seed yields, unless it is
     river-proof; a chain link keeps its chord empty of other seeds; the empty
     circle of a conformal vertex keeps no seed (Berge 2019).
@@ -632,7 +625,7 @@ def _drop_outside(state: ConstraintState) -> bool:
 
 
 def _drop_close(state: ConstraintState) -> bool:
-    """Drop the lower-priority seed of each pair closer than `CONFLICT_SHARE` of the smaller size."""
+    """Drop the lower-priority seed of each pair closer than `conflict` of the smaller size."""
     from scipy.spatial import cKDTree
 
     seeds = state.seeds
@@ -640,13 +633,12 @@ def _drop_close(state: ConstraintState) -> bool:
     if alive.size < 2:
         return False
     size = seeds.size[alive]
-    pairs = cKDTree(seeds.xy[alive]).query_pairs(
-        CONFLICT_SHARE * float(size.max()), output_type="ndarray"
-    )
+    share = state.pairs.conflict
+    pairs = cKDTree(seeds.xy[alive]).query_pairs(share * float(size.max()), output_type="ndarray")
     if not len(pairs):
         return False
     gap = np.hypot(*(seeds.xy[alive[pairs[:, 0]]] - seeds.xy[alive[pairs[:, 1]]]).T)
-    pairs = pairs[gap < CONFLICT_SHARE * np.minimum(size[pairs[:, 0]], size[pairs[:, 1]])]
+    pairs = pairs[gap < share * np.minimum(size[pairs[:, 0]], size[pairs[:, 1]])]
     changed = False
     for i, j in sorted(map(tuple, alive[pairs].tolist())):
         if not (seeds.alive[i] and seeds.alive[j]):
@@ -670,7 +662,7 @@ def _clear_around_chain_seeds(state: ConstraintState) -> bool:
         return False
     beside = _beside_crossings(state)
     near = cKDTree(seeds.xy[mirror]).query_ball_point(
-        seeds.xy[chain], MIRROR_CHAIN_SHARE * seeds.size[chain]
+        seeds.xy[chain], state.pairs.river_clearance * seeds.size[chain]
     )
     river_proof = np.asarray([_is_river_proof(state, int(m)) for m in mirror.tolist()], dtype=bool)
     losers: set[int] = set()
@@ -897,14 +889,6 @@ def _vertex_loses_pairs(
     return rank_mine >= rank_theirs
 
 
-# A ring vertex where the direction changes by more than this is a corner: it
-# gets a fixed boundary seed.
-CORNER_TURN_RAD = math.radians(45.0)
-# The two boundary seeds at a line end must leave the end at least this angle away
-# from the inward direction, so the end circle of the vertex stays empty.
-BOUNDARY_ANGLE_RAD = math.radians(30.0)
-
-
 def place_boundary_seeds(state: ConstraintState, *, step: float, pixel: float) -> None:
     """Step 8: seeds along every domain ring, between corners, river ends and line ends.
 
@@ -928,7 +912,7 @@ def place_boundary_seeds(state: ConstraintState, *, step: float, pixel: float) -
         fixed: list[tuple[float, np.ndarray | None]] = [
             (float(line.project(shapely.Point(xy))), None) for xy in river_ends[on_ring]
         ]
-        for xy in _corners(line, pixel):
+        for xy in _corners(line, pixel, state.pairs):
             s = float(line.project(shapely.Point(xy)))
             if all(_ring_gap(s, other, total) > state.boundary_tol for other, _ in fixed):
                 fixed.append((s, xy))
@@ -942,11 +926,13 @@ def _river_ends(state: ConstraintState) -> np.ndarray:
     return np.vstack(ends) if ends else np.empty((0, 2))
 
 
-def _corners(line: object, pixel: float) -> np.ndarray:
-    """The vertices of the simplified ring whose direction change exceeds `CORNER_TURN_RAD`."""
+def _corners(line: object, pixel: float, pairs: PairNumbers) -> np.ndarray:
+    """The vertices of the simplified ring whose direction change exceeds `outline_corner`."""
     import shapely
 
-    simple = shapely.get_coordinates(shapely.simplify(line, pixel, preserve_topology=False))[:-1]
+    tolerance = pairs.outline_simplify * pixel
+    simple = shapely.get_coordinates(shapely.simplify(line, tolerance, preserve_topology=False))
+    simple = simple[:-1]
     if len(simple) < 3:
         return np.empty((0, 2))
     incoming = simple - np.roll(simple, 1, axis=0)
@@ -960,7 +946,7 @@ def _corners(line: object, pixel: float) -> np.ndarray:
         )
         - np.pi
     )
-    return simple[turn > CORNER_TURN_RAD]
+    return simple[turn > math.radians(pairs.outline_corner)]
 
 
 def _ring_gap(a: float, b: float, total: float) -> float:
@@ -980,7 +966,7 @@ def _line_end_seeds(
 
     The seeds are where the end circle of radius `R_v` cuts the ring, on both
     sides of the end, far enough from the inward direction
-    (`BOUNDARY_ANGLE_RAD`). A segment whose end cannot hold them loses its pair.
+    (`outline_angle`). A segment whose end cannot hold them loses its pair.
     """
     import shapely
 
@@ -1060,11 +1046,13 @@ def _end_neighbours(
         foot_of_pair[0] if nodes[0] == vertex else state.segment_length[segment] - foot_of_pair[0]
     )
     beta = float(seed_angle(np.asarray([at_vertex]), np.asarray([radius[vertex]]))[0])
+    least = math.radians(state.pairs.outline_angle)
+    margin = math.radians(state.pairs.sector_margin)
     sides = []
     for xy in (points[i_before], points[i_after]):
         direction = unit_vector(xy - v)
         alpha = math.acos(max(-1.0, min(1.0, float(np.dot(inward, direction)))))
-        if alpha < BOUNDARY_ANGLE_RAD or alpha - beta < SECTOR_MARGIN_RAD:
+        if alpha < least or alpha - beta < margin:
             return None
         sides.append(cross_product_z(inward, direction) > 0.0)
     if sides[0] == sides[1]:
@@ -1112,7 +1100,9 @@ def _ring_seeds(
         ):
             continue
         piece = _ring_piece(line, s0, span, total)
-        inner, along, _ = positions_at_local_size(piece, step, state.h, ring=len(stops) == 1)
+        inner, along, _ = positions_at_local_size(
+            piece, step, state.h, ring=len(stops) == 1, numbers=state.line_numbers
+        )
         points.extend(inner)
         positions.extend(((s0 + along) % total).tolist())
     if not points:
@@ -1138,12 +1128,6 @@ def _ring_piece(line: object, start: float, span: float, total: float) -> object
 
 
 # -- the plan the rest of the generator reads ----------------------------------------------
-
-# Relative tolerance for "on the domain boundary", times the domain extent [m].
-BOUNDARY_TOL_REL = 1.0e-6
-# The ring pieces are sampled at this share of the smallest local size, fine
-# enough for `positions_at_local_size` to place the seeds at the local size.
-BOUNDARY_SAMPLE_SHARE = 0.25
 
 
 @dataclass(frozen=True, eq=False)
@@ -1204,24 +1188,34 @@ def place_constraints(
     pixel: float,
     frame: LocalFrame,
     h: SizeSampler,
+    options: MeshOptions | None = None,
 ) -> ConstraintPlan:
     """Place the constraint seeds of the lines `specs` in the local `frame`, sizes from `h`.
 
     The steps of the module docstring, in order; `pixel` [m] is the raster pixel
-    of the plan. Returns the `ConstraintPlan` in canonical seed order.
+    of the plan. `options` gives the numbers of `[mesh]`, the defaults without it. Returns the
+    `ConstraintPlan` in canonical seed order.
     """
     import shapely
 
+    options = options or MeshOptions()
+    pairs, merge = options.mirror_pairs, options.touch.vertex_merge
     domain = shapely.normalize(frame.to_local(domain))
     shapely.prepare(domain)
     xmin, ymin, xmax, ymax = domain.bounds
-    boundary_tol = BOUNDARY_TOL_REL * max(xmax - xmin, ymax - ymin)
+    boundary_tol = options.voronoi.outline * max(xmax - xmin, ymax - ymin)
     specs = sorted(specs, key=family_sort_key)
     family_names = tuple(spec.name for spec in specs)
     state = ConstraintState(
-        domain=domain, boundary_tol=boundary_tol, h=h, family_names=family_names
+        domain=domain,
+        boundary_tol=boundary_tol,
+        h=h,
+        family_names=family_names,
+        merge=merge,
+        pairs=pairs,
+        line_numbers=options.lines,
     )
-    lines, shared, notes = canonical_lines(specs, frame, domain, boundary_tol, zone_names)
+    lines, shared, notes = canonical_lines(specs, frame, domain, boundary_tol, zone_names, merge)
     state.lines = lines
     state.shared = shared
     cell_lines = [line for line in lines if specs[line.family].intent == "cell"]
@@ -1233,7 +1227,7 @@ def place_constraints(
     place_mirror_seeds(state)
     join_crossing_pairs(state, crossings)
     resolve_conflicts(state)
-    place_boundary_seeds(state, step=h.h_min * BOUNDARY_SAMPLE_SHARE, pixel=pixel)
+    place_boundary_seeds(state, step=h.h_min * pairs.outline_sample, pixel=pixel)
     resolve_conflicts(state)
     return _assemble(state, specs, notes)
 

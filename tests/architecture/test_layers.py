@@ -42,6 +42,7 @@ ORDER = [
     ["solvers"],
     ["runs"],
     ["calibration"],
+    ["figure_style"],
     ["figures"],
     ["config"],
     ["pipeline"],

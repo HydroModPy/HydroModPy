@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     import xarray as xr
 
     from hydromodpy.runs.label import Label
+    from hydromodpy.scoring import MetricNumbers
 
 
 @dataclass(frozen=True)
@@ -397,17 +398,33 @@ class Run:
         period: tuple[str, str] | None = None,
         at: tuple[float, float] | None = None,
         snap: float | None = None,
+        months: Sequence[int] | None = None,
+        numbers: MetricNumbers | None = None,
     ) -> float:
         """How well a series of the run matches what was measured.
 
         The observations are the record the run keeps, or `observed`, a series in SI with its dates.
         `metric` is a name of `scoring.METRICS`, or a function of the simulated and the observed
-        values. `period` holds two days, both included. A discharge is the one of the catchment;
+        values. `period` holds two days, both included, and `months` the numbers 1 to 12 of the
+        only months whose days count. A discharge is the one of the catchment;
         with `at`, or `snap` metres around the gauge, it is the one of the cells that drain there.
+        `numbers` holds what a metric reads beside the two series, such as the length of a season.
         """
         from hydromodpy.runs.score import score_run
+        from hydromodpy.scoring import MetricNumbers
 
-        return score_run(self, variable, metric, station, observed, period, at, snap)
+        return score_run(
+            self,
+            variable,
+            metric,
+            station,
+            observed,
+            period,
+            at,
+            snap,
+            months,
+            numbers or MetricNumbers(),
+        )
 
     def series_names(self) -> list[str]:
         """The variables of the table `timeseries`."""

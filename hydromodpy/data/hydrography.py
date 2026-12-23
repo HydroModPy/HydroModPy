@@ -19,7 +19,7 @@ from pydantic import Field, field_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.streams import cut_network, network_in_crs
 
@@ -55,16 +55,10 @@ EPHEMERAL: Final = "ephemeral"
 DRY: Final = "dry"
 UNKNOWN: Final = "unknown"
 
-SANDRE_URL: Final = "https://services.sandre.eaufrance.fr/geo/sandre"
 LAMBERT93: Final = "EPSG:2154"
 WGS84: Final = "EPSG:4326"
 TOPAGE_LAYER: Final = "sa:TronconHydrographique_FXX_Topage2026"
 """The reaches of metropolitan France, 2026 vintage. A new vintage changes this line."""
-EUHYDRO_URL: Final = (
-    "https://image.discomap.eea.europa.eu/arcgis/rest/services"
-    "/EUHydro/EUHydro_RiverNetworkDatabase/MapServer"
-)
-OVERPASS_URL: Final = "https://overpass-api.de/api/interpreter"
 
 _PERSISTANCE: Final = "PersistanceTH"
 _SANDRE_PERMANENCE: Final = {
@@ -74,18 +68,15 @@ _SANDRE_PERMANENCE: Final = {
     "sec": DRY,
     "inconnue": UNKNOWN,
 }
-_MAX_EMPTY_PAGES: Final = 3
-_PAGING_GUARD: Final = 2_000_000
 _NUMBER_MATCHED = re.compile(rb'numberMatched="(\d+)"')
 _VECTORS: Final = ("*.shp", "*.gpkg", "*.geojson")
 _RASTERS: Final = ("*.tif", "*.tiff")
-_NODATA: Final = -32768
 
 
 class _Network(Options):
     """What every hydrography source reads: the column burned into the stream raster."""
 
-    burn_column: str = Field(
+    burn_column: str = expert(
         "FID",
         description="Column burned into the stream raster. A missing or text column becomes a "
         "number per feature.",
@@ -96,7 +87,10 @@ class HydrographyFile(_Network):
     """A network of the user: a vector file of lines, or a pre-rasterized tif."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="File or folder. Relative to the project file, or data:<path>.")
+    path: Path = Field(
+        examples=["data:hydrography/network.gpkg"],
+        description="File or folder, relative to the project file, or data:<path>.",
+    )
 
 
 class HydrographyUrl(UrlOptions, _Network):
@@ -109,14 +103,19 @@ class HydrographyBdtopage(WfsPaging, _Network):
     """Every reach of the French BD Topage, from the Sandre WFS, with its permanence."""
 
     source: Literal["bdtopage"] = "bdtopage"
-    page_size: int = Field(50_000, ge=1, description="Features of one WFS page.")
+    page_size: int = dev(
+        50_000,
+        ge=1,
+        description="Features asked in one page of the service. Every page is read. A service "
+        "may refuse a page that is too large.",
+    )
 
 
 class HydrographyEuhydro(WfsPaging, _Network):
     """The EU-Hydro river network, from the EEA ArcGIS REST service."""
 
     source: Literal["euhydro"] = "euhydro"
-    group_name: str = Field(
+    group_name: str = expert(
         "River_Net_lines",
         min_length=1,
         description="MapServer group whose feature layers are read. Else any layer named "
@@ -131,12 +130,14 @@ class HydrographyOsm(RefreshOptions, _Network):
     waterway_types: list[str] = Field(
         default_factory=lambda: ["river", "stream"],
         min_length=1,
-        description="OSM waterway tag values to fetch.",
+        examples=[["river", "stream", "ditch"]],
+        description="Kinds of waterway of OpenStreetMap to read, as values of its waterway tag.",
     )
 
     @field_validator("waterway_types")
     @classmethod
     def _named(cls, values: list[str]) -> list[str]:
+        """Every waterway type has a name."""
         if any(not v.strip() for v in values):
             raise ValueError("a waterway type is empty. Name each type or drop it")
         return values
@@ -152,11 +153,16 @@ class HydrographyData(DataSection):
     """[data.hydrography]. The sources are concatenated, then cut to the mask once."""
 
     variable: ClassVar[str] = "hydrography"
-    sources: list[HydrographySource] = Field(min_length=1, description="At least one source.")
-    mask: Path | None = Field(
+    sources: list[HydrographySource] = Field(
+        min_length=1,
+        examples=[[{"source": "bdtopage"}]],
+        description="Where the river network comes from. Several sources are put together.",
+    )
+    mask: Path | None = user(
         None,
-        description="SHP, GPKG or GeoJSON the network is cut to and the services asked over. "
-        "A project run fills it from the watershed.",
+        unset="the watershed",
+        examples=["data:masks/area.gpkg"],
+        description="SHP, GPKG or GeoJSON the network is cut to and the services asked over.",
     )
 
 
@@ -393,6 +399,7 @@ def wfs_pages(
     properties: tuple[str, ...] | None = None,
 ):
     """The features of a WFS layer touching `bbox`, one page at a time, in Lambert-93.
+    Each request waits `timeout` seconds at most.
 
     `STARTINDEX` moves by `COUNT`, never by what arrived, because the server drops the features
     that miss the box after it pages. The loop ends on the total from a `hits` request, never on
@@ -435,6 +442,7 @@ def wfs_pages(
     seen: set = set()
     start = 0
     empty_run = 0
+    empty_pages = http.network_of(call).empty_pages
     while len(seen) < expected:
         extra = {"COUNT": str(page_size), "STARTINDEX": str(start), "SORTBY": sort_by}
         if output_format is not None:
@@ -455,7 +463,7 @@ def wfs_pages(
             yield page
         else:
             empty_run += 1
-            if empty_run >= _MAX_EMPTY_PAGES:
+            if empty_run >= empty_pages:
                 break
         start += page_size
     if len(seen) != expected:
@@ -493,11 +501,12 @@ def _topage_features(call: Call, bbox, page_size: int):
     import geopandas as gpd
     import pandas as pd
 
+    network = http.network_of(call)
     frames = [
         gpd.GeoDataFrame(page, geometry="geometry", crs=LAMBERT93)
         for page in wfs_pages(
             call,
-            SANDRE_URL,
+            network.addresses.sandre_rivers,
             TOPAGE_LAYER,
             bbox,
             page_size=page_size,
@@ -505,7 +514,7 @@ def _topage_features(call: Call, bbox, page_size: int):
             parse_page=_topage_page,
             identify=lambda row: row.get("gid") if "gid" in row else id(row),
             label="Sandre WFS",
-            timeout=300.0,
+            timeout=network.river_time_limit,
             output_format="geojson",
         )
     ]
@@ -573,7 +582,7 @@ def hydrography_bdtopage(spec: HydrographyBdtopage, request: Request, call: Call
 
 def _arcgis(call: Call, url: str, params: dict) -> dict:
     """One ArcGIS REST answer as a dict, refused when the service reports an error."""
-    data = http.get_json(call, url, params, timeout=300.0)
+    data = http.get_json(call, url, params, timeout=http.network_of(call).river_time_limit)
     if not isinstance(data, dict):
         raise DataError(f"EU-Hydro answered nothing at {url}. Check the service", code="E204")
     if "error" in data:
@@ -608,10 +617,10 @@ def _euhydro_features(call: Call, box, group_name: str, page_size: int):
     import geopandas as gpd
     import pandas as pd
 
-    layers = _euhydro_layers(_arcgis(call, EUHYDRO_URL, {"f": "pjson"}), group_name)
-    names = {
-        i: _arcgis(call, f"{EUHYDRO_URL}/{i}", {"f": "pjson"}).get("name", str(i)) for i in layers
-    }
+    network = http.network_of(call)
+    server = network.addresses.eu_hydro
+    layers = _euhydro_layers(_arcgis(call, server, {"f": "pjson"}), group_name)
+    names = {i: _arcgis(call, f"{server}/{i}", {"f": "pjson"}).get("name", str(i)) for i in layers}
     frames = []
     for layer in layers:
         features: list = []
@@ -631,15 +640,17 @@ def _euhydro_features(call: Call, box, group_name: str, page_size: int):
                 "resultRecordCount": page_size,
                 "orderByFields": "OBJECTID",
             }
-            data = _arcgis(call, f"{EUHYDRO_URL}/{layer}/query", params)
+            data = _arcgis(call, f"{server}/{layer}/query", params)
             batch = data.get("features", [])
             features.extend(batch)
             if len(batch) < page_size and not data.get("exceededTransferLimit", False):
                 break
             offset += page_size
-            if offset > _PAGING_GUARD:
+            if offset > network.most_features:
                 raise DataError(
-                    "EU-Hydro paging went past two million features. Narrow the extent", code="E204"
+                    f"EU-Hydro paging went past {network.most_features} features. Narrow the "
+                    "extent, or raise [data.network] most_features",
+                    code="E204",
                 )
         if features:
             frame = gpd.GeoDataFrame.from_features(features, crs=WGS84)
@@ -684,8 +695,12 @@ def _osm_features(call: Call, box, types: list[str]):
         f'  relation["waterway"="{t}"]({miny},{minx},{maxy},{maxx});'
         for t in types
     )
+    network = http.network_of(call)
     data = http.get_json(
-        call, OVERPASS_URL, {"data": f"[out:json];\n(\n{clauses}\n);\nout geom;"}, timeout=300.0
+        call,
+        network.addresses.overpass,
+        {"data": f"[out:json];\n(\n{clauses}\n);\nout geom;"},
+        timeout=network.river_time_limit,
     )
     if not isinstance(data, dict):
         raise DataError("Overpass answered nothing. Try again later", code="E204")

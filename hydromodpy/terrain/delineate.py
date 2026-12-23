@@ -23,18 +23,9 @@ from hydromodpy.events import warn
 from hydromodpy.terrain import products, vectors
 from hydromodpy.terrain.dem import DEM_NODATA, Raster, Site, synthetic_site
 from hydromodpy.terrain.engine import Engine
-from hydromodpy.terrain.site import SiteOptions
+from hydromodpy.terrain.site import Breach, BufferNumbers, DemLimits, SiteOptions
 from hydromodpy.terrain.streams import threshold_cells
 
-RESOLUTION_TOLERANCE = 1.0e-6  # relative gap under which dem_resolution is the DEM pixel
-MIN_RESOLUTION, MAX_RESOLUTION = 1.0, 250.0  # m, the routed DEM contract
-MIN_ELEVATION, MAX_ELEVATION = -500.0, 9000.0  # m, the DEM contract
-BUFFER_QUAD_SEGS = 16  # segments per quarter circle of a buffer
-DOMAIN_EDGE_MARGIN = 500.0  # m kept around the box of a polygon cut from a DEM
-MOVE_THRESHOLD_M = 0.01  # below this a move is rounding, not a breach
-BRACKET_MAX_STEPS = 10  # attempts to grow the root bracket before giving up
-BRACKET_GROWTH = 1.01  # 1 % per step, the root sits within a few % of the disk bound
-DISTANCE_XTOL_M = 0.01  # brentq tolerance on the buffer distance, 1 cm: far under a DEM cell
 CLIPS = (
     ("watershed_box_buff", "box"),
     ("watershed_buff", "buffered"),
@@ -53,7 +44,12 @@ def valid_cells(raster: Raster) -> np.ndarray:
     return valid
 
 
-def check_dem(dem: Raster, resolution: float, outlet: tuple[float, float] | None) -> None:
+def check_dem(
+    dem: Raster,
+    resolution: float,
+    outlet: tuple[float, float] | None,
+    limits: DemLimits = DemLimits(),
+) -> None:
     """Refuse a DEM the routing cannot use (E201): a projected CRS in metres, square
     pixels, a resolution and elevations in range, an outlet on a data cell."""
     from rasterio.crs import CRS
@@ -70,19 +66,19 @@ def check_dem(dem: Raster, resolution: float, outlet: tuple[float, float] | None
         if b != 0.0 or d != 0.0:
             failures.append("the DEM grid is rotated")
         dx, dy = abs(a), abs(e)
-        if max(dx, dy) > 0.0 and abs(dx - dy) > 0.01 * max(dx, dy):
+        if max(dx, dy) > 0.0 and abs(dx - dy) > limits.square_tolerance * max(dx, dy):
             failures.append(f"the DEM pixels are not square, {dx:g} m by {dy:g} m")
-    if not MIN_RESOLUTION <= resolution <= MAX_RESOLUTION:
-        failures.append(
-            f"the resolution {resolution:g} m is outside [{MIN_RESOLUTION}, {MAX_RESOLUTION}] m"
-        )
+    finest, coarsest = limits.finest_cell, limits.coarsest_cell
+    if not finest <= resolution <= coarsest:
+        failures.append(f"the resolution {resolution:g} m is outside [{finest}, {coarsest}] m")
     valid = valid_cells(dem)
     if valid.any():
         low, high = float(dem.values[valid].min()), float(dem.values[valid].max())
-        if low < MIN_ELEVATION or high > MAX_ELEVATION:
+        lowest, highest = limits.lowest_elevation, limits.highest_elevation
+        if low < lowest or high > highest:
             hint = " Declare sentinels such as -9999 as nodata." if dem.nodata is None else ""
             failures.append(
-                f"the elevation range [{low:.1f}, {high:.1f}] m is outside [{MIN_ELEVATION}, {MAX_ELEVATION}] m.{hint}"
+                f"the elevation range [{low:.1f}, {high:.1f}] m is outside [{lowest}, {highest}] m.{hint}"
             )
     if outlet is not None:
         row, col = rowcol(Affine(*dem.transform), *outlet)
@@ -135,7 +131,11 @@ def crop(
     return Raster(dem.values[row0:row1, col0:col1].copy(), moved, dem.crs, dem.nodata)
 
 
-def aggregate(dem: Raster, resolution: float) -> Raster:
+def aggregate(
+    dem: Raster,
+    resolution: float,
+    same_cell_tolerance: float = DemLimits().same_cell_tolerance,
+) -> Raster:
     """The DEM aggregated to a coarser cell of `resolution` m: each coarse cell the mean
     of the fine pixels it covers, no-data pixels left out (average resampling), the grid
     aligned on the upper-left corner. Float64 with NaN on no-data.
@@ -145,7 +145,7 @@ def aggregate(dem: Raster, resolution: float) -> Raster:
     from rasterio.warp import reproject
 
     native = max(abs(dem.transform[0]), abs(dem.transform[4]))
-    if resolution < native * (1.0 - RESOLUTION_TOLERANCE):
+    if resolution < native * (1.0 - same_cell_tolerance):
         raise TerrainError(
             f"site.resolution = {resolution:g} m is finer than the {native:g} m pixel of the DEM. "
             "Give a cell size at least the DEM's own, or a finer DEM",
@@ -192,7 +192,11 @@ def undrained_cells(dem: Raster) -> tuple[int, int]:
 
 
 def capped_breach_report(
-    before: Raster, after: Raster, max_depth: float, max_distance: float
+    before: Raster,
+    after: Raster,
+    max_depth: float,
+    max_distance: float,
+    move_threshold: float = Breach().report_threshold,
 ) -> dict[str, float | int]:
     """What a capped breach did, measured from the DEM before and after."""
     a = before.values.astype(np.float64)
@@ -205,13 +209,13 @@ def capped_breach_report(
     diff = np.where(valid, b - a, 0.0)
     cell = max(abs(before.transform[0]), abs(before.transform[4]))
     return {
-        "cells_lowered": int(np.count_nonzero(diff < -MOVE_THRESHOLD_M)),
-        "cells_raised": int(np.count_nonzero(diff > MOVE_THRESHOLD_M)),
+        "cells_lowered": int(np.count_nonzero(diff < -move_threshold)),
+        "cells_raised": int(np.count_nonzero(diff > move_threshold)),
         "max_lowering_m": float(max(0.0, -diff.min())) if diff.size else 0.0,
         "max_raise_m": float(max(0.0, diff.max())) if diff.size else 0.0,
         "max_dist_cells": max(1, math.ceil(round(max_distance / cell, 9))),
         "max_cost_m": float(max_depth),
-        "move_threshold_m": MOVE_THRESHOLD_M,
+        "move_threshold_m": move_threshold,
     }
 
 
@@ -225,10 +229,16 @@ def _flow_of(
         conditioned = dem
     else:
         capped = options.breach_limits
-        limits = {} if capped is None else capped.model_dump()
+        limits = (
+            {}
+            if capped is None
+            else {"max_depth": capped.max_depth, "max_distance": capped.max_distance}
+        )
         conditioned = engine.condition(dem, options.conditioning, work, **limits)
-        if limits:
-            report = capped_breach_report(dem, conditioned, **limits)
+        if capped is not None:
+            report = capped_breach_report(
+                dem, conditioned, **limits, move_threshold=capped.report_threshold
+            )
             record = {f"capped_breach_realised_{k}": str(v) for k, v in report.items()}
     pointer = engine.d8_pointer(conditioned, work)
     return conditioned, pointer, engine.accumulation(pointer, work), record
@@ -338,7 +348,9 @@ def outline_of(mask: np.ndarray, transform: tuple[float, ...]) -> object:
     return clockwise(unary_union([shape(geometry) for geometry, _ in parts]))
 
 
-def raw_buffer_distance(outline: object, buffer: float | str) -> float:
+def raw_buffer_distance(
+    outline: object, buffer: float | str, numbers: BufferNumbers = BufferNumbers()
+) -> float:
     """Buffer distance in m before snapping to the grid.
 
     A float is a distance in m. "150 %" asks for d = 1.5 * sqrt(A [km2]) km, rounded to
@@ -347,7 +359,8 @@ def raw_buffer_distance(outline: object, buffer: float | str) -> float:
     """
     if isinstance(buffer, str):
         if buffer.endswith("% of area"):
-            raw = _distance_for_area_increase(outline, float(buffer[: -len("% of area")]) / 100.0)
+            share = float(buffer[: -len("% of area")]) / 100.0
+            raw = _distance_for_area_increase(outline, share, numbers)
         else:
             percent = float(buffer[:-1])  # "N %", a share of sqrt(area)
             area_km2 = float(outline.area) / 1e6  # type: ignore[attr-defined]
@@ -361,16 +374,21 @@ def raw_buffer_distance(outline: object, buffer: float | str) -> float:
     return raw
 
 
-def buffer_distance(outline: object, buffer: float | str, resolution: float) -> float:
+def buffer_distance(
+    outline: object,
+    buffer: float | str,
+    resolution: float,
+    numbers: BufferNumbers = BufferNumbers(),
+) -> float:
     """Buffer distance in m, on a multiple of the DEM resolution (at least one cell)."""
-    raw = raw_buffer_distance(outline, buffer)
+    raw = raw_buffer_distance(outline, buffer, numbers)
     lower = math.floor(raw / resolution) * resolution
     upper = math.ceil(raw / resolution) * resolution
     nearest = lower if abs(lower - raw) <= abs(upper - raw) else upper  # a tie goes down
     return max(nearest, resolution)
 
 
-def _distance_for_area_increase(outline: object, fraction: float) -> float:
+def _distance_for_area_increase(outline: object, fraction: float, numbers: BufferNumbers) -> float:
     """Distance whose buffer covers (1 + fraction) times the area of the outline."""
     from scipy.optimize import brentq
 
@@ -379,15 +397,15 @@ def _distance_for_area_increase(outline: object, fraction: float) -> float:
         raise TerrainError("an area increase needs an area and a share above 0", code="E1003")
 
     def excess(distance: float) -> float:
-        buffered = outline.buffer(distance, quad_segs=BUFFER_QUAD_SEGS)  # type: ignore[attr-defined]
+        buffered = outline.buffer(distance, quad_segs=numbers.circle_segments)  # type: ignore[attr-defined]
         return float(buffered.area) / area - 1.0 - fraction
 
     # The disk is the worst case of the Brunn-Minkowski bound, so this brackets the root.
     upper = math.sqrt((1.0 + fraction) * area / math.pi) - math.sqrt(area / math.pi)
-    for _ in range(BRACKET_MAX_STEPS):
+    for _ in range(numbers.search_steps):
         if excess(upper) >= 0.0:
-            return float(brentq(excess, 0.0, upper, xtol=DISTANCE_XTOL_M))
-        upper *= BRACKET_GROWTH
+            return float(brentq(excess, 0.0, upper, xtol=numbers.distance_tolerance))
+        upper *= numbers.search_growth
     raise TerrainError("no buffer distance gives the area increase asked for", code="E1002")
 
 
@@ -521,12 +539,15 @@ def _routing_dem(
         routed = crop(dem, tuple(options.bbox), crs, within=False)
     elif options.polygon is not None:
         union = polygon if polygon is not None else polygon_catchment(options, crs)[0]
-        margin = DOMAIN_EDGE_MARGIN + raw_buffer_distance(union, options.buffer)
+        margin = options.dem_window.margin + raw_buffer_distance(
+            union, options.buffer, options.buffer_outline
+        )
         x0, y0, x1, y1 = (float(v) for v in union.bounds)
         routed = crop(dem, (x0 - margin, y0 - margin, x1 + margin, y1 + margin), crs, within=True)
     target = options.resolution
-    if target is not None and abs(target - resolution) > RESOLUTION_TOLERANCE * resolution:
-        return aggregate(routed, float(target)), float(target)
+    same = options.dem_limits.same_cell_tolerance
+    if target is not None and abs(target - resolution) > same * resolution:
+        return aggregate(routed, float(target), same), float(target)
     return routed, resolution
 
 
@@ -679,7 +700,7 @@ def build_site(
         options, dem, crs, polygon=None if polygon_result is None else polygon_result[0]
     )
     outlet = tuple(options.outlet) if options.outlet is not None else None
-    check_dem(routed, resolution, outlet)
+    check_dem(routed, resolution, outlet, options.dem_limits)
     conditioned, pointer, accumulation, record = _flow(
         routed, options, engine, work, dem_state, store
     )
@@ -702,11 +723,12 @@ def build_site(
             area = float(abs(shed.area))
         else:
             shed, area = polygon_result
-        distance = buffer_distance(shed, options.buffer, resolution)
+        numbers = options.buffer_outline
+        distance = buffer_distance(shed, options.buffer, resolution, numbers)
         corners = box(*shed.bounds)
         polygons = {
             "watershed": shed,
-            "watershed_buff": clockwise(shed.buffer(distance, quad_segs=BUFFER_QUAD_SEGS)),
+            "watershed_buff": clockwise(shed.buffer(distance, quad_segs=numbers.circle_segments)),
             "watershed_box": clockwise(corners),
             "watershed_box_buff": clockwise(corners.buffer(distance).envelope),
         }

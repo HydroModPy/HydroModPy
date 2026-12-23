@@ -356,8 +356,8 @@ def test_drain_conductance_and_open_top(conductance, open_top: bool) -> None:
         drain = Drain(np.zeros(6, np.int64), np.arange(6), model.column.top, conductance)
         model = dataclasses.replace(model, boundaries=(*model.boundaries, drain))
     mesh = bq.mesh_of(model)
-    got, is_open = bq.drain_by_period(model, mesh, 1)
-    expected = mesh.K * mesh.area / bq.SEEPAGE_BED_M if conductance is None else conductance
+    got, is_open = bq.drain_by_period(model, mesh, 1, 1.0)
+    expected = mesh.K * mesh.area if conductance is None else conductance
     np.testing.assert_allclose(got[0], expected, rtol=1.0e-12)
     assert bool(is_open[0]) is open_top
 
@@ -370,16 +370,16 @@ def test_a_cell_without_a_drain_row_takes_the_bed_of_the_others() -> None:
     drain = Drain(np.zeros(4, np.int64), covered, model.column.top[covered], given)
     model = dataclasses.replace(model, boundaries=(*model.boundaries, drain))
     mesh = bq.mesh_of(model)
-    got, is_open = bq.drain_by_period(model, mesh, 1)
+    got, is_open = bq.drain_by_period(model, mesh, 1, 1.0)
     np.testing.assert_allclose(got[0, covered], given, rtol=1.0e-12)
     np.testing.assert_allclose(got[0, 4:], mesh.K[4:] * mesh.area[4:] / 4.0, rtol=1.0e-12)
     assert not is_open[0]
 
 
 def _large_model() -> Model:
-    """Triangle mesh exceeding DENSE_ENGINE_MAX_CELLS (400 cells)."""
+    """A triangle mesh over the 400 cells of `dense_cells`."""
     grid = _triangle_strip(20, 11, 10.0, 10.0)  # 440 triangles
-    assert grid.n_cells > bq.DENSE_ENGINE_MAX_CELLS
+    assert grid.n_cells > bq.Options().dense_cells
     n = grid.n_cells
     top = np.full(n, 10.0)
     time = TimeAxis(

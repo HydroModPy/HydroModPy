@@ -18,7 +18,6 @@ import numpy as np
 from hydromodpy.errors import MeshError
 from hydromodpy.events import warn
 from hydromodpy.grid import (
-    VERTEX_MERGE_M,
     Chain,
     FaceTable,
     Geometry,
@@ -30,6 +29,7 @@ from hydromodpy.grid import (
 )
 from hydromodpy.mesh.cells import side_center_offset_m
 from hydromodpy.mesh.families import LAKE_FAMILY_NAME
+from hydromodpy.mesh.numbers import QualityNumbers
 
 DECLARATION_KEYS = frozenset({"graded", "exact_faces", "deterministic"})
 """Engine statements every QA carries."""
@@ -52,32 +52,6 @@ DECLARATIONS = {
 SIDE_OFFSET_KEY = "side_center_offset_m_p50"
 """Key of the median side-centre distance in `MeshQA.extras`."""
 
-DEGENERATE_FACE_M = 1.0e-6
-"""A face shorter than this length [m] is degenerate."""
-
-RELATIVE_FACE_TOLERANCE = 1.0e-3
-"""Default `min_face_length_m` of the angle measures, and the distance within which a
-family face counts as covering its source line: a thousandth of the median face length,
-under which a face is a sliver of the vertex merge rather than a connection."""
-
-MIXED_CELL_TRAVERSAL = 1.0e-6
-"""A face line crosses a cell when its length inside the cell exceeds this share of
-the cell side (square root of the area)."""
-
-NONORTHOGONALITY_LIMIT_DEG = 30.0
-"""Angle [deg] above which a face counts in ``nonorthogonality_deg["share_gt_30"]``."""
-
-STRAIGHT_CORNER_DEG = 0.1
-"""A corner within this angle [deg] of 180 is straight, not reflex."""
-
-MIN_ANGLE_WARNING_DEG = 20.0
-"""A triangle with a corner under this angle [deg] is counted in the build warning."""
-
-BISECTION_OFFSET_WARNING = 0.25
-"""A cell with a face whose bisection offset exceeds this share is counted in the build warning."""
-
-ORTHOGONAL_P95_DEG = 1.0
-"""A mesh whose 95th percentile of non-orthogonality is under this angle is orthogonal."""
 
 AREA_TOLERANCE_REL = 1.0e-9
 """Largest relative gap between the sum of cell areas and the domain area.
@@ -87,16 +61,6 @@ after the 1 mm vertex merge; a gap above 1e-9 means a missing sliver, an overlap
 unclipped cell.
 """
 
-CLOSED_SHORE_SHARE = 1.0 - 1.0e-6
-"""Minimum covered length share of a closed lake shore before warning that it stays open."""
-
-CHAIN_COVER_MIN_SHARE = 0.95
-"""Minimum share of its river line the cells of a stream chain must cover.
-
-Where a river crosses a face line (a contact, a shore, a barrier) the chain bridges the
-crossing and up to about 2% of the line can stay outside its cells on a right mesh; a
-truncated chain leaves tens of percent uncovered."""
-
 
 @dataclass(frozen=True)
 class MeshQA:
@@ -104,10 +68,11 @@ class MeshQA:
 
     Lengths in meters, areas in square meters, angles in degrees. Quantile dictionaries
     are keyed ``p5``, ``p50`` ... ``min``, ``max``. ``bisection_offset`` holds the
-    quantiles over the measured faces and ``n_cells_gt_0_25`` the cells above
-    :data:`BISECTION_OFFSET_WARNING`. ``min_angle_deg["n_triangles_lt_20"]`` counts the
-    triangles with a corner under :data:`MIN_ANGLE_WARNING_DEG`. ``n_concave_cells``
-    counts the cells with a corner beyond 180 degrees plus :data:`STRAIGHT_CORNER_DEG`.
+    quantiles over the measured faces and ``n_cells_off_middle`` the cells above
+    `off_middle` of `[mesh.quality]`. ``min_angle_deg["n_sharp_triangles"]`` counts the
+    triangles with a corner under `sharp_angle`. ``n_concave_cells`` counts the cells with a
+    corner beyond 180 degrees plus `straight_corner`. ``share_skewed`` is the share of the
+    faces above `skewed_angle`, ``share_uneven`` the one above `uneven_cells`.
     """
 
     n_cells: int
@@ -208,8 +173,13 @@ def _vertex_mean(grid: Grid) -> np.ndarray:
     return total / held.sum(axis=1)[:, None]
 
 
-def nonorthogonality_summary(grid: Grid, *, centres: np.ndarray | None = None) -> dict[str, float]:
-    """Count, median, p95, p99, max and share above 30 deg of the connection angles.
+def nonorthogonality_summary(
+    grid: Grid,
+    *,
+    centres: np.ndarray | None = None,
+    skewed_angle: float = QualityNumbers().skewed_angle,
+) -> dict[str, float]:
+    """Count, median, p95, p99, max and share above `skewed_angle` deg of the connection angles.
 
     `centres` are the (n_cells, 2) cell centres, the vertex mean of each cell when None.
     Every entry is zero on a grid without a measured connection.
@@ -225,14 +195,14 @@ def nonorthogonality_summary(grid: Grid, *, centres: np.ndarray | None = None) -
         angles = edge_nonorthogonality(centres, vertices, geo, keep)
         angles = angles[~np.isnan(angles)]
     if angles.size == 0:
-        return {"n": 0.0, "median": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "frac_gt_30": 0.0}
+        return {"n": 0.0, "median": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "share_skewed": 0.0}
     return {
         "n": float(angles.size),
         "median": float(np.median(angles)),
         "p95": float(np.percentile(angles, 95)),
         "p99": float(np.percentile(angles, 99)),
         "max": float(angles.max()),
-        "frac_gt_30": float(np.mean(angles > NONORTHOGONALITY_LIMIT_DEG)),
+        "share_skewed": float(np.mean(angles > skewed_angle)),
     }
 
 
@@ -330,6 +300,7 @@ def _cell_shape_qa(
     vertices: np.ndarray,
     geo: Geometry,
     min_face_length_m: float,
+    numbers: QualityNumbers,
 ) -> dict[str, Any]:
     """The shape entries of the QA: bisection offsets and corner angles."""
     interior = geo.edge_cells[:, 1] >= 0
@@ -337,47 +308,47 @@ def _cell_shape_qa(
         centres, vertices, geo, interior & (geo.edge_length > min_face_length_m)
     )
     bisection = _stats(offsets[~np.isnan(offsets)], ("p50", "p95", "p99", "max"))
-    bisection["n_cells_gt_0_25"] = float(
-        np.count_nonzero(cell_edge_max(geo, offsets) > BISECTION_OFFSET_WARNING)
+    bisection["n_cells_off_middle"] = float(
+        np.count_nonzero(cell_edge_max(geo, offsets) > numbers.off_middle)
     )
     padded = geo.padded
     smallest, largest = cell_angle_range(padded, vertices)
     measured = ~np.isnan(smallest)
     min_angle = _stats(smallest[measured], ("min", "p1", "p5", "p50"))
     triangles = (padded >= 0).sum(axis=1) == 3
-    min_angle["n_triangles_lt_20"] = float(
-        np.count_nonzero(triangles & measured & (smallest < MIN_ANGLE_WARNING_DEG))
+    min_angle["n_sharp_triangles"] = float(
+        np.count_nonzero(triangles & measured & (smallest < numbers.sharp_angle))
     )
     return {
         "bisection_offset": bisection,
         "min_angle_deg": min_angle,
         "max_angle_deg": _stats(largest[measured], ("p50", "p95", "p99", "max")),
         "n_concave_cells": int(
-            np.count_nonzero(measured & (largest - 180.0 > STRAIGHT_CORNER_DEG))
+            np.count_nonzero(measured & (largest - 180.0 > numbers.straight_corner))
         ),
     }
 
 
-def quality_warnings(qa: MeshQA) -> tuple[str, ...]:
+def quality_warnings(qa: MeshQA, numbers: QualityNumbers = QualityNumbers()) -> tuple[str, ...]:
     """Return one sentence per quality threshold the mesh crosses.
 
-    The sentences go to the build log. A mesh is never refused for them.
+    The sentences go to the build log. `numbers` are the ones `quality` measured with. A mesh is never refused for them.
     """
     warnings = []
-    sharp = int(qa.min_angle_deg["n_triangles_lt_20"])
+    sharp = int(qa.min_angle_deg["n_sharp_triangles"])
     if sharp:
         warnings.append(
             f"{sharp} of {qa.n_cells} cells are triangles with a corner under "
-            f"{MIN_ANGLE_WARNING_DEG:g} degrees (smallest {qa.min_angle_deg['min']:.1f})."
+            f"{numbers.sharp_angle:g} degrees (smallest {qa.min_angle_deg['min']:.1f})."
         )
     # On an orthogonal mesh the two-point flux stays consistent wherever the line of
     # the centres crosses the face, so the offset alone is no reason to warn.
-    skewed = int(qa.bisection_offset["n_cells_gt_0_25"])
-    orthogonal = qa.nonorthogonality_deg.get("p95", float("inf")) < ORTHOGONAL_P95_DEG
+    skewed = int(qa.bisection_offset["n_cells_off_middle"])
+    orthogonal = qa.nonorthogonality_deg.get("p95", float("inf")) < numbers.right_angle_within
     if skewed and not orthogonal:
         warnings.append(
             f"{skewed} of {qa.n_cells} cells have a face crossed by the line of the two "
-            f"centres more than {BISECTION_OFFSET_WARNING:g} of its length from its middle "
+            f"centres more than {numbers.off_middle:g} of its length from its middle "
             f"(largest {qa.bisection_offset['max']:.2f})."
         )
     if qa.n_concave_cells:
@@ -411,6 +382,7 @@ def cell_quality(
     grid: Grid,
     *,
     min_face_length_m: float | None = None,
+    numbers: QualityNumbers = QualityNumbers(),
 ) -> dict[str, np.ndarray]:
     """Per-cell quality measures of a grid, one 1D float64 array of length `grid.n_cells` each.
 
@@ -423,7 +395,7 @@ def cell_quality(
     centres = np.asarray(grid.centres, dtype=float)
     areas = geo.areas
     size = np.sqrt(areas)
-    face_tolerance = RELATIVE_FACE_TOLERANCE * float(np.median(geo.edge_length))
+    face_tolerance = grid.touch.short_side * float(np.median(geo.edge_length))
     threshold = face_tolerance if min_face_length_m is None else float(min_face_length_m)
     interior = geo.edge_cells[:, 1] >= 0
     keep = interior & (geo.edge_length > threshold)
@@ -437,7 +409,7 @@ def cell_quality(
         "bisection_offset": cell_edge_max(geo, edge_bisection_offset(centres, vertices, geo, keep)),
         "min_angle": smallest,
         "max_angle": largest,
-        "concavity": np.where(np.isnan(excess) | (excess > STRAIGHT_CORNER_DEG), excess, 0.0),
+        "concavity": np.where(np.isnan(excess) | (excess > numbers.straight_corner), excess, 0.0),
     }
 
 
@@ -476,13 +448,13 @@ def _chain_qa(grid: Grid, chains: Sequence[Chain]) -> dict[str, float]:
 
 
 def mixed_cells(
-    source: object, geo: Geometry, vertices: np.ndarray, tolerance_m: float
+    source: object, geo: Geometry, vertices: np.ndarray, tolerance_m: float, crossed_share: float
 ) -> np.ndarray:
     """Ids of the cells whose interior the lines of `source` cross.
 
     Each cell is shrunk by `tolerance_m` first, so a line that follows a cell edge within
     the tolerance (a conformal face) is not a crossing. A cell is crossed when the length of
-    `source` inside it exceeds `MIXED_CELL_TRAVERSAL` of its side.
+    `source` inside it exceeds `crossed_share` of its side.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -502,7 +474,7 @@ def mixed_cells(
         return near
     polygons = shapely.buffer(cell_polygons(vertices, padded[near]), -tolerance_m)
     inside = shapely.length(shapely.intersection(polygons, source))
-    return near[inside > MIXED_CELL_TRAVERSAL * np.sqrt(geo.areas[near])]
+    return near[inside > crossed_share * np.sqrt(geo.areas[near])]
 
 
 def _face_family_qa(rows: np.ndarray, table: FaceTable, vertices: np.ndarray) -> dict[str, float]:
@@ -519,13 +491,14 @@ def quality(
     *,
     declarations: Mapping[str, bool] | None = None,
     min_face_length_m: float | None = None,
+    numbers: QualityNumbers = QualityNumbers(),
 ) -> MeshQA:
     """Measure the quality of a grid.
 
     `domain` is the shapely polygon the grid must cover, for the area check. `declarations`
     default to the table of the engine, or neutral False values for an external engine. Non-
     orthogonality and bisection offset count the interior faces longer than
-    `min_face_length_m` (default 1e-3 of the median face length). The notes of the grid are
+    `min_face_length_m` (default `grid.touch.short_side` of the median face length). The notes of the grid are
     the notes of the report, and the median distance of the side cells to their side is
     added to `extras`.
     """
@@ -536,7 +509,7 @@ def quality(
     vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
     areas = geo.areas
     size = np.sqrt(areas)
-    face_tolerance = RELATIVE_FACE_TOLERANCE * float(np.median(geo.edge_length))
+    face_tolerance = grid.touch.short_side * float(np.median(geo.edge_length))
     threshold = face_tolerance if min_face_length_m is None else float(min_face_length_m)
 
     interior = geo.edge_cells[:, 1] >= 0
@@ -546,10 +519,12 @@ def quality(
     angles = angles[~np.isnan(angles)]
 
     neighbour = _stats(ratio, ("p50", "p95", "p99", "max"))
-    neighbour["share_gt_1_5"] = float((ratio > 1.5).mean()) if ratio.size else float("nan")
+    neighbour["share_uneven"] = (
+        float((ratio > numbers.uneven_cells).mean()) if ratio.size else float("nan")
+    )
     nonorthogonality = _stats(angles, ("p50", "p95", "p99", "max"))
-    nonorthogonality["share_gt_30"] = (
-        float((angles > NONORTHOGONALITY_LIMIT_DEG).mean()) if angles.size else float("nan")
+    nonorthogonality["share_skewed"] = (
+        float((angles > numbers.skewed_angle).mean()) if angles.size else float("nan")
     )
 
     families: dict[str, dict[str, float]] = {}
@@ -579,9 +554,9 @@ def quality(
         neighbour_ratio=neighbour,
         center_offset=_stats(offset, ("p50", "p95", "max")),
         nonorthogonality_deg=nonorthogonality,
-        **_cell_shape_qa(centres, vertices, geo, threshold),
+        **_cell_shape_qa(centres, vertices, geo, threshold, numbers),
         min_face_length_m=threshold,
-        n_degenerate_faces=int(np.count_nonzero(geo.edge_length < DEGENERATE_FACE_M)),
+        n_degenerate_faces=int(np.count_nonzero(geo.edge_length < numbers.shortest_side)),
         n_duplicate_vertices_in_cells=_n_duplicate_corners(geo.padded),
         families=families,
         declarations={key: bool(value) for key, value in declarations.items()},
@@ -709,13 +684,14 @@ def check_stream_chains(
     chains: Sequence[Chain] | None = None,
     lines: Mapping[str, Sequence] | None = None,
     origin: tuple[float, float] = (0.0, 0.0),
+    river_cover: float = QualityNumbers().river_cover,
 ) -> None:
     """Verify the stream chains: face adjacency, cell ids in range, and line coverage.
 
     Consecutive distinct cells of every chain share a mesh face, every cell id lies in
     ``0..n_cells-1`` (a wrong number is a refusal, not an `IndexError`), and, when `lines`
     is given, each chain covers its own line: the chains of a family are paired with its
-    lines in order, and a chain whose cells cover less than `CHAIN_COVER_MIN_SHARE` of its
+    lines in order, and a chain whose cells cover less than `river_cover` of its
     line is refused. `lines` maps a family name to its lines in chain order, in the same
     frame as `grid`; `origin` shifts reported coordinates into the project CRS [m].
     Refuses with `MeshError` (E301) naming the first fault and its coordinates.
@@ -789,10 +765,10 @@ def check_stream_chains(
             uncovered = (
                 line
                 if cells_union is None
-                else line.difference(shapely.buffer(cells_union, VERTEX_MERGE_M))
+                else line.difference(shapely.buffer(cells_union, grid.touch.vertex_merge))
             )
             share = 1.0 - float(uncovered.length) / float(line.length)
-            if share < CHAIN_COVER_MIN_SHARE:
+            if share < river_cover:
                 pt = uncovered.representative_point() if not uncovered.is_empty else None
                 if pt is None:
                     pt = line.interpolate(0.5, normalized=True)
@@ -829,12 +805,14 @@ def check_imposed_faces(
     *,
     committed: Mapping[str, Sequence] | None = None,
     origin: tuple[float, float] = (0.0, 0.0),
+    open_shore: float = QualityNumbers().open_shore,
 ) -> None:
     """Verify that the imposed face families in `lines` are followed by mesh faces in `grid`.
 
     Every face recorded for a family must be an edge of `grid` whose two cells are the
     two cells of that edge (a boundary row where the edge is a boundary edge), sit within
-    `VERTEX_MERGE_M` [m] of the imposed lines, and cover them without gaps. A gap on
+    `grid.touch.vertex_merge` [m] of the imposed lines, and cover them without gaps, but
+    for `open_shore` of their length. A gap on
     `lakes` emits a `UserWarning` with its coordinates; any other gap or misplaced face
     raises `MeshError` (E301) with its coordinates and remediation.
 
@@ -876,7 +854,7 @@ def check_imposed_faces(
             )
         _faces_exist(grid, name, rows, vertices)
         _faces_on_line(grid, name, rows, source, vertices, origin)
-        _faces_cover(grid, name, rows, cover_source, vertices, origin)
+        _faces_cover(grid, name, rows, cover_source, vertices, origin, open_shore)
 
 
 def _faces_exist(grid: Grid, name: str, rows: np.ndarray, vertices: np.ndarray) -> None:
@@ -937,7 +915,7 @@ def _faces_exist(grid: Grid, name: str, rows: np.ndarray, vertices: np.ndarray) 
 def _faces_on_line(
     grid: Grid, name: str, rows: np.ndarray, source: object, vertices: np.ndarray, origin: tuple
 ) -> None:
-    """Every face row touches its imposed line within `VERTEX_MERGE_M` [m].
+    """Every face row touches its imposed line within `grid.touch.vertex_merge` [m].
 
     A row that only crosses the line at one end can bridge a degenerate stretch (a
     pinched shore); a row wholly off the line is a misplaced face.
@@ -949,20 +927,26 @@ def _faces_on_line(
         np.stack([vertices[table.node_a[rows]], vertices[table.node_b[rows]]], axis=1)
     )
     offsets = shapely.distance(row_lines, source)
-    off = np.flatnonzero(offsets > VERTEX_MERGE_M)
+    off = np.flatnonzero(offsets > grid.touch.vertex_merge)
     if off.size:
         k = int(off[0])
         mid = 0.5 * (vertices[table.node_a[rows[k]]] + vertices[table.node_b[rows[k]]])
         x, y = _world_xy(mid, origin)
         raise MeshError(
             f"{name!r} face lies {offsets[k]:.2e} m off its imposed line (tolerance "
-            f"{VERTEX_MERGE_M:.0e} m) at ({x:.3f}, {y:.3f}): refine cell_size or rebuild",
+            f"{grid.touch.vertex_merge:.0e} m) at ({x:.3f}, {y:.3f}): refine cell_size or rebuild",
             code="E301",
         )
 
 
 def _faces_cover(
-    grid: Grid, name: str, rows: np.ndarray, source: object, vertices: np.ndarray, origin: tuple
+    grid: Grid,
+    name: str,
+    rows: np.ndarray,
+    source: object,
+    vertices: np.ndarray,
+    origin: tuple,
+    open_shore: float,
 ) -> None:
     """The imposed lines are covered by the face rows; a lake gap warns, any other refuses."""
     import shapely
@@ -970,9 +954,9 @@ def _faces_cover(
     table = grid.faces
     start, stop = vertices[table.node_a[rows]], vertices[table.node_b[rows]]
     face_lines = shapely.multilinestrings(shapely.linestrings(np.stack([start, stop], axis=1)))
-    uncovered = source.difference(shapely.buffer(face_lines, VERTEX_MERGE_M))
+    uncovered = source.difference(shapely.buffer(face_lines, grid.touch.vertex_merge))
     covered_share = 1.0 - float(uncovered.length) / float(source.length)
-    if covered_share < CLOSED_SHORE_SHARE:
+    if covered_share < 1.0 - open_shore:
         pt = (
             uncovered.representative_point()
             if not uncovered.is_empty

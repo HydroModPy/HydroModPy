@@ -6,7 +6,7 @@ possible, up and down, so that it never rises downstream (Pardalos and Xue, 1999
 Algorithmica 23). A flat run of the fit then gets a minimum drop `min_slope` per metre,
 centred on its mean, so a 10 km flat is tilted about its level, never lifted by its
 length. Gap nodes (pixels a crossing notch lowered) carry no measurement: they are
-interpolated along the chain and weigh `GAP_WEIGHT`. Cut nodes (declared weirs and dams)
+interpolated along the chain and weigh `gap_weight`. Cut nodes (declared weirs and dams)
 do not constrain the edge to their receiver.
 
 The fit runs on the ground G (the notched DEM when the notch is on, else the DEM):
@@ -26,23 +26,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.errors import TerrainError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert
+from hydromodpy.terrain.corrections import Crossings
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT
-
-# Weight of a gap node in the fit. Non-zero so a block of gaps keeps its interpolated value.
-GAP_WEIGHT = 1.0e-6
-# Below 1 cm a node counts neither as raised nor as lowered: the reporting floor of a head.
-CHANGE_TOL_M = 0.01
-# Two pooled values this close belong to one flat run: the difference is round-off of the
-# pooling, not a drop.
-FLAT_TOL_M = 1.0e-4
-# Margin around the domain extent inside which the bed is fitted, in m: a channel farther
-# away never enters the mesh, so fitting it only costs time.
-WINDOW_MARGIN_M = 2_000.0
+from hydromodpy.units import Length
 
 # Two block means this close are one mean up to float64 round-off of the weighted sum,
 # not a real violation: the pooling stops on it.
@@ -55,7 +45,39 @@ _CHECK_TOL = 1.0e-9
 class Bed(Options):
     """[site.bed] a monotone channel bed fitted with the least change along the channel tree."""
 
-    min_slope: float = Field(1.0e-4, ge=0, description="Smallest bed slope kept, in m/m.")
+    min_slope: float = expert(
+        1.0e-4,
+        ge=0,
+        unit="m/m",
+        description="Smallest slope the fitted bed keeps downstream. A larger value tilts the "
+        "flat reaches more.",
+    )
+    gap_weight: float = dev(
+        1.0e-6,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Weight in the fit of a pixel a notch lowered, against 1 for a measured "
+        "pixel. Above 0, so a row of them keeps its interpolated level.",
+    )
+    flat_tolerance: Length = dev(
+        1.0e-4,
+        ge=0,
+        description="Two fitted levels closer than this belong to one flat reach, which then "
+        "gets the smallest slope.",
+    )
+    change_threshold: Length = dev(
+        0.01,
+        ge=0,
+        description="A pixel moved by less than this counts as neither raised nor lowered in "
+        "the report.",
+    )
+    window_margin: Length = dev(
+        2_000.0,
+        ge=0,
+        description="The bed is fitted this far around the domain. A larger value costs time "
+        "and follows the channel farther downstream.",
+    )
 
 
 def _bad(message: str) -> TerrainError:
@@ -113,13 +135,16 @@ def fit_bed_on_tree(
     *,
     gap: np.ndarray | None = None,
     cut: np.ndarray | None = None,
-    min_slope: float = 1.0e-4,
+    min_slope: float = Bed().min_slope,
+    gap_weight: float = Bed().gap_weight,
+    flat_tolerance: float = Bed().flat_tolerance,
+    change_threshold: float = Bed().change_threshold,
 ) -> BedFit:
     """Fit a bed that never rises downstream and drops `min_slope` per metre.
 
     `receiver` is the index of the downstream node, -1 at a root. `gap` marks nodes whose
     raw value is not a measurement, `cut` nodes whose edge to the receiver is not
-    constrained.
+    constrained. The other numbers are the keys of `Bed` with these names.
     """
     z, recv, length, is_gap, is_cut, slope = _validated(
         values, receiver, edge_length, gap, cut, min_slope
@@ -130,10 +155,10 @@ def fit_bed_on_tree(
     givers = _givers(down)
 
     reference = _fill_gaps(z, down, length, is_gap, givers, order)
-    weight = np.where(is_gap, GAP_WEIGHT, 1.0)
+    weight = np.where(is_gap, gap_weight, 1.0)
     pooled, root = _isotonic_pool(reference, weight, order, givers)
     outlet_first = order[::-1]
-    sloped = _flat_fix(pooled, outlet_first, down, length, weight, slope)
+    sloped = _flat_fix(pooled, outlet_first, down, length, weight, slope, flat_tolerance)
     fitted = _close_min_drop(sloped, outlet_first, down, length, slope)
 
     edges = np.flatnonzero(down >= 0)
@@ -148,11 +173,11 @@ def fit_bed_on_tree(
     measured = ~is_gap
     dz = np.where(measured, fitted - z, 0.0)
     dz_measured = dz[measured]
-    changed = np.abs(dz_measured) > CHANGE_TOL_M
+    changed = np.abs(dz_measured) > change_threshold
     return BedFit(
         values=fitted,
-        raised=int(np.count_nonzero(dz_measured > CHANGE_TOL_M)),
-        lowered=int(np.count_nonzero(dz_measured < -CHANGE_TOL_M)),
+        raised=int(np.count_nonzero(dz_measured > change_threshold)),
+        lowered=int(np.count_nonzero(dz_measured < -change_threshold)),
         median_change_m=float(np.median(np.abs(dz_measured[changed]))) if changed.any() else 0.0,
         max_change_m=float(np.abs(dz_measured).max()) if dz_measured.size else 0.0,
         mean_bias_m=float(dz_measured.mean()) if dz_measured.size else 0.0,
@@ -385,6 +410,7 @@ def _flat_fix(
     length: np.ndarray,
     weight: np.ndarray,
     min_slope: float,
+    flat_tolerance: float,
 ) -> np.ndarray:
     """Give every flat run the minimum drop, centred on the run's weighted mean: a flat run
     is the set of nodes that reach the same exit (the nearest drop of the pooled value)
@@ -394,7 +420,7 @@ def _flat_fix(
     run_dist = np.zeros(v.size)
     for i in outlet_first:
         d = down[i]
-        if d >= 0 and abs(v[i] - v[d]) < FLAT_TOL_M:
+        if d >= 0 and abs(v[i] - v[d]) < flat_tolerance:
             run_exit[i] = run_exit[d]
             run_dist[i] = run_dist[d] + length[i]
     run_weight = np.bincount(run_exit, weights=weight, minlength=v.size)
@@ -529,7 +555,7 @@ def window_channel(
     channel: np.ndarray,
     transform: tuple[float, float, float, float, float, float],
     bounds: tuple[float, float, float, float],
-    margin_m: float = WINDOW_MARGIN_M,
+    margin_m: float = Bed().window_margin,
 ) -> np.ndarray:
     """A copy of `channel` kept only inside `bounds` (xmin, ymin, xmax, ymax) widened by a margin."""
     xmin, ymin, xmax, ymax = bounds
@@ -631,7 +657,7 @@ def regularize_bed(
     barriers: Sequence[Barrier] = (),
     lakes: Sequence = (),
     gap: np.ndarray | None = None,
-    snap_radius: float = 30.0,
+    snap_radius: float = Crossings().snap_radius,
 ) -> tuple[Raster, BedReport]:
     """The ground with its channel pixels regularised, and the report. `channel` is the
     boolean mask of the tree, `gap` the notch footprint, `snap_radius` the
@@ -676,6 +702,9 @@ def regularize_bed(
         gap=is_gap,
         cut=cut,
         min_slope=options.min_slope,
+        gap_weight=options.gap_weight,
+        flat_tolerance=options.flat_tolerance,
+        change_threshold=options.change_threshold,
     )
     out[tree.rows, tree.cols] = fit.values.astype(out.dtype)
 

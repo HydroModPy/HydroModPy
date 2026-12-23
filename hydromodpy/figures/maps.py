@@ -21,6 +21,7 @@ from hydromodpy.errors import DisplayError
 from hydromodpy.fields import DIMENSIONS, FIELDS
 from hydromodpy.grid import Grid
 from hydromodpy.model import Model
+from hydromodpy.options import expert, user
 from hydromodpy.runs.run import Run
 
 from . import theme
@@ -78,8 +79,14 @@ def map(  # noqa: A001  (`figures.map` reads better than any other name)
     window: Annotated[
         tuple[float, float, float, float] | None,
         "part of the map to show: xmin, ymin, xmax, ymax, m",
+        user(unset="the whole mesh", unit="m"),
     ] = None,
+    columns: Annotated[int, "most maps on one row when time holds several dates", user(ge=1)] = 3,
+    contour_levels: Annotated[
+        int, "number of contour lines, when contours are drawn", expert(ge=1)
+    ] = 10,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """A field over the relief of the catchment.
 
@@ -95,21 +102,23 @@ def map(  # noqa: A001  (`figures.map` reads better than any other name)
         how = Shown("", colours="YlGnBu", label=f"Share of the time, {how.classes[-1][1]}")
     # one scale for all the maps, so their colours compare
     norm, extend = norm_of(np.concatenate(values), how, limits, _is_log(how, scale))
-    columns = min(len(times), 3)
+    columns = min(len(times), columns)
     rows = -(-len(times) // columns)
-    fig, axes = theme.new_figure("double" if columns > 1 else width, 1.0, rows, columns)
+    fig, axes = theme.new_figure(
+        "double" if columns > 1 else width, 1.0, rows, columns, style=style
+    )
     for ax in axes.flat[len(times) :]:
         ax.set_visible(False)
     for ax, period, drawn in zip(axes.flat, periods, values, strict=False):
         back = backdrop_at(run, overlays, period)
         wanted = how.colours == "water_level" if contours is None else contours
-        colours = draw_cells(ax, back, drawn, how, norm, contours=wanted)
+        colours = draw_cells(ax, back, drawn, how, norm, contours=wanted, levels=contour_levels)
         if window is not None:
             ax.set_xlim(window[0], window[2])
             ax.set_ylim(window[1], window[3])
         overlay(ax, back, overlays)
         if line is not None:
-            ax.plot(*np.asarray(line).T, "--", color="black", linewidth=1.5, zorder=14)
+            ax.plot(*np.asarray(line).T, "--", color=style.colours.ink, linewidth=1.5, zorder=14)
         when = (
             f"{statistic} of the run" if statistic else period_name(run, period) if varies else ""
         )
@@ -119,8 +128,8 @@ def map(  # noqa: A001  (`figures.map` reads better than any other name)
     if columns > 1:
         shared = [ax for ax in axes.flat if ax.get_visible()]
         bar = fig.colorbar(colours, ax=shared, fraction=0.05, pad=0.02, aspect=30, extend=extend)
-        bar.set_label(how.title, fontsize=theme.TEXT)
-        bar.ax.tick_params(labelsize=theme.SMALL)
+        bar.set_label(how.title, fontsize=style.text_size)
+        bar.ax.tick_params(labelsize=style.small_text_size)
     theme.signed(fig, run)
     theme.fit_the_map(fig)
     return fig
@@ -136,6 +145,7 @@ def cells(
     limits: tuple[float, float] | None = None,
     scale: Literal["linear", "log"] | None = None,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> Figure:
     """An array of a script, one value per cell, on a mesh, a Model or a run.
 
@@ -152,7 +162,7 @@ def cells(
         )
     how = Shown(label=label) if variable is None else shown(variable)
     values = in_shown_unit(values, how, back.grid.area)
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     norm, extend = norm_of(values[back.active], how, limits, _is_log(how, scale))
     colours = draw_cells(ax, back, values, how, norm)
@@ -250,29 +260,42 @@ def period_name(run: Run, period: int) -> str:
 
 
 def draw_cells(
-    ax: Axes, back: Backdrop, values: np.ndarray, how: Shown, norm: Any, *, contours: bool = False
+    ax: Axes,
+    back: Backdrop,
+    values: np.ndarray,
+    how: Shown,
+    norm: Any,
+    *,
+    contours: bool = False,
+    levels: int = 10,
 ) -> Any:
     """The coloured cells on the axes of a map. Gives what a colour bar reads."""
+    style = theme.style_of(ax)
     import xarray as xr
     import xugrid
 
     grid = back.grid
     if how.classes:
-        colours, norm = class_colours(how)
+        colours, norm = class_colours(how, style)
     else:
-        colours = colour_map(how.colours)
+        colours = colour_map(how.colours, style.ramps)
     mesh = xugrid.Ugrid2d(*grid.vertices[:, :2].T.astype(float), -1, grid.cells)
     drawn = np.where(back.active, values, np.nan)
     array = xugrid.UgridDataArray(xr.DataArray(drawn, dims=mesh.face_dimension), mesh)
-    ax.set_facecolor(theme.PAPER)
+    ax.set_facecolor(style.colours.paper)
     found = array.ugrid.plot(ax=ax, cmap=colours, norm=norm, add_colorbar=False, zorder=1)
     known = np.isfinite(drawn)
     if contours and np.unique(drawn[known]).size > 1:
         # the contours are drawn between the centres of the cells, and an empty one has no value
         lines = array.isel({mesh.face_dimension: known}).ugrid.plot.contour(
-            ax=ax, levels=10, colors="black", linewidths=0.4, add_colorbar=False, zorder=3
+            ax=ax,
+            levels=levels,
+            colors=style.colours.ink,
+            linewidths=0.4,
+            add_colorbar=False,
+            zorder=3,
         )
-        ax.clabel(lines, fontsize=5, fmt="%g")
+        ax.clabel(lines, fontsize=style.tiny_size, fmt="%g")
     (x0, y0), (x1, y1) = grid.vertices[:, :2].min(axis=0), grid.vertices[:, :2].max(axis=0)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
@@ -280,10 +303,12 @@ def draw_cells(
     return found
 
 
-def class_colours(how: Shown) -> tuple[ListedColormap, BoundaryNorm]:
+def class_colours(
+    how: Shown, style: theme.Style = theme.Style()
+) -> tuple[ListedColormap, BoundaryNorm]:
     """One colour per class of a category, the first one being the absence of the others."""
     values = [value for value, _ in how.classes]
-    palette = [theme.COLOURS["no_data"], *theme.colours(len(values) - 1)]
+    palette = [style.colours.no_data, *theme.colours(len(values) - 1, style)]
     edges = [values[0] - 0.5, *(value + 0.5 for value in values)]
     return ListedColormap(palette), BoundaryNorm(edges, len(values))
 

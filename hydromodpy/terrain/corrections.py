@@ -20,10 +20,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.errors import ConfigError, DataError, NotFoundError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.units import Length
@@ -32,28 +31,54 @@ if TYPE_CHECKING:
     import geopandas as gpd
 
 
-SNAP_RADIUS_M = 30.0
-"""Search radius from a crossing to the stream, in m, the default of [site.crossings]."""
-
-
 class Crossings(Options):
     """[site.crossings] notch the DEM where a road, a railway or a bridge crosses a stream."""
 
-    path: Path | None = Field(
-        None, description="Crossings layer, filled by [data.crossings] when unset."
+    path: Path | None = user(
+        None,
+        unset="from [data.crossings]",
+        description="File of the road, railway, bridge, weir and dam crossings.",
+        examples=["data/crossings.gpkg"],
     )
-    kinds: list[Literal["road", "railway", "bridge"]] = Field(
+    kinds: list[Literal["road", "railway", "bridge"]] = expert(
         default_factory=lambda: ["road", "railway", "bridge"],
         min_length=1,
-        description="Kinds of crossings notched.",
+        description="Kinds of crossings where the ground is notched.",
     )
-    notch_width: Length = Field(10.0, gt=0, description="Width of a notch, in m.")
-    bed_reach: Length = Field(
-        50.0, gt=0, description="Reach of stream bed read around a notch, in m."
+    notch_width: Length = expert(10.0, gt=0, description="Width of a notch across the channel.")
+    bed_reach: Length = expert(
+        50.0,
+        gt=0,
+        description="Length of channel read up- and downstream of a notch to find the two bed "
+        "levels it joins.",
     )
-    max_depth: Length = Field(3.0, gt=0, description="Deepest notch, in m.")
-    snap_radius: Length = Field(
-        SNAP_RADIUS_M, gt=0, description="Search radius from a crossing to the stream, in m."
+    max_depth: Length = expert(
+        3.0, gt=0, description="Deepest notch. A crossing that needs more is cut to this depth."
+    )
+    snap_radius: Length = expert(
+        30.0,
+        gt=0,
+        description="Search radius from a crossing to the stream. A crossing farther away is "
+        "left alone.",
+    )
+    lowering_tolerance: Length = dev(
+        1.0e-4,
+        ge=0,
+        description="A lowering under this leaves the pixel unmoved. The stored DEM keeps about "
+        "0.1 mm at 1 to 2 km of elevation.",
+    )
+    distance_tie: Length = dev(
+        1.0e-6,
+        gt=0,
+        description="Pixel distances closer than this count as equal, so the nearest channel "
+        "pixel does not change from one machine to another.",
+    )
+    plan_passes: int = dev(
+        5,
+        ge=1,
+        unit="passes",
+        description="Times the bed ends are read again past the neighbouring crossings. A "
+        "crossing whose span still moves after them is left alone.",
     )
 
 
@@ -61,16 +86,6 @@ FILE_KINDS = ("road", "railway", "bridge", "weir", "dam", "other")
 """Values of the `kind` column of a crossings layer."""
 
 _BARRIER_KINDS = ("dam", "weir")
-# A lowering below the float32 spacing of a kilometric ground (about 1e-4 m at 1-2 km of
-# elevation) is not representable in the stored DEM, so the pixel counts as unmoved.
-_LOWERING_TOLERANCE_M = 1e-4
-# Pixel distances are compared rounded to the micrometre: no DEM resolves below it, and
-# the rounding makes the nearest-chain-pixel choice deterministic.
-DISTANCE_TIE_M = 1.0e-6
-# Passes of the bed-end re-read: each pass moves the ends past the spans the previous one
-# found on the neighbouring crossings; a span still moving after this many is skipped as
-# "no_bed_end" anyway.
-MAX_PLAN_PASSES = 5
 
 SKIP_REASONS: Mapping[str, str] = {
     "off_channel": "the point is farther than snap_radius from the channel tree",
@@ -226,7 +241,6 @@ def notch(
     channel: Channel,
     options: Crossings,
     lakes: Sequence = (),
-    max_passes: int = MAX_PLAN_PASSES,
 ) -> tuple[Raster, np.ndarray, NotchReport]:
     """The DEM lowered along the channel at each crossing, the footprint and the report.
     `crossings` is in the CRS of the DEM; the footprint is the boolean mask of the lowered
@@ -257,7 +271,6 @@ def notch(
         options,
         report,
         lakes,
-        max_passes,
     )
     return replace(dem, values=values), footprint, report
 
@@ -278,7 +291,6 @@ class _NotchWork:
     report: NotchReport
     lakes: Sequence
     barriers: tuple
-    max_passes: int
 
 
 def notch_array(
@@ -290,7 +302,6 @@ def notch_array(
     options: Crossings,
     report: NotchReport,
     lakes: Sequence = (),
-    max_passes: int = MAX_PLAN_PASSES,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The raster half of `notch`; `transform` is an affine object. A crossing is left
     alone when a dam, a weir or a lake polygon lies at it; only the embankment span, the run
@@ -318,14 +329,13 @@ def notch_array(
             for kind, geometry in zip(crossings["kind"], crossings.geometry, strict=True)
             if kind in _BARRIER_KINDS and geometry is not None and not geometry.is_empty
         ),
-        max_passes=max_passes,
     )
     points = _crossing_points(crossings, channel.network, work)
     sites = _sites(points, work)
     plans = _plan_all(sites, work)
     capped = _lower_along_plans(out, plans, work)
     lowering = original - out
-    moved = valid & (lowering > _LOWERING_TOLERANCE_M)
+    moved = valid & (lowering > options.lowering_tolerance)
     report.pixels_lowered = int(moved.sum())
     if report.pixels_lowered:
         report.max_lowering_m = float(lowering[moved].max())
@@ -424,7 +434,7 @@ def _sites(points: list[_Point], work: _NotchWork) -> list[_Site]:
 def _plan_all(sites: list[_Site], work: _NotchWork) -> list[tuple[_Site, _Plan]]:
     """Plan every crossing, moving each bed end past the embankments of its neighbours: a
     pass reads the ends at `bed_reach_m`, the next reads them again past the spans the
-    first found, until they hold still (at most `max_passes`). A crossing whose span does
+    first found, until they hold still (at most `plan_passes`). A crossing whose span does
     not settle is skipped: it would be cut against a wall taken for the bed."""
     from shapely.geometry import Point
 
@@ -443,7 +453,7 @@ def _plan_all(sites: list[_Site], work: _NotchWork) -> list[tuple[_Site, _Plan]]
     previous = spans
     outcomes: dict[tuple[int, int], _Plan | str] = {}
     settled = False
-    for _ in range(work.max_passes):
+    for _ in range(work.options.plan_passes):
         outcomes = {}
         for site in open_sites:
             blocked = {
@@ -504,7 +514,7 @@ def _plan(site: _Site, work: _NotchWork, blocked: set[tuple[int, int]]) -> _Plan
             row, col, _ = chain[index]
             if (
                 not work.valid[row, col]
-                or work.original[row, col] - levels[index] <= _LOWERING_TOLERANCE_M
+                or work.original[row, col] - levels[index] <= work.options.lowering_tolerance
             ):
                 break
             span.add(index)
@@ -672,7 +682,7 @@ def _notch_targets(plan: _Plan, work: _NotchWork) -> dict[tuple[int, int], float
         row, col, _ = chain[index]
         for d_row in range(-reach_r, reach_r + 1):
             for d_col in range(-reach_c, reach_c + 1):
-                if _step_m(d_row, d_col, work) > half + DISTANCE_TIE_M:
+                if _step_m(d_row, d_col, work) > half + work.options.distance_tie:
                     continue
                 r, c = row + d_row, col + d_col
                 if not (0 <= r < work.original.shape[0] and 0 <= c < work.original.shape[1]):
@@ -680,7 +690,8 @@ def _notch_targets(plan: _Plan, work: _NotchWork) -> dict[tuple[int, int], float
                 if (r, c) in targets or (r, c) in ends:
                     continue
                 distance = np.round(
-                    np.hypot((rows - r) * work.res_y, (cols - c) * work.res_x) / DISTANCE_TIE_M
+                    np.hypot((rows - r) * work.res_y, (cols - c) * work.res_x)
+                    / work.options.distance_tie
                 )
                 nearest = int(np.lexsort((off_span, distance))[0])
                 if nearest in span:
@@ -702,10 +713,10 @@ def _lower_along_plans(
             if not work.valid[row, col]:
                 continue
             floor = work.original[row, col] - float(work.options.max_depth)
-            if target < floor - _LOWERING_TOLERANCE_M and out[row, col] > floor:
+            if target < floor - work.options.lowering_tolerance and out[row, col] > floor:
                 capped.add((row, col))
             new = max(min(out[row, col], target), floor)
-            changed |= out[row, col] - new > _LOWERING_TOLERANCE_M
+            changed |= out[row, col] - new > work.options.lowering_tolerance
             out[row, col] = new
         if changed:
             work.report.notched[site.point.kind] = work.report.notched.get(site.point.kind, 0) + 1

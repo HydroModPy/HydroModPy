@@ -43,14 +43,13 @@ POLL_S = 0.02
 
 PARQUET_OPTIONS: dict[str, Any] = {
     "compression": "zstd",
-    "compression_level": 5,
     "row_group_size": 50_000,
     "use_dictionary": True,
     "write_statistics": True,
     "write_page_index": True,
     "version": "2.6",
 }
-"""Write options of every Parquet table."""
+"""Write options of every Parquet table, beside the effort of the compression."""
 
 
 # -- Atomic writes ---------------------------------------------------------------
@@ -187,7 +186,11 @@ def read_document(path: Path | str, schema: str, *, version: str | None = None) 
 
 
 def write_parquet(
-    path: Path | str, frame: Any, metadata: Mapping[str, str], schema: Any = None
+    path: Path | str,
+    frame: Any,
+    metadata: Mapping[str, str],
+    schema: Any = None,
+    compression_level: int = 5,
 ) -> Path:
     """Write a pandas table as Parquet with key-value metadata, atomically.
 
@@ -207,7 +210,10 @@ def write_parquet(
     staged = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
         pq.write_table(
-            table.replace_schema_metadata(merged), native_path(staged), **PARQUET_OPTIONS
+            table.replace_schema_metadata(merged),
+            native_path(staged),
+            compression_level=compression_level,
+            **PARQUET_OPTIONS,
         )
         replace_file(staged, target)
     except BaseException:

@@ -11,20 +11,22 @@ from collections import deque
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import field_validator
 
 from hydromodpy.errors import CalibrationError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert
 
-from ..method import Answer, BudgetSpent, Method, Proposals, Trial, best_of
+from ..method import FAILED_COST, Answer, BudgetSpent, Method, Proposals, Trial, best_of
 from ..parameters import Space
 
 
 class OptunaOptions(Options):
     """An Optuna study in `minimize`, one trial asked at a time."""
 
-    sampler: Literal["tpe", "random", "cmaes", "nsga"] = Field(
-        "tpe", description="Sampler of the study, by the name Optuna gives it"
+    sampler: Literal["tpe", "random", "cmaes", "nsga"] = expert(
+        "tpe",
+        description="Sampler of the study, by the name Optuna gives it. Its own numbers are the "
+        "defaults of Optuna.",
     )
 
 
@@ -93,27 +95,81 @@ def optuna(
 class GpMappingOptions(Options):
     """A Gaussian process of the cost, refined where it still promises an improvement."""
 
-    n_init: int = Field(10, ge=1, description="Points of the first design, a Latin hypercube")
-    ei_tol: float = Field(
-        1e-6, ge=0, description="Promised improvement under which a round counts as flat"
+    n_init: int = expert(10, ge=1, description="Points of the first design, a Latin hypercube.")
+    ei_tol: float = expert(
+        1e-6,
+        ge=0,
+        description="Promised improvement of the cost under which a round counts as flat.",
     )
-    ei_patience: int = Field(3, ge=1, description="Flat rounds in a row before the search stops")
-    xi: float = Field(0.0, ge=0, description="Exploration margin of the expected improvement")
-    kappa: float = Field(
-        0.0, ge=0, description="When not zero, the acquisition is the LCB mu - kappa sigma"
+    ei_patience: int = expert(3, ge=1, description="Flat rounds in a row before the search stops.")
+    xi: float = expert(
+        0.0,
+        ge=0,
+        description="Exploration margin of the expected improvement. A larger one tries points "
+        "farther from the best.",
     )
-    alpha: float = Field(1e-6, gt=0, description="Noise floor of the regressor")
-    batch_size: int = Field(1, ge=1, description="Points proposed per round, from the same fit")
+    kappa: float = expert(
+        0.0,
+        ge=0,
+        description="When not zero, the acquisition is the lower confidence bound "
+        "mu - kappa sigma instead of the expected improvement.",
+    )
+    alpha: float = dev(
+        1e-6,
+        gt=0,
+        description="Value added to the diagonal of the regressor, the noise of the costs.",
+    )
+    batch_size: int = expert(1, ge=1, description="Points proposed per round, from the same fit.")
+    amplitude: float = dev(
+        1.0, gt=0, description="First value of the variance of the kernel, before the fit."
+    )
+    amplitude_bounds: tuple[float, float] = dev(
+        (1e-3, 1e3),
+        description="Smallest and largest variance the fit of the kernel may take.",
+    )
+    length: float = dev(
+        1.0,
+        gt=0,
+        unit="-",
+        description="First value of the correlation length of the kernel, as a share of the "
+        "bounds of each parameter.",
+    )
+    length_bounds: tuple[float, float] = dev(
+        (1e-3, 1e3),
+        unit="-",
+        description="Smallest and largest correlation length the fit may take, as shares of the "
+        "bounds.",
+    )
+    kernel_restarts: int = dev(
+        2,
+        ge=0,
+        description="Fresh starts of the fit of the kernel, beside the first one. More of them "
+        "find a better fit and take longer.",
+    )
+    acquisition_cloud: int = dev(
+        512, ge=1, description="Points where the acquisition is read first, to find its peaks."
+    )
+    acquisition_starts: int = dev(
+        5,
+        ge=1,
+        description="Best points of the cloud from which L-BFGS-B climbs the acquisition.",
+    )
+    same_point_distance: float = dev(
+        1e-3,
+        gt=0,
+        le=0.01,
+        unit="-",
+        description="Two candidates closer than this, as a share of the bounds, are one point. "
+        "A large one leaves no room after many trials.",
+    )
 
-
-ACQ_RESTARTS = 5
-"""Starts of the L-BFGS-B maximisation of the acquisition function."""
-
-ACQ_CLOUD = 512
-"""Points where the acquisition is read first, to start from the best of them."""
-
-DEDUPE = 1e-3
-"""Two candidates closer than this in the unit cube are one point."""
+    @field_validator("amplitude_bounds", "length_bounds")
+    @classmethod
+    def _bounds_rise(cls, value: tuple[float, float]) -> tuple[float, float]:
+        """The bounds of the kernel are two positive numbers, the low one first."""
+        if not 0 < value[0] < value[1]:
+            raise ValueError(f"{value} is no [low, high] of two positive numbers")
+        return value
 
 
 def gp_mapping(
@@ -136,12 +192,14 @@ def gp_mapping(
     box = [(0.0, 1.0)] * size
 
     def fit_gp(xs: np.ndarray, ys: np.ndarray) -> object | None:
-        kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(np.ones(size), (1e-3, 1e3))
+        kernel = ConstantKernel(options.amplitude, options.amplitude_bounds) * RBF(
+            np.full(size, options.length), options.length_bounds
+        )
         gp = GaussianProcessRegressor(
             kernel=kernel,
             alpha=options.alpha,
             normalize_y=True,
-            n_restarts_optimizer=2,
+            n_restarts_optimizer=options.kernel_restarts,
             random_state=seed,
         )
         try:
@@ -164,15 +222,20 @@ def gp_mapping(
     def fit_costs(trials: list[Trial]) -> np.ndarray:
         """The costs to fit: a failed trial at the worst cost seen so far."""
         finite = [t.cost for t in trials if not t.failed]
-        worst = max(finite) if finite else 1e12
+        worst = max(finite) if finite else FAILED_COST
         return np.array([t.cost if not t.failed else worst for t in trials])
 
     def fresh(played: list[np.ndarray]) -> np.ndarray:
-        """A uniform point of the cube that is not one already played."""
-        while True:
+        """A uniform point of the cube that is not one already played.
+
+        The played points may leave no room, so the last draw is kept after many.
+        """
+        for _ in range(options.acquisition_cloud):
             point = rng.uniform(0.0, 1.0, size)
-            if all(float(np.linalg.norm(point - other)) > DEDUPE for other in played):
-                return point
+            apart = options.same_point_distance
+            if all(float(np.linalg.norm(point - other)) > apart for other in played):
+                break
+        return point
 
     def propose(
         gp: object, y_best: float, played: list[np.ndarray]
@@ -180,8 +243,8 @@ def gp_mapping(
         """The `batch_size` best distinct candidates, and the most the surrogate promises."""
         scored: list[tuple[np.ndarray, float]] = []
         # the promise is flat over most of the cube, where a descent would not move
-        cloud = rng.uniform(0.0, 1.0, (ACQ_CLOUD, size))
-        for start in cloud[np.argsort(-promised(cloud, gp, y_best))[:ACQ_RESTARTS]]:
+        cloud = rng.uniform(0.0, 1.0, (options.acquisition_cloud, size))
+        for start in cloud[np.argsort(-promised(cloud, gp, y_best))[: options.acquisition_starts]]:
             res = minimize(
                 lambda x: -float(promised(x, gp, y_best)[0]),
                 start,
@@ -193,7 +256,8 @@ def gp_mapping(
         chosen: list[np.ndarray] = []
         for point, _ in scored:
             near = chosen + played
-            if all(float(np.linalg.norm(point - other)) > DEDUPE for other in near):
+            apart = options.same_point_distance
+            if all(float(np.linalg.norm(point - other)) > apart for other in near):
                 chosen.append(point)
             if len(chosen) >= options.batch_size:
                 break
@@ -212,7 +276,7 @@ def gp_mapping(
         flat = 0
         while True:
             scored = [t.cost for t in seen if not t.failed]
-            y_best = min(scored) if scored else 1e12
+            y_best = min(scored) if scored else FAILED_COST
             if gp is None:
                 points = [fresh(played) for _ in range(options.batch_size)]
                 value = 0.0

@@ -474,17 +474,18 @@ def test_starting_locations_refuses_a_depth_below_the_aquifer():
 
 
 def test_sel_random_draws_without_replacement_and_repeats():
-    first = modpath.select_rows(100, 10, None)
-    second = modpath.select_rows(100, 10, None)
+    first = modpath.select_rows(100, modpath.Options(draw=10))
+    second = modpath.select_rows(100, modpath.Options(draw=10))
     assert first.size == 10
     assert np.unique(first).size == 10  # without replacement
     np.testing.assert_array_equal(first, second)  # the same seed, the same draw
-    assert not np.array_equal(first, modpath.select_rows(100, 10, None) + 1)
+    other = modpath.select_rows(100, modpath.Options(draw=10, draw_seed=1))
+    assert not np.array_equal(first, other)
 
 
 def test_sel_random_refuses_more_than_the_release():
     with pytest.raises(SolverError, match="E405"):
-        modpath.select_rows(5, 5, None)
+        modpath.select_rows(5, modpath.Options(draw=5))
 
 
 @pytest.mark.parametrize(
@@ -497,13 +498,15 @@ def test_sel_random_refuses_more_than_the_release():
     ],
 )
 def test_sel_slice_keeps_one_of_every_n_in_release_order(count, sel_slice, expected):
-    np.testing.assert_array_equal(modpath.select_rows(count, None, sel_slice), expected)
+    np.testing.assert_array_equal(
+        modpath.select_rows(count, modpath.Options(every=sel_slice)), expected
+    )
 
 
 def test_sel_random_then_sel_slice_applies_to_the_draw():
-    idx = modpath.select_rows(100, 20, 2)
+    idx = modpath.select_rows(100, modpath.Options(draw=20, every=2))
     assert idx.size == 10
-    drawn = modpath.select_rows(100, 20, None)
+    drawn = modpath.select_rows(100, modpath.Options(draw=20))
     np.testing.assert_array_equal(idx, drawn[::2])
 
 

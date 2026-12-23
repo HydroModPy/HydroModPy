@@ -41,7 +41,8 @@ def draw_asked(
             continue
         options = {key: value for key, value in table.items() if key != "figure"}
         try:
-            files += write(draw(figure, subject, options), folder / name, asked.formats)
+            drawn = draw(figure, subject, options, style=asked.style)
+            files += write(drawn, folder / name, asked.formats)
         except Exception as error:  # noqa: BLE001 - the numbers are written, a drawing cannot lose them
             failure = _failure(name, error)
             if asked.on_error == "raise":

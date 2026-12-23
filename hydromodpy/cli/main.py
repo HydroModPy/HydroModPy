@@ -183,8 +183,19 @@ def printed(result: Any, form: str) -> str:
             csv.writer(text, lineterminator="\n").writerows(rows)
             return text.getvalue().rstrip("\n")
         width = max((len(str(k)) for k, _ in rows), default=0)
-        return "\n".join(f"{k!s:<{width}}  {v}" for k, v in rows)
+        margin = "\n" + " " * (width + 2)
+        return "\n".join(f"{k!s:<{width}}  {margin.join(_lines(v))}" for k, v in rows)
     return "\n".join(map(str, result)) if isinstance(result, list) else str(result)
+
+
+def _lines(value: Any) -> list[str]:
+    """A value of a table of facts, one line per entry when it holds several."""
+    if isinstance(value, dict) and value:
+        width = max(map(len, map(str, value)))
+        return [f"{key!s:<{width}}  {said}" for key, said in value.items()]
+    if isinstance(value, list) and value:
+        return [str(one) for one in value]
+    return [str(value)]
 
 
 def _say_a_warning(message, category, filename, lineno, file=None, line=None, *, quiet=False):

@@ -112,8 +112,8 @@ SECTION_ROWS = [
     pytest.param({"width": {"by_order": {}}}, "by_order", id="by_order_without_widths"),
     pytest.param({"width": {"by_order": {0: 1.0}}}, "by_order", id="order_zero"),
     pytest.param({"width": {"value": 1.0, "coef": 2.0}}, "say the same thing", id="two_widths"),
-    pytest.param({"width": {"exp": 0.5}}, "give a width, by_order, or coef", id="no_width"),
-    pytest.param({"width": {"value": 1.0, "exp": 0.5}}, "exp goes with coef", id="exp_alone"),
+    pytest.param({"width": {"exp": 0.5}}, "needs value or by_order or coef", id="no_width"),
+    pytest.param({"width": {"value": 1.0, "exp": 0.5}}, "exp", id="exp_alone"),
     pytest.param(
         {"outflow_to_lake": "a", "outflow_value": 2.0},
         "share in [0, 1]",
@@ -133,7 +133,7 @@ SECTION_ROWS = [
         id="coordinate_location_on_an_explicit_reach",
     ),
     pytest.param(
-        {"reaches": [{**_REACH, "layer": 0}]}, "layer goes with cell", id="layer_without_cell"
+        {"reaches": [{**_REACH, "layer": 0}]}, "layer needs cell", id="layer_without_cell"
     ),
     pytest.param(
         {"diversions": [{"reach": 1, "to_reach": 2, "value": "0.5 m3/s"}]},
@@ -308,9 +308,9 @@ BUILD_ROWS = [
             name="net0",
             location="flow.sinks_sources.sfr.net0",
         ),
-        ConfigError,
-        "E101",
-        "diversions",
+        ValidationError,
+        None,
+        "diversions needs reaches",
         id="diversions_without_explicit_reaches",
     ),
 ]
@@ -340,16 +340,16 @@ BUILD_ROWS += [
     pytest.param(lambda: _traced(), ConfigError, "E101", "descent", id="rectify_without_descent"),
     pytest.param(
         lambda: _traced(connected_to_aquifer=False),
-        ConfigError,
-        "E101",
-        "rectify_on_mesh",
+        ValidationError,
+        None,
+        "rectify_on_mesh needs connected_to_aquifer",
         id="rectify_off_the_aquifer",
     ),
     pytest.param(
         lambda: _traced(reaches=[_REACH]),
-        ConfigError,
-        "E101",
-        "rectify_on_mesh",
+        ValidationError,
+        None,
+        "rectify_on_mesh does not go with reaches",
         id="rectify_of_a_reach_table",
     ),
     pytest.param(
@@ -377,7 +377,7 @@ BUILD_ROWS += [
 def test_the_stream_build_refuses(call, error, code, word):
     with pytest.raises(error) as exc:
         call()
-    assert exc.value.code == code
+    assert getattr(exc.value, "code", None) == code
     assert word in str(exc.value)
 
 
@@ -407,7 +407,15 @@ def test_a_bed_that_cannot_fit_its_cell_is_refused():
     )
     net = freeze_network("net0", [_record(0, 0)], ReachNetworkOptions())
     with pytest.raises(SolverError) as exc:
-        bed_profile(net, column, min_slope=1e-4, bed_incision=None, max_bed_sag=5.0, location="t")
+        bed_profile(
+            net,
+            column,
+            min_slope=1e-4,
+            bed_incision=None,
+            max_bed_sag=5.0,
+            bed_clearance=0.1,
+            location="t",
+        )
     assert exc.value.code == "E405"
     assert "streambed" in str(exc.value)
 

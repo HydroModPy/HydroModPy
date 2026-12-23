@@ -20,6 +20,7 @@ from hydromodpy.errors import MeshError
 from hydromodpy.grid import Chain, FaceTable, Grid, edge_between, geometry
 from hydromodpy.mesh.inputs import LineFamily, MeshPlan, RasterGrid, SizeField
 from hydromodpy.mesh.linework import resample_families
+from hydromodpy.mesh.numbers import VoronoiNumbers
 from hydromodpy.mesh.options import MeshOptions
 from hydromodpy.mesh.quality import (
     AREA_TOLERANCE_REL,
@@ -28,7 +29,7 @@ from hydromodpy.mesh.quality import (
     check_stream_chains,
 )
 from hydromodpy.mesh.voronoi import imposed_face_lines, voronoi
-from hydromodpy.mesh.voronoi_constraints import BOUNDARY_TOL_REL, place_constraints
+from hydromodpy.mesh.voronoi_constraints import place_constraints
 from hydromodpy.mesh.voronoi_lines import SizeSampler, clip_families_to_domain, local_frame
 
 CRS = "EPSG:2154"
@@ -479,7 +480,7 @@ def test_free_end_streams_build_valid_continuous_meshes(
 
 def _boundary_tol(domain) -> float:
     xmin, ymin, xmax, ymax = domain.bounds
-    return BOUNDARY_TOL_REL * max(xmax - xmin, ymax - ymin)
+    return VoronoiNumbers().outline * max(xmax - xmin, ymax - ymin)
 
 
 def test_line_within_tolerance_outside_is_kept_whole_and_uncut() -> None:

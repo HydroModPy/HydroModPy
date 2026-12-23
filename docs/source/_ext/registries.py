@@ -64,6 +64,7 @@ def figures():
     rows = []
     for name, figure in FIGURES.items():
         options = list(inspect.signature(figure).parameters)[1:]  # the first is what is drawn
+        options = [o for o in options if o != "style"]  # every figure has it, [figures.style]
         rows.append((name, tables.first_sentence(figure.__doc__), ", ".join(options)))
     return ("Name", "Description", "Options"), (26, 44, 30), rows
 

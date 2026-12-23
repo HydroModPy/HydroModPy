@@ -36,23 +36,93 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
+from typing import Annotated
 
 import numpy as np
+from pydantic import Field, field_validator
 
-SURFACE_TOLERANCE_M = 1.0e-9
-"""A guess this close to z_top or z_bot sits on a kink of the residual."""
+from hydromodpy.options import Numbers, dev, expert
+from hydromodpy.units import Length
 
-MIN_DAMPING = 1.0e-4
-"""Smallest fraction of a Newton step the line search tries."""
 
-MIN_JACOBIAN_SHIFT = 1.0e-8
-"""Smallest diagonal shift (m2/s) that regularises a singular Jacobian."""
+class NewtonSolve(Numbers):
+    """How the Newton solver of the Boussinesq equation moves, and what it tries when it stalls."""
 
-JACOBIAN_SHIFT_FACTOR = 0.2
-"""The shift of a singular Jacobian, as a fraction of its median diagonal."""
+    dense_iterations: int = expert(
+        20,
+        ge=1,
+        description="Newton iterations of a step with the dense engines (local, scipy).",
+    )
+    sparse_iterations: int = expert(
+        60,
+        ge=1,
+        description="Newton iterations of a step with the sparse engines (scipy_sparse, petsc). A "
+        "large mesh takes more of them to move its seepage front.",
+    )
+    release_ladder: tuple[Annotated[float, Field(gt=0)], ...] = expert(
+        (16.0, 8.0, 4.0, 2.0, 1.0),
+        min_length=1,
+        unit="-",
+        description="When a step stalls, it is solved again with `release_depth` times each of these "
+        "numbers, and each solve starts the next. A wide depth is easy. The last number is 1, since "
+        "only the asked depth is a solution.",
+    )
+    damping_cut: float = dev(
+        0.5,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Factor that shortens a Newton step until the residual falls.",
+    )
+    least_damping: float = dev(
+        1.0e-4,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Shortest share of a Newton step that is tried, before the step counts as stalled.",
+    )
+    kink_gap: Length = dev(
+        1.0e-9,
+        ge=0,
+        description="Distance to the ground or to the bottom under which a first guess is on a kink of "
+        "the equation. It is then moved to mid thickness.",
+    )
+    least_shift: float = dev(
+        1.0e-8,
+        gt=0,
+        unit="m2/s",
+        description="Least number added to the diagonal of a singular matrix, as among dry cells.",
+    )
+    shift_share: float = dev(
+        0.2,
+        ge=0,
+        unit="-",
+        description="Number added to the diagonal of a singular matrix, as a share of its median. It "
+        "fades as the residual falls.",
+    )
+    shift_growth: float = dev(
+        10.0,
+        gt=1,
+        unit="-",
+        description="Factor of that number when the matrix is still singular.",
+    )
+    shift_tries: int = dev(
+        6, ge=0, description="Times a singular sparse matrix is solved again with a larger number."
+    )
+    hybrid_evaluations: int = dev(
+        4,
+        ge=1,
+        description="Evaluations of the balance the scipy engine may take, for each iteration and "
+        "each cell.",
+    )
 
-RELEASE_DEPTH_LADDER = (16.0, 8.0, 4.0, 2.0, 1.0)
-"""Release depth multipliers of the continuation: smooth first, the requested depth last."""
+    @field_validator("release_ladder")
+    @classmethod
+    def _ends_at_the_asked_depth(cls, value: tuple[float, ...]) -> tuple[float, ...]:
+        """The last number of release_ladder is 1, the depth that was asked."""
+        if value[-1] != 1.0:
+            raise ValueError("end release_ladder with 1, only the asked depth is a solution")
+        return value
 
 
 @dataclass(frozen=True)
@@ -253,22 +323,20 @@ def jacobian(
     )
 
 
-def interiorize_initial_guess(mesh: Mesh, head: np.ndarray) -> np.ndarray:
-    """Move a guess that sits on the ground or on the bottom to mid thickness."""
+def interiorize_initial_guess(mesh: Mesh, head: np.ndarray, gap: float) -> np.ndarray:
+    """Move a guess within `gap` (m) of the ground or of the bottom to mid thickness."""
     head = np.asarray(head, dtype=float)
-    on_kink = (head >= mesh.z_top - SURFACE_TOLERANCE_M) | (
-        head <= mesh.z_bot + SURFACE_TOLERANCE_M
-    )
+    on_kink = (head >= mesh.z_top - gap) | (head <= mesh.z_bot + gap)
     return np.where(on_kink, 0.5 * (mesh.z_top + mesh.z_bot), head)
 
 
-def diagonal_shift(diagonal: np.ndarray, relative_residual: float) -> float:
+def diagonal_shift(diagonal: np.ndarray, relative_residual: float, numbers: NewtonSolve) -> float:
     """Shift (m2/s) for a singular Jacobian, which fades as the residual falls."""
     magnitude = np.abs(diagonal[diagonal != 0.0])
     if magnitude.size == 0:
-        return MIN_JACOBIAN_SHIFT
+        return numbers.least_shift
     scale = min(relative_residual, 1.0)
-    return max(MIN_JACOBIAN_SHIFT, JACOBIAN_SHIFT_FACTOR * float(np.median(magnitude)) * scale)
+    return max(numbers.least_shift, numbers.shift_share * float(np.median(magnitude)) * scale)
 
 
 def newton(
@@ -279,10 +347,11 @@ def newton(
     tol: float,
     max_iterations: int,
     linear_solve,
+    numbers: NewtonSolve = NewtonSolve(),
     merit_order: float = np.inf,
     on_iteration=None,
 ) -> SolveResult:
-    """Damped Newton: solve J d = -F, then halve d until the residual falls.
+    """Damped Newton: solve J d = -F, then shorten d until the residual falls.
 
     Converged when max |F_i| <= `tol` (m3/s). `linear_solve(triplets, rhs, relative_residual)`
     raises `np.linalg.LinAlgError` on a Jacobian it cannot solve. `merit_order` is the order of
@@ -302,11 +371,11 @@ def newton(
             break
         merit = np.linalg.norm(asm.solver_residual, merit_order)
         damping = 1.0
-        while damping >= MIN_DAMPING:
+        while damping >= numbers.least_damping:
             trial = assemble(mesh, step, head + damping * delta)
             if np.linalg.norm(trial.solver_residual, merit_order) < merit:
                 break
-            damping *= 0.5
+            damping *= numbers.damping_cut
         else:
             reason = "Newton line search could not reduce the residual"
             break
@@ -320,15 +389,20 @@ def newton(
 
 
 def solve_with_continuation(
-    solve, mesh: Mesh, step: Step, head0: np.ndarray, direct: SolveResult
+    solve,
+    mesh: Mesh,
+    step: Step,
+    head0: np.ndarray,
+    direct: SolveResult,
+    ladder: tuple[float, ...],
 ) -> SolveResult:
     """Retry a stalled solve from a wide release depth down to the requested one.
 
-    A wide depth rounds the seepage kink. Each solve starts the next, and only the last one,
+    `ladder` holds the multiples of the requested depth. A wide depth rounds the seepage kink. Each solve starts the next, and only the last one,
     at the requested depth, is a solution. `direct` is returned when it does not converge.
     """
     guess = head0
-    for factor in RELEASE_DEPTH_LADDER:
+    for factor in ladder:
         result = solve(mesh, dataclasses.replace(step, radius=step.radius * factor), guess)
         if result.converged:
             guess = result.head

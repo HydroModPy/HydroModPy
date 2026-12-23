@@ -16,8 +16,9 @@ from rasterio.transform import from_origin
 
 from hydromodpy.call import Call
 from hydromodpy.data import landcover as lc
+from hydromodpy.data.http import ServiceAddresses
 from hydromodpy.data.source import Request
-from hydromodpy.errors import DataError
+from hydromodpy.errors import ConfigError, DataError
 
 NODATA = lc.NODATA
 
@@ -201,6 +202,62 @@ def test_a_clc_raster_of_the_user_becomes_a_curve_number_map(tmp_path):
     assert row(got.files[0]) == [79.0, 78.0, NODATA]  # GCN250 of CLC 311 and 211, group D
 
 
+def test_a_csv_table_replaces_the_curve_numbers_and_dual_soils_may_be_drained(tmp_path):
+    with rasterio.open(tmp_path / "clc.tif", "w", driver="GTiff", width=2, height=1, count=1,
+                       dtype="uint16", crs="EPSG:4326",
+                       transform=from_origin(-1.0, 48.0, 0.1, 0.1), nodata=0) as out:  # fmt: skip
+        out.write(np.array([[311, 211]], dtype=np.uint16), 1)
+    with rasterio.open(tmp_path / "soil.tif", "w", driver="GTiff", width=2, height=1, count=1,
+                       dtype="uint8", crs="EPSG:4326",
+                       transform=from_origin(-1.0, 48.0, 0.1, 0.1)) as out:  # fmt: skip
+        out.write(np.array([[11, 11]], dtype=np.uint8), 1)  # the dual group A/D
+    table = tmp_path / "cn.csv"
+    table.write_text("cci,A,B,C,D\n60,11,22,33,44\n10,15,25,35,45\n210,,,,\n")
+    call = Call.local(tmp_path, data_root=tmp_path)
+    request = Request(
+        "curve_number", tmp_path / "data/curve_number",
+        bbox=(-1.0, 47.9, -0.8, 48.0), crs="EPSG:4326",
+    )  # fmt: skip
+
+    def built(**keys):
+        spec = lc.CurveNumberLandCover(
+            path="clc.tif", nomenclature="clc", hsg_path=tmp_path / "soil.tif", **keys
+        )
+        return lc.curve_number_land_cover(spec, request, call)
+
+    usual = built()
+    assert row(usual.files[0]) == [79.0, 78.0]  # the built-in table, A/D read as D
+    own = built(curve_number_table=table)
+    assert row(own.files[0]) == [44.0, 45.0]
+    drained = built(curve_number_table=table, dual_soil_groups="drained")
+    assert row(drained.files[0]) == [11.0, 15.0]
+    assert len({usual.files[0], own.files[0], drained.files[0]}) == 3
+    assert built(curve_number_table="cn.csv").files == own.files  # read from the project folder
+    outside = tmp_path.parent / f"{tmp_path.name}_cn.csv"
+    outside.write_text(table.read_text())
+    spec = lc.CurveNumberLandCover(
+        path="clc.tif", nomenclature="clc", hsg="D", curve_number_table=outside
+    )
+    with pytest.raises(ConfigError) as refused:
+        lc.curve_number_land_cover(spec, request, Call.bounded(tmp_path))
+    assert refused.value.code == "E107"
+    table.write_text("cci,A,B,C,D\n60,11,22,33,44\n")
+    with pytest.raises(DataError, match=r"CCI classes \[10\]") as raised:
+        built(curve_number_table=table)
+    assert raised.value.code == "E209"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["cci,A,B,C\n10,1,2,3\n", "cci,A,B,C,D\n10,1,2,3,101\n", "cci,A,B,C,D\n10,1,,3,4\n"],
+)
+def test_a_curve_number_table_that_cannot_be_read_is_refused(tmp_path, text):
+    (tmp_path / "cn.csv").write_text(text)
+    with pytest.raises(DataError, match="curve number table") as raised:
+        lc.curve_numbers_of(tmp_path / "cn.csv")
+    assert raised.value.code == "E201"
+
+
 def test_a_map_file_is_read_as_it_is(tmp_path):
     with rasterio.open(tmp_path / "cn.tif", "w", driver="GTiff", width=2, height=1, count=1,
                        dtype="float32", crs="EPSG:2154",
@@ -297,7 +354,7 @@ def test_a_worldcover_tile_that_fails_is_refused_not_skipped(monkeypatch, tmp_pa
     with pytest.raises(DataError, match="could not be read") as info:
         lc.worldcover_classes(call, (-1.0, 48.0, -0.5, 48.5), 2021)
     assert info.value.code == "E204"
-    assert lc.WORLDCOVER_ORIGIN in str(info.value)
+    assert ServiceAddresses().worldcover in str(info.value)
 
 
 def test_a_worldcover_404_tile_is_skipped_and_the_answering_one_is_read(monkeypatch, tmp_path):

@@ -168,7 +168,7 @@ def test_structures_and_zones_become_terms():
     options = MeshOptions(
         engine="triangle",
         cell_size=60.0,
-        lakes=LakesOptions(cell_size=30.0, interior_size=20.0),
+        lakes=LakesOptions(cell_size=20.0, interior_size=30.0),
     )
     disk = LakeStructure("dam_outlet", None, Point(100.0, 100.0), 15.0, 60.0)
     lake = box(0, 0, 50, 50)

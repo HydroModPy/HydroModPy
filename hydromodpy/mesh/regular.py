@@ -17,6 +17,7 @@ from hydromodpy.grid import BOX_SIDES, Chain, Grid, amend, cell_polygons, geomet
 from hydromodpy.mesh.cells import annotate_side_cells, crossed_edges, line_crossing_cell_mask
 from hydromodpy.mesh.families import stack_faces
 from hydromodpy.mesh.inputs import BARRIERS, LineFamily, MeshPlan
+from hydromodpy.mesh.numbers import LineNumbers
 from hydromodpy.mesh.options import MeshOptions
 
 PITCH_RTOL = 1.0e-9
@@ -25,12 +26,6 @@ PITCH_RTOL = 1.0e-9
 WINDOW_MARGIN_CELLS = 2
 """Cells kept around a line when its crossing mask is computed on a sub-grid."""
 
-END_SNAP_REL = 1.0e-7
-"""A line end this share of the domain span from the boundary is noded into it."""
-
-TANGENT_STEP_SHARE = 1.0e-6
-"""Share of the line length stepped along it to get its tangent at a point: local, and
-at least 1 um so the step survives the float64 noise of Lambert-93 coordinates."""
 
 SIDE_STATEMENT = (
     "a side head applies to the cells that have a face on the side: their centre is "
@@ -104,6 +99,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
         engine="regular",
         shape=(nrow, ncol),
         crs=g.crs,
+        touch=options.touch,
     )
 
     chains: list[Chain] = []
@@ -117,7 +113,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
 
     face_families = [family for family in plan.lines if family.intent == "face"]
     zones = _zone_names(face_families)
-    table, labels, rows = _family_rows(grid, plan.domain, face_families, zones)
+    table, labels, rows = _family_rows(grid, plan.domain, face_families, zones, options.lines)
     cell_zone = None
     for family, label, row in zip(face_families, labels, rows, strict=True):
         if row is not None and zones and family.zone_left:
@@ -169,6 +165,7 @@ def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.nd
         centres=grid.centres[ids],
         engine="regular",
         crs=grid.crs,
+        touch=grid.touch,
     )
     polygons = cell_polygons(window.vertices, window.cells)
     crossed = line_crossing_cell_mask(window, [line], geometry_crs=grid.crs, polygons=polygons).mask
@@ -234,33 +231,41 @@ def _boundary_rows(grid: Grid) -> list[tuple[str, dict[str, np.ndarray]]]:
     return out
 
 
-def _family_rows(grid: Grid, domain, families: list[LineFamily], zones: tuple[str, ...]):
+def _family_rows(
+    grid: Grid,
+    domain,
+    families: list[LineFamily],
+    zones: tuple[str, ...],
+    numbers: LineNumbers,
+):
     """The face table (sides first, then each family), the labels and the rows per family."""
     stacked = _boundary_rows(grid)
     empty = np.empty(0, dtype=np.int64)
     no_row = {key: empty for key in ("cell_a", "cell_b", "node_a", "node_b")}
     labels, rows = [], []
     for family in families:
-        label, stairs = _staircase_edges(grid, domain, family)
+        label, stairs = _staircase_edges(grid, domain, family, numbers.end_snap)
         labels.append(label)
         if stairs.size == 0 or not family.lines:
             stacked.append((family.name, no_row))
             rows.append(None)
             continue
-        row = _staircase_rows(grid, family, stairs, zones)
+        row = _staircase_rows(grid, family, stairs, zones, numbers.tangent_step)
         stacked.append((family.name, row))
         rows.append(row)
     return stack_faces(stacked), labels, rows
 
 
-def _staircase_edges(grid: Grid, domain, family: LineFamily) -> tuple[np.ndarray, np.ndarray]:
+def _staircase_edges(
+    grid: Grid, domain, family: LineFamily, end_snap: float
+) -> tuple[np.ndarray, np.ndarray]:
     """The polygon label of each cell and the sorted edge ids of the staircase of a family."""
     pair = geometry(grid).edge_cells
     if family.name == BARRIERS:
         labels = np.full(grid.n_cells, -1, dtype=np.int64)
         found = [crossed_edges(grid, line) for line in family.lines]
         return labels, np.unique(np.concatenate(found or [np.empty(0, dtype=np.int64)]))
-    labels = _cell_labels(grid.centres, domain, family.lines)
+    labels = _cell_labels(grid.centres, domain, family.lines, end_snap)
     label_a = labels[np.maximum(pair[:, 0], 0)]
     label_b = labels[np.maximum(pair[:, 1], 0)]
     interior = pair[:, 1] >= 0
@@ -268,14 +273,14 @@ def _staircase_edges(grid: Grid, domain, family: LineFamily) -> tuple[np.ndarray
     return labels, stairs
 
 
-def _noded_boundary(domain, lines):
+def _noded_boundary(domain, lines, end_snap: float):
     """The domain boundary with the line ends that lie on it inserted as its vertices: a
     clipped line ends on the boundary only within rounding, and the union would not node
     it there."""
     import shapely
 
     minx, miny, maxx, maxy = domain.bounds
-    tolerance = END_SNAP_REL * max(maxx - minx, maxy - miny, 1.0)
+    tolerance = end_snap * max(maxx - minx, maxy - miny, 1.0)
     coords = [line.coords[k] for line in lines if not line.is_closed for k in (0, -1)]
     if not coords:
         return domain.boundary
@@ -286,13 +291,13 @@ def _noded_boundary(domain, lines):
     return shapely.snap(domain.boundary, shapely.multipoints(ends[on_boundary]), tolerance)
 
 
-def _cell_labels(centres: np.ndarray, domain, lines) -> np.ndarray:
+def _cell_labels(centres: np.ndarray, domain, lines, end_snap: float) -> np.ndarray:
     """Index of the polygon of `domain boundary + lines` holding each centre, -1 if none."""
     import shapely
     from shapely.ops import polygonize, unary_union
     from shapely.strtree import STRtree
 
-    pieces = list(polygonize(unary_union([_noded_boundary(domain, lines), *lines])))
+    pieces = list(polygonize(unary_union([_noded_boundary(domain, lines, end_snap), *lines])))
     labels = np.full(len(centres), -1, dtype=np.int64)
     if not pieces:
         return labels
@@ -313,12 +318,18 @@ def _left_turn(tangent: np.ndarray, origin: np.ndarray, point: np.ndarray) -> np
     return tangent[:, 0] * offset[:, 1] - tangent[:, 1] * offset[:, 0]
 
 
-def _first_is_left(line, midpoints: np.ndarray, first: np.ndarray, second: np.ndarray):
-    """Whether the first cell is on the left of the oriented line, per face."""
+def _first_is_left(
+    line, midpoints: np.ndarray, first: np.ndarray, second: np.ndarray, tangent_step: float
+):
+    """Whether the first cell is on the left of the oriented line, per face.
+
+    The direction of the line is taken over a step of `tangent_step` of its length, or of 1 m
+    when the line is shorter, so the step stays above the rounding of the coordinates.
+    """
     import shapely
 
     along = shapely.line_locate_point(line, shapely.points(midpoints))
-    step = TANGENT_STEP_SHARE * max(line.length, 1.0)
+    step = tangent_step * max(line.length, 1.0)
     before = shapely.line_interpolate_point(line, np.maximum(along - step, 0.0))
     after = shapely.line_interpolate_point(line, np.minimum(along + step, line.length))
     foot = shapely.line_interpolate_point(line, along)
@@ -335,7 +346,11 @@ def _zone_ids(zones: tuple[str, ...], line_of: np.ndarray, names: tuple[str, ...
 
 
 def _staircase_rows(
-    grid: Grid, family: LineFamily, stairs: np.ndarray, names: tuple[str, ...]
+    grid: Grid,
+    family: LineFamily,
+    stairs: np.ndarray,
+    names: tuple[str, ...],
+    tangent_step: float,
 ) -> dict[str, np.ndarray]:
     """The table columns of the staircase edges of one family: each edge goes to its
     nearest source line, `cell_a` is the cell on the left of that line."""
@@ -350,7 +365,11 @@ def _staircase_rows(
     for index in np.unique(line_of):
         sel = line_of == index
         left[sel] = _first_is_left(
-            family.lines[index], midpoints[sel], grid.centres[first[sel]], grid.centres[second[sel]]
+            family.lines[index],
+            midpoints[sel],
+            grid.centres[first[sel]],
+            grid.centres[second[sel]],
+            tangent_step,
         )
     return {
         "cell_a": np.where(left, first, second),

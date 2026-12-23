@@ -5,7 +5,9 @@ gauge measures, give or take the storage and the evaporation of the aquifer. It 
 the capacity ``ru`` grows, so one ``ru`` closes that budget. It is found by a search on the
 soil alone, without a groundwater model, so ``ru`` can be fixed before K and Sy are
 calibrated. It is an effective capacity: it absorbs the biases of rain and gauge, hence the
-spread over resampled years and the answer under a 5 % bias of each.
+spread over resampled years and the answer under a bias of each.
+
+The numbers of this comparison are in `[model.soil.budget]`.
 
 Depths in mm, rates in mm/day, yearly values in mm/year.
 """
@@ -19,7 +21,6 @@ import numpy as np
 
 from hydromodpy.model.climate import DAYS_PER_YEAR
 from hydromodpy.model.soil import (
-    YEAR_DAYS,
     SoilProduct,
     full_soil,
     mean_capacity_mm,
@@ -29,14 +30,6 @@ from hydromodpy.model.soil import (
 )
 from hydromodpy.model.soil_laws import apply_runoff_lag
 from hydromodpy.model.soil_options import SoilOptions
-
-RU_LADDER_MM = (50.0, 100.0, 150.0, 200.0, 250.0)  # common capacities of the French soil maps
-RU_RANGE_MM = np.arange(0.0, 1001.0, 10.0)  # searched range, the curve is linear within 10 mm
-MIN_GAUGED_YEARS = 2  # one year says nothing about a multi-year budget
-GAUGED_SHARE_OF_A_YEAR = 0.9
-RESAMPLES = 1000
-BIAS = 0.05  # relative bias of rain or gauge the answer is tried against
-EVAPORATION_STEP_MM = 10.0  # mm/year of water-table evaporation, to show its weight on ru
 
 
 def basin_water(
@@ -65,8 +58,10 @@ def basin_water(
 
     state, settled, history = full_soil(params), np.ones(ru.size, bool), None
     if options.spinup != "none":
-        rain, etp, kc, temperature = weather(slice(YEAR_DAYS))
-        spun = spinup_state(rain, etp, params, kc_by_day=kc, temperature=temperature)
+        rain, etp, kc, temperature = weather(slice(options.settling.cycle_days))
+        spun = spinup_state(
+            rain, etp, params, settling=options.settling, kc_by_day=kc, temperature=temperature
+        )
         state, settled = spun.state, spun.settled.all(axis=1)
         history = spun.last_cycle_runoff_cn @ weights
     n_days = soil.precipitation.shape[0]
@@ -83,7 +78,7 @@ def basin_water(
 
 
 def budget_terms(soil: SoilProduct) -> dict[str, float]:
-    """Mean yearly basin water budget (mm/year) and the July-September recharge (mm/day)."""
+    """Mean yearly basin water budget (mm/year) and the mean recharge of the summer (mm/day)."""
     weights = soil.columns.basin_weight
     f = soil.fluxes
     years = soil.precipitation.shape[0] / DAYS_PER_YEAR
@@ -112,7 +107,7 @@ def budget_terms(soil: SoilProduct) -> dict[str, float]:
         - terms["storage_change"]
     )
     month = soil.days.astype("datetime64[M]").astype(int) % 12 + 1
-    summer = np.isin(month, (7, 8, 9))
+    summer = np.isin(month, soil.options.budget.summer_months)
     if summer.any():
         terms["summer_recharge_mm_per_day"] = float((f.recharge @ weights)[summer].mean())
     return terms
@@ -121,11 +116,12 @@ def budget_terms(soil: SoilProduct) -> dict[str, float]:
 def ru_ladder(soil: SoilProduct) -> list[dict[str, float | None]]:
     """Mean yearly basin recharge (mm/year) for other capacities, other parameters fixed."""
     years = soil.precipitation.shape[0] / DAYS_PER_YEAR
-    recharge, _ = basin_water(soil, soil.options, RU_LADDER_MM)
+    capacities = soil.options.budget.capacities
+    recharge, _ = basin_water(soil, soil.options, capacities)
     yearly = recharge.sum(axis=0) / years
     return [
         {"ru_mm": ru, "recharge_mm_per_year": float(value) if np.isfinite(value) else None}
-        for ru, value in zip(RU_LADDER_MM, yearly, strict=True)
+        for ru, value in zip(capacities, yearly, strict=True)
     ]
 
 
@@ -134,18 +130,18 @@ class RuClosure:
     """The capacity that closes the budget against the gauge, its spread, or why none."""
 
     ru_mm: float | None
-    years: int  # calendar years gauged on 90 % of their days
+    years: int  # calendar years gauged on `gauged_share` of their days
     reason: str | None = None  # why ru_mm is None
-    band_mm: tuple[float, float] | None = None  # 5 and 95 % over resampled years
-    rain_minus_5_mm: float | None = None
-    rain_plus_5_mm: float | None = None
-    gauge_minus_5_mm: float | None = None
-    gauge_plus_5_mm: float | None = None
-    per_10_mm_evaporation_mm: float | None = None  # shift of ru for 10 mm/year evaporated
+    band_mm: tuple[float, float] | None = None  # `spread` percentiles over resampled years
+    rain_minus_bias_mm: float | None = None  # ru when the rain is less by `bias`
+    rain_plus_bias_mm: float | None = None
+    gauge_minus_bias_mm: float | None = None
+    gauge_plus_bias_mm: float | None = None
+    evaporation_shift_mm: float | None = None  # shift of ru for `evaporation_step` evaporated
 
 
-def _gauged_years(days: np.ndarray, gauged: np.ndarray) -> np.ndarray:
-    """Calendar year of each gauged day of the years gauged on 90 %, -1 elsewhere."""
+def _gauged_years(days: np.ndarray, gauged: np.ndarray, share: float) -> np.ndarray:
+    """Calendar year of each gauged day of the years gauged on `share` of their days, else -1."""
     finite = np.isfinite(gauged)
     years = days.astype("datetime64[Y]")
     kept = np.full(days.size, -1)
@@ -154,13 +150,13 @@ def _gauged_years(days: np.ndarray, gauged: np.ndarray) -> np.ndarray:
         length = (
             (year + np.timedelta64(1, "Y")).astype("datetime64[D]") - year.astype("datetime64[D]")
         ).astype(int)
-        if in_year.sum() >= GAUGED_SHARE_OF_A_YEAR * length:
+        if in_year.sum() >= share * length:
             kept[in_year] = year.astype(int) + 1970
     return kept
 
 
-def _crossing(water_out: np.ndarray, target: float) -> float | None:
-    """The ru of `RU_RANGE_MM` whose water out is `target`, linear between two steps.
+def _crossing(ru_mm: np.ndarray, water_out: np.ndarray, target: float) -> float | None:
+    """The ru of the range `ru_mm` whose water out is `target`, linear between two steps.
 
     The water out falls when ru grows. The curve stops at the first ru whose spin-up does
     not settle (NaN). None when the target lies off the curve.
@@ -170,7 +166,7 @@ def _crossing(water_out: np.ndarray, target: float) -> float | None:
     if curve.size < 2 or not curve[-1] <= target <= curve[0]:
         return None
     # np.interp reads an increasing abscissa, so the curve is read backwards
-    return float(np.interp(target, curve[::-1], RU_RANGE_MM[: curve.size][::-1]))
+    return float(np.interp(target, curve[::-1], ru_mm[: curve.size][::-1]))
 
 
 def ru_closing_budget(soil: SoilProduct, gauged: np.ndarray) -> RuClosure:
@@ -179,50 +175,53 @@ def ru_closing_budget(soil: SoilProduct, gauged: np.ndarray) -> RuClosure:
     `gauged` is the discharge over the catchment (mm/day) on the days of `soil`, NaN
     where the gauge has no value. Only the gauged days of the well gauged years count.
     """
-    year_of_day = _gauged_years(soil.days.astype("datetime64[D]"), gauged)
+    numbers = soil.options.budget
+    year_of_day = _gauged_years(soil.days.astype("datetime64[D]"), gauged, numbers.gauged_share)
     used = year_of_day >= 0
     years = np.unique(year_of_day[used])
-    if years.size < MIN_GAUGED_YEARS:
-        reason = f"the gauge covers {years.size} year(s), {MIN_GAUGED_YEARS} needed"
+    if years.size < numbers.gauged_years:
+        reason = f"the gauge covers {years.size} year(s), {numbers.gauged_years} needed"
         return RuClosure(None, int(years.size), reason)
     target = float(gauged[used].mean())
 
-    # The water of each year at every ru of the range, under the rain, 5 % less and 5 % more.
-    n = RU_RANGE_MM.size
-    factors = np.repeat((1.0, 1.0 - BIAS, 1.0 + BIAS), n)
-    out = np.add(*basin_water(soil, soil.options, np.tile(RU_RANGE_MM, 3), factors))
+    # The water of each year at every ru of the range, under the rain, then less and more rain.
+    step, bias = numbers.capacity_step, numbers.bias
+    ru_mm = np.arange(0.0, numbers.largest_capacity + 0.5 * step, step)
+    n = ru_mm.size
+    factors = np.repeat((1.0, 1.0 - bias, 1.0 + bias), n)
+    out = np.add(*basin_water(soil, soil.options, np.tile(ru_mm, 3), factors))
     yearly_out = np.array([out[year_of_day == y].sum(axis=0) for y in years])
     yearly_gauge = np.array([gauged[year_of_day == y].sum() for y in years])
     yearly_days = np.array([(year_of_day == y).sum() for y in years])
     mean_out, dry_out, wet_out = np.split(yearly_out.sum(axis=0) / yearly_days.sum(), 3)
-    ru = _crossing(mean_out, target)
+    ru = _crossing(ru_mm, mean_out, target)
     if ru is None:
         reason = (
-            f"no ru up to {RU_RANGE_MM[-1]:g} mm gives the gauged {target * DAYS_PER_YEAR:.0f} "
+            f"no ru up to {ru_mm[-1]:g} mm gives the gauged {target * DAYS_PER_YEAR:.0f} "
             "mm/year, check the rain and the catchment area"
         )
         return RuClosure(None, int(years.size), reason)
 
-    rng = np.random.default_rng(0)  # fixed, so a run gives the same band twice
+    rng = np.random.default_rng(numbers.random_seed)
     draws = []
-    for _ in range(RESAMPLES):
+    for _ in range(numbers.resamples):
         pick = rng.integers(0, years.size, years.size)
         drawn = yearly_days[pick].sum()
         value = _crossing(
-            yearly_out[pick, :n].sum(axis=0) / drawn, yearly_gauge[pick].sum() / drawn
+            ru_mm, yearly_out[pick, :n].sum(axis=0) / drawn, yearly_gauge[pick].sum() / drawn
         )
         if value is not None:
             draws.append(value)
-    shifted = _crossing(mean_out, target + EVAPORATION_STEP_MM / DAYS_PER_YEAR)
+    shifted = _crossing(ru_mm, mean_out, target + numbers.evaporation_step / DAYS_PER_YEAR)
     return RuClosure(
         ru,
         int(years.size),
-        band_mm=tuple(float(v) for v in np.percentile(draws, (5, 95))) if draws else None,
-        rain_minus_5_mm=_crossing(dry_out, target),
-        rain_plus_5_mm=_crossing(wet_out, target),
-        gauge_minus_5_mm=_crossing(mean_out, (1.0 - BIAS) * target),
-        gauge_plus_5_mm=_crossing(mean_out, (1.0 + BIAS) * target),
-        per_10_mm_evaporation_mm=None if shifted is None else shifted - ru,
+        band_mm=tuple(float(v) for v in np.percentile(draws, numbers.spread)) if draws else None,
+        rain_minus_bias_mm=_crossing(ru_mm, dry_out, target),
+        rain_plus_bias_mm=_crossing(ru_mm, wet_out, target),
+        gauge_minus_bias_mm=_crossing(ru_mm, mean_out, (1.0 - bias) * target),
+        gauge_plus_bias_mm=_crossing(ru_mm, mean_out, (1.0 + bias) * target),
+        evaporation_shift_mm=None if shifted is None else shifted - ru,
     )
 
 

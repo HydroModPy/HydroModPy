@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -45,7 +46,7 @@ def overview(project: ProjectBase, call: CallArg = None, folder: Folder = None) 
     root = Path(folder) if folder is not None else Path(call.root) / "overview" / site.name
     root.mkdir(parents=True, exist_ok=True)
     sections, missing = [], dict(refused)
-    for name, make in _asked(site, data, figures):
+    for name, make in _asked(site, data, figures, project.figures):
         try:
             figure = make()
         except HmpError as error:
@@ -128,19 +129,20 @@ def _one_line(error: HmpError) -> str:
     return " ".join(str(error).split())
 
 
-def _asked(site, data, figures) -> list[tuple[str, Callable[[], object]]]:
-    """The figures of the overview, each with the call that draws it."""
+def _asked(site, data, figures, asked_as) -> list[tuple[str, Callable[[], object]]]:
+    """The figures of the overview, each with the call that draws it as `[figures]` asks."""
+    style = asked_as.style
+    on = {"style": style, "options": asked_as.overview}
     asked = [
-        ("map_relief", lambda: figures.site_map(site, data, show="relief")),
-        ("map_geology", lambda: figures.site_map(site, data, show="geology")),
-        ("map_streams", lambda: figures.site_map(site, data, show="streams")),
-        ("site_card", lambda: figures.site_card(site, data)),
-        ("climate", lambda: figures.climate_summary(site, data)),
+        ("map_relief", partial(figures.site_map, site, data, show="relief", **on)),
+        ("map_geology", partial(figures.site_map, site, data, show="geology", **on)),
+        ("map_streams", partial(figures.site_map, site, data, show="streams", **on)),
+        ("site_card", partial(figures.site_card, site, data, **on)),
+        ("climate", partial(figures.climate_summary, site, data, style=style)),
     ]
     for variable in RECORD_VARIABLES:
-        asked.append(
-            (f"records_{variable}", lambda variable=variable: figures.records(site, data, variable))
-        )
+        make = partial(figures.records, site, data, variable, **on)
+        asked.append((f"records_{variable}", make))
     return asked
 
 

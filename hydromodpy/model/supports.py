@@ -4,7 +4,7 @@ A support divides the model extent into named zones: bands, concentric rings, or
 of a raster or polygon geology map. `zone_fractions` computes the share of each
 zone inside every cell of a grid:
 - meshes conforming to zone boundaries (`exact_faces`) assign each cell whole to its engine
-  zone once majority agreement reaches `CELL_ZONE_AGREEMENT`;
+  zone once their agreement with the support reaches `zone_agreement`;
 - polygon supports (`VectorZones`) compute exact cell-polygon intersection areas;
 - bands, rings, and class rasters sample each cell on a uniform midpoint lattice.
 
@@ -21,21 +21,57 @@ from itertools import pairwise
 from typing import Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from hydromodpy.data.geology import classes_of
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, MeshError
 from hydromodpy.grid import Grid, cell_polygons, cell_type, geometry
-from hydromodpy.mesh.inputs import MAP_GRID_M, GeologyLines
+from hydromodpy.mesh.inputs import GeologyLines
 from hydromodpy.mesh.linework import band_zones, contact_lines, ring_zones
+from hydromodpy.mesh.numbers import LineNumbers
 from hydromodpy.mesh.quality import DECLARATIONS
-from hydromodpy.options import Options
+from hydromodpy.options import Numbers, Options, dev, expert, needs_one, rises, user
 from hydromodpy.units import as_length, kind_of, parse, read_si
 
-CELL_ZONE_AGREEMENT = 0.99  # min cell share where engine zone must match majority support zone
 ORIGIN_STEP_M = 1000.0  # km-rounded origin shift for numerically stable polygon overlays
 CELLS_PER_BATCH = 4096  # cells evaluated per batch during midpoint lattice sampling
+
+
+class CellSampling(Numbers):
+    """`sampling` of a property: how a cell reads the pixels of a map, or the zones it holds.
+
+    A map is read at points spread evenly over the cell, `points_per_pixel` along each pixel,
+    between `fewest_points` and `most_points` along a side of the cell.
+    """
+
+    ties = (rises("fewest_points", "most_points", equal=True),)
+
+    points_per_pixel: float = dev(
+        2.0,
+        gt=0,
+        unit="-",
+        description="Points along the side of a pixel. More of them weigh the pixels a cell cuts "
+        "more exactly.",
+    )
+    fewest_points: int = dev(
+        4, ge=2, unit="-", description="Fewest points along the side of a cell."
+    )
+    most_points: int = dev(
+        16,
+        ge=2,
+        unit="-",
+        description="Most points along the side of a cell. A cell over many pixels reads some of "
+        "them only, which keeps a large cell as fast as a small one.",
+    )
+    zone_agreement: float = dev(
+        0.99,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Share of the cells whose zone in a mesh cut along the zones must be the zone "
+        "that covers most of them. Under it the mesh was cut on other zones and is refused.",
+    )
 
 
 @dataclass(frozen=True)
@@ -68,7 +104,7 @@ class RasterZones:
     codes: np.ndarray
     to_zone: dict[int, str]
     transform: tuple[float, float, float, float, float, float]
-    samples: int = 8
+    samples: int
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -105,7 +141,7 @@ def raster_zones(
     to_zone: Mapping[int, str],
     transform: tuple,
     *,
-    samples: int = 8,
+    samples: int,
 ) -> RasterZones:
     """Build a `RasterZones` support from a 2D class array and positive code-to-label map."""
     codes = np.asarray(codes, dtype=np.int32)
@@ -165,7 +201,7 @@ def geology_zones(geology: Loaded | None) -> RasterZones | VectorZones | None:
         raster = geology.rasters[0]
         return raster_zones(
             "geology", raster.values, classes_of(raster), raster.transform,
-            samples=getattr(geology, "samples", 8),
+            samples=geology.samples,
         )  # fmt: skip
     return None
 
@@ -327,11 +363,13 @@ def _vector(grid: Grid, zones: VectorZones) -> np.ndarray:
     return areas
 
 
-def zone_fractions(grid: Grid, support: Support) -> ZoneFractions:
+def zone_fractions(
+    grid: Grid, support: Support, sampling: CellSampling = CellSampling()
+) -> ZoneFractions:
     """Compute zone shares `(n_cells, n_zones)` of `support` on `grid`.
 
     Meshes declaring `exact_faces` assign each named cell whole to its engine zone once
-    majority agreement reaches `CELL_ZONE_AGREEMENT`; otherwise raises MeshError (E302).
+    majority agreement reaches `zone_agreement`; otherwise raises MeshError (E302).
     """
     keys = support.keys
     vector = isinstance(support, VectorZones)
@@ -348,10 +386,10 @@ def zone_fractions(grid: Grid, support: Support) -> ZoneFractions:
     compared = int(np.count_nonzero(covered))
     agree = values[named].argmax(axis=1) == engine_column
     share = float(np.count_nonzero(agree & covered)) / compared if compared else 1.0
-    if share < CELL_ZONE_AGREEMENT:
+    if share < sampling.zone_agreement:
         raise MeshError(
             f"Mesh engine {grid.engine!r} zone agrees with support {support.id!r} on only "
-            f"{share:.1%} of cells (< {CELL_ZONE_AGREEMENT:.0%}); rebuild mesh on this support.",
+            f"{share:.1%} of cells (< {sampling.zone_agreement:.0%}); rebuild mesh on this support.",
             code="E302",
         )
     whole = values.copy()
@@ -372,23 +410,58 @@ class ZoneOptions(Options):
     """
 
     choices = ({"x": (), "y": (), "radii": ("centre",)},)
+    ties = (needs_one(None, "x", "y", "radii"),)
 
-    x: list[float | str] | None = Field(None, min_length=1, description="Eastings of the cuts.")
-    y: list[float | str] | None = Field(None, min_length=1, description="Northings of the cuts.")
-    radii: list[float | str] | None = Field(None, min_length=1, description="Radii of the cuts.")
-    centre: tuple[float, float] | None = Field(
-        None, description="Centre, the one of the domain when unset, m."
+    x: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["30 %", "60 %"]],
+        description="Eastings of the lines that cut the domain, from west to east: coordinates, or "
+        "shares of its width.",
     )
-    names: list[str] = Field(
-        description="Name of each zone, in the order of the cuts, one more than them."
+    y: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["50 %"]],
+        description="Northings of the lines that cut the domain, from south to north: coordinates, "
+        "or shares of its height.",
     )
-    samples: int = Field(8, ge=2, description="Points per side of a cell that measure the zones.")
+    radii: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["200 m", "500 m"]],
+        description="Radii of the circles that cut the domain, from the centre out: lengths, or "
+        "shares of the largest circle inside the domain.",
+    )
+    centre: tuple[float, float] | None = user(
+        None,
+        unit="m",
+        unset="the centre of the domain",
+        examples=[[352000.0, 6790000.0]],
+        description="Easting and northing of the centre of the circles.",
+    )
+    names: list[str] = user(
+        examples=[["valley", "slope", "plateau"]],
+        description="Name of each zone, in the order of the cuts, one more than them.",
+    )
+    samples: int = expert(
+        8,
+        ge=2,
+        unit="-",
+        description="Points along the side of a cell that measure the share of each zone in it. "
+        "More of them follow the cuts more closely.",
+    )
 
     @model_validator(mode="after")
     def _one_name_per_zone(self) -> ZoneOptions:
+        """The cuts go up, a share is between 0 and 100 %, and each zone has its own name."""
         cuts = self.cuts
-        if not cuts:
-            raise ValueError("write the cuts of the zones, in x, y or radii")
         _within((0.0, 1.0), cuts, "the domain")
         if len(self.names) != len(cuts) + 1 or len(set(self.names)) != len(self.names):
             raise ValueError(f"{len(cuts)} cuts make {len(cuts) + 1} zones, give each its own name")
@@ -442,19 +515,32 @@ def build_support(
 
 
 def support_contacts(
-    support: Bands | Rings, bounds: tuple[float, float, float, float]
+    support: Bands | Rings,
+    bounds: tuple[float, float, float, float],
+    numbers: LineNumbers = LineNumbers(),
 ) -> GeologyLines:
     """The lines between the bands or the rings of a support, on `bounds`."""
     if isinstance(support, Bands):
         return contact_lines(
-            band_zones(support.axis, support.cuts, support.keys, bounds, relative=False)
+            band_zones(support.axis, support.cuts, support.keys, bounds, relative=False),
+            numbers=numbers,
         )
     return contact_lines(
-        ring_zones(support.cuts, support.keys, bounds, centre=support.centre, relative=False)
+        ring_zones(
+            support.cuts,
+            support.keys,
+            bounds,
+            centre=support.centre,
+            relative=False,
+            circle_segments=numbers.circle_segments,
+        ),
+        numbers=numbers,
     )
 
 
-def vector_contacts(zones: VectorZones) -> GeologyLines:
+def vector_contacts(zones: VectorZones, numbers: LineNumbers = LineNumbers()) -> GeologyLines:
     """The shared edges between the polygons of a vector geology map, noded on the map grid."""
     keys = [zones.keys[i] for i in zones.index]
-    return contact_lines(zip(keys, zones.geometries, strict=True), grid=MAP_GRID_M)
+    return contact_lines(
+        zip(keys, zones.geometries, strict=True), grid=numbers.map_grid, numbers=numbers
+    )

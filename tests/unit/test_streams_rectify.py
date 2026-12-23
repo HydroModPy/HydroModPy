@@ -204,7 +204,7 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
     from hydromodpy.model.initial import SolvedState
     from hydromodpy.solvers import solve
     from hydromodpy.solvers.modflow6 import results as mf6_read
-    from hydromodpy.solvers.modflow6.packages import Options
+    from hydromodpy.solvers.modflow6.options import Options
     from hydromodpy.time import TimeAxis
 
     net = resolved(rectify_on_mesh=True, bed_K=1e-5)

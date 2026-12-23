@@ -22,13 +22,8 @@ from hydromodpy.errors import ConfigError
 from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.column import Column
-from hydromodpy.model.lakes import LakeOptions
+from hydromodpy.model.lakes import LakeBedOptions, LakeOptions
 from hydromodpy.terrain.dem import Raster
-
-AREA_SCALE_WARN_TOLERANCE = 0.05
-"""Departure of the mesh footprint area from the abacus full-pool area, in share, that
-warns: beyond it the reconciled bed is stretched onto a footprint that does not match
-the hypsometry, so every carved bed elevation shifts."""
 
 
 @dataclass(frozen=True)
@@ -210,12 +205,14 @@ def reconcile_bed_to_abacus(
     area_by_cell: Mapping[int, float],
     abacus_stage: Sequence[float],
     abacus_sarea: Sequence[float],
+    area_gap: float = LakeBedOptions().area_gap,
 ) -> tuple[dict[int, float], dict[str, float]]:
     """Re-map the regridded bed to the abacus area-elevation distribution.
 
     Each cell is ranked by its regridded bed and given the abacus stage at the mid area
     of its rank, scaled by footprint area over full-pool area, so the flooded area of
-    the carved bed follows the abacus sarea at every stage.
+    the carved bed follows the abacus sarea at every stage. The two areas may differ by the
+    share `area_gap` before a warning.
     """
     cells = sorted(int(c) for c in bed_by_cell)
     if not cells:
@@ -229,7 +226,7 @@ def reconcile_bed_to_abacus(
     footprint_area = float(np.sum(areas))
     abacus_area_max = float(sarea[-1])
     scale = footprint_area / abacus_area_max
-    if abs(scale - 1.0) > AREA_SCALE_WARN_TOLERANCE:
+    if abs(scale - 1.0) > area_gap:
         warn(
             f"reconcile_bed_to_abacus: mesh footprint area {footprint_area:.0f} m2 departs from "
             f"the abacus full-pool area {abacus_area_max:.0f} m2 by {abs(scale - 1.0) * 100:.1f}%; "
@@ -260,6 +257,7 @@ def reconstruct_lake_bed(
     abacus_sarea: Sequence[float],
     reconcile: bool = True,
     min_pixels: int = 1,
+    area_gap: float = LakeBedOptions().area_gap,
 ) -> tuple[dict[int, float], dict[str, float]]:
     """Regrid the bathymetry onto the lake cells, reconciled to the abacus."""
     raw_bed = cell_bed_from_surface(grid, raster, cell_ids, min_pixels=min_pixels)
@@ -270,6 +268,7 @@ def reconstruct_lake_bed(
         area_by_cell=area_by_cell,
         abacus_stage=abacus_stage,
         abacus_sarea=abacus_sarea,
+        area_gap=area_gap,
     )
 
 
@@ -467,6 +466,7 @@ def carve_lake_bed(
             abacus_sarea=sarea_col if reconcile else [0.0, 1.0],
             reconcile=reconcile,
             min_pixels=min_pixels,
+            area_gap=cfg.area_gap,
         )
         clamp_shift = 0.0
         occupied_by_cell: dict[int, int] = {}

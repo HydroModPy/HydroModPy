@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, needs, user
 
 from .climate import ClimateSeries, Section
 from .source import Loaded, Record, Request, source
@@ -23,25 +23,45 @@ from .source import Loaded, Record, Request, source
 class SyntheticSource(Options):
     """`source = "synthetic"`: values in mm/day, one for all samples or one per sample."""
 
-    source: Literal["synthetic"]
-    values: list[float] = Field(description="Recharge values, mm/day. One, or one per sample.")
-    freq: str | None = Field(None, description="Pandas step of the samples. Unset: D.")
-    amplitude: float | None = Field(None, description="Amplitude of the sine term, mm/day.")
-    period_days: int | None = Field(None, gt=0, description="Period of the sine term, days.")
-    offset: float | None = Field(None, description="Added to the sine term, mm/day.")
+    ties = (
+        needs("amplitude", "period_days", why="a sine term has both"),
+        needs("period_days", "amplitude", why="a sine term has both"),
+        needs("offset", "amplitude", why="the offset shifts the sine term"),
+    )
 
-    @model_validator(mode="after")
-    def _wave(self) -> SyntheticSource:
-        if (self.amplitude is None) != (self.period_days is None):
-            missing = "period_days" if self.amplitude is not None else "amplitude"
-            raise ValueError(
-                f"a sinusoid needs amplitude and period_days together, {missing} is missing: write both, or neither"
-            )
-        if self.offset is not None and self.amplitude is None:
-            raise ValueError(
-                f"offset = {self.offset} shifts the sinusoid, and this source declares none: write amplitude and period_days, or add the offset to values"
-            )
-        return self
+    source: Literal["synthetic"]
+    values: list[float] = Field(
+        examples=[[0.8]],
+        description="Recharge values in mm/day, one for all the samples or one per sample.",
+    )
+    freq: str | None = user(
+        None,
+        unset="D, one sample a day",
+        examples=["ME"],
+        description="Time step of the samples, written as pandas writes it: D, W, ME.",
+    )
+    amplitude: float | None = user(
+        None,
+        unit="mm/day",
+        unset="no sine term",
+        examples=[0.5],
+        description="Amplitude of a sine term added to the values.",
+    )
+    period_days: int | None = user(
+        None,
+        gt=0,
+        unit="days",
+        unset="no sine term",
+        examples=[365],
+        description="Period of the sine term.",
+    )
+    offset: float | None = user(
+        None,
+        unit="mm/day",
+        unset="0",
+        examples=[0.2],
+        description="Constant added together with the sine term.",
+    )
 
 
 RechargeSeries = Annotated[ClimateSeries | SyntheticSource, Field(discriminator="source")]
@@ -50,12 +70,24 @@ RechargeSeries = Annotated[ClimateSeries | SyntheticSource, Field(discriminator=
 class ScenarioOptions(Options):
     """[data.recharge.scenario] mean-year scenario with an optional block of dry years."""
 
-    dry_years: list[int] = Field(default_factory=list, description="Reference dry years.")
-    repeat: int = Field(0, ge=0, le=50, description="Consecutive dry years to insert.")
-    start: int | None = Field(None, description="First calendar year of the dry block.")
+    dry_years: list[int] = Field(
+        default_factory=list,
+        examples=[[2003, 2011]],
+        description="Years of the record whose mean makes the dry year of the scenario.",
+    )
+    repeat: int = user(
+        0, ge=0, le=50, unit="years", description="Dry years put one after the other."
+    )
+    start: int | None = user(
+        None,
+        unset="no dry block",
+        examples=[2035],
+        description="First calendar year of the block of dry years.",
+    )
 
     @model_validator(mode="after")
     def _together(self) -> ScenarioOptions:
+        """A dry block needs dry_years, a repeat above 0 and start, or none of the three."""
         has_dry = bool(self.dry_years)
         if has_dry != (self.repeat > 0) or has_dry != (self.start is not None):
             raise ValueError("dry_years, repeat and start must be set together or all omitted.")
@@ -68,21 +100,36 @@ class RechargeData(Section):
     variable: ClassVar[str] = "recharge"
     sources: list[RechargeSeries] = Field(
         default_factory=list,
+        examples=[[{"source": "sim2"}]],
         description="Data sources of the recharge. All are read, and their mean is used.",
     )  # type: ignore[assignment]
-    formula: str | None = Field(
-        None, description="Steady recharge from the weather. The name is checked by the model."
+    formula: str | None = user(
+        None,
+        unset="the sources are loaded",
+        examples=["turc"],
+        description="Formula that gives one steady recharge from the yearly weather.",
     )
-    station: str | None = Field(
-        None, description="Chronicle this section reads in a station source. Unset: [site] gauge."
+    station: str | None = user(
+        None,
+        unset="[site] gauge",
+        examples=["J001401001"],
+        description="Station whose chronicle this section reads in a station source.",
     )
-    factor: float = Field(1.0, gt=0.0, description="Multiplier on the loaded recharge, -.")
-    scenario: ScenarioOptions | None = Field(
-        None, description="Replace the loaded recharge by its mean year and optional dry years."
+    factor: float = Field(
+        1.0,
+        gt=0.0,
+        description="Multiplier on the loaded recharge, for a sensitivity or a correction.",
+    )
+    scenario: ScenarioOptions | None = user(
+        None,
+        unset="the loaded series is kept",
+        examples=[{"dry_years": [2003], "repeat": 3, "start": 2035}],
+        description="Replaces the loaded recharge by its mean year, with optional dry years.",
     )
 
     @model_validator(mode="after")
     def _sources_xor_formula(self) -> RechargeData:
+        """[data.recharge] has sources or a formula, and a formula has no scenario."""
         if self.sources and self.formula is not None:
             raise ValueError(
                 "[data.recharge] loads its recharge from sources or computes it with a formula: write [[data.recharge.sources]], or formula = 'turc', one of the two"

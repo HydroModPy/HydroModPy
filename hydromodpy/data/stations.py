@@ -24,6 +24,7 @@ from pydantic import Field, field_validator, model_validator
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import warn
+from hydromodpy.options import expert, user
 
 from . import http
 from .chronicles import (
@@ -46,10 +47,10 @@ from .source import (
     source,
 )
 
-HUBEAU = "https://hubeau.eaufrance.fr/api"
-TIMEOUT_S = 60.0
-MAX_DAYS_PER_CHUNK = 20_000
-DEFAULT_WARN_RELATIVE_GAP = 0.20
+HUBEAU_PAGE = 20_000
+"""Values asked in one request of observations or analyses, the most Hub'Eau gives at once."""
+HUBEAU_SEARCH_PAGE = 10_000
+"""Stations asked in one search of a Hub'Eau referential."""
 STATION_CODE = re.compile(r"^[A-Z]\d{7}(\d{2})?$")
 
 
@@ -83,11 +84,22 @@ class DischargeHubeau(StationSearch):
     """Hub'Eau hydrometry: discharge and stage of the gauging stations."""
 
     source: Literal["hubeau"]
-    product: str = Field("QmnJ", description="Hub'Eau variable code, one of PRODUCTS.")
-    require_observations: bool = Field(
-        True, description="Drop the stations whose service dates miss the window."
+    product: str = Field(
+        "QmnJ",
+        description="Hub'Eau code of the series, QmnJ for the daily mean discharge. Others are "
+        "QmM, QINnJ, QINM, QIXnJ, QIXM, and HIXnJ, HIXM for the stage.",
     )
-    max_stations: int | None = Field(None, gt=0, description="Stations to keep. Caps stations too.")
+    require_observations: bool = expert(
+        True, description="Leave out a station whose service dates miss the period."
+    )
+    max_stations: int | None = user(
+        None,
+        gt=0,
+        unset="every station found",
+        examples=[1],
+        description="Most stations kept, the ones without data not counted. A longer list of "
+        "stations is cut to it.",
+    )
 
     @field_validator("product")
     @classmethod
@@ -101,6 +113,7 @@ class DischargeHubeau(StationSearch):
 
     @model_validator(mode="after")
     def _cap_named(self) -> DischargeHubeau:
+        """Only the first max_stations of the named stations are read."""
         if self.stations and self.max_stations is not None:
             self.stations = self.stations[: self.max_stations]
         return self
@@ -110,12 +123,16 @@ class GroundwaterLevelHubeau(StationSearch):
     """Hub'Eau groundwater levels of the BSS piezometers."""
 
     source: Literal["hubeau"]
-    product: Literal["level", "depth"] = Field(description="'level' (m NGF) or 'depth' (m).")
-    require_observations: bool = Field(
-        True, description="Drop the piezometers whose measure dates miss the window."
+    product: Literal["level", "depth"] = Field(
+        examples=["level"],
+        description="'level' reads the water table altitude (m NGF), 'depth' its depth below "
+        "the ground (m).",
     )
-    nearest: bool = Field(
-        False, description="Keep only the piezometer nearest to the extent centre."
+    require_observations: bool = expert(
+        True, description="Leave out a piezometer whose measure dates miss the period."
+    )
+    nearest: bool = expert(
+        False, description="Keep only the piezometer nearest to the centre of the domain."
     )
 
 
@@ -123,10 +140,15 @@ class FlowStateHubeau(StationSearch):
     """Hub'Eau ONDE flow-state campaigns."""
 
     source: Literal["hubeau"]
-    departments: list[str] | None = Field(
-        None, description="INSEE department codes that narrow the search."
+    departments: list[str] | None = user(
+        None,
+        unset="every department of the domain",
+        examples=[["35"]],
+        description="INSEE department codes that narrow the search.",
     )
-    require_observations: bool = Field(True, description="Drop the stations marked frozen.")
+    require_observations: bool = expert(
+        True, description="Leave out a station that Hub'Eau marks as frozen (gelee)."
+    )
 
 
 class WaterQualityHubeau(StationSearch):
@@ -134,19 +156,35 @@ class WaterQualityHubeau(StationSearch):
 
     source: Literal["hubeau"]
     site_type: Literal["river", "piezometer"] = Field(
-        "river", description="'river' or 'piezometer'."
+        "river", description="Whether the analyses of river water or of groundwater are read."
     )
-    parameters: list[str] | None = Field(
-        None, description="Parameters to keep, lower case. Unset: all."
+    parameters: list[str] | None = user(
+        None,
+        unset="every parameter",
+        examples=[["nitrates"]],
+        description="Names of the parameters to keep, as Hub'Eau writes them. Capitals do not "
+        "count.",
     )
-    nearest: bool = Field(False, description="Keep only the station nearest to the extent centre.")
+    nearest: bool = expert(
+        False, description="Keep only the station nearest to the centre of the domain."
+    )
+    max_stations: int = expert(
+        50,
+        ge=1,
+        le=10_000,
+        description="Stations of a search over the domain that are read at most. A larger "
+        "number takes more requests.",
+    )
 
 
 class StationFile(FileOptions):
     """A folder of chronicles with their location file, or one chronicle."""
 
     source: Literal["file"]
-    path: Path = Field(description="Folder of chronicles and its location file, or one .csv.")
+    path: Path = Field(
+        examples=["data:discharge"],
+        description="Folder of chronicles and its location file, or one .csv.",
+    )
 
 
 DischargeSource = Annotated[DischargeHubeau | StationFile, Field(discriminator="source")]
@@ -158,35 +196,58 @@ WaterQualitySource = Annotated[WaterQualityHubeau | StationFile, Field(discrimin
 
 
 class DischargeData(Window):
-    """[data.discharge]"""
+    """[data.discharge] the observed discharge of gauging stations."""
 
     variable: ClassVar[str] = "discharge"
 
-    sources: list[DischargeSource] = Field(min_length=1, description="At least one source.")
+    sources: list[DischargeSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau", "stations": ["J001401001"]}]],
+        description="Where the discharge records come from: Hub'Eau stations or files.",
+    )
+    area_warning_gap: float = expert(
+        0.2,
+        ge=0,
+        unit="-",
+        description="A warning is written when the delineated catchment area and the one "
+        "Hub'Eau publishes for the gauge differ by more than this share of the published one.",
+    )
 
 
 class GroundwaterLevelData(Window):
-    """[data.groundwater_level]"""
+    """[data.groundwater_level] the water table observed in piezometers."""
 
     variable: ClassVar[str] = "groundwater_level"
 
-    sources: list[GroundwaterLevelSource] = Field(min_length=1, description="At least one source.")
+    sources: list[GroundwaterLevelSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau", "product": "level"}]],
+        description="Where the groundwater levels come from: Hub'Eau stations or files.",
+    )
 
 
 class FlowStateData(Window):
-    """[data.flow_state]"""
+    """[data.flow_state] whether the streams were seen flowing or dry."""
 
     variable: ClassVar[str] = "flow_state"
 
-    sources: list[FlowStateSource] = Field(min_length=1, description="At least one source.")
+    sources: list[FlowStateSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau"}]],
+        description="Where the flow states of the streams come from: Hub'Eau stations or files.",
+    )
 
 
 class WaterQualityData(Window):
-    """[data.water_quality]"""
+    """[data.water_quality] analyses of river water or groundwater."""
 
     variable: ClassVar[str] = "water_quality"
 
-    sources: list[WaterQualitySource] = Field(min_length=1, description="At least one source.")
+    sources: list[WaterQualitySource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau"}]],
+        description="Where the water analyses come from: Hub'Eau stations or files.",
+    )
 
 
 def _search_box(
@@ -249,7 +310,12 @@ def station_period_overlaps(
 
 
 def _get(call: Call, url: str, params: dict) -> dict | None:
-    return http.get_json(call, url, params, timeout=TIMEOUT_S)
+    return http.get_json(call, url, params, timeout=http.network_of(call).station_time_limit)
+
+
+def _api(call: Call, path: str) -> str:
+    """One Hub'Eau API under the address of the service."""
+    return f"{http.network_of(call).addresses.hubeau}/{path}"
 
 
 def _empty_frame():
@@ -301,7 +367,7 @@ def _discover(
     cap=None,
 ) -> list[str]:
     """The stations of a bbox search of one Hub'Eau referential, filtered as the entry asks."""
-    query: dict = {"size": 10_000, "format": "json", **(params or {})}
+    query: dict = {"size": HUBEAU_SEARCH_PAGE, "format": "json", **(params or {})}
     if box is not None:
         query["bbox"] = ",".join(str(v) for v in box)
     ids: list[str] = []
@@ -452,7 +518,7 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
         wrapped = source(
             variable,
             "hubeau",
-            hosts=("hubeau.eaufrance.fr",),
+            service="hubeau",
             license="etalab-2.0",
             period="required",
             kind=kind,
@@ -472,7 +538,7 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
     return wrap
 
 
-HYDRO_API = f"{HUBEAU}/v2/hydrometrie"
+HYDRO_API = "v2/hydrometrie"
 
 
 def _hydro_id(raw: str) -> str:
@@ -486,13 +552,13 @@ def _hydro_chunk(call: Call, sid: str, code: str, product: Product, start: datet
 
     payload = _get(
         call,
-        f"{HYDRO_API}/obs_elab",
+        f"{_api(call, HYDRO_API)}/obs_elab",
         {
             "code_entite": sid,
             "grandeur_hydro_elab": code,
             "date_debut_obs_elab": start.strftime("%Y-%m-%d"),
             "date_fin_obs_elab": end.strftime("%Y-%m-%d"),
-            "size": 20_000,
+            "size": HUBEAU_PAGE,
             "format": "json",
         },
     )
@@ -513,20 +579,22 @@ def _hydro_chunk(call: Call, sid: str, code: str, product: Product, start: datet
 def _hydro_series(
     call: Call, sid: str, code: str, product: Product, start: datetime, end: datetime
 ):
-    """The observations of one station, in chunks when the window is longer than 20 000 days."""
+    """The observations of one station, in parts of `station_request_days` when the period is longer."""
     import pandas as pd
 
-    if (end - start).days + 1 <= MAX_DAYS_PER_CHUNK:
+    network = http.network_of(call)
+    days = network.station_request_days
+    if (end - start).days + 1 <= days:
         return _hydro_chunk(call, sid, code, product, start, end)
     chunks, current = [], start
     while current <= end:
-        chunk_end = min(current + timedelta(days=MAX_DAYS_PER_CHUNK - 1), end)
+        chunk_end = min(current + timedelta(days=days - 1), end)
         frame = _hydro_chunk(call, sid, code, product, current, chunk_end)
         if not frame.empty:
             chunks.append(frame)
         current = chunk_end + timedelta(days=1)
         if current <= end:
-            time.sleep(0.5)  # the service asks for a pause between big requests
+            time.sleep(network.request_pause)  # the service asks for a pause between big requests
     return pd.concat(chunks, ignore_index=True) if chunks else _empty_frame()
 
 
@@ -545,7 +613,7 @@ def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loa
         call,
         _Chain(
             "discharge",
-            f"{HYDRO_API}/referentiel/stations",
+            f"{_api(call, HYDRO_API)}/referentiel/stations",
             "code_station",
             series,
             reason=f"returned no {spec.product} observation between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}",
@@ -557,7 +625,7 @@ def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loa
     )
 
 
-PIEZO_API = f"{HUBEAU}/v1/niveaux_nappes"
+PIEZO_API = "v1/niveaux_nappes"
 PIEZO_VARIABLE = {"level": "groundwater_level", "depth": "groundwater_depth"}
 
 
@@ -569,12 +637,12 @@ def _piezo_series(call: Call, bss: str, product: str, start: datetime, end: date
     for year in range(start.year, end.year + 1):
         payload = _get(
             call,
-            f"{PIEZO_API}/chroniques",
+            f"{_api(call, PIEZO_API)}/chroniques",
             {
                 "code_bss": bss,
                 "date_debut_mesure": max(start, datetime(year, 1, 1)).strftime("%Y-%m-%d"),
                 "date_fin_mesure": min(end, datetime(year, 12, 31)).strftime("%Y-%m-%d"),
-                "size": 20_000,
+                "size": HUBEAU_PAGE,
                 "format": "json",
             },
         )
@@ -614,7 +682,7 @@ def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, cal
         call,
         _Chain(
             "groundwater_level",
-            f"{PIEZO_API}/stations",
+            f"{_api(call, PIEZO_API)}/stations",
             "code_bss",
             series,
             reason=f"returned no {spec.product} observation between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}",
@@ -625,7 +693,7 @@ def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, cal
     )
 
 
-ONDE_API = f"{HUBEAU}/v1/ecoulement"
+ONDE_API = "v1/ecoulement"
 
 
 def _onde_series(call: Call, sid: str, start: datetime, end: datetime):
@@ -633,15 +701,14 @@ def _onde_series(call: Call, sid: str, start: datetime, end: datetime):
 
     raw = http.pages(
         call,
-        f"{ONDE_API}/observations",
+        f"{_api(call, ONDE_API)}/observations",
         {
             "code_station": sid,
             "date_observation_min": start.strftime("%Y-%m-%d"),
             "date_observation_max": end.strftime("%Y-%m-%d"),
             "format": "json",
         },
-        size=1000,
-        timeout=TIMEOUT_S,
+        timeout=http.network_of(call).station_time_limit,
     )
     rows = []
     for obs in raw:
@@ -671,7 +738,7 @@ def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Lo
         call,
         _Chain(
             "flow_state",
-            f"{ONDE_API}/stations",
+            f"{_api(call, ONDE_API)}/stations",
             "code_station",
             series,
             reason=f"returned no observations between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}",
@@ -684,18 +751,15 @@ def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Lo
     )
 
 
-WQ_RIVER = f"{HUBEAU}/v2/qualite_rivieres"
-WQ_GROUND = f"{HUBEAU}/v1/qualite_nappes"
-WQ_MAX_STATIONS = 50
+WQ_RIVER = "v2/qualite_rivieres"
+WQ_GROUND = "v1/qualite_nappes"
 
 
-def _wq_urls(site_type: str) -> tuple[str, str]:
+def _wq_urls(call: Call, site_type: str) -> tuple[str, str]:
     """The analyses and the stations endpoints of river or groundwater quality."""
-    return (
-        (f"{WQ_RIVER}/analyse_pc", f"{WQ_RIVER}/station_pc")
-        if site_type.startswith("river")
-        else (f"{WQ_GROUND}/analyses", f"{WQ_GROUND}/stations")
-    )
+    if site_type.startswith("river"):
+        return f"{_api(call, WQ_RIVER)}/analyse_pc", f"{_api(call, WQ_RIVER)}/station_pc"
+    return f"{_api(call, WQ_GROUND)}/analyses", f"{_api(call, WQ_GROUND)}/stations"
 
 
 def _wq_key(sid: str, river: bool) -> str:
@@ -710,12 +774,17 @@ def _wq_frame(call: Call, spec: WaterQualityHubeau, sid: str, start: datetime, e
     river = spec.site_type.startswith("river")
     rows: list[dict] = []
     for year in range(start.year, end.year + 1):
-        params: dict = {"size": 20000, "format": "json", _wq_key(sid, river): sid}
+        params: dict = {"size": HUBEAU_PAGE, "format": "json", _wq_key(sid, river): sid}
         params["date_debut_prelevement"] = max(start, datetime(year, 1, 1)).strftime("%Y-%m-%d")
         params["date_fin_prelevement"] = min(end, datetime(year, 12, 31)).strftime("%Y-%m-%d")
-        payload = _get(call, _wq_urls(spec.site_type)[0], params)
-        if payload is not None:
-            rows.extend(payload.get("data", []))
+        payload = _get(call, _wq_urls(call, spec.site_type)[0], params)
+        found = [] if payload is None else payload.get("data", [])
+        if len(found) >= HUBEAU_PAGE:
+            warn(
+                f"station {sid}, {year}: Hub'Eau gives the first {HUBEAU_PAGE} analyses only, "
+                "ask fewer days with start and end"
+            )
+        rows.extend(found)
     if not rows:
         return pd.DataFrame(), None
     df = pd.DataFrame(rows)
@@ -784,7 +853,7 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
         call,
         _Chain(
             "water_quality",
-            _wq_urls(spec.site_type)[1],
+            _wq_urls(call, spec.site_type)[1],
             "code_station" if river else "code_bss",
             series,
             reason=f"returned no analyses between {request.start:%Y-%m-%d} and {request.end:%Y-%m-%d}",
@@ -792,7 +861,7 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
                 row.get("code_station" if river else "code_bss", "") or row.get("bss_id", "")
             ).strip(),
             key_of=lambda sid: _wq_key(sid, river),
-            search_cap=WQ_MAX_STATIONS,
+            search_cap=spec.max_stations,
             nearest=spec.nearest,
         ),
     )
@@ -809,7 +878,7 @@ def published_area_km2(call: Call, station_id: str) -> float | None:
     try:
         payload = _get(
             call,
-            f"{HYDRO_API}/referentiel/sites",
+            f"{_api(call, HYDRO_API)}/referentiel/sites",
             {"code_site": site_of_station(station_id), "size": 1, "format": "json"},
         )
     except (DataError, ConfigError):  # a refused host or a service that is down
@@ -827,7 +896,7 @@ def check_gauge_area(
     gauge: str | None,
     delineated_km2: float | None,
     *,
-    warn_relative_gap: float = DEFAULT_WARN_RELATIVE_GAP,
+    warn_relative_gap: float = DischargeData.model_fields["area_warning_gap"].default,
 ) -> float | None:
     """Compare the delineated catchment to the area its gauge publishes; warn on a big gap.
 

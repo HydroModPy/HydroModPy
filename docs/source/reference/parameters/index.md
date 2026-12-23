@@ -1,25 +1,27 @@
-# TOML parameters
+# Project file
 
-One page per section of a project file. `hmp explain model.K` prints the same information for one
-key, and {doc}`grammar` says how a file is written.
+Every key of a project file, read from the code. Type a word, a name or a path, or open a section.
+{doc}`grammar` says how a file is written, and `hmp explain model.K` prints one key in a terminal.
 
-A schema of the whole file is served at [`_static/hydromodpy-schema.json`](https://docs.hydromodpy.fr/main/_static/hydromodpy-schema.json)
-for editors that complete TOML. `hmp schema` prints the same one.
+A key is for everyone unless it says **expert**, a choice of method whose default holds most of the
+time, or **dev**, a number inside an algorithm. {doc}`numbers` lists the numbers that have no key,
+with the reason.
 
 ```{toctree}
-:maxdepth: 1
+:hidden:
 
 grammar
-study
-run
-site
-data
-mesh
-model
-solver
-transport
-calibration
-figures
-export
-sites
+```
+
+```{hmp-sections}
+```
+
+An editor that completes TOML reads the
+[schema of the file](https://docs.hydromodpy.fr/main/_static/hydromodpy-schema.json), which
+`hmp schema` prints too.
+
+```{toctree}
+:hidden:
+
+numbers
 ```

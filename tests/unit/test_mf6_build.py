@@ -25,6 +25,7 @@ from hydromodpy.model.wells import Well
 from hydromodpy.solvers import Sim
 from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.solvers.modflow6 import packages
+from hydromodpy.solvers.modflow6.options import FullGradient
 from hydromodpy.time import TimeAxis
 
 START = np.datetime64("2003-01-01T00:00:00", "s")
@@ -123,7 +124,7 @@ def test_wells_walls_and_evaporation_are_read_back_as_the_model_gives_them(scrat
     gwf = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0).get_model()
     wel = gwf.get_package("wel")
     assert [(r["cellid"], r["q"]) for r in wel.stress_period_data.get_data(0)] == [((0, 4), -1e-4)]
-    assert wel.auto_flow_reduce.get_data() == pytest.approx(packages.WELL_FLOW_REDUCE)
+    assert wel.auto_flow_reduce.get_data() == pytest.approx(0.1)
     hfb = gwf.get_package("hfb").stress_period_data.get_data(0)
     assert [(r["cellid1"], r["cellid2"], r["hydchr"]) for r in hfb] == [((0, 0), (0, 1), 1e-9)]
     evta = gwf.get_package("evta")
@@ -166,10 +167,10 @@ def test_a_period_is_written_only_when_its_values_change():
 
 def test_the_raised_top_gives_one_thickness_and_the_well_keeps_its_threshold():
     ground, bottom = np.array([10.0, 12.0, 9.0]), np.array([5.0, 2.0, 5.0])
-    top = packages.computational_top(ground, bottom, raised=np.array([True, True, False]))
+    top = packages.computational_top(ground, bottom, np.array([True, True, False]), 1e-3)
     assert (top - bottom).tolist() == [10.0, 10.0, 4.0]  # the last cell is not raised
     well = Well("w", 0, 0, np.array([-1.0]))
-    fraction = packages.well_flow_reduce_fraction([well], ground, top, bottom)
+    fraction = packages.well_flow_reduce_fraction([well], ground, top, bottom, 0.1)
     # the pumping is reduced under a tenth of the 5 m of rock, whatever the raised top
     assert fraction * (top[0] - bottom[0]) == pytest.approx(0.1 * 5.0)
 
@@ -209,6 +210,15 @@ def test_xt3d_is_on_when_the_faces_are_crossed_far_from_the_right_angle(tilt_deg
     assert packages.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Options()) is expected
 
 
+def test_xt3d_follows_the_angle_and_the_share_of_the_options():
+    square = small_model().grid
+    leaning = square.vertices + np.outer(square.vertices[:, 1], [np.tan(np.radians(20.0)), 0.0])
+    centres = np.array([leaning[cell].mean(axis=0) for cell in square.cells])
+    grid = Grid(vertices=leaning, cells=square.cells, centres=centres, engine="msh")
+    assert not packages.too_skewed(grid, FullGradient())
+    assert packages.too_skewed(grid, FullGradient(skew_angle=10.0))
+
+
 def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
     tilted = small_model(nlay=2, angles={"angle2": np.full((2, 5), 5.0)})
     with pytest.warns(UserWarning, match="xt3d = false"):
@@ -223,8 +233,8 @@ def test_the_simple_preset_is_raised_for_the_matrices_it_cannot_solve():
 
 
 def test_the_adaptive_step_starts_at_the_step_of_each_transient_period():
-    rows = packages.ats_perioddata([10.0, 600.0], [1, 3], [True, False], dtmin_s=60.0)
-    assert rows == [(1, 200.0, 60.0, 200.0, packages.ATS_GROWTH, packages.ATS_CUT)]
+    rows = packages.ats_perioddata([10.0, 600.0], [1, 3], [True, False], mf6.Options())
+    assert rows == [(1, 200.0, 60.0, 200.0, 1.0, 5.0)]
 
 
 def test_a_cell_is_written_clockwise():

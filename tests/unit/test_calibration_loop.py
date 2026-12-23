@@ -165,4 +165,4 @@ def test_the_chain_walks_on_narrow_bounds() -> None:
     found = search(cost, parameters, method="da_mh_gp", max_trials=80, n_init=8, chain_length=60)
     assert len(np.unique(found.sample()["Ss"])) > 5
     kept = sample_of(found)
-    assert [one["Ss"] for one in kept] == found.sample()["Ss"].tolist()  # fewer than KEPT_DRAWS
+    assert [one["Ss"] for one in kept] == found.sample()["Ss"].tolist()  # fewer than the draws kept

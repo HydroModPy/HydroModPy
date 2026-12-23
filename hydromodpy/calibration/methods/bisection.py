@@ -14,34 +14,55 @@ outside, or the target cannot be reached, and the search says so with the values
 from __future__ import annotations
 
 import math
-from fractions import Fraction
+from typing import Annotated
 
 import numpy as np
 from pydantic import Field
 
 from hydromodpy.errors import CalibrationError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert
 
 from ..method import Answer, Ask, BudgetSpent, Method, Proposals, Trial
 from ..parameters import Space
-
-GUESSED_LEVELS = 3
-"""Halvings played in advance when places are free: 1, 3 or 7 trials at once halve 1, 2 or 3 times."""
-
-CUTS = (Fraction(1, 2), Fraction(1, 4), Fraction(3, 4), Fraction(1, 8))
-"""Where the interval is cut. The next ones serve when the model fails at the ones before."""
 
 
 class BisectionOptions(Options):
     """A sweep of the bounds, then halvings."""
 
-    tolerance: float = Field(
+    tolerance: float = expert(
         0.01,
         gt=0,
+        unit="-",
         description="Width of the bracket at which the search stops, relative on "
-        "a log scale, else a share of the bounds",
+        "a log scale, else a share of the bounds. A smaller value plays more halvings.",
     )
-    sweep: int = Field(7, ge=2, description="Evenly spaced points that look for the change of sign")
+    sweep: int = expert(
+        7,
+        ge=2,
+        description="Evenly spaced points that look for the change of sign. More points find "
+        "two changes of sign close to each other.",
+    )
+    spare_trials: int = dev(
+        2,
+        ge=0,
+        description="Trials the budget keeps beside the sweep and the halvings, for the points "
+        "where the model fails.",
+    )
+    cuts: list[Annotated[float, Field(gt=0, lt=1)]] = dev(
+        [0.5, 0.25, 0.75, 0.125],
+        min_length=1,
+        unit="-",
+        description="Where the interval is cut, as shares of its width. The next ones serve "
+        "when the model fails at the ones before.",
+        examples=[[0.5, 0.4, 0.6]],
+    )
+    guessed_levels: int = dev(
+        3,
+        ge=1,
+        le=6,
+        description="Halvings played in advance when places are free: 1, 3 or 7 trials at once "
+        "halve 1, 2 or 3 times. It changes the time of a search, not its answer.",
+    )
 
 
 def _wanted_width(space: Space, options: BisectionOptions) -> float:
@@ -52,12 +73,14 @@ def _wanted_width(space: Space, options: BisectionOptions) -> float:
 
 
 def trials_needed(space: Space, options: BisectionOptions) -> int:
-    """The sweep, the halvings of one of its intervals, and two trials for a sweep point that fails.
+    """The sweep, the halvings of one of its intervals, and `spare_trials` for the points that fail.
 
-    Its interval is then twice as wide, and the middle of it is that very point.
+    A sweep point that fails leaves an interval twice as wide, and the middle of it is that very
+    point.
     """
     step = float(space.width[0]) / (options.sweep - 1)
-    return options.sweep + 2 + max(0, math.ceil(math.log2(step / _wanted_width(space, options))))
+    halvings = max(0, math.ceil(math.log2(step / _wanted_width(space, options))))
+    return options.sweep + options.spare_trials + halvings
 
 
 def bisection(
@@ -76,10 +99,9 @@ def bisection(
     try:
         while high.point[0] - low.point[0] > width and low.signed != 0.0:
             a, b = low.point[0], high.point[0]
-            for cut in CUTS:
-                (middle,) = yield Ask(
-                    [[a + float(cut) * (b - a)]], _next_halvings(a, b) if cut == CUTS[0] else ()
-                )
+            for rank, cut in enumerate(options.cuts):
+                guesses = _next_halvings(a, b, options.guessed_levels) if rank == 0 else ()
+                (middle,) = yield Ask([[a + cut * (b - a)]], guesses)
                 if middle.signed is not None:
                     break
             else:
@@ -100,11 +122,11 @@ def bisection(
     return Answer(nearest, bracket=bracket, settled=settled, says=says)
 
 
-def _next_halvings(a: float, b: float) -> list[list[float]]:
+def _next_halvings(a: float, b: float, levels: int) -> list[list[float]]:
     """The middles of the halves, then of the quarters: the points the next halvings may ask."""
     return [
         [a + (2 * k + 1) / 2**level * (b - a)]
-        for level in range(2, GUESSED_LEVELS + 1)
+        for level in range(2, levels + 1)
         for k in range(2 ** (level - 1))
     ]
 

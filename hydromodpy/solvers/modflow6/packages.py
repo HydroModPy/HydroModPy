@@ -48,15 +48,14 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.events import warn
-from hydromodpy.mesh.quality import NONORTHOGONALITY_LIMIT_DEG, nonorthogonality_summary
+from hydromodpy.grid import Grid, geometry
+from hydromodpy.mesh.quality import edge_nonorthogonality
 from hydromodpy.model import Model
 from hydromodpy.model import column as columns
 from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads
@@ -67,36 +66,15 @@ from hydromodpy.model.initial import (
     start_heads,
 )
 from hydromodpy.model.properties import k33_of
-from hydromodpy.options import Options as OptionsBase
 from hydromodpy.platform import WINDOWS_PATH_LIMIT, bin_dir, binary_name
 from hydromodpy.solvers import (
     Sim,
 )
 from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6.lakes import lake_bands, write_lakes
+from hydromodpy.solvers.modflow6.options import FullGradient, Options, terms_against_xt3d
 from hydromodpy.solvers.modflow6.streams import write_streams
-from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import lengths
-
-THICKNESS_TOLERANCE_M = 1.0e-3
-"""Cells whose thicknesses differ by less than 1 mm have the same thickness."""
-
-ATS_GROWTH = 1.0
-"""The adaptive step never grows over the declared step, it only cuts a step that fails."""
-ATS_CUT = 5.0
-"""Factor that cuts a time step that did not converge."""
-
-WELL_FLOW_REDUCE = 0.1
-"""Fraction of the cell thickness under which MODFLOW 6 starts to reduce a pumping rate."""
-
-ANISOTROPY_RTOL = 1.0e-6
-ALIGNED_WITHIN_DEG = 1.0e-6
-"""Differences under which K22 equals K, and an angle is along the axes of the grid."""
-
-SKEW_SHARE = 0.05
-"""Share of the faces crossed at more than 30 degrees from the normal above which the flux
-between two centres is no longer consistent and XT3D is switched on. It is also switched on
-when the 95th percentile of the angle goes over `NONORTHOGONALITY_LIMIT_DEG`."""
 
 FLOAT_DECIMALS = 15
 FLOAT_WIDTH = 24
@@ -105,70 +83,6 @@ vertex by up to 5 mm in Lambert-93 (northings near 6.8e6 m); 16 digits are exact
 
 STRUCTURE_LOCK = threading.Lock()
 """flopy fills a shared description of the packages at its first use, without a lock."""
-
-# --- the options ------------------------------------------------------------------------------
-
-
-class Options(OptionsBase):
-    """[solver] with name = "modflow6": the MODFLOW 6 flow solver, flat.
-
-    The words are the ones of the MODFLOW 6 input files, lower case: the IMS package reads
-    `outer_dvclose`, `inner_maximum`, `linear_acceleration`, ..., the GWF one `newton`, the
-    NPF one `xt3d`, `rewet`, the ATS utility `ats`, the OC one saves every step or the last
-    one. `time_limit` bounds one solve; the clock of the call bounds the whole run.
-    """
-
-    name: Literal["modflow6"] = "modflow6"
-    runner: Literal["api", "subprocess"] = Field(
-        "api", description='Run libmf6 in a process of its own ("api") or the mf6 program.'
-    )
-    every_step: bool = Field(False, description="Save every time step, not one value per period.")
-    profile: bool = Field(False, description="Write the timing profile in the listing.")
-    save_specific_discharge: bool = Field(True, description="NPF saves the specific discharge.")
-    save_saturation: bool = Field(True, description="NPF saves the saturated fraction.")
-    complexity: Literal["simple", "moderate", "complex"] = Field(
-        "complex", description="Preset of the linear solver (IMS)."
-    )
-    outer_dvclose: float = Field(1e-4, gt=0, description="Outer head closure, m.")
-    inner_dvclose: float = Field(1e-4, gt=0, description="Inner head closure, m.")
-    outer_maximum: int = Field(500, gt=0, description="Outer iterations of one step.")
-    inner_maximum: int = Field(500, gt=0, description="Inner iterations of one outer one.")
-    inner_rclose: float | None = Field(None, gt=0, description="Inner flow closure, m3/s.")
-    backtracking_number: int | None = Field(None, ge=0, description="IMS backtracking steps.")
-    linear_acceleration: Literal["cg", "bicgstab"] | None = Field(
-        None, description="IMS linear acceleration."
-    )
-    preconditioner_levels: int | None = Field(None, gt=0, description="IMS preconditioner levels.")
-    preconditioner_drop_tolerance: float | None = Field(
-        None, ge=0, description="IMS drop tolerance."
-    )
-    reordering_method: Literal["none", "rcm", "md"] = Field("none", description="IMS reordering.")
-    under_relaxation: Literal["none", "simple", "cooley", "dbd"] | None = Field(
-        None, description="IMS under-relaxation."
-    )
-    newton: bool = Field(True, description="Newton-Raphson, so a cell can dry and rewet.")
-    newton_under_relaxation: bool = Field(True, description="Under-relax the Newton update.")
-    rewet: bool | None = Field(None, description="NPF rewetting of dry cells, without Newton.")
-    rewet_wetfct: float = Field(0.1, gt=0, description="NPF WETFCT.")
-    rewet_iwetit: int = Field(1, gt=0, description="NPF IWETIT.")
-    rewet_ihdwet: int = Field(0, description="NPF IHDWET.")
-    rewet_wetdry: float = Field(0.1, gt=0, description="NPF WETDRY.")
-    xt3d: bool | None = Field(None, description="Full gradient at each face (NPF XT3D).")
-    ats: bool = Field(False, description="Adaptive time step (ATS).")
-    ats_dtmin: float = Field(60.0, gt=0, description="Least adaptive step, s.")
-    forcing_mode: Literal["auto", "inline", "ts6"] = Field(
-        "auto",
-        description="How the forcings of the lakes and the rivers are written: rows or TS6 files.",
-    )
-    ts6_min_periods: int = Field(120, gt=0, description="Periods above which auto writes TS6.")
-    lak_implicit: bool = Field(
-        False,
-        description="Solve the lake stages in the matrix of the heads (LAK IMPLICIT), not by turns.",
-    )
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
-    )
-
 
 # --- time and linear system (TDIS, ATS, IMS) --------------------------------------------------
 
@@ -188,20 +102,28 @@ def write_time(sim, model: Model, options: Options) -> None:
         time_units="seconds",
         start_date_time=str(time.start.astype("datetime64[s]")) if time.dated else None,
     )
-    if options.ats and (rows := ats_perioddata(seconds, time.nstp, time.steady, options.ats_dtmin)):
+    if options.ats and (rows := ats_perioddata(seconds, time.nstp, time.steady, options)):
         flopy.mf6.ModflowUtlats(tdis, maxats=len(rows), perioddata=rows)
 
 
 def ats_perioddata(
-    perlen: np.ndarray, nstp: np.ndarray, steady: np.ndarray, dtmin_s: float
+    perlen: np.ndarray, nstp: np.ndarray, steady: np.ndarray, options: Options
 ) -> list[tuple[int, float, float, float, float, float]]:
     """The adaptive time step of each transient period: a step that fails is cut and retried.
 
     Rows are (period, first step, least step, longest step, growth, cut), steps in s.
     """
     step = np.asarray(perlen, dtype=float) / np.asarray(nstp, dtype=float)
+    numbers = options.time_steps
     return [
-        (i, float(step[i]), float(dtmin_s), float(step[i]), ATS_GROWTH, ATS_CUT)
+        (
+            i,
+            float(numbers.first or step[i]),
+            float(options.ats_dtmin),
+            float(numbers.longest or step[i]),
+            numbers.growth,
+            numbers.cut,
+        )
         for i in np.flatnonzero(~np.asarray(steady, dtype=bool)).tolist()
     ]
 
@@ -247,8 +169,24 @@ def ims_options(options: Options) -> dict:
         "preconditioner_drop_tolerance": options.preconditioner_drop_tolerance,
         "under_relaxation": options.under_relaxation.upper() if options.under_relaxation else None,
     }
+    numbers = options.matrix_solver
+    chosen |= {
+        "under_relaxation_gamma": numbers.relaxation_gamma,
+        "under_relaxation_theta": numbers.relaxation_theta,
+        "under_relaxation_kappa": numbers.relaxation_kappa,
+        "under_relaxation_momentum": numbers.relaxation_momentum,
+        "backtracking_tolerance": numbers.backtracking_tolerance,
+        "backtracking_reduction_factor": numbers.backtracking_reduction,
+        "backtracking_residual_limit": numbers.backtracking_residual,
+        "relaxation_factor": numbers.relaxation_factor,
+        "number_orthogonalizations": numbers.orthogonalizations,
+        "scaling_method": numbers.scaling_method.upper() if numbers.scaling_method else None,
+        "ats_outer_maximum_fraction": options.time_steps.outer_fraction if options.ats else None,
+    }
+    if numbers.no_pseudo_transient is not None:
+        chosen["no_ptcrecord"] = [numbers.no_pseudo_transient.upper()]
     if options.inner_rclose is not None:
-        chosen["rcloserecord"] = [(options.inner_rclose, "")]
+        chosen["rcloserecord"] = [(options.inner_rclose, (numbers.closure_rule or "").upper())]
     if options.reordering_method != "none":
         chosen["reordering_method"] = options.reordering_method
     return {name: value for name, value in chosen.items() if value is not None}
@@ -257,8 +195,11 @@ def ims_options(options: Options) -> dict:
 # --- the mesh, and its raised top (DISV) ------------------------------------------------------
 
 
-def disv_arguments(model: Model) -> dict:
-    """The arguments of the DISV package: the mesh, the layers and the active cells."""
+def disv_arguments(model: Model, equal_thickness: float) -> dict:
+    """The arguments of the DISV package: the mesh, the layers and the active cells.
+
+    `equal_thickness` is the key of the options, m.
+    """
     column = model.column
     nlay, n = column.botm.shape
     vertices, cell2d = disv_geometry(model)
@@ -268,7 +209,7 @@ def disv_arguments(model: Model) -> dict:
         "vertices": vertices,
         "ncpl": n,
         "cell2d": cell2d,
-        "top": computational_top(column.top, column.botm[0], raised_cells(model)),
+        "top": computational_top(column.top, column.botm[0], raised_cells(model), equal_thickness),
         "botm": np.asarray(column.botm, dtype=float),
         "idomain": np.asarray(column.idomain, dtype=int),
         "length_units": "METERS",
@@ -304,7 +245,9 @@ def oriented(nodes: np.ndarray, vertices: np.ndarray) -> list[int]:
     return [int(nodes[0]), *nodes[:0:-1].tolist()] if counterclockwise else nodes.tolist()
 
 
-def computational_top(ground: np.ndarray, bottom: np.ndarray, raised: np.ndarray) -> np.ndarray:
+def computational_top(
+    ground: np.ndarray, bottom: np.ndarray, raised: np.ndarray, equal_thickness: float
+) -> np.ndarray:
     """The top of the first layer given to MODFLOW 6, raised so that every cell is as thick, m.
 
     With Newton the transmissivity of a face is the saturated fraction of the upstream cell
@@ -312,13 +255,13 @@ def computational_top(ground: np.ndarray, bottom: np.ndarray, raised: np.ndarray
     is not the water depth. With one thickness D for all, sat * D is exactly the water depth.
     The added volume is over the ground: it holds water only where a head goes over the ground,
     which the drains prevent where there are some. `vertical_conductivity` takes the added length
-    back out of the vertical flow.
+    back out of the vertical flow. A cell thinner by less than `equal_thickness` (m) stays as it is.
     """
     top = np.array(ground, dtype=float)
     if raised.any():
         thickness = ground[raised] - bottom[raised]
         missing = thickness.max() - thickness
-        top[raised] += np.where(missing < THICKNESS_TOLERANCE_M, 0.0, missing)
+        top[raised] += np.where(missing < equal_thickness, 0.0, missing)
     return top
 
 
@@ -330,11 +273,11 @@ def raised_cells(model: Model) -> np.ndarray:
     return raised
 
 
-def raised_ratio(model: Model) -> np.ndarray:
+def raised_ratio(model: Model, equal_thickness: float) -> np.ndarray:
     """The thickness of each first cell under the computational top over its real one, (n,)."""
     column, raised = model.column, raised_cells(model)
     ground, bottom = np.asarray(column.top, dtype=float), np.asarray(column.botm[0], dtype=float)
-    top = computational_top(ground, bottom, raised)
+    top = computational_top(ground, bottom, raised, equal_thickness)
     ratio = np.ones(ground.size)
     ratio[raised] = (top - bottom)[raised] / (ground - bottom)[raised]
     return ratio
@@ -351,16 +294,34 @@ def write_conductivity(gwf, model: Model, options: Options, xt3d: bool) -> None:
         gwf,
         icelltype=[1] * model.column.botm.shape[0],  # every layer can drain
         k=np.asarray(model.K, dtype=float),
-        k33=vertical_conductivity(model),
+        k33=vertical_conductivity(model, options.equal_thickness),
         **k_tensor_kwargs(model),
         **rewet_kwargs(model, options),
-        xt3doptions=["XT3D"] if xt3d else None,
+        **npf_switches(options, xt3d),
         save_specific_discharge=options.save_specific_discharge,
         save_saturation=options.save_saturation,
     )
 
 
-def vertical_conductivity(model: Model) -> np.ndarray:
+def npf_switches(options: Options, xt3d: bool) -> dict:
+    """The keywords of NPF that change how the flow between two cells is computed."""
+    terms = options.flow_terms
+    found = {"xt3doptions": ["XT3D"] if xt3d else None}
+    if xt3d and options.full_gradient.right_hand_side:
+        found["xt3doptions"] = ["XT3D", "RHS"]
+    if terms.cell_averaging is not None:
+        found["alternative_cell_averaging"] = terms.cell_averaging.upper()
+    if terms.vertical_conductance is not None:
+        dewatered = terms.vertical_conductance == "dewatered"
+        found["cvoptions"] = ["VARIABLECV", "DEWATERED"] if dewatered else ["VARIABLECV"]
+    if terms.perched:
+        found["perched"] = True
+    if terms.highest_saturation:
+        found["highest_cell_saturation"] = True
+    return found
+
+
+def vertical_conductivity(model: Model, equal_thickness: float) -> np.ndarray:
     """The K33 written to NPF, (nlay, n) m/s: it cancels the raised top in the vertical flow.
 
     MODFLOW 6 takes the resistance between the centres of two layers from the thicknesses
@@ -377,7 +338,7 @@ def vertical_conductivity(model: Model) -> np.ndarray:
     if k33.shape[0] == 1 or tensor_is_tilted(model):
         return k33
     k33 = np.array(k33, dtype=float)
-    k33[0] *= raised_ratio(model)
+    k33[0] *= raised_ratio(model, equal_thickness)
     return k33
 
 
@@ -412,17 +373,35 @@ def xt3d_enabled(model: Model, options: Options) -> bool:
     """
     if options.xt3d is not None:
         return options.xt3d
-    if tensor_needs_xt3d(model):
+    if tensor_needs_xt3d(model, options.full_gradient):
         return True
     if model.grid.shape is not None:
         return False
     if model.grid.engine == "triangle":
         return True
-    skew = nonorthogonality_summary(model.grid, centres=model.grid.centres)
-    return skew["frac_gt_30"] > SKEW_SHARE or skew["p95"] > NONORTHOGONALITY_LIMIT_DEG
+    return too_skewed(model.grid, options.full_gradient)
 
 
-def tensor_needs_xt3d(model: Model) -> bool:
+def too_skewed(grid: Grid, rule: FullGradient) -> bool:
+    """Whether more faces than `skew_share` are crossed at more than `skew_angle` from their normal.
+
+    The flux between two centres is then no longer consistent. The quantile of the angles says the
+    same as the share, up to the interpolation between two faces of a small mesh.
+    """
+    geo = geometry(grid)
+    between = (geo.edge_cells[:, 1] >= 0) & (geo.edge_length > 0.0)
+    vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
+    angles = edge_nonorthogonality(grid.centres, vertices, geo, between)
+    angles = angles[~np.isnan(angles)]
+    if angles.size == 0:
+        return False
+    return bool(
+        np.mean(angles > rule.skew_angle) > rule.skew_share
+        or np.percentile(angles, 100.0 * (1.0 - rule.skew_share)) > rule.skew_angle
+    )
+
+
+def tensor_needs_xt3d(model: Model, rule: FullGradient) -> bool:
     """Whether the K tensor is tilted, or anisotropic off the faces of the cells.
 
     MODFLOW 6 reads angle2 and angle3 only under XT3D, and the flux between two cells drops
@@ -433,10 +412,10 @@ def tensor_needs_xt3d(model: Model) -> bool:
     angles = model.angles or {}
     rows_and_columns = model.grid.shape is not None
     if model.K22 is not None:
-        anisotropic = ~np.isclose(model.K22, model.K, rtol=ANISOTROPY_RTOL, atol=0.0)
+        anisotropic = ~np.isclose(model.K22, model.K, rtol=rule.anisotropy_tolerance, atol=0.0)
         if rows_and_columns:
             turned = np.remainder(angles.get("angle1", 0.0), 90.0)
-            anisotropic &= np.minimum(turned, 90.0 - turned) > ALIGNED_WITHIN_DEG
+            anisotropic &= np.minimum(turned, 90.0 - turned) > rule.axis_tolerance
         return bool(anisotropic.any())
     return False
 
@@ -447,16 +426,16 @@ def tensor_is_tilted(model: Model) -> bool:
     return any(np.any(angles[name] != 0.0) for name in ("angle2", "angle3") if name in angles)
 
 
-def warn_of_a_wrong_tensor(model: Model, xt3d: bool) -> None:
+def warn_of_a_wrong_tensor(model: Model, options: Options, xt3d: bool) -> None:
     """Warn of the two cases where MODFLOW 6 gives a K tensor a flow that is off."""
-    if not xt3d and tensor_needs_xt3d(model):
+    if not xt3d and tensor_needs_xt3d(model, options.full_gradient):
         warn(
             "xt3d = false with a K tensor that is tilted or off the cell faces: the "
             "heads are off by a share of the drawdown that refinement does not reduce, remove "
             "the option",
             stacklevel=3,
         )
-    ratio = raised_ratio(model).max()
+    ratio = raised_ratio(model, options.equal_thickness).max()
     if tensor_is_tilted(model) and model.column.botm.shape[0] > 1 and ratio > 1.0:
         warn(
             "the K tensor is tilted and the thickness of the first layer varies: MODFLOW 6 reads "
@@ -467,7 +446,7 @@ def warn_of_a_wrong_tensor(model: Model, xt3d: bool) -> None:
         )
 
 
-def write_storage(gwf, model: Model) -> None:
+def write_storage(gwf, model: Model, options: Options) -> None:
     """STO: Ss in 1/m under the water table, Sy at the water table, none in a steady period."""
     import flopy
 
@@ -478,6 +457,7 @@ def write_storage(gwf, model: Model) -> None:
         sy=np.asarray(model.Sy, dtype=float),
         ss=np.asarray(model.Ss, dtype=float),
         iconvert=[1] * model.column.botm.shape[0],
+        ss_confined_only=options.flow_terms.confined_storage or None,
         steady_state={kper: True for kper in changes if steady[kper]},
         transient={kper: True for kper in changes if not steady[kper]},
     )
@@ -486,7 +466,7 @@ def write_storage(gwf, model: Model) -> None:
 # --- recharge and evaporation (RCHA, EVTA) ----------------------------------------------------
 
 
-def write_recharge(gwf, model: Model) -> None:
+def write_recharge(gwf, model: Model, options: Options) -> None:
     """RCHA: the recharge of each cell, m/s."""
     import flopy
 
@@ -494,11 +474,12 @@ def write_recharge(gwf, model: Model) -> None:
         gwf,
         recharge={0: 0.0} if model.recharge is None else areal_rates(model.recharge),
         pname="RCHA",
+        fixed_cell=options.flow_terms.fixed_cell or None,
         irch=recharged_layer(model.column.idomain),
     )
 
 
-def write_evaporation(gwf, model: Model) -> None:
+def write_evaporation(gwf, model: Model, options: Options) -> None:
     """EVTA: the uptake falls linearly from its rate at the surface to zero at `depth`."""
     import flopy
 
@@ -511,6 +492,7 @@ def write_evaporation(gwf, model: Model) -> None:
         depth=float(evaporation.depth),
         rate=areal_rates(evaporation.rate),
         pname="EVTA",
+        fixed_cell=options.flow_terms.fixed_cell or None,
         ievt=recharged_layer(model.column.idomain),
     )
 
@@ -564,10 +546,11 @@ def write_fixed_heads(gwf, model: Model, rows: list[FixedHead]) -> None:
     )
 
 
-def write_drains(gwf, model: Model, rows: list[Drain]) -> None:
+def write_drains(gwf, model: Model, rows: list[Drain], depth: float | None = None) -> None:
     """DRN: outflow = conductance * (head - elevation) while the head is above, m3/s.
 
-    `mover` lets the drained water go to a lake or a reach.
+    `mover` lets the drained water go to a lake or a reach. With a `depth` in m the
+    conductance grows with the head over it.
     """
     import flopy
 
@@ -575,17 +558,19 @@ def write_drains(gwf, model: Model, rows: list[Drain]) -> None:
     flopy.mf6.ModflowGwfdrn(
         gwf,
         pname="DRN",
-        stress_period_data=drain_period_data(model, rows),
+        stress_period_data=drain_period_data(model, rows, depth),
         mover=True if moved else None,
+        **({} if depth is None else DRAIN_DEPTH_COLUMN),
     )
 
 
-def drain_period_data(model: Model, rows: list[Drain]) -> dict[int, list]:
-    """The DRN rows of each period: layer, cell, elevation and conductance of every row.
+def drain_period_data(model: Model, rows: list[Drain], depth: float | None) -> dict[int, list]:
+    """The DRN rows of each period: layer, cell, elevation, conductance, and `depth` when it is set.
 
     Every row of the Model is written, in its order: a mover names a drain by its row.
     """
     periods = {id(d): np.array([0]) if d.periods is None else np.asarray(d.periods) for d in rows}
+    more = [] if depth is None else [float(depth)]
     data = {}
     for kper in np.unique(np.concatenate(list(periods.values()))).tolist():
         data[kper] = []
@@ -593,13 +578,16 @@ def drain_period_data(model: Model, rows: list[Drain]) -> dict[int, list]:
             known = np.searchsorted(periods[id(drain)], kper, side="right") - 1
             conductance = np.atleast_2d(drain.conductance)[known]
             data[kper] += [
-                [int(layer), int(cell), float(elevation), float(c)]
+                [int(layer), int(cell), float(elevation), float(c), *more]
                 for layer, cell, elevation, c in zip(
                     drain.layers, drain.cells, drain.elevation, conductance, strict=True
                 )
             ]
     return data
 
+
+DRAIN_DEPTH_COLUMN = {"auxiliary": ["drain_depth"], "auxdepthname": "drain_depth"}
+"""The name DRN gives to the column of its rows that holds `drain_depth`."""
 
 BOUNDARY_PACKAGES = {FixedHead: write_fixed_heads, Drain: write_drains}
 """Class of a boundary of the Model -> the function `(gwf, model, rows)` that writes its package."""
@@ -617,14 +605,20 @@ def write_wells(gwf, model: Model, options: Options, top: np.ndarray) -> None:
     rates = np.array([well.rate for well in wells], dtype=float).T
     where = [[int(well.layer), int(well.cell)] for well in wells]
     column = model.column
+    height = options.well_reduction_length
     flopy.mf6.ModflowGwfwel(
         gwf,
         stress_period_data={
             kper: [[*cell, float(q)] for cell, q in zip(where, rates[kper], strict=True)]
             for kper in changing_periods(rates)
         },
-        auto_flow_reduce=(
-            well_flow_reduce_fraction(wells, column.top, top, column.botm[0])
+        flow_reduction_length=True if height is not None else None,
+        auto_flow_reduce=height
+        if height is not None
+        else (
+            well_flow_reduce_fraction(
+                wells, column.top, top, column.botm[0], options.well_reduction
+            )
             if options.newton
             else None
         ),
@@ -632,16 +626,16 @@ def write_wells(gwf, model: Model, options: Options, top: np.ndarray) -> None:
 
 
 def well_flow_reduce_fraction(
-    wells, ground: np.ndarray, top: np.ndarray, bottom: np.ndarray
+    wells, ground: np.ndarray, top: np.ndarray, bottom: np.ndarray, share: float
 ) -> float:
-    """The AUTO_FLOW_REDUCE that starts at a tenth of the real thickness of the first layer.
+    """The AUTO_FLOW_REDUCE that starts at a `share` of the real thickness of the first layer.
 
     MODFLOW 6 counts the fraction on the raised top. There is one value for all the wells, so
     the most raised cell gives it.
     """
     cells = [int(well.cell) for well in wells if int(well.layer) == 0]
     real = (ground[cells] - bottom[cells]) / (top[cells] - bottom[cells])
-    return WELL_FLOW_REDUCE * float(np.min(real, initial=1.0))
+    return share * float(np.min(real, initial=1.0))
 
 
 def write_barriers(gwf, model: Model) -> None:
@@ -750,7 +744,13 @@ def assemble(
 
     write_time(sim, model, options)
     xt3d = xt3d_enabled(model, options)
-    warn_of_a_wrong_tensor(model, xt3d)
+    if xt3d and (named := terms_against_xt3d(options)):
+        raise SolverError(
+            f"this mesh or this K tensor needs the full gradient (XT3D), which has no "
+            f"{named[0]}; remove [solver.flow_terms] {named[0]} or set xt3d = false",
+            code="E405",
+        )
+    warn_of_a_wrong_tensor(model, options, xt3d)
     ims = write_matrix_solver(sim, options, sim_name, xt3d)
     newton = ["NEWTON", "UNDER_RELAXATION"] if options.newton_under_relaxation else ["NEWTON"]
     gwf = flopy.mf6.ModflowGwf(
@@ -763,16 +763,17 @@ def assemble(
     )
     sim.register_ims_package(ims, [gwf.name])
 
-    mesh = disv_arguments(model)
+    mesh = disv_arguments(model, options.equal_thickness)
     flopy.mf6.ModflowGwfdisv(gwf, **mesh)
     ic = flopy.mf6.ModflowGwfic(gwf, strt=start_head(model))
     write_conductivity(gwf, model, options, xt3d)
-    write_storage(gwf, model)
-    write_recharge(gwf, model)
-    write_evaporation(gwf, model)
+    write_storage(gwf, model, options)
+    write_recharge(gwf, model, options)
+    write_evaporation(gwf, model, options)
     for boundary, writer in BOUNDARY_PACKAGES.items():
         if rows := [b for b in model.boundaries if isinstance(b, boundary)]:
-            writer(gwf, model, rows)
+            depth = {"depth": options.flow_terms.drain_depth} if boundary is Drain else {}
+            writer(gwf, model, rows, **depth)
     write_wells(gwf, model, options, mesh["top"])
     write_barriers(gwf, model)
     lakes = write_lakes(gwf, model, name, options)

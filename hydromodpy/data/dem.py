@@ -4,6 +4,11 @@ A source returns the DEM as a `Raster` (no-data as NaN) with its state (`raw` is
 by the terrain chain) and the sha256 of its file. The IGN sources work in `data/dem/`:
 archives in `raw_ign/`, their extraction in `extracted_ign/`, the assembled GeoTIFF in
 `processed/` named by a hash of the box. A cached answer needs no host.
+
+The RGE ALTI draws the sea and the flat water as -5 m, and the pixels between such water and the
+land are a blend of the two. `mask_rge_alti` removes them, after the table [data.dem.water_mask].
+The same layer draws another source outside France: the table [data.dem.border] says when a
+warning is written about it.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from pydantic import Field, model_validator
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.io import sha256_file
+from hydromodpy.options import Numbers, dev, expert, user
 from hydromodpy.terrain.dem import Raster, read_dem
 from hydromodpy.units import Length
 
@@ -48,22 +54,12 @@ IGN_LICENSE = "etalab-2.0"
 
 RGE_ALTI_RESOLUTIONS_M = (1.0, 5.0)
 RGE_ALTI_DEFAULT_RESOLUTION_M = 5.0
-RGE_ALTI_MAX_PIXELS = 150_000_000
-"""Largest raster a request assembles: 600 MB as float32. A 1 m box is limited to about 12 km."""
 RGE_ALTI_WMS_LAYER = "ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES"
 RGE_ALTI_WATER_M = -5.0
-RGE_ALTI_BLEND_REACH_PX = 3
 RGE_ALTI_PROCESSING_VERSION = "water-nodata-blend-1"
 """The mask rule of `mask_rge_alti`, written in the sidecar. A raster masked by another rule
-is built again, so change it with the rule."""
-RGE_ALTI_BORDER_BUFFER_M = 1000.0
-"""The department outlines are buffered by this before a pixel outside them is foreign."""
-RGE_ALTI_FOREIGN_WARN_SHARE = 0.01
-"""Share of valid pixels outside France above which the RGE ALTI answer carries a warning."""
-WMS_URL = "https://data.geopf.fr/wms-r/wms"
-WMS_TILE_PX = 2500
-GEOPF = "https://data.geopf.fr/telechargement"
-_MASK_HALO_PX = RGE_ALTI_BLEND_REACH_PX + 1
+is built again, so change it with the rule. A raster masked with other numbers than the defaults
+carries their digest after it."""
 _STRIP_ROWS = 1024
 _NODATA = -9999.0
 
@@ -111,12 +107,63 @@ def bdalti_archives() -> dict[str, str]:
     return names
 
 
+class WaterMaskNumbers(Numbers):
+    """[data.dem.water_mask] which RGE ALTI pixels around flat water are removed."""
+
+    blend_reach: int = dev(
+        3,
+        ge=1,
+        le=50,
+        unit="pixels",
+        description="Distance from the water or from no-data within which a pixel below the "
+        "water level is a blend of the two.",
+    )
+    rim: int = dev(
+        1,
+        ge=1,
+        le=10,
+        unit="pixels",
+        description="Width removed around the blended pixels.",
+    )
+    water_tolerance: Length = dev(
+        0.005,
+        ge=0,
+        description="A pixel this close to -5 m is flat water.",
+    )
+    blend_depth: Length = dev(
+        0.01,
+        ge=0,
+        description="A pixel near water is a blend when it lies this much below the water level.",
+    )
+
+
+class BorderNumbers(Numbers):
+    """[data.dem.border] the RGE ALTI outside France, where the layer draws another source."""
+
+    buffer: Length = dev(
+        1000.0,
+        ge=0,
+        description="The department outlines are widened by this before a pixel outside them "
+        "counts as foreign.",
+    )
+    warning_share: float = dev(
+        0.01,
+        ge=0,
+        le=1,
+        unit="-",
+        description="A warning is written when more than this share of the pixels is foreign.",
+    )
+
+
 class _Base(MaskedOptions, RefreshOptions):
     """What every DEM source entry reads: the mask and the cache refresh."""
 
 
 State = Literal["raw", "conditioned"]
-_STATE = "Whether the DEM drains already. `raw` is conditioned by the terrain chain."
+_STATE = (
+    "Whether the DEM drains already. `raw` is filled and breached by the terrain chain, "
+    "`conditioned` is used as it is."
+)
 
 
 class DemFile(_Base):
@@ -124,7 +171,8 @@ class DemFile(_Base):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="DEM file or folder. Relative to the project file, or data:<path>."
+        examples=["data:dem/dem_25m.tif"],
+        description="DEM file or folder, relative to the project file, or data:<path>.",
     )
     state: State = Field("raw", description=_STATE)
 
@@ -142,13 +190,22 @@ class DemBdAlti(_Base, CrsOptions):
     source: Literal["bdalti"] = "bdalti"
     departments: list[str] = Field(
         default_factory=list,
+        examples=[["35", "22"]],
         description="Department codes (35, 2A). Else those of regions, else those the box meets.",
     )
-    country: str = Field("FR", description="Country code of the administrative selectors.")
-    regions: list[str] = Field(default_factory=list, description="French regions, as labels.")
+    country: str = expert(
+        "FR",
+        description="Country code of the administrative names. Only FR has a list of regions.",
+    )
+    regions: list[str] = Field(
+        default_factory=list,
+        examples=[["Bretagne"]],
+        description="Names of French regions, whose departments are read.",
+    )
 
     @model_validator(mode="after")
     def _regions(self) -> DemBdAlti:
+        """With country FR, regions are the names of French regions."""
         if self.country.upper() == "FR" and self.regions:
             try:
                 labels = france.validate_regions(self.regions)
@@ -162,12 +219,30 @@ class DemRgeAlti(_Base):
     """The IGN RGE ALTI at 1 m or 5 m, drawn tile by tile from the Geoplateforme WMS-Raster."""
 
     source: Literal["rgealti"] = "rgealti"
-    resolution: Length | None = Field(
-        None, description="Pixel size in metres: 1 or 5 (e.g. '5 m'). 5 m when unset."
+    resolution: Length | None = user(
+        None,
+        unset="5 m",
+        examples=["1 m"],
+        description="Pixel size of the RGE ALTI, 1 m or 5 m.",
+    )
+    largest_raster: int = expert(
+        150_000_000,
+        ge=1,
+        le=1_000_000_000,
+        unit="pixels",
+        description="A request of more pixels is refused. 150 million pixels take 600 MB, and a "
+        "box of about 12 km at 1 m.",
+    )
+    water_mask: WaterMaskNumbers = dev(
+        WaterMaskNumbers(), description="Which pixels around flat water are removed."
+    )
+    border: BorderNumbers = dev(
+        BorderNumbers(), description="When a warning says that pixels lie outside France."
     )
 
     @model_validator(mode="after")
     def _resolution(self) -> DemRgeAlti:
+        """The RGE ALTI is served at 1 m or 5 m only."""
         if self.resolution not in (None, *RGE_ALTI_RESOLUTIONS_M):
             raise ValueError("source 'rgealti' is served at 1 m or 5 m only.")
         return self
@@ -189,7 +264,12 @@ class DemData(DataSection):
     retired_sources: ClassVar[Mapping[str, str]] = RETIRED_SOURCES
     sources: list[
         Annotated[DemFile | DemUrl | DemBdAlti | DemRgeAlti, Field(discriminator="source")]
-    ] = Field(min_length=1, max_length=1, description="Exactly one DEM source.")
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "bdalti"}]],
+        description="The one source of the DEM.",
+    )
 
 
 @dataclass(frozen=True)
@@ -263,7 +343,7 @@ def _ign_hit(
     processed = folder / "processed"
     processed.mkdir(parents=True, exist_ok=True)
     tif = processed / stem
-    row = cached_row(call, "dem", name, bbox, refresh=spec.refresh)
+    row = cached_row(call, "dem", name, bbox, refresh=spec.refresh, product_version=version)
     if row is not None and row.path.name == stem and row.product_version == version:
         return tif, row
     reject_frozen(locked_of(call), f"forbids a download: {key_of('dem', name, None)} is not cached")
@@ -312,12 +392,13 @@ def _discover_archive(call: Call, code: str, spec: DemBdAlti) -> str | None:
     params: dict[str, str] = {
         "zone": f"D{code}",
         "format": "ASC",
-        "limit": "50",
+        "limit": str(http.network_of(call).listing_entries),
     }
     if spec.crs:
         params["crs"] = spec.crs
+    server = http.network_of(call).addresses.geoplateforme_downloads
     try:
-        response = http.get(call, f"{GEOPF}/resource/BDALTI", params, timeout=30.0)
+        response = http.get(call, f"{server}/resource/BDALTI", params)
         if response.status_code >= 400:
             return None
         root = ET.fromstring(response.text)
@@ -362,7 +443,8 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
             raise DataError(f"no IGN DEM archive found for department {code}", code="E204")
         with FileLock(f"{target}.lock"):
             if spec.refresh or not (target.is_file() and target.stat().st_size):
-                http.download(call, f"{GEOPF}/download/BDALTI/{planned}/{planned}.7z", target)
+                server = http.network_of(call).addresses.geoplateforme_downloads
+                http.download(call, f"{server}/download/BDALTI/{planned}/{planned}.7z", target)
         paths.append(target)
     return paths
 
@@ -504,7 +586,7 @@ def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float
     )
 
 
-def _tiles(snapped: Sequence[float], res: float, px: int = WMS_TILE_PX):
+def _tiles(snapped: Sequence[float], res: float, px: int):
     """The WMS tiles of the snapped box as `(col0, row0, width, height, box)` in EPSG:2154."""
     rows, cols = round((snapped[3] - snapped[1]) / res), round((snapped[2] - snapped[0]) / res)
     for r0 in range(0, rows, px):
@@ -533,9 +615,10 @@ def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
         "HEIGHT": height,
         "FORMAT": "image/geotiff",
     }
+    network = http.network_of(call)
     reason = ""
-    for _ in range(2):
-        resp = http.get(call, WMS_URL, params)
+    for _ in range(network.tile_attempts):
+        resp = http.get(call, network.addresses.geoplateforme_wms, params)
         if resp.status_code >= 400:
             raise DataError(f"Geoplateforme WMS request failed ({resp.status_code})", code="E204")
         body = resp.content
@@ -547,8 +630,8 @@ def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
             with MemoryFile(body) as mem, mem.open() as src:
                 if (
                     (src.width, src.height) != (width, height)
-                    or abs(src.transform.c - box[0]) > 1e-6
-                    or abs(src.transform.f - box[3]) > 1e-6
+                    or abs(src.transform.c - box[0]) > network.tile_origin_tolerance
+                    or abs(src.transform.f - box[3]) > network.tile_origin_tolerance
                 ):
                     raise DataError(
                         f"WMS-Raster answered a grid of {src.width}x{src.height} at another origin than {box}",
@@ -565,42 +648,45 @@ def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
     )
 
 
-def mask_rge_alti(data: np.ndarray) -> np.ndarray:
+def mask_rge_alti(data: np.ndarray, numbers: WaterMaskNumbers = WaterMaskNumbers()) -> np.ndarray:
     """NaN on no-data, the flat water plateau (-5 m) and the blend of no-data next to them."""
     from scipy import ndimage
 
     values = np.asarray(data, dtype="float32")
     ones = np.ones((3, 3), dtype=bool)
     with np.errstate(invalid="ignore"):
-        seed = np.isnan(values) | (np.abs(values - RGE_ALTI_WATER_M) < 0.005)
-        near = ndimage.binary_dilation(seed, structure=ones, iterations=RGE_ALTI_BLEND_REACH_PX)
-        blend = near & (values < RGE_ALTI_WATER_M - 0.01)
-    rim = ndimage.binary_dilation(blend, structure=ones)
+        seed = np.isnan(values) | (np.abs(values - RGE_ALTI_WATER_M) < numbers.water_tolerance)
+        near = ndimage.binary_dilation(seed, structure=ones, iterations=numbers.blend_reach)
+        blend = near & (values < RGE_ALTI_WATER_M - numbers.blend_depth)
+    rim = ndimage.binary_dilation(blend, structure=ones, iterations=numbers.rim)
     masked = values.copy()
     masked[seed | blend | rim] = np.nan
     return masked
 
 
-def _mask_by_strips(raw, dst, snapped, res: float, outline=None) -> tuple[int, int]:
+def _mask_by_strips(
+    raw, dst, snapped, res: float, outline=None, mask: WaterMaskNumbers = WaterMaskNumbers()
+) -> tuple[int, int]:
     """Mask `raw` into `dst` by strips of rows, with a halo. Counts the valid and foreign pixels.
 
     A pixel is foreign when it is valid and outside `outline`, the French department outlines
-    buffered by `RGE_ALTI_BORDER_BUFFER_M`: there the WMS serves another source, and the pixels
-    are kept as the server answered them.
+    widened by `border.buffer`: there the WMS serves another source, and the pixels are kept as
+    the server answered them.
     """
     from rasterio.features import rasterize
     from rasterio.transform import from_origin
     from rasterio.windows import Window
 
     rows, cols = raw.height, raw.width
+    halo = mask.blend_reach + mask.rim  # the farthest a pixel of another strip can act
     valid_n = 0
     foreign_n = 0
     for r0 in range(0, rows, _STRIP_ROWS):
         r1 = min(rows, r0 + _STRIP_ROWS)
-        first, last = max(0, r0 - _MASK_HALO_PX), min(rows, r1 + _MASK_HALO_PX)
+        first, last = max(0, r0 - halo), min(rows, r1 + halo)
         block = raw.read(1, window=Window(0, first, cols, last - first))
         block[block <= -9990.0] = np.nan
-        core = mask_rge_alti(block)[r0 - first : r1 - first]
+        core = mask_rge_alti(block, mask)[r0 - first : r1 - first]
         valid = np.isfinite(core)
         dst.write(
             np.where(valid, core, _NODATA).astype("float32"), 1, window=Window(0, r0, cols, r1 - r0)
@@ -618,22 +704,33 @@ def _mask_by_strips(raw, dst, snapped, res: float, outline=None) -> tuple[int, i
     return valid_n, foreign_n
 
 
-def foreign_warning(bbox, valid_n: int, foreign_n: int) -> str | None:
-    """The warning when more than `RGE_ALTI_FOREIGN_WARN_SHARE` of the valid pixels lie outside
-    the French department outlines, where the RGE ALTI layer serves another source."""
-    if not valid_n or foreign_n / valid_n <= RGE_ALTI_FOREIGN_WARN_SHARE:
+def foreign_warning(
+    bbox, valid_n: int, foreign_n: int, border: BorderNumbers = BorderNumbers()
+) -> str | None:
+    """The warning when more than `border.warning_share` of the valid pixels lie outside the
+    French department outlines, where the RGE ALTI layer serves another source."""
+    if not valid_n or foreign_n / valid_n <= border.warning_share:
         return None
     return (
         f"RGE ALTI box {tuple(round(v) for v in bbox)}: {100.0 * foreign_n / valid_n:.1f} % of the "
         f"valid pixels lie outside the French department outlines buffered by "
-        f"{RGE_ALTI_BORDER_BUFFER_M:.0f} m, where the layer serves another source. "
+        f"{border.buffer:.0f} m, where the layer serves another source. "
         "They are kept as the server answered"
     )
 
 
-def _rge_warnings(bbox, drawn: Mapping[str, Any]) -> tuple[str, ...]:
+def _rge_version(spec: DemRgeAlti) -> tuple[str, str]:
+    """The processing version of the raster and the suffix of its file name, empty at defaults."""
+    if spec.water_mask == WaterMaskNumbers() and spec.border.buffer == BorderNumbers().buffer:
+        return RGE_ALTI_PROCESSING_VERSION, ""
+    numbers = f"{spec.water_mask.model_dump_json()}{spec.border.buffer}"
+    digest = hashlib.md5(numbers.encode()).hexdigest()[:8]
+    return f"{RGE_ALTI_PROCESSING_VERSION}-{digest}", f"_{digest}"
+
+
+def _rge_warnings(bbox, drawn: Mapping[str, Any], border: BorderNumbers) -> tuple[str, ...]:
     """The warnings of an RGE ALTI raster, from the pixel counts its sidecar keeps."""
-    warning = foreign_warning(bbox, drawn["valid_pixels"], drawn["outside_france_pixels"])
+    warning = foreign_warning(bbox, drawn["valid_pixels"], drawn["outside_france_pixels"], border)
     return () if warning is None else (warning,)
 
 
@@ -650,11 +747,11 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
     rows, cols = round((snapped[3] - snapped[1]) / res), round((snapped[2] - snapped[0]) / res)
     if rows <= 0 or cols <= 0:
         raise DataError(f"empty RGE ALTI request: box {bbox}", code="E207")
-    if rows * cols > RGE_ALTI_MAX_PIXELS:
+    if rows * cols > spec.largest_raster:
         advice = ' or use resolution = "5 m"' if res == 1.0 else ""
         raise DataError(
             f"RGE ALTI request of {cols} x {rows} pixels ({rows * cols / 1e6:.0f} million) at "
-            f"{res:g} m is above the limit of {RGE_ALTI_MAX_PIXELS / 1e6:.0f} million pixels. "
+            f"{res:g} m is above largest_raster, {spec.largest_raster / 1e6:.0f} million pixels. "
             f"Reduce the extent{advice}",
             code="E207",
         )
@@ -664,32 +761,23 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
             "The RGE ALTI covers France only",
             code="E207",
         )
+    reach = spec.border.buffer
     departments = france.departments_in_bbox(
-        (
-            snapped[0] - RGE_ALTI_BORDER_BUFFER_M,
-            snapped[1] - RGE_ALTI_BORDER_BUFFER_M,
-            snapped[2] + RGE_ALTI_BORDER_BUFFER_M,
-            snapped[3] + RGE_ALTI_BORDER_BUFFER_M,
-        )
+        (snapped[0] - reach, snapped[1] - reach, snapped[2] + reach, snapped[3] + reach)
     )
     from shapely.geometry import box as _box
 
-    outline = france.department_geometry(departments).buffer(RGE_ALTI_BORDER_BUFFER_M)
+    outline = france.department_geometry(departments).buffer(reach)
     outline = outline.intersection(_box(*snapped))
     if outline.is_empty:
         outline = None
     label = f"{int(res)}m" if res.is_integer() else f"{str(res).replace('.', '_')}m"
-    tif, row = _ign_hit(
-        call,
-        spec,
-        request.folder,
-        "rgealti",
-        bbox,
-        f"dem_ign_geoplateforme_rgealti_{label}_{request_hash(bbox)}.tif",
-        RGE_ALTI_PROCESSING_VERSION,
-    )
+    version, suffix = _rge_version(spec)
+    stem = f"dem_ign_geoplateforme_rgealti_{label}_{request_hash(bbox)}{suffix}.tif"
+    tif, row = _ign_hit(call, spec, request.folder, "rgealti", bbox, stem, version)
     if row is not None:
-        return _loaded(tif, "raw", _rge_warnings(bbox, row.fetch_metadata))
+        return _loaded(tif, "raw", _rge_warnings(bbox, row.fetch_metadata, spec.border))
+    network = http.network_of(call)
     profile = {
         "driver": "GTiff",
         "height": rows,
@@ -708,7 +796,7 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
     with tempfile.TemporaryDirectory(prefix=".rge_raw_", dir=tif.parent) as scratch:
         raw_path = Path(scratch) / "raw.tif"
         with rasterio.open(str(raw_path), "w", **profile) as raw:
-            for tile in _tiles(snapped, res):
+            for tile in _tiles(snapped, res, network.tile_pixels):
                 data = _fetch_tile(call, tile)
                 raw.write(
                     np.where(np.isfinite(data), data, _NODATA).astype("float32"),
@@ -717,7 +805,7 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
                 )
         part = _part(tif)
         with rasterio.open(str(raw_path)) as raw, rasterio.open(str(part), "w", **profile) as dst:
-            valid_n, foreign_n = _mask_by_strips(raw, dst, snapped, res, outline)
+            valid_n, foreign_n = _mask_by_strips(raw, dst, snapped, res, outline, spec.water_mask)
         if valid_n == 0:
             part.unlink(missing_ok=True)
             raise DataError(
@@ -726,11 +814,11 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
         part.replace(tif)
     drawn = {
         "layer": RGE_ALTI_WMS_LAYER,
-        "url": WMS_URL,
+        "url": network.addresses.geoplateforme_wms,
         "snapped_bbox": list(snapped),
         "valid_pixels": valid_n,
         "outside_france_pixels": foreign_n,
-        "outside_france_buffer_m": RGE_ALTI_BORDER_BUFFER_M,
+        "outside_france_buffer_m": spec.border.buffer,
     }
     _record(
         tif,
@@ -738,10 +826,10 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
         bbox,
         call,
         f"rge-alti:{label}:GEOTIFF",
-        product_version=RGE_ALTI_PROCESSING_VERSION,
+        product_version=version,
         fetch_metadata=drawn,
     )
-    return _loaded(tif, "raw", _rge_warnings(bbox, drawn))
+    return _loaded(tif, "raw", _rge_warnings(bbox, drawn, spec.border))
 
 
 SOURCES = {

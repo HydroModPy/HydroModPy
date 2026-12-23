@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
-from hydromodpy.options import Options
+from hydromodpy.options import Options, user
 from hydromodpy.units import parse
 
 
@@ -193,22 +193,51 @@ class TimeOptions(Options):
     A run without `start` is one steady state with no date.
     """
 
-    start: dt.datetime | None = Field(None, description="First instant of the run.")
-    end: dt.datetime | None = Field(None, description="Last day, or hour, included in the run.")
-    step: str = Field("1 day", description="Length of a period: hours, days, months or years.")
-    regime: Literal["steady", "transient"] | None = Field(
-        None, description="Unset: transient when the run has dates, steady without."
+    start: dt.datetime | None = user(
+        None,
+        unset="one steady state without a date",
+        description="First instant of the run.",
+        examples=[dt.date(2018, 1, 1)],
+    )
+    end: dt.datetime | None = user(
+        None,
+        unset="one steady state without a date",
+        description="Last day of the run, or its last hour. It is played whole.",
+        examples=[dt.date(2020, 12, 31)],
+    )
+    step: str = user(
+        "1 day",
+        words="time step stress period daily monthly yearly hourly perlen",
+        description="Length of a period, in hours, days, months or years. The recharge and the "
+        "other forcings are constant during a period, and the results are written at its end.",
+        examples=["1 month"],
+    )
+    regime: Literal["steady", "transient"] | None = user(
+        None,
+        unset="transient with dates, steady without",
+        description="Whether the aquifer stores water between two periods. With dates and "
+        "`steady`, each period is a steady state of its own.",
     )
     first_period: Literal["steady", "transient"] = Field(
-        "steady", description="Regime of the first period of a transient run."
+        "steady",
+        description="Regime of the first period of a transient run. A steady one gives the run a "
+        "water table in balance with its first recharge.",
     )
-    substeps: int = Field(1, gt=0, description="Solver steps in one period.")
+    substeps: int = user(
+        1,
+        gt=0,
+        words="time step nstp",
+        description="Steps the solver takes in one period. More steps follow a fast change better "
+        "and cost as much more time.",
+    )
     outside_record: Literal["refuse", "warn", "ignore"] = Field(
-        "refuse", description="A record that does not cover a period."
+        "refuse",
+        description="What to do when a record does not cover every period of the run.",
     )
 
     @model_validator(mode="after")
     def _the_window(self) -> TimeOptions:
+        """A run with dates has both `start` and `end`."""
         if (self.start is None) != (self.end is None):
             raise ValueError("a run with dates needs both start and end")
         if self.regime is None:

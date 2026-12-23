@@ -108,6 +108,10 @@ docs/source/api/generated/
 docs/source/_data/
 docs/source/reference/python/
 docs/source/reference/cli/
+docs/source/reference/parameters/*
+!docs/source/reference/parameters/index.md
+!docs/source/reference/parameters/grammar.md
+!docs/source/reference/parameters/numbers.md
 docs/source/_generated/
 !docs/source/_generated/CHANGELOG.md
 

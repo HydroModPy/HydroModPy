@@ -40,6 +40,7 @@ from hydromodpy.terrain.network_heads import (
     trace_from_heads,
 )
 from hydromodpy.terrain.routing import (
+    DescentNumbers,
     DownslopeMetric,
     accumulate_on_downhill_graph,
     build_downslope_metric,
@@ -331,6 +332,7 @@ def _conditioned_receiver_graph(
     cell_centroids: np.ndarray,
     inactive_mask: np.ndarray | None,
     diagonal_neighbors: bool,
+    fill_rise: float,
 ) -> tuple[DownslopeMetric, list[set[int]]]:
     """Priority-flood the model top from the active domain rim and build its receiver metric.
 
@@ -356,7 +358,9 @@ def _conditioned_receiver_graph(
         raise TerrainError(
             "mesh has no active boundary cell to condition the top surface", code="E1002"
         )
-    fill_report = fill_depressions_on_graph(np.where(inactive, np.nan, surface), adjacency, edges)
+    fill_report = fill_depressions_on_graph(
+        np.where(inactive, np.nan, surface), adjacency, edges, epsilon=fill_rise
+    )
     metric = build_downslope_metric(
         fill_report.surface,
         face_node_connectivity,
@@ -374,6 +378,7 @@ def _outlet_and_catchment(
     delineated_outlet_xy: tuple[float, float] | None,
     adjacency: list[set[int]],
     areas_m2: np.ndarray,
+    snap_rings: int,
 ) -> tuple[np.ndarray | None, int, np.ndarray, np.ndarray]:
     """Resolve the outlet cell and the catchment mask draining into it on `metric.graph`."""
     active = metric.graph.active
@@ -389,6 +394,7 @@ def _outlet_and_catchment(
         within=polygon,
         near=delineated_outlet_xy,
         adjacency=adjacency,
+        rings=snap_rings,
         cell_area_m2=np.where(np.isfinite(areas_m2), areas_m2, 0.0),
     )
     outlet_mask = np.zeros(active.size, dtype=bool)
@@ -457,6 +463,7 @@ def build_network_geometry(
     delineated_outlet_xy: tuple[float, float] | None = None,
     diagonal_neighbors: bool = True,
     observed_position_accuracy_m: float | None = None,
+    descent: DescentNumbers = DescentNumbers(),
 ) -> NetworkGeometry:
     """Assemble the static criterion geometry from mesh topography and mapped network inputs.
 
@@ -476,6 +483,7 @@ def build_network_geometry(
         np.asarray(cell_centroids, dtype=float),
         inactive_mask,
         diagonal_neighbors,
+        descent.fill_rise,
     )
     active = metric.graph.active
     areas = np.asarray(cell_area_m2, dtype=float).reshape(-1)
@@ -494,7 +502,7 @@ def build_network_geometry(
     _require_mapped_cells(observed_mask)
 
     polygon, outlet, outlet_mask, catchment = _outlet_and_catchment(
-        metric, delineated_catchment, delineated_outlet_xy, adjacency, areas
+        metric, delineated_catchment, delineated_outlet_xy, adjacency, areas, descent.snap_rings
     )
     basin_gap = _catchment_mismatch(polygon, catchment, areas)
     outline = polygon if catchment_outline is None else _on_active(catchment_outline, active)

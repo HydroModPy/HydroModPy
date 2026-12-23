@@ -436,7 +436,7 @@ def test_the_paths_of_the_catchment_are_coloured_the_others_are_grey(scratch):
     assert len(grey) == 1 and len(grey[0].get_segments()) == 1
     from matplotlib.colors import to_rgba
 
-    assert (grey[0].get_facecolor() == to_rgba(theme.SERIES_COLOURS[-1])).all()
+    assert (grey[0].get_facecolor() == to_rgba(theme.Style().series_colours[-1])).all()
     assert len(coloured.get_segments()) == 1
 
 

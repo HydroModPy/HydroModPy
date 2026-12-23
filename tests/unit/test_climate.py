@@ -622,15 +622,24 @@ def test_scenario_and_closure_factor():
         (days, np.full(days.size, 3.6)),
         (days, np.full(days.size, 1.0)),
         (days, np.full(days.size, 0.8)),
+        min_days=365,
     ) == pytest.approx(2.0)
     with pytest.raises(_DataError) as caught:
         mclimate.closure_factor(
-            "2000-01-01", "2000-04-09", (days, np.ones(days.size)), (days[:100], np.ones(100))
+            "2000-01-01",
+            "2000-04-09",
+            (days, np.ones(days.size)),
+            (days[:100], np.ones(100)),
+            min_days=365,
         )
     assert caught.value.code == "E206"
     with pytest.raises(_DataError) as caught:
         mclimate.closure_factor(
-            "2000-01-01", "2001-01-04", (days, np.zeros(days.size)), (days, np.ones(days.size))
+            "2000-01-01",
+            "2001-01-04",
+            (days, np.zeros(days.size)),
+            (days, np.ones(days.size)),
+            min_days=365,
         )
     assert caught.value.code == "E209"
 

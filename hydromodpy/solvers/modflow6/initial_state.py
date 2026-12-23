@@ -3,7 +3,8 @@
 A steady start solves the mean forcing of the run. A cyclic start plays the forcing of the run
 again and again until the heads settle. The stage of the reaches before the first step comes
 from the same state, or from the first period held until nothing moves. Each of these runs is a
-MODFLOW 6 simulation in a folder beside the one of the run, with a loose closure (`solve_start`).
+MODFLOW 6 simulation in a folder beside the one of the run, with a loose closure, the table [solver.start]
+(`solve_start`).
 
 Heads and stages are in m.
 """
@@ -33,12 +34,9 @@ from hydromodpy.solvers import Sim, execute, time_limit
 from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6 import run_modflow
 from hydromodpy.solvers.modflow6.lakes import apply_lake_stages, lake_bands
-from hydromodpy.solvers.modflow6.packages import Options, assemble, write
+from hydromodpy.solvers.modflow6.options import Options
+from hydromodpy.solvers.modflow6.packages import assemble, write
 from hydromodpy.solvers.modflow6.streams import put_reach_stages, stores_water
-
-START_CLOSURE_M = 1.0e-3
-START_MAX_ITERATIONS = 1000
-"""Closure and iterations of the run that only gives a start state: 1 mm is enough there."""
 
 
 def set_start_state(sim: Sim) -> None:
@@ -123,6 +121,10 @@ def cyclic_start(sim: Sim) -> SolvedState:
     return SolvedState(head, "modflow6", stages, out.final_reach_stages(done))
 
 
+NEWTON_TERMS = {"vertical_conductance": None, "perched": False, "fixed_cell": False}
+"""The terms of the flow that Newton replaces, taken away from the run that finds a start."""
+
+
 def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim:
     """Run a model only to get the head it ends with, with a loose closure.
 
@@ -133,20 +135,21 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
     """
     rivers = tuple(dataclasses.replace(net, storage=False) for net in model.rivers)
     model = dataclasses.replace(model, rivers=rivers)
-    start = options.model_copy(
+    closure, iterations = options.start.closure, options.start.iterations
+    options = options.model_copy(
         update={
-            "outer_dvclose": max(options.outer_dvclose, START_CLOSURE_M),
-            "inner_dvclose": max(options.inner_dvclose, START_CLOSURE_M),
-            "outer_maximum": max(options.outer_maximum, START_MAX_ITERATIONS),
-            "inner_maximum": max(options.inner_maximum, START_MAX_ITERATIONS),
+            "outer_dvclose": max(options.outer_dvclose, closure),
+            "inner_dvclose": max(options.inner_dvclose, closure),
+            "outer_maximum": max(options.outer_maximum, iterations),
+            "inner_maximum": max(options.inner_maximum, iterations),
             "newton": True,
             "newton_under_relaxation": True,
+            "flow_terms": options.flow_terms.model_copy(update=NEWTON_TERMS),
             "rewet": False,
             "ats": False,
             "linear_acceleration": "bicgstab",
         }
     )
-    options = start
     sim = assemble(model, options, call, folder, folder.name, heads_only=True)
     write(sim)
     if bands := lake_bands(model):

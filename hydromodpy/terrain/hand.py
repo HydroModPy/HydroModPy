@@ -15,17 +15,18 @@ import numpy as np
 
 from hydromodpy.errors import MeshError
 from hydromodpy.terrain.engine import D8_WBT
+from hydromodpy.terrain.routing import DescentNumbers
 
 # The eight D8 offsets in row-major order, the order in which a tie goes to the first.
 _EIGHT = tuple(sorted(D8_WBT.values()))
 
-# A flooded pixel is raised this many metres (1 mm) above the level it is reached from,
-# so every flooded pixel has a neighbour to drain to, also on a flat.
-_FILL_EPSILON_M = 1.0e-3
-
 
 def height_above_stream(
-    elevation: np.ndarray, streams: np.ndarray, dx: float, dy: float
+    elevation: np.ndarray,
+    streams: np.ndarray,
+    dx: float,
+    dy: float,
+    fill_rise: float = DescentNumbers().fill_rise,
 ) -> np.ndarray:
     """The height in m of each pixel above the first stream pixel it drains to.
 
@@ -34,7 +35,8 @@ def height_above_stream(
     priority flood (Barnes, Lehman and Mulla 2014) seeded on the stream pixels and on the
     edge of the valid pixels. The heights are read on the DEM itself, and a pixel below
     the stream it drains to gets 0. `elevation` is row 0 north, NaN or below -9000 where it
-    has none. A pixel that reaches no stream, or has no elevation, is NaN.
+    has none. A flooded pixel is raised `fill_rise` m above the level it is reached from, so it
+    has a neighbour to drain to, also on a flat. A pixel that reaches no stream, or has no elevation, is NaN.
     """
     from scipy.ndimage import binary_dilation
 
@@ -60,7 +62,7 @@ def height_above_stream(
             np.pad(~valid, 1, constant_values=True), structure=np.ones((3, 3), dtype=bool)
         )[1:-1, 1:-1]
     )
-    filled = _filled(z, valid, stream | edge)
+    filled = _filled(z, valid, stream | edge, float(fill_rise))
     receiver = _steepest_receiver(filled, valid, float(dx), float(dy))
     root = _first_stream(receiver, stream.ravel())
     reached = np.flatnonzero(valid.ravel() & stream.ravel()[root])
@@ -70,7 +72,7 @@ def height_above_stream(
     return height.reshape(z.shape)
 
 
-def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray) -> np.ndarray:
+def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray, fill_rise: float) -> np.ndarray:
     """The elevation with its depressions filled, by a priority flood that starts at `seeds`.
 
     The flood always goes on from the lowest pixel it has reached. A neighbour as low or lower
@@ -101,7 +103,7 @@ def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray) -> np.ndarray:
                 continue
             closed[neighbour] = 1
             if level[neighbour] <= height:
-                level[neighbour] = height + _FILL_EPSILON_M
+                level[neighbour] = height + fill_rise
             push(heap, (level[neighbour], neighbour))
     return np.asarray(level).reshape(nrow + 2, width)[1:-1, 1:-1]
 

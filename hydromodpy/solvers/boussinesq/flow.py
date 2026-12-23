@@ -7,7 +7,7 @@ balance, marches the stress periods and writes the run. All quantities are SI.
 Each steady period is solved on its own. A transient period is cut into `nstp` equal
 backward-Euler steps (the step multiplier of the time axis is not read). A `SteadyStart`
 first solves the equilibrium of the period-mean forcing. Water above the ground leaves
-through a drain of conductance C (m2/s): the one of the Drain boundary, else K A / 1 m.
+through a drain of conductance C (m2/s): the one of the Drain boundary, else K A / `seepage_bed`.
 
 `sim.native` holds `mesh`, `forcing`, `head0`, `lengths`, `steady`, `nstp` and `runtime`,
 then after `run` the head at time zero `start`, the period `heads` (nper, n), their times
@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.budget import budget_rows, inflow_outflow, outflow_per_cell, percent_error
 from hydromodpy.call import Call, check_stop
@@ -41,10 +40,12 @@ from hydromodpy.model.column import centre_column
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import HeadRule, SteadyStart, start_heads, steady_forcing
 from hydromodpy.options import Options as OptionsBase
+from hydromodpy.options import dev, expert, needs
 from hydromodpy.solvers import Sim, StepView, time_limit
 from hydromodpy.solvers.boussinesq import petsc
 from hydromodpy.solvers.boussinesq.balance import (
     Mesh,
+    NewtonSolve,
     SolveResult,
     Step,
     assemble,
@@ -57,6 +58,7 @@ from hydromodpy.solvers.boussinesq.balance import (
     solve_with_continuation,
     storage_volume,
 )
+from hydromodpy.solvers.boussinesq.petsc import PetscSolve
 from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s, lengths
 from hydromodpy.units import Length
@@ -101,23 +103,6 @@ WRITES = (
 )
 BINARIES = ()
 
-DENSE_ENGINE_MAX_CELLS = 400
-"""Above this size a dense Jacobian costs more than a sparse one."""
-
-SEEPAGE_BED_M = 1.0
-"""Bed thickness (m) of the drain K A / b when no Drain row tells another one."""
-
-TOL_RESIDUAL_M3_S = 1.0e-9
-TOL_STATE_M = 1.0e-9
-"""Default stops on the cell balance and on the head update."""
-
-MAX_ITERATIONS_DENSE = 20
-MAX_ITERATIONS_SPARSE = 60
-"""Default Newton budgets: a large mesh needs more steps to move its seepage front."""
-
-SPARSE_SHIFT_ATTEMPTS = 6
-"""Tries of a singular sparse solve, the diagonal shift ten times larger each time."""
-
 # --- the options ------------------------------------------------------------------------------
 
 
@@ -125,30 +110,101 @@ class Options(OptionsBase):
     """[solver] with name = "boussinesq": the nonlinear engine and the surface closure."""
 
     name: Literal["boussinesq"] = "boussinesq"
-    engine: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = Field(
-        "auto", description='"auto" is local up to 400 cells, then scipy_sparse.'
+    ties = (
+        needs("vi_retry", "vi_max_substeps", why="the most steps the retry may take"),
+        needs("vi_max_substeps", "vi_retry"),
+    )
+
+    engine: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = expert(
+        "auto",
+        description='Who solves the equation. "local" and "scipy" hold a full matrix, for a small '
+        'mesh, "scipy_sparse" a sparse one, and "petsc" needs petsc4py. "auto" is "local" up to '
+        '`dense_cells` cells, then "scipy_sparse".',
+    )
+    dense_cells: int = expert(
+        400,
+        ge=1,
+        description="Most cells a full matrix is taken for. Above it the dense engines are refused.",
     )
     surface: Literal[
         "auto", "regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"
-    ] = Field("auto", description="Surface closure; only petsc has the last three.")
-    release_depth: Length = Field(
-        0.05, gt=0, description="Release depth of the regularized seepage, m."
+    ] = expert(
+        "auto",
+        description="How the ground stops the water table: the seepage is spread over `release_depth` "
+        '("regularized_partition"), or the head is held under the ground (the three others, with '
+        'engine = "petsc" only). "auto" is "complementarity" with petsc, else '
+        '"regularized_partition".',
     )
-    max_iterations: int | None = Field(None, gt=0, description="Newton iteration cap.")
-    tolerance_flux: float | None = Field(None, gt=0, description="Cell balance stop, m3/s.")
-    tolerance_head: float | None = Field(None, gt=0, description="Head update stop, m.")
-    vi_substeps: int = Field(1, gt=0, description="vi_obstacle sub-steps per period.")
-    vi_retry: bool = Field(
-        False, description="Double the vi_obstacle sub-steps until the step converges."
+    release_depth: Length = expert(
+        0.05,
+        gt=0,
+        description="Depth of the water table over which the seepage of the regularized surface "
+        "starts. A smaller one is closer to a sharp seepage face and harder to solve.",
     )
-    vi_max_substeps: int | None = Field(None, gt=0, description="Most sub-steps of that retry.")
-    ts_steps: int = Field(4, gt=0, description="ts_vi_obstacle TS steps per period.")
-    ts_type: Literal["beuler", "cn", "theta", "bdf"] = Field("beuler", description="PETSc TS type.")
-    snes_type: Literal["vinewtonrsls", "vinewtonssls"] = Field(
-        "vinewtonrsls", description="PETSc variational solver of a TS step."
+    seepage_bed: Length = expert(
+        1.0,
+        gt=0,
+        description="Thickness b of the bed the water that comes out of the ground crosses, so a cell "
+        "of area A drains with K A / b. It serves where [model.drain] gives no conductance.",
     )
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    max_iterations: int | None = expert(
+        None,
+        gt=0,
+        unset="`dense_iterations` or `sparse_iterations` of [solver.newton_solve]",
+        examples=[100],
+        description="Newton iterations a step may take, whatever the engine.",
+    )
+    tolerance_flux: float = expert(
+        1.0e-9,
+        gt=0,
+        unit="m3/s",
+        description="Largest flow left without balance in a cell at the end of a step.",
+    )
+    tolerance_head: float = expert(
+        1.0e-9,
+        gt=0,
+        description="Relative change of the heads under which the scipy engine stops. The petsc "
+        "engine reads it in m, as the margin of a head on its bound.",
+    )
+    vi_substeps: int = expert(
+        1, gt=0, description='Steps each time step is cut in, with surface = "vi_obstacle".'
+    )
+    vi_retry: bool = expert(
+        False,
+        description="Double `vi_substeps` until the step converges, up to `vi_max_substeps`, "
+        "which must be given.",
+    )
+    vi_max_substeps: int | None = expert(
+        None,
+        gt=0,
+        unset="no retry",
+        examples=[16],
+        description="Most steps a time step is cut in by the retry of `vi_retry`.",
+    )
+    ts_steps: int = expert(
+        4, gt=0, description='Steps each time step is cut in, with surface = "ts_vi_obstacle".'
+    )
+    ts_type: Literal["beuler", "cn", "theta", "bdf"] = expert(
+        "beuler",
+        description="Scheme in time of PETSc: backward Euler, Crank-Nicolson, theta, or backward "
+        "differences.",
+    )
+    snes_type: Literal["vinewtonrsls", "vinewtonssls"] = expert(
+        "vinewtonrsls",
+        description="Solver of a step under the bounds of the head: reduced space, or semismooth.",
+    )
+    newton_solve: NewtonSolve = expert(
+        NewtonSolve(), description="How the Newton solver moves, and what it tries when it stalls."
+    )
+    petsc: PetscSolve = dev(
+        PetscSolve(), description="The scales and the margins of the petsc engine."
+    )
+    time_limit: Duration | None = expert(
+        None,
+        gt=0,
+        unset="the seconds of the call",
+        examples=["2 h"],
+        description="Longest time one solve may take; never above the seconds of the call.",
     )
 
 
@@ -225,30 +281,32 @@ def well_flux_by_period(model: Model, nper: int, n: int) -> np.ndarray:
     return out
 
 
-def drain_by_period(model: Model, mesh: Mesh, nper: int) -> tuple[np.ndarray, np.ndarray]:
+def drain_by_period(
+    model: Model, mesh: Mesh, nper: int, bed_m: float
+) -> tuple[np.ndarray, np.ndarray]:
     """Drain conductance (nper, n) in m2/s, and per period whether the user set it.
 
     A cell without a row of the Drain boundary (a free stream cell) drains through K A / b,
-    with b the bed thickness of the derived rows. The ground is an outlet on every cell of
+    with b the bed thickness of the derived rows, `bed_m` when there is none. The ground is an outlet on every cell of
     this equation, so a drain cannot be kept to some cells: [model.drain] cells is refused.
     """
     k_area = mesh.K * mesh.area
     drain = next((b for b in model.boundaries if isinstance(b, Drain)), None)
     if drain is None:
-        return np.tile(k_area / SEEPAGE_BED_M, (nper, 1)), np.zeros(nper, dtype=bool)
+        return np.tile(k_area / bed_m, (nper, 1)), np.zeros(nper, dtype=bool)
     rows = np.atleast_2d(np.asarray(drain.conductance, dtype=float))
     starts = np.zeros(1) if drain.periods is None else np.asarray(drain.periods)
-    conductance = np.tile(k_area / _derived_bed(rows, k_area[drain.cells]), (nper, 1))
+    conductance = np.tile(k_area / _derived_bed(rows, k_area[drain.cells], bed_m), (nper, 1))
     open_top = np.zeros(nper, dtype=bool)
     for kper in range(nper):
         row = rows[np.searchsorted(starts, kper, side="right") - 1]
         conductance[kper, drain.cells] = row
-        open_top[kper] = _set_by_user(row, k_area[drain.cells])
+        open_top[kper] = _set_by_user(row, k_area[drain.cells], bed_m)
     return conductance, open_top
 
 
-def _derived_bed(rows: np.ndarray, k_area: np.ndarray) -> float:
-    """Bed thickness b (m) of the drain rows that hold K A / b, 1 m when none tells it.
+def _derived_bed(rows: np.ndarray, k_area: np.ndarray, bed_m: float) -> float:
+    """Bed thickness b (m) of the drain rows that hold K A / b, `bed_m` when none tells it.
 
     A row that varies between cells is derived: a configured conductance is one value.
     """
@@ -258,26 +316,26 @@ def _derived_bed(rows: np.ndarray, k_area: np.ndarray) -> float:
             beds = beds[np.isfinite(beds) & (beds > 0.0)]
             if beds.size:
                 return float(np.median(beds))
-    return SEEPAGE_BED_M
+    return bed_m
 
 
-def _set_by_user(conductance: np.ndarray, k_area: np.ndarray) -> bool:
+def _set_by_user(conductance: np.ndarray, k_area: np.ndarray, bed_m: float) -> bool:
     """True when a drain row is a conductance of [model] drain rather than K A / b.
 
     The Model keeps C only. A derived row has one bed thickness b = K A / C on every cell,
     a configured one has one C for all cells. Where K A is uniform the two only differ when
-    C is not K A / 1 m.
+    C is not K A / `bed_m`.
     """
     drains = conductance > 0.0  # a filled sink keeps a row with C = 0
-    derived = k_area / _derived_bed(conductance[None, :], k_area)
+    derived = k_area / _derived_bed(conductance[None, :], k_area, bed_m)
     return not np.allclose(conductance[drains], derived[drains], rtol=1.0e-9, atol=0.0)
 
 
-def forcing_of(model: Model, mesh: Mesh) -> Forcing:
+def forcing_of(model: Model, mesh: Mesh, bed_m: float) -> Forcing:
     """The forcing arrays of every period of the Model."""
     nper = int(model.time.ends.size)
     recharge = np.zeros((nper, mesh.n)) if model.recharge is None else model.recharge
-    drain, open_top = drain_by_period(model, mesh, nper)
+    drain, open_top = drain_by_period(model, mesh, nper, bed_m)
     return Forcing(
         recharge=np.asarray(recharge, dtype=float),
         wells=well_flux_by_period(model, nper, mesh.n),
@@ -327,7 +385,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     mesh = mesh_of(model)
     native = {
         "mesh": mesh,
-        "forcing": forcing_of(model, mesh),
+        "forcing": forcing_of(model, mesh, options.seepage_bed),
         "head0": initial_head(model, mesh),
         "lengths": lengths(model.time),
         "steady": np.asarray(model.time.steady, dtype=bool),
@@ -410,7 +468,7 @@ def _warn_of_dry_cells(nat: dict) -> None:
 def _steady_start(sim: Sim, engine) -> np.ndarray:
     """Equilibrium head (m) of the period-mean forcing of the run."""
     mesh, rt = sim.native["mesh"], sim.native["runtime"]
-    forcing = forcing_of(steady_forcing(sim.model), mesh)
+    forcing = forcing_of(steady_forcing(sim.model), mesh, sim.options.seepage_bed)
     step = step_of(forcing, 0, None, mesh.z_top, rt.radius)
     with sim.call.clock.span("steady_start"):
         result = engine(mesh, step, mesh.z_top, rt)
@@ -619,7 +677,9 @@ def _solve_dense(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> 
     return np.linalg.solve(_dense_matrix(triplets, rhs.size), rhs)
 
 
-def _solve_sparse(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> np.ndarray:
+def _solve_sparse(
+    triplets: tuple, rhs: np.ndarray, relative_residual: float, numbers: NewtonSolve
+) -> np.ndarray:
     """Sparse LU solve, with a fading diagonal shift when the Jacobian is singular."""
     from scipy import sparse
     from scipy.sparse import linalg
@@ -627,7 +687,7 @@ def _solve_sparse(triplets: tuple, rhs: np.ndarray, relative_residual: float) ->
     data, rows, cols = triplets
     matrix = sparse.csc_matrix((data, (rows, cols)), shape=(rhs.size, rhs.size))
     shift = 0.0
-    for _ in range(SPARSE_SHIFT_ATTEMPTS + 1):
+    for _ in range(numbers.shift_tries + 1):
         shifted = matrix + shift * sparse.eye(rhs.size, format="csc") if shift else matrix
         try:
             delta = np.asarray(linalg.spsolve(shifted, rhs)).reshape(-1)
@@ -635,12 +695,16 @@ def _solve_sparse(triplets: tuple, rhs: np.ndarray, relative_residual: float) ->
             delta = np.full(rhs.size, np.nan)
         if np.all(np.isfinite(delta)):
             return delta
-        shift = 10.0 * shift if shift else diagonal_shift(matrix.diagonal(), relative_residual)
+        if shift:
+            shift *= numbers.shift_growth
+        else:
+            shift = diagonal_shift(matrix.diagonal(), relative_residual, numbers)
     raise np.linalg.LinAlgError("singular sparse Jacobian")
 
 
 def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
     """Dense Newton, then Powell's hybrid method, then a continuation on the release depth."""
+    numbers = rt.options.newton_solve
 
     def dense_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
         return newton(
@@ -650,6 +714,7 @@ def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> Sol
             tol=rt.tol,
             max_iterations=rt.max_iterations,
             linear_solve=_solve_dense,
+            numbers=numbers,
             on_iteration=rt.on_iteration,
         )
 
@@ -660,7 +725,7 @@ def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> Sol
     hybrid = _engine_scipy(mesh, step, direct.head, rt)
     if hybrid.converged:
         return hybrid
-    return solve_with_continuation(dense_newton, mesh, step, head0, direct)
+    return solve_with_continuation(dense_newton, mesh, step, head0, direct, numbers.release_ladder)
 
 
 def _engine_scipy(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
@@ -672,7 +737,10 @@ def _engine_scipy(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> Sol
         head0,
         jac=lambda h: _dense_matrix(jacobian(mesh, step, h), mesh.n),
         method="hybr",
-        options={"xtol": rt.tol_state, "maxfev": 4 * rt.max_iterations * mesh.n},
+        options={
+            "xtol": rt.tol_state,
+            "maxfev": rt.options.newton_solve.hybrid_evaluations * rt.max_iterations * mesh.n,
+        },
     )
     asm = assemble(mesh, step, found.x)
     norm = float(np.abs(asm.solver_residual).max())
@@ -686,6 +754,7 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
     The line search reduces the Euclidean norm: on a large mesh the worst cell moves last,
     and the maximum norm would refuse good steps.
     """
+    numbers = rt.options.newton_solve
 
     def sparse_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
         return newton(
@@ -694,17 +763,20 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
             guess,
             tol=rt.tol,
             max_iterations=rt.max_iterations,
-            linear_solve=_solve_sparse,
+            linear_solve=functools.partial(_solve_sparse, numbers=numbers),
+            numbers=numbers,
             merit_order=2,
             on_iteration=rt.on_iteration,
         )
 
     # No trust region backs this engine, so a steady solve never starts on a kink.
-    guess = interiorize_initial_guess(mesh, head0) if step.dt is None else head0
+    guess = head0
+    if step.dt is None:
+        guess = interiorize_initial_guess(mesh, head0, numbers.kink_gap)
     direct = sparse_newton(mesh, step, guess)
     if direct.converged:
         return direct
-    return solve_with_continuation(sparse_newton, mesh, step, guess, direct)
+    return solve_with_continuation(sparse_newton, mesh, step, guess, direct, numbers.release_ladder)
 
 
 # -- what the options choose, and the refusals ----------------------------------------------
@@ -714,7 +786,7 @@ def engine_name(options: Options, n: int) -> str:
     """The engine of a mesh of `n` cells."""
     if options.engine != "auto":
         return options.engine
-    return "local" if n <= DENSE_ENGINE_MAX_CELLS else "scipy_sparse"
+    return "local" if n <= options.dense_cells else "scipy_sparse"
 
 
 def surface_name(options: Options, engine: str) -> str:
@@ -726,14 +798,14 @@ def surface_name(options: Options, engine: str) -> str:
 
 def runtime_of(options: Options, engine: str) -> Runtime:
     """The settings of one run, engine defaults filled in."""
-    iterations = (
-        MAX_ITERATIONS_SPARSE if engine in ("scipy_sparse", "petsc") else MAX_ITERATIONS_DENSE
-    )
+    numbers = options.newton_solve
+    sparse = engine in ("scipy_sparse", "petsc")
+    iterations = numbers.sparse_iterations if sparse else numbers.dense_iterations
     return Runtime(
         engine=engine,
         surface=surface_name(options, engine),
-        tol=options.tolerance_flux or TOL_RESIDUAL_M3_S,
-        tol_state=options.tolerance_head or TOL_STATE_M,
+        tol=options.tolerance_flux,
+        tol_state=options.tolerance_head,
         max_iterations=options.max_iterations or iterations,
         radius=options.release_depth,
         options=options,
@@ -762,8 +834,8 @@ def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
             "boussinesq takes equal steps; give every period a tsmult of 1",
         ),
         (
-            engine in ("local", "scipy") and n > DENSE_ENGINE_MAX_CELLS,
-            f"engine='{engine}' is dense, at most {DENSE_ENGINE_MAX_CELLS} cells and the mesh "
+            engine in ("local", "scipy") and n > options.dense_cells,
+            f"engine='{engine}' is dense, at most {options.dense_cells} cells (dense_cells) and the mesh "
             f"has {n}; use 'auto' or 'scipy_sparse'",
         ),
     )

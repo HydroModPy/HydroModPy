@@ -12,7 +12,7 @@ from matplotlib.figure import Figure
 from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.errors import DisplayError
 from hydromodpy.fields import FIELDS, SERIES
-from hydromodpy.figures import FIGURES
+from hydromodpy.figures import FIGURES, theme
 from hydromodpy.figures.quantities import SHOWN, shown
 from hydromodpy.figures.request import options_class, options_of, subject_of, write
 
@@ -83,3 +83,22 @@ def test_a_figure_is_saved_in_each_format(tmp_path):
     files = write(Figure(), tmp_path / "figures" / "one", ("png", "svg", "pdf"))
     assert [f.name for f in files] == ["one.png", "one.svg", "one.pdf"]
     assert all(f.stat().st_size > 0 for f in files)
+
+
+def test_the_style_of_the_project_is_checked_by_name():
+    asked = FiguresOptions(style={"colours": {"simulated": "teal"}, "print_dpi": 600})
+    assert asked.style.colours.simulated == "teal"
+    with pytest.raises(ValueError, match="simulted"):
+        FiguresOptions(style={"colours": {"simulted": "teal"}})
+    with pytest.raises(ValueError, match="'tael' is not a colour"):
+        FiguresOptions(style={"colours": {"simulated": "tael"}})
+
+
+def test_a_figure_is_drawn_with_the_style_it_gets_and_not_as_an_option():
+    assert "style" not in options_class("hydrograph").model_fields
+    style = FiguresOptions(style={"screen_dpi": 90, "single_width": 60}).style
+    figure, _ = theme.new_figure("single", 1.0, style=style)
+    assert figure.dpi == 90
+    assert figure.get_size_inches()[0] == pytest.approx(60 / 25.4)
+    assert theme.style_of(figure) == style
+    assert theme.style_of(Figure()) == theme.Style()

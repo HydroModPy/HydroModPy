@@ -18,7 +18,9 @@ from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
+from hydromodpy.options import user
 
+from . import http
 from .hydrography import LAMBERT93, answer, wfs_pages
 from .source import (
     CrsOptions,
@@ -33,12 +35,9 @@ from .source import (
 
 VARIABLE: Final = "crossings"
 KINDS: Final = ("road", "railway", "bridge", "weir", "dam", "other")
-BDTOPO_URL: Final = "https://data.geopf.fr/wfs/ows"
 ROAD_LAYER: Final = "BDTOPO_V3:troncon_de_route"
 RAILWAY_LAYER: Final = "BDTOPO_V3:troncon_de_voie_ferree"
-ROE_URL: Final = "https://services.sandre.eaufrance.fr/geo/obs"
 ROE_LAYER: Final = "sa:ObstEcoul_FXX"
-_TIMEOUT_S: Final = 120.0
 _NOT_A_STRUCTURE: Final = ("escalier", "bac ")
 """Road `nature` prefixes (lower case) that lay nothing across a channel."""
 _ROAD_NAMES: Final = (
@@ -66,7 +65,10 @@ class CrossingsFile(CrsOptions):
     """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="File or folder. Relative to the project file, or data:<path>.")
+    path: Path = Field(
+        examples=["data:crossings/structures.gpkg"],
+        description="File or folder, relative to the project file, or data:<path>.",
+    )
 
 
 class CrossingsUrl(UrlOptions, CrsOptions):
@@ -96,8 +98,17 @@ class CrossingsData(DataSection):
     """[data.crossings]: the sources of the structures laid across the channels."""
 
     variable: ClassVar[str] = "crossings"
-    sources: list[CrossingsSource] = Field(min_length=1, description="At least one source.")
-    mask: Path | None = Field(None, description="Mask whose box the services are asked over.")
+    sources: list[CrossingsSource] = Field(
+        min_length=1,
+        examples=[[{"source": "bdtopo"}, {"source": "roe"}]],
+        description="Where the roads, railways, bridges, weirs and dams come from.",
+    )
+    mask: Path | None = user(
+        None,
+        unset="the watershed",
+        examples=["data:masks/area.gpkg"],
+        description="Polygon or raster whose box the services are asked over.",
+    )
 
 
 def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs: str):
@@ -241,6 +252,7 @@ def _first_text(props: dict, keys: tuple[str, ...]) -> str:
 
 def _bdtopo_records(call: Call, box, page_size: int):
     """The roads then the railways touching `box` as records, EPSG:2154."""
+    network = http.network_of(call)
     geometry: list = []
     kind: list = []
     name: list = []
@@ -250,7 +262,7 @@ def _bdtopo_records(call: Call, box, page_size: int):
     ):
         pages = wfs_pages(
             call,
-            BDTOPO_URL,
+            network.addresses.geoplateforme_wfs,
             typename,
             box,
             page_size=page_size,
@@ -258,7 +270,7 @@ def _bdtopo_records(call: Call, box, page_size: int):
             parse_page=lambda body: list(json.loads(body).get("features", [])),
             identify=lambda feature: feature.get("id"),
             label="WFS",
-            timeout=_TIMEOUT_S,
+            timeout=network.crossing_time_limit,
             output_format="application/json",
             properties=_PROPERTIES[typename],
         )
@@ -331,9 +343,10 @@ def _roe_records(call: Call, box, page_size: int):
     kind: list = []
     name: list = []
     drop: list = []
+    network = http.network_of(call)
     pages = wfs_pages(
         call,
-        ROE_URL,
+        network.addresses.sandre_obstacles,
         ROE_LAYER,
         box,
         page_size=page_size,
@@ -341,7 +354,7 @@ def _roe_records(call: Call, box, page_size: int):
         parse_page=_roe_page,
         identify=lambda row: row["id"],
         label="WFS",
-        timeout=_TIMEOUT_S,
+        timeout=network.crossing_time_limit,
     )
     for page in pages:
         for row in page:

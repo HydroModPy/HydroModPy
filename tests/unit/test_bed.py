@@ -21,7 +21,6 @@ from shapely.geometry import Point, box
 
 from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.bed import (
-    WINDOW_MARGIN_M,
     Barrier,
     Bed,
     ConfluenceBlock,
@@ -349,7 +348,7 @@ def test_the_domain_window_keeps_the_bounds_plus_the_margin(bounds, margin, kept
     assert bool(window[500, 450]) is (kept > 0)
     assert not window[0, 0]
     assert channel.all()  # the input is left alone
-    assert WINDOW_MARGIN_M == 2000.0
+    assert Bed().window_margin == 2000.0
 
 
 # The fit on a raster column and a raster valley.

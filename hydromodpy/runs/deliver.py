@@ -34,14 +34,14 @@ CREDENTIALS = Path("~/.config/hydromodpy/credentials.toml")
 """Where the passwords are, outside every project."""
 
 PUBLISHED, PUBLISHED_SCHEMA = "published.jsonl", "hydromodpy.published"
-DELIVERY_ATTEMPTS = 3  # tries of one file before the delivery is refused
-RETRY_DELAYS_S = (1.0, 2.0)  # the waits after the failed tries but the last
 PART = ".part"  # the suffix of a name while its bytes are still being pushed
 CREDENTIAL_SCHEMES = frozenset({"ftp", "ftps", "sftp", "http", "https"})
 
 
 class HostBlock(Options):
     """One `[[host]]` block of the credentials file: who reaches one address prefix, and how."""
+
+    choices = ({"password": (), "password_file": ()},)
 
     prefix: str
     user: str = ""
@@ -52,11 +52,10 @@ class HostBlock(Options):
 
     @model_validator(mode="after")
     def _checked(self) -> HostBlock:
+        """`key_file` and `host_fingerprint` need an address in sftp://"""
         scheme = urlsplit(self.prefix).scheme.lower()
         if scheme not in CREDENTIAL_SCHEMES:
             raise ValueError(f"no scheme in the prefix {self.prefix!r}")
-        if self.password is not None and self.password_file is not None:
-            raise ValueError("password and password_file together in one block")
         if (self.key_file or self.host_fingerprint) and scheme != "sftp":
             raise ValueError("key_file or host_fingerprint need an sftp:// prefix")
         return self
@@ -88,8 +87,13 @@ def deliver(
     credentials: Path | str = CREDENTIALS,
     *,
     call: Call | None = None,
+    tries: int = 3,
+    wait_s: float = 1.0,
 ) -> list[str]:
-    """Send files to a local folder or an `ftp://`, `ftps://` or `sftp://` address, and give the address each file landed on."""
+    """Send files to a local folder or an `ftp://`, `ftps://` or `sftp://` address, and give the address each file landed on.
+
+    A file that fails is sent again, `tries` times in all, after `wait_s`, then twice as long.
+    """
     url = without_password(os.fspath(url))
     scheme = urlsplit(url).scheme.lower()
     if scheme not in SCHEMES:
@@ -109,7 +113,9 @@ def deliver(
         credential = credential_for(url, credentials, call)
         dests = [f"{url.rstrip('/')}/{name}" for _, name in files]
     for (local, name), dest in zip(files, dests, strict=True):
-        _record(files[0][0], name, url, local, _push(scheme, local, dest, credential))
+        _record(
+            files[0][0], name, url, local, _push(scheme, local, dest, credential, tries, wait_s)
+        )
     return dests
 
 
@@ -127,9 +133,11 @@ def _files_of(paths: Path | str | Iterable) -> list[tuple[Path, str]]:
     return out
 
 
-def _push(scheme: str, local: Path, dest: str, credential: HostBlock | None) -> int:
+def _push(
+    scheme: str, local: Path, dest: str, credential: HostBlock | None, tries: int, wait_s: float
+) -> int:
     last: BaseException | None = None
-    for attempt in range(DELIVERY_ATTEMPTS):
+    for attempt in range(tries):
         try:
             size = SCHEMES[scheme](local, dest, credential)
             if size == local.stat().st_size:
@@ -138,9 +146,9 @@ def _push(scheme: str, local: Path, dest: str, credential: HostBlock | None) -> 
             last = DataError(msg, code="E205")
         except (OSError, ftplib.Error, DataError) as error:
             last = error
-        if attempt < DELIVERY_ATTEMPTS - 1:
-            time.sleep(RETRY_DELAYS_S[attempt])
-    msg = f"delivery of {local.name} to {dest} failed after {DELIVERY_ATTEMPTS} attempts: {last}"
+        if attempt < tries - 1:
+            time.sleep(wait_s * 2**attempt)
+    msg = f"delivery of {local.name} to {dest} failed after {tries} attempts: {last}"
     raise DataError(msg, code="E205")
 
 

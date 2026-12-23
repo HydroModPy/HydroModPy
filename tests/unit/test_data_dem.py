@@ -413,6 +413,13 @@ def test_an_rge_alti_cache_hit_keeps_the_warning_and_another_mask_rule_rebuilds(
     cache.write_sidecar(row.path, older)
     dem.dem_rgealti(dem.DemRgeAlti(), request, call)
     assert len(drawn) == 2
+    # other mask numbers build another raster under another name, and both stay cached
+    wider = dem.DemRgeAlti(water_mask={"blend_reach": 5})
+    other = dem.dem_rgealti(wider, request, call)
+    assert len(drawn) == 3 and other.files != built.files
+    assert dem.dem_rgealti(wider, request, call).files == other.files
+    assert dem.dem_rgealti(dem.DemRgeAlti(), request, call).files == built.files
+    assert len(drawn) == 3
 
 
 def test_a_second_dem_source_is_refused():

@@ -27,35 +27,11 @@ from hydromodpy.mesh.quality import DECLARATIONS
 from hydromodpy.model.barriers import Barrier, barrier_line, barrier_of_faces, vertex_stations
 from hydromodpy.model.column import Column
 from hydromodpy.model.lake_cells import downstream_of_wall
-from hydromodpy.model.lakes import CutoffWallOptions, Lake, LakeOptions
+from hydromodpy.model.lakes import CutoffWallOptions, DamAxis, Lake, LakeOptions, WallLaying
 
 if TYPE_CHECKING:
     from shapely.geometry import LineString
     from shapely.geometry.base import BaseGeometry
-
-_STATIONS = 2000
-"""Trace samples used to find the shore section the trace faces."""
-
-_MIN_STEP_M = 0.05
-"""Finest sample spacing along the trace, in m."""
-
-_FACING_ANGLE_DEG = 45.0
-"""A shore point faces the trace when reached within this angle of the trace normal."""
-
-DAM_PROBE_BACKSET_M = 15.0
-"""How far back from the shore point the dam-axis probe is anchored along the outlet
-direction, in m: far enough to sit inside the reservoir, not on the bank."""
-
-DAM_AXIS_EXTEND = 1.12
-"""Fraction the dam axis is extended past both banks, so the chord crosses the whole
-footprint instead of ending on the shore."""
-
-DAM_PROBE_HALF_LENGTH_M = 8000.0
-"""Half length of the cross-footprint probe, in m: long enough to cross any reservoir."""
-
-SEAL_SEARCH_REACH_FACES = 3.0
-"""How many face lengths past the wall the leak walk explores, in face lengths: the
-seepage path around a dam end is a few cells long."""
 
 
 @dataclass(frozen=True)
@@ -93,7 +69,10 @@ class LakeMeshLines:
 
 
 def snap_wall_to_shore(
-    lake_polygon: BaseGeometry, trace: LineString, tolerance: float
+    lake_polygon: BaseGeometry,
+    trace: LineString,
+    tolerance: float,
+    laying: WallLaying = WallLaying(),
 ) -> SnappedWall:
     """Move the part of `trace` facing the lake onto the shore it faces.
 
@@ -116,7 +95,7 @@ def snap_wall_to_shore(
     lake, cut_area = _cut_along_trace(lake, trace)
     parts[nearest] = lake
     polygon = parts[0] if len(parts) == 1 else MultiPolygon(parts)
-    line, shore = _laid_on_shore(orient(lake, sign=1.0).exterior, trace, tolerance)
+    line, shore = _laid_on_shore(orient(lake, sign=1.0).exterior, trace, tolerance, laying)
     return SnappedWall(line=line, shore=shore, polygon=polygon, gap_m=gap, cut_area_m2=cut_area)
 
 
@@ -135,14 +114,14 @@ def _cut_along_trace(lake: BaseGeometry, trace: LineString) -> tuple[BaseGeometr
 
 
 def _laid_on_shore(
-    ring: LineString, trace: LineString, tolerance: float
+    ring: LineString, trace: LineString, tolerance: float, laying: WallLaying
 ) -> tuple[LineString, LineString]:
     """The wall through the shore section the trace faces, and that section."""
     import shapely
     from shapely.geometry import LineString
     from shapely.ops import nearest_points, substring
 
-    step = max(trace.length / _STATIONS, _MIN_STEP_M)
+    step = max(trace.length / laying.trace_points, laying.finest_step)
     closest = nearest_points(trace, ring)[0]
     touching = shapely.get_coordinates(trace.intersection(ring))
     samples = shapely.points(
@@ -151,7 +130,7 @@ def _laid_on_shore(
         )
     )
     on_ring = shapely.line_locate_point(ring, samples)
-    facing = _facing(trace, samples, ring, on_ring, tolerance)
+    facing = _facing(trace, samples, ring, on_ring, tolerance, laying)
     if not facing.any():
         raise ValueError(
             f"the trace faces no lake shore within snap_tolerance = {tolerance:g} m; "
@@ -177,22 +156,27 @@ def _laid_on_shore(
 
 
 def _facing(
-    trace: LineString, samples, ring: LineString, on_ring: np.ndarray, tolerance: float
+    trace: LineString,
+    samples,
+    ring: LineString,
+    on_ring: np.ndarray,
+    tolerance: float,
+    laying: WallLaying,
 ) -> np.ndarray:
-    """Whether each trace sample faces its nearest shore point within the facing angle."""
+    """Whether each trace sample faces its nearest shore point, within `facing_angle`."""
     import shapely
 
     xy = shapely.get_coordinates(samples)
     offset = shapely.get_coordinates(shapely.line_interpolate_point(ring, on_ring)) - xy
     reach = np.hypot(*offset.T)
     along = shapely.line_locate_point(trace, samples)
-    step = 1.0e-6 * max(trace.length, 1.0)
+    step = laying.direction_step * max(trace.length, 1.0)
     before = shapely.line_interpolate_point(trace, np.maximum(along - step, 0.0))
     after = shapely.line_interpolate_point(trace, np.minimum(along + step, trace.length))
     tangent = shapely.get_coordinates(after) - shapely.get_coordinates(before)
     tangent /= np.hypot(*tangent.T)[:, None]
     oblique = np.abs(np.sum(offset * tangent, axis=1))
-    square = oblique <= np.sin(np.radians(_FACING_ANGLE_DEG)) * reach + 1.0e-9
+    square = oblique <= np.sin(np.radians(laying.facing_angle)) * reach + 1.0e-9
     return (reach <= tolerance + 1.0e-9) & square
 
 
@@ -230,14 +214,12 @@ def _without_repeats(coords: list) -> list[tuple[float, float]]:
 def auto_dam_axis(
     polygon: BaseGeometry,
     outlet_xy: tuple[float, float],
-    *,
-    width_probe: float = DAM_PROBE_BACKSET_M,
-    extend: float = DAM_AXIS_EXTEND,
+    axis: DamAxis = DamAxis(),
 ) -> LineString:
     """The dam axis at the footprint point nearest the catchment outlet.
 
     The axis is the chord of the footprint through that point, perpendicular to the
-    outlet direction, extended by `extend` so it crosses both banks.
+    outlet direction, made `extension` times longer so it crosses both banks.
     """
     from shapely.geometry import LineString, Point
     from shapely.ops import nearest_points
@@ -250,10 +232,9 @@ def auto_dam_axis(
     norm = float(np.hypot(*u)) or 1.0
     u /= norm
     n = np.array([-u[1], u[0]])
-    anchor = np.array([spill.x, spill.y]) - u * float(width_probe)
-    probe = LineString(
-        [tuple(anchor - n * DAM_PROBE_HALF_LENGTH_M), tuple(anchor + n * DAM_PROBE_HALF_LENGTH_M)]
-    )
+    anchor = np.array([spill.x, spill.y]) - u * axis.setback
+    reach = n * axis.half_length
+    probe = LineString([tuple(anchor - reach), tuple(anchor + reach)])
     inter = probe.intersection(polygon)
     segments = [inter] if inter.geom_type == "LineString" else list(getattr(inter, "geoms", []))
     segments = [s for s in segments if s.geom_type == "LineString" and not s.is_empty]
@@ -265,7 +246,7 @@ def auto_dam_axis(
     seg = min(segments, key=lambda s: s.distance(Point(*anchor)))
     axis_dir = np.array(seg.coords[-1]) - np.array(seg.coords[0])
     axis_dir /= float(np.hypot(*axis_dir)) or 1.0
-    half = axis_dir * (seg.length / 2.0) * float(extend)
+    half = axis_dir * (seg.length / 2.0) * axis.extension
     center = np.array([spill.x, spill.y])
     return LineString([tuple(center - half), tuple(center + half)])
 
@@ -292,13 +273,13 @@ def resolve_wall(
                 f"{where} auto = true needs [site] outlet; give an explicit line instead.",
                 code="E101",
             )
-        trace = auto_dam_axis(polygon, outlet_xy)
+        trace = auto_dam_axis(polygon, outlet_xy, options.dam_axis)
     else:
         trace = barrier_line(options, folder, where=where, crs=crs)
     if polygon is None:
         return WallLine(trace=trace, line=trace, shore=LineString(), polygon=None, options=options)
     try:
-        wall = snap_wall_to_shore(polygon, trace, float(options.snap_tolerance))
+        wall = snap_wall_to_shore(polygon, trace, float(options.snap_tolerance), options.laying)
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}.", code="E101") from exc
     return WallLine(
@@ -348,7 +329,9 @@ def mesh_lines(
     )
 
 
-def lake_shore_faces(grid: Grid, line: LineString, lake_cells: np.ndarray) -> np.ndarray:
+def lake_shore_faces(
+    grid: Grid, line: LineString, lake_cells: np.ndarray, laying: WallLaying = WallLaying()
+) -> np.ndarray:
     """Interior edge ids between a lake cell and a cell downstream of the wall."""
     geo = geometry(grid)
     lake = np.zeros(geo.n_cells, dtype=bool)
@@ -359,11 +342,15 @@ def lake_shore_faces(grid: Grid, line: LineString, lake_cells: np.ndarray) -> np
     second_in = np.where(interior, lake[np.maximum(pairs[:, 1], 0)], False)
     shore = np.flatnonzero(interior & (first_in != second_in))
     outer = np.where(first_in[shore], pairs[shore, 1], pairs[shore, 0])
-    return shore[downstream_of_wall(line, np.asarray(grid.centres, dtype=float)[outer])]
+    return shore[downstream_of_wall(line, np.asarray(grid.centres, dtype=float)[outer], laying)]
 
 
 def cutoff_wall_faces(
-    grid: Grid, line: LineString, lake_cells: np.ndarray, trace: LineString | None = None
+    grid: Grid,
+    line: LineString,
+    lake_cells: np.ndarray,
+    trace: LineString | None = None,
+    laying: WallLaying = WallLaying(),
 ) -> list[BarrierFace]:
     """The faces of a lake wall: its shore faces plus the faces its line crosses, along `trace`."""
     import shapely
@@ -373,7 +360,8 @@ def cutoff_wall_faces(
     lake[np.asarray(lake_cells, dtype=np.int64)] = True
     exact = bool(DECLARATIONS.get(grid.engine, {}).get("exact_faces", False))
     rows = np.union1d(
-        lake_shore_faces(grid, line, lake_cells), barrier_edges(grid, line, exact_faces=exact)
+        lake_shore_faces(grid, line, lake_cells, laying),
+        barrier_edges(grid, line, exact_faces=exact),
     )
     pairs = geo.edge_cells[rows]
     rows = rows[~(lake[pairs[:, 0]] & lake[pairs[:, 1]])]
@@ -396,10 +384,15 @@ def cutoff_wall_faces(
 
 
 def sealed_pairs(
-    grid: Grid, line: LineString, lake_cells: np.ndarray, trace: LineString | None = None
+    grid: Grid,
+    line: LineString,
+    lake_cells: np.ndarray,
+    trace: LineString | None = None,
+    laying: WallLaying = WallLaying(),
 ) -> set[tuple[int, int]]:
     """The (cell_a, cell_b) pairs a lake wall bars; the LAK seal and the HFB close the same faces."""
-    return {(face.cell_a, face.cell_b) for face in cutoff_wall_faces(grid, line, lake_cells, trace)}
+    faces = cutoff_wall_faces(grid, line, lake_cells, trace, laying)
+    return {(face.cell_a, face.cell_b) for face in faces}
 
 
 def wall_rows(
@@ -416,7 +409,8 @@ def wall_rows(
     footprint = shapely.union_all(cell_polygons(grid.vertices, grid.cells))
     out: list[Barrier] = []
     for lake_id, wall in walls.items():
-        faces = cutoff_wall_faces(grid, wall.line, cells_by_lake.get(lake_id, ()), wall.trace)
+        cells = cells_by_lake.get(lake_id, ())
+        faces = cutoff_wall_faces(grid, wall.line, cells, wall.trace, wall.options.laying)
         if not faces:
             raise ConfigError(
                 f"lake '{lake_id}' cutoff wall: the trace crosses no interior mesh face; "
@@ -443,6 +437,7 @@ def wall_leaks(
     barred: Sequence[BarrierFace],
     *,
     reach: float,
+    laying: WallLaying,
 ) -> np.ndarray:
     """Lake-side cells the downstream side reaches without crossing a barred face."""
     import shapely
@@ -457,7 +452,7 @@ def wall_leaks(
     walk = (shapely.distance(centres, line) <= reach) & (along > tip) & (along < line.length - tip)
     lake = np.zeros(n_cells, dtype=bool)
     lake[np.asarray(lake_cells, dtype=np.int64)] = True
-    downstream = downstream_of_wall(line, np.asarray(grid.centres, dtype=float)) & ~lake
+    downstream = downstream_of_wall(line, np.asarray(grid.centres, dtype=float), laying) & ~lake
     pairs = geo.edge_cells[geo.edge_cells[:, 1] >= 0]
     keys = pairs[:, 0] * n_cells + pairs[:, 1]
     closed = np.array([face.cell_a * n_cells + face.cell_b for face in barred], dtype=np.int64)
@@ -510,13 +505,15 @@ def _wall_openings(
     from hydromodpy.model.barriers import barrier_band, face_layers
 
     line = wall.line
-    faces = cutoff_wall_faces(grid, line, cells, wall.trace)
-    reach = SEAL_SEARCH_REACH_FACES * max((face.length for face in faces), default=0.0)
-    leaks = wall_leaks(grid, line, cells, faces, reach=reach).size
+    laying = wall.options.laying
+    faces = cutoff_wall_faces(grid, line, cells, wall.trace, laying)
+    reach = laying.leak_reach * max((face.length for face in faces), default=0.0)
+    leaks = wall_leaks(grid, line, cells, faces, reach=reach, laying=laying).size
     geo = geometry(grid)
     lake_mask = np.zeros(geo.n_cells, dtype=bool)
     lake_mask[cells] = True
-    shore = {tuple(pair) for pair in geo.edge_cells[lake_shore_faces(grid, line, cells)].tolist()}
+    on_shore = lake_shore_faces(grid, line, cells, laying)
+    shore = {tuple(pair) for pair in geo.edge_cells[on_shore].tolist()}
     downstream = {b if lake_mask[a] else a for a, b in shore}
     connected = {
         int(c) for c, k in zip(lake.conn_cell, lake.conn_kind, strict=True) if k == "HORIZONTAL"
@@ -565,5 +562,6 @@ def _cells_between(
     loose = pairs[on_shore & ~lake_mask[pairs[:, 0]] & ~lake_mask[pairs[:, 1]]].reshape(-1)
     if not loose.size:
         return 0
-    upstream = ~downstream_of_wall(line, np.asarray(grid.centres, dtype=float)[loose])
+    centres = np.asarray(grid.centres, dtype=float)
+    upstream = ~downstream_of_wall(line, centres[loose], wall.options.laying)
     return int(np.unique(loose[upstream]).size)

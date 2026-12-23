@@ -69,6 +69,8 @@ def test_the_same_project_is_not_solved_twice(scratch):
     first = run(small(scratch))
     assert run(small(scratch)).run_id == first.run_id
     assert run(small(scratch, 'study.title="Other words, same water"')).run_id == first.run_id
+    slower = small(scratch, "data.network.retries=9", "data.network.river_time_limit=900")
+    assert run(slower).run_id == first.run_id  # the network changes no number
     assert run(small(scratch), force=True).name == "small_v2"
     assert run(small(scratch, "model.K=2e-4")).name == "small_v3"
 

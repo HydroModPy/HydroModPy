@@ -13,7 +13,7 @@ from pydantic import Field, field_validator, model_validator
 from hydromodpy.model.barriers import Conductivity
 from hydromodpy.model.boundaries import check_series
 from hydromodpy.model.dated import RateSeries, Series
-from hydromodpy.options import Options
+from hydromodpy.options import Numbers, Options, dev, expert, needs, needs_one, refuses, user
 from hydromodpy.units import Length, read_si
 
 STREAM_FORCINGS = {
@@ -44,45 +44,83 @@ class ReachWidth(Options):
 
     shorthand = "value"
     choices = ({"value": (), "by_order": (), "coef": ("exp",)},)
+    ties = (needs_one(None, "value", "by_order", "coef"), needs("exp", "coef"))
 
-    value: Length | None = Field(None, gt=0.0, description="Uniform channel width, m.")
-    by_order: dict[Annotated[int, Field(ge=1)], Annotated[Length, Field(gt=0.0)]] | None = Field(
-        None, min_length=1, description="Channel width per Strahler order, m."
+    value: Length | None = user(
+        None,
+        gt=0.0,
+        unset="the width follows by_order or coef",
+        examples=["2 m"],
+        description="One width for every reach.",
     )
-    coef: float | None = Field(None, gt=0.0, description="Width of a reach draining 1 km2, m.")
-    exp: float = Field(0.5, description="Exponent of the drained area in km2.")
-
-    @model_validator(mode="after")
-    def _one_law(self) -> ReachWidth:
-        if self.value is None and self.by_order is None and self.coef is None:
-            raise ValueError("give a width, by_order, or coef")
-        if "exp" in self.model_fields_set and self.coef is None:
-            raise ValueError("exp goes with coef")
-        return self
+    by_order: dict[Annotated[int, Field(ge=1)], Annotated[Length, Field(gt=0.0)]] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the width follows value or coef",
+        examples=[{1: 0.5, 2: 1.0, 3: 2.0}],
+        description="Width of the reaches of each Strahler order. An order that is not written "
+        "takes the width of the order below it.",
+    )
+    coef: float | None = user(
+        None,
+        gt=0.0,
+        unit="m",
+        unset="the width follows value or by_order",
+        examples=[1.2],
+        description="Width of a reach that drains 1 km2, in the law coef * area ^ exp.",
+    )
+    exp: float = user(
+        0.5,
+        unit="-",
+        description="Exponent of the drained area (km2) in the law coef * area ^ exp. At 0.5 the "
+        "width doubles when the area is four times larger.",
+    )
 
 
 class ReachOptions(Options):
     """One explicit reach of `[model.streams.<name>.reaches]`."""
 
-    cell: tuple[int, int] | None = Field(
-        None, description="Regular-grid cell [row, col]; unset = routing only."
-    )
-    layer: int = Field(0, ge=0, description="0-based layer of cell.")
-    length: Length = Field(gt=0.0, description="Channel length along the reach, m.")
-    width: Length = Field(gt=0.0, description="Channel width, m.")
-    slope: float = Field(gt=0.0, description="Streambed slope, m/m.")
-    top: Length = Field(description="Streambed top altitude, m.")
-    upstream: list[int] = Field(default_factory=list, description="1-based ids of feeding reaches.")
-    downstream: list[int] = Field(default_factory=list, description="1-based ids of fed reaches.")
-    upstream_fraction: float = Field(
-        1.0, ge=0.0, le=1.0, description="Share of upstream flow received, 0 to 1."
-    )
+    ties = (needs("layer", "cell"),)
 
-    @model_validator(mode="after")
-    def _layer_needs_cell(self) -> ReachOptions:
-        if "layer" in self.model_fields_set and self.cell is None:
-            raise ValueError("layer goes with cell")
-        return self
+    cell: tuple[int, int] | None = user(
+        None,
+        unset="the reach carries water and exchanges none with the aquifer",
+        examples=[[4, 12]],
+        description="Cell [row, col] under the reach, counted from 0, on a regular mesh.",
+    )
+    layer: int = user(
+        0, ge=0, unit="layers", description="Layer the reach exchanges with, counted from 0."
+    )
+    length: Length = user(
+        gt=0.0, examples=["120 m"], description="Length of the channel along the reach."
+    )
+    width: Length = user(
+        gt=0.0, examples=["2 m"], description="Width of the channel across the flow."
+    )
+    slope: float = user(
+        gt=0.0, unit="m/m", examples=[0.005], description="Slope of the bed along the reach."
+    )
+    top: Length = user(examples=[78.4], description="Altitude of the top of the streambed.")
+    upstream: list[int] = user(
+        default_factory=list,
+        examples=[[1, 2]],
+        description="Numbers of the reaches that flow into this one. The first reach of the list "
+        "is 1.",
+    )
+    downstream: list[int] = user(
+        default_factory=list,
+        examples=[[4]],
+        description="Numbers of the reaches this one flows into.",
+    )
+    upstream_fraction: float = user(
+        1.0,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="Share of the outflow of the reach above that comes into this one, where the "
+        "stream splits.",
+    )
 
 
 class DiversionOptions(Options):
@@ -91,100 +129,235 @@ class DiversionOptions(Options):
     Give the target reach `upstream_fraction = 0` when it receives only diverted water.
     """
 
-    reach: int = Field(ge=1, description="1-based id of the reach the diversion leaves.")
-    to_reach: int = Field(ge=1, description="1-based id of the receiving downstream reach.")
-    rule: Literal["fraction", "excess", "threshold", "upto"] = Field(
-        "fraction", description="Split rule: share of the outflow, excess, threshold or cap."
+    reach: int = user(
+        ge=1, examples=[3], description="Number of the reach the water is taken from."
     )
-    value: Series | None = Field(
-        None, description="Per-period share in [0, 1] for fraction, else discharge in m3/s."
+    to_reach: int = user(
+        ge=1, examples=[5], description="Number of the downstream reach that receives the water."
+    )
+    rule: Literal["fraction", "excess", "threshold", "upto"] = user(
+        "fraction",
+        description="What is taken: a share of the outflow (fraction), the part above a flow "
+        "(excess), all of a flow when it is there (threshold), or the outflow up to a cap (upto).",
+    )
+    value: Series | None = user(
+        None,
+        unit="- or m3/s",
+        unset="nothing is taken",
+        examples=[0.3, "0.05 m3/s"],
+        description="Amount the rule reads: a share between 0 and 1 for fraction, a discharge for "
+        "the others.",
     )
 
     @model_validator(mode="after")
     def _value_of_its_rule(self) -> DiversionOptions:
+        """value is a share for the rule fraction, and a discharge for the others."""
         if self.value is not None:
             check_series(self.value, "fraction" if self.rule == "fraction" else "discharge")
         return self
 
 
+class ReachTolerances(Numbers):
+    """[model.streams.<name>.tolerances] what is too small to count in a network."""
+
+    shortest_piece: Length = dev(
+        1e-6,
+        ge=0.0,
+        description="Least length of stream inside a cell for a reach. A shorter one only touches "
+        "the corner of the cell.",
+    )
+    split_sum: float = dev(
+        1e-6,
+        ge=0.0,
+        lt=1.0,
+        unit="-",
+        description="Where a reach splits, difference allowed between 1 and the sum of the "
+        "upstream_fraction of the reaches below.",
+    )
+    longest_gap: int = dev(
+        2000,
+        ge=1,
+        unit="cells",
+        description="Cells of the DEM walked down below a reach to find the next one. A reach that "
+        "finds none ends there, with nothing downstream.",
+    )
+
+
 class ReachNetworkOptions(Options):
     """[model.streams.<name>] one stream network, traced from the DEM or explicit."""
 
-    min_reach_length: Length = Field(0.0, ge=0.0, description="Prune reaches shorter than this, m.")
-    manning: float = Field(0.035, gt=0.0, description="Manning roughness n, s/m^(1/3).")
-    bed_K: Conductivity = Field(
-        1e-6, ge=0.0, description="Streambed hydraulic conductivity, m/s; 0 is pure routing."
+    ties = (
+        needs("rectify_on_mesh", "connected_to_aquifer"),
+        refuses("rectify_on_mesh", "reaches", why="which are not traced"),
+        needs("diversions", "reaches", why="because a traced reach has no number to write"),
     )
-    bed_thickness: Length = Field(1.0, gt=0.0, description="Streambed thickness, m.")
-    min_slope: float = Field(1e-4, gt=0.0, description="Smallest bed slope, m/m.")
-    bed_incision: Length | None = Field(
-        None, ge=0.0, description="Depth of streambed top below cell top, m."
+
+    min_reach_length: Length = expert(
+        0.0,
+        ge=0.0,
+        description="Traced reaches shorter than this are removed. 0 keeps them all.",
     )
-    max_bed_sag: Length = Field(
-        5.0, ge=0.0, description="Max depth below cell top - bed_incision, m."
+    manning: float = user(
+        0.035,
+        gt=0.0,
+        unit="s/m^(1/3)",
+        description="Roughness of the channel, the n of Manning. A rougher channel holds a deeper "
+        "water for the same flow.",
     )
-    width: ReachWidth = Field(
+    bed_K: Conductivity = user(
+        1e-6,
+        ge=0.0,
+        unit="m/s",
+        description="Hydraulic conductivity of the streambed. It sets how fast the stream and the "
+        "aquifer exchange water, and 0 stops it.",
+    )
+    bed_thickness: Length = user(
+        1.0, gt=0.0, description="Thickness of the streambed the exchange goes through."
+    )
+    min_slope: float = expert(
+        1e-4,
+        gt=0.0,
+        unit="m/m",
+        description="Least slope of the bed. A flatter reach of the DEM takes this one.",
+    )
+    bed_incision: Length | None = user(
+        None,
+        ge=0.0,
+        unset="the bed keeps the altitude of the DEM along the stream",
+        examples=[0.5],
+        description="Least depth of the bed under the top of its cell.",
+    )
+    max_bed_sag: Length = expert(
+        5.0,
+        ge=0.0,
+        description="How much lower than bed_incision the bed may go to keep its slope downstream. "
+        "Read with bed_incision.",
+    )
+    bed_clearance: Length = expert(
+        0.1,
+        ge=0.0,
+        description="Least height between the bottom of the streambed and the bottom of its cell, "
+        "so that some aquifer stays under the stream.",
+    )
+    width: ReachWidth = user(
         default_factory=lambda: ReachWidth(value=1.0),
-        description='Reach width: one length ("2 m"), by_order, or { coef, exp }.',
+        examples=["2 m", {"coef": 1.2, "exp": 0.5}],
+        description="Width of the reaches: one length, one per Strahler order, or a law of the "
+        "drained area.",
     )
-    connected_to_aquifer: bool = Field(
-        True, description="False disconnects every reach from the aquifer (routing only)."
+    connected_to_aquifer: bool = user(
+        True,
+        description="Let the stream and the aquifer exchange water. false only carries the water "
+        "downstream.",
     )
-    route_drainage: bool = Field(True, description="Route hillslope drainage into the network.")
-    storage: bool = Field(
+    route_drainage: bool = user(
+        True, description="Send the water the drains take at the ground into the network."
+    )
+    storage: bool = user(
         False,
         description="Keep the water the channel holds from one step to the next. "
         "False: what enters the network leaves it within the step.",
     )
-    headwater_inflow: Series | None = Field(None, description="Inflow at headwater reaches, m3/s.")
-    runoff: Series | None = Field(
-        None, description="Runoff into the network, m3/s, shared by length."
+    headwater_inflow: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="nothing enters at the heads of the network",
+        examples=[0.01],
+        description="Water that enters at the first reaches of the network.",
     )
-    rainfall: RateSeries | None = Field(
-        None, description="Rainfall on the channel, m/s (text with unit)."
+    runoff: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="the runoff of the catchment when it is loaded or computed, else none",
+        examples=[{"path": "runoff.csv", "unit": "m3/day"}],
+        description="Runoff into the whole network, shared by the length of the reaches.",
     )
-    evaporation: RateSeries | None = Field(
-        None, description="Evaporation from the channel, m/s (text with unit)."
+    rainfall: RateSeries | None = user(
+        None,
+        unset="no rain on the channel",
+        examples=["2 mm/day"],
+        description="Rain on the water of the channel.",
     )
-    reaches: list[ReachOptions] | None = Field(
-        None, description="Explicit reaches; unset traces the network from the DEM."
+    evaporation: RateSeries | None = user(
+        None,
+        unset="no evaporation from the channel",
+        examples=["3 mm/day"],
+        description="Evaporation from the water of the channel.",
     )
-    diversions: list[DiversionOptions] = Field(
-        default_factory=list, description="Reach-to-reach splits (requires explicit reaches)."
+    reaches: list[ReachOptions] | None = user(
+        None,
+        unset="the network is traced from the DEM",
+        examples=[
+            [{"cell": [4, 12], "length": "120 m", "width": "2 m", "slope": 0.005, "top": 78.4}]
+        ],
+        description="Reaches written one by one, in place of the network of the DEM.",
     )
-    outflow_to_lake: str | None = Field(
+    diversions: list[DiversionOptions] = user(
+        default_factory=list,
+        examples=[[{"reach": 1, "to_reach": 2, "value": 0.3}]],
+        description="Water taken from a reach to another one, by a rule.",
+    )
+    outflow_to_lake: str | None = user(
         None,
         min_length=1,
-        description="Name of the lake in [model.lakes] the terminal reach feeds.",
+        unset="the last reach leaves the model",
+        examples=["reservoir"],
+        description="Name of the lake of [model.lakes] the last reach flows into.",
     )
-    outflow_rule: TransferRule = Field("factor", description="Rule of the transfer to the lake.")
-    outflow_value: float | str = Field(
-        1.0, description="Amount: share in [0, 1] for factor, else discharge in m3/s."
+    outflow_rule: TransferRule = expert(
+        "factor",
+        description="What the lake receives: a share of the outflow (factor), the outflow up to a "
+        "cap (upto), the part above a flow (excess), or all of it above a flow (threshold).",
     )
-    lake_feeder_snap: Length = Field(
-        300.0, ge=0.0, description="Max distance from a shore a dead end snaps to a lake, m."
+    outflow_value: float | str = expert(
+        1.0,
+        unit="- or m3/s",
+        examples=["0.05 m3/s"],
+        description="Amount outflow_rule reads: a share between 0 and 1 for factor, a discharge "
+        "for the others.",
     )
-    outlet_keepout: Length = Field(
-        1000.0, ge=0.0, description="Min distance from the outlet a lake feeder keeps, m."
+    lake_feeder_snap: Length = expert(
+        300.0,
+        ge=0.0,
+        description="A stream that ends without a reach below it flows into a lake whose shore is "
+        "closer than this.",
     )
-    rectify_on_mesh: bool = Field(
-        False, description="Re-draw traced reaches as a single-flow channel on the mesh."
+    outlet_keepout: Length = expert(
+        1000.0,
+        ge=0.0,
+        description="Around the outlet, within this distance, no stream is joined to a lake.",
     )
-    rectify_stub_max_upstream: int = Field(
-        2, description="Max upstream cells of a pruned side stub when rectify_on_mesh is on."
+    rectify_on_mesh: bool = expert(
+        False,
+        description="Draw the traced reaches again along the cells, one cell wide, so that the "
+        "stream follows the lowest way down the mesh.",
     )
-    rectify_min_component_cells: int = Field(
-        2, ge=1, description="Min cells of a kept component when rectify_on_mesh is on."
+    rectify_stub_max_upstream: int = dev(
+        2,
+        unit="cells",
+        description="With rectify_on_mesh, a branch that runs beside the channel is removed when at "
+        "most this many cells feed it. A negative number keeps every branch.",
+    )
+    rectify_min_component_cells: int = dev(
+        2,
+        ge=1,
+        unit="cells",
+        description="With rectify_on_mesh, fewest cells of a piece of stream for it to be kept.",
+    )
+    tolerances: ReachTolerances = dev(
+        ReachTolerances(), description="What is too small to count when the network is built."
     )
 
     @field_validator(*STREAM_FORCINGS)
     @classmethod
     def _rate_of_zero_or_more(cls, series, info):
+        """The inflow, the runoff, the rain and the evaporation are 0 or more."""
         if series is not None:
             check_series(series, STREAM_FORCINGS[info.field_name], non_negative=True)
         return series
 
     @model_validator(mode="after")
     def _amount_of_the_outflow_rule(self) -> ReachNetworkOptions:
+        """outflow_value is a share for the rule factor, and a discharge for the others."""
         self.outflow_value = transfer_amount(self.outflow_rule, self.outflow_value)
         return self

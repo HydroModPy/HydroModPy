@@ -20,22 +20,48 @@ import numpy as np
 
 from hydromodpy.errors import ResultsError, UnknownFieldError
 from hydromodpy.fields import FIELDS, solute_slug
+from hydromodpy.options import Numbers, dev, expert
 
 FORMAT = 1
 """Single format version integer written in the outcome, Zarr roots, and Parquet footers."""
-
-KEPT_MANTISSA_BITS = 16
-"""Explicit mantissa bits a compact value keeps, out of the 23 of a float32."""
 
 SENTINEL = 1e20
 """A value beyond this magnitude is a solver no-data (HDRY, HNOFLO) and becomes NaN."""
 
 Precision = Literal["compact", "exact"]
 
+
+class StorageOptions(Numbers):
+    """[run.storage] how the results take their place on disk."""
+
+    mantissa_bits: int = expert(
+        16,
+        ge=1,
+        le=23,
+        unit="bits",
+        description="Bits a compact value keeps out of the 23 of a float32. 16 bits keep a head of "
+        "100 m to about 1 mm. Fewer bits make smaller files and coarser numbers.",
+    )
+    compression_level: int = dev(
+        5,
+        ge=1,
+        le=9,
+        description="Effort of the zstd compression of fields and tables. It changes the size of the "
+        "files and the time to write them, never a value.",
+    )
+    chunk_bytes: int = dev(
+        1_048_576,
+        ge=4096,
+        unit="bytes",
+        description="Size of one block of a field that varies in time. A map is read faster with "
+        "large blocks, the series of one cell with small ones.",
+    )
+
+
 _FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 
-def round_mantissa(values, kept_bits: int = KEPT_MANTISSA_BITS) -> np.ndarray:
+def round_mantissa(values, kept_bits: int = 16) -> np.ndarray:
     """`values` as float32 rounded to nearest, ties to even, at `kept_bits` mantissa bits."""
     if not 1 <= int(kept_bits) <= 23:
         raise ValueError(f"kept_bits must lie in 1..23, got {kept_bits}")
@@ -71,12 +97,12 @@ def mask_sentinels(values) -> np.ndarray:
     return out
 
 
-def stored(values, precision: Precision = "compact") -> np.ndarray:
+def stored(values, precision: Precision = "compact", kept_bits: int = 16) -> np.ndarray:
     """A time-varying field as a store keeps it: sentinels masked, then rounded."""
     a = mask_sentinels(values)
     if a.dtype.kind != "f" or precision == "exact":
         return a
-    return round_mantissa(a)
+    return round_mantissa(a, kept_bits)
 
 
 @dataclass(frozen=True)

@@ -128,7 +128,7 @@ def _write_grid(store: FolderStore, name: str, grid: Gridded, unit: str, crs: st
         ("y", "x") if grid.stamps is None else ("time", "y", "x"),
         attrs,
         fill_value=float("nan"),
-        compressors=[blosc()],
+        compressors=[blosc(store.storage.compression_level)],
     )
 
 
@@ -185,7 +185,7 @@ def write_soil(store: FolderStore, soil: SoilProduct) -> None:
                 "long_name": series.says,
                 "cell_methods": "time: mean" if rate else "time: point",
             },
-            compressors=[blosc()],
+            compressors=[blosc(store.storage.compression_level)],
         )
     columns = soil.columns
     for name, values, unit, says in (

@@ -112,8 +112,17 @@ def write_streams(gwf, model: Model, name: str, options) -> dict | None:
     # One Picard sweep routes reaches that are numbered downstream. This does not hold when
     # MVR sends drain water into the reaches: the mover inflow then changes once per outer
     # iteration, creeps and fails to converge, so the MODFLOW 6 default stays.
-    if net.downstream_increasing and not route_drainage:
-        args["maximum_picard_iterations"] = 1
+    sweeps = options.surface_water.river_sweeps
+    if sweeps is None and net.downstream_increasing and not route_drainage:
+        sweeps = 1
+    if sweeps is not None:
+        args["maximum_picard_iterations"] = sweeps
+    if (iterations := options.surface_water.river_iterations) is not None:
+        args["maximum_iterations"] = iterations
+    if (change := options.surface_water.river_depth_change) is not None:
+        args["maximum_depth_change"] = change
+    if options.ats and options.time_steps.river_courant is not None:
+        args["ats_courant"] = options.time_steps.river_courant
     if diversions:
         args["diversions"] = diversions
     if perioddata:

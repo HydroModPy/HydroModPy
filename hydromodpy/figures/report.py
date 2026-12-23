@@ -23,6 +23,7 @@ from hydromodpy.runs.run import Run
 
 from .page import write_page
 from .request import draw, kind_of, subject_of
+from .theme import Style
 
 REPORTED: dict[str, dict[str, dict[str, Any]]] = {
     "run": {
@@ -51,19 +52,18 @@ REPORTED: dict[str, dict[str, dict[str, Any]]] = {
 campaign depend on its columns, see `_told_by`."""
 
 
-MAPPED_CASES = 4
-"""The report of a campaign maps at most this number of cases."""
-
-
 def report(
     subject: Run | Session | pd.DataFrame,
     path: str | Path | None = None,
     *,
     figures: Iterable[str] | None = None,
+    mapped_cases: int = 4,
+    style: Style | None = None,
 ) -> Path:
     """Write the report of a run, a session or a result table of a campaign, and give its page.
 
-    Without `path`, the page of a run or a session goes in `figures/` of its folder.
+    Without `path`, the page of a run or a session goes in `figures/` of its folder. The maps
+    of a campaign show at most `mapped_cases` cases. `style` is the look of the figures.
     """
     kind = kind_of(subject)
     if path is None:
@@ -73,7 +73,7 @@ def report(
     if figures is not None:
         asked = [(name, {}) for name in figures]
     elif kind == "sites":
-        asked = _told_by(subject)
+        asked = _told_by(subject, mapped_cases)
     else:
         asked = list(REPORTED[kind].items())
     for name, _ in asked:
@@ -82,7 +82,7 @@ def report(
     drawn, missing = [], []
     for name, options in asked:
         try:
-            figure = draw(name, subject, options)
+            figure = draw(name, subject, options, style=style)
         except HmpError as error:
             missing.append({"figure": name, "why": str(error)})
             continue
@@ -100,12 +100,12 @@ def report(
     return write_page(Path(path), title, sections)
 
 
-def _told_by(sites: pd.DataFrame) -> list[tuple[str, dict[str, Any]]]:
+def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str, Any]]]:
     """The maps and the distribution of each score and parameter that is not the same everywhere."""
     after = list(sites.columns).index("catchment_area") + 1 if "catchment_area" in sites else 0
     cases = list(sites["case"].dropna().unique()) if "case" in sites else []
     # a map shows one case, so the first ones are drawn, and the distribution holds them all
-    mapped = [{"case": case} for case in cases][:MAPPED_CASES] if cases else [{}]
+    mapped = [{"case": case} for case in cases][:mapped_cases] if cases else [{}]
     asked = []
     for name in sites.columns[after:]:
         if pd.api.types.is_numeric_dtype(sites[name]) and sites[name].nunique() > 1:

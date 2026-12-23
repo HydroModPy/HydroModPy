@@ -24,12 +24,11 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from hydromodpy.errors import MeshError
+from hydromodpy.options import Numbers, dev
+from hydromodpy.units import Length
 
 CELL_TYPES = {3: "triangle", 4: "quadrilateral"}
 """Cell type by number of nodes; any other count is a polygon."""
-
-VERTEX_MERGE_M = 1.0e-3
-"""Two cell vertices closer than this [m] are one vertex."""
 
 BOX_SIDES = ("west", "east", "south", "north")
 """The sides of the vertex box, in the order a boundary edge on two sides takes them."""
@@ -39,6 +38,73 @@ SIDE_TOLERANCE_REL = 1.0e-8
 
 SIDE_TOLERANCE_ABS_M = 1.0e-9
 """Smallest distance [m] at which an edge midpoint still lies on a side of the box."""
+
+
+class TouchNumbers(Numbers):
+    """[mesh.touch] when a point or a line lies on a side or a centre of a cell.
+
+    A grid keeps the table it was made with (`Grid.touch`), so the boundaries, the barriers and
+    the lakes put on it read the same distances.
+    """
+
+    vertex_merge: Length = dev(
+        0.001,
+        ge=1.0e-5,
+        description="Two corners of cells closer than this are one corner, and a cell side lies on "
+        "its line within this. Raise it when tiny sides stop a mesh.",
+    )
+    side_centre: float = dev(
+        1.0e-6,
+        ge=0,
+        lt=0.5,
+        unit="cell size",
+        description="A cell centre this close to the west, east, south or north side of the "
+        "domain lies on it. A fixed head of a Voronoi mesh is put on these cells.",
+    )
+    barrier_side: float = dev(
+        0.5,
+        gt=0,
+        unit="side length",
+        description="A cell side made for the barriers belongs to one barrier when its middle is "
+        "closer than this to the line.",
+    )
+    barrier_gap: float = dev(
+        0.001,
+        ge=0,
+        unit="median side",
+        description="A part of a barrier without a cell side, longer than this, is closed with "
+        "the sides the line crosses.",
+    )
+    centre_shift: float = dev(
+        1.0e-6,
+        gt=0,
+        lt=0.5,
+        unit="median distance between centres",
+        description="A barrier drawn through cell centres is moved to its left by this, so that "
+        "it crosses the sides there.",
+    )
+    crossing: Length = dev(
+        1.0e-6,
+        gt=0,
+        description="A line that crosses the mesh this close to a cell marks this cell too, when "
+        "mapped rivers are put on the cells.",
+    )
+    short_side: float = dev(
+        0.001,
+        ge=0,
+        lt=1,
+        unit="median side",
+        description="A shorter side is left out of the angles of the quality report. It is also "
+        "the distance at which a side covers the shore of a lake.",
+    )
+    crossed_cell: float = dev(
+        1.0e-6,
+        ge=0,
+        lt=1,
+        unit="cell size",
+        description="A contact crosses a cell when its length inside is over this. The geology "
+        "of this cell is then read on its own.",
+    )
 
 
 @dataclass(frozen=True)
@@ -82,7 +148,7 @@ class Grid:
     `families` maps a family name to its cell indices. `faces` and `chains` carry the
     line families the engine followed, `cell_zone` the zone of each cell as an index into
     `zone_names` (-1 unknown). `seed` is the seed of a generated mesh, `notes` its
-    statements.
+    statements, `touch` the distances at which a point or a line lies on a cell side.
     """
 
     vertices: np.ndarray  # (n_nodes, 2) float64, x and y in metres
@@ -99,6 +165,7 @@ class Grid:
     zone_names: tuple[str, ...] = ()
     seed: int | None = None
     notes: tuple[str, ...] = ()
+    touch: TouchNumbers = TouchNumbers()  # when a point or a line lies on a cell side
 
     @property
     def n_cells(self) -> int:
@@ -384,16 +451,18 @@ def cell_polygons(vertices: np.ndarray, cells: np.ndarray, *, keep_invalid: bool
     return polygons
 
 
-def vertex_keys(xy: np.ndarray) -> np.ndarray:
-    """One int64 key per point on a grid of `VERTEX_MERGE_M`: equal keys are one vertex.
+def vertex_keys(xy: np.ndarray, merge: float = TouchNumbers().vertex_merge) -> np.ndarray:
+    """One int64 key per point on a grid of `merge` m: equal keys are one vertex.
 
     Coordinates are rounded half to even. A point 2^31 steps or more from the origin is
     refused, since keys would collide there.
     """
-    steps = np.rint(np.asarray(xy, dtype=float).reshape(-1, 2) / VERTEX_MERGE_M)
+    steps = np.rint(np.asarray(xy, dtype=float).reshape(-1, 2) / merge)
     if np.abs(steps).max(initial=0.0) >= 2.0**31:
         raise MeshError(
-            "the local frame spans more than 2^31 mm along an axis, shift the origin", code="E301"
+            f"the local frame spans more than 2^31 steps of {merge:g} m along an axis, shift the "
+            "origin or raise [mesh.touch] vertex_merge",
+            code="E301",
         )
     cells = steps.astype(np.int64)
     return cells[:, 0] * np.int64(1 << 32) + (cells[:, 1] + np.int64(1 << 31))

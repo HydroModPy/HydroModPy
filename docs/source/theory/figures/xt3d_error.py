@@ -1,16 +1,17 @@
 """What the two-point flux drops on a skewed face, and what XT3D buys back.
 
-The share comes from eq-xt3d-split; the trigger from NONORTHOGONALITY_LIMIT_DEG of
-mesh/quality.py; the errors are the limits of the two runs of the validation case
+The share comes from eq-xt3d-split; the trigger from the key
+solver.full_gradient.skew_angle; the errors are the limits of the two runs of the validation case
 patch_test_skewed_triangles, with XT3D and with the two-point flux only.
 """
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.mesh.quality import NONORTHOGONALITY_LIMIT_DEG
+from hydromodpy.solvers.modflow6.options import FullGradient
 from validation_cases.cases.patch_test_skewed_triangles import LIMITS, LIMITS_TWO_POINT
 
+TRIGGER = FullGradient().skew_angle
 with_xt3d = LIMITS["modflow6_irregular_tri"]
 without = LIMITS_TWO_POINT["modflow6_irregular_tri"]
 
@@ -21,8 +22,8 @@ for angle in (15.0, 30.0, 45.0):
     value = np.tan(np.deg2rad(angle))
     share.plot(angle, value, "o", color="C0", ms=5)
     share.annotate(f"{value:.2f}", (angle, value), xytext=(-26, 4), textcoords="offset points")
-share.axvline(NONORTHOGONALITY_LIMIT_DEG, color="C1", lw=1.2, ls="--")
-share.text(NONORTHOGONALITY_LIMIT_DEG + 1, 1.5, "trigger\nangle", color="C1", fontsize=9)
+share.axvline(TRIGGER, color="C1", lw=1.2, ls="--")
+share.text(TRIGGER + 1, 1.5, "trigger\nangle", color="C1", fontsize=9)
 share.set_xlabel(r"angle of the connection $\varphi_{nm}$ (degrees)")
 share.set_ylabel(r"dropped share, $\tan\varphi_{nm}$")
 share.set_title("Tangential gradient left out", fontsize=10)

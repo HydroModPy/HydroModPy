@@ -2,13 +2,15 @@
 
 - An image with a `<name>-dark.<ext>` file next to it is shown in both themes.
 - A page with a figure loads the image lightbox.
-- Pagefind indexes the article of each page only, with its door as a filter.
+- Pagefind indexes the article of each page only, with its door as a filter. The pages of the keys
+  are left out: the search page looks for the keys on its own.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import keys
 from docutils import nodes
 
 DOORS = {"user-guide": "User guide", "understand": "User guide", "get-started": "User guide",
@@ -38,7 +40,7 @@ def on_page(app, pagename, templatename, context, doctree) -> None:
         app.add_css_file("css/hmp-zoom-image.css")
         app.add_js_file("js/hmp-zoom-image.js")
     door = DOORS.get(pagename.split("/", 1)[0])
-    if door:
+    if door and pagename not in keys.pages():
         context["body"] = (
             f'<div data-pagefind-body><span data-pagefind-filter="door:{door}" hidden></span>'
             f"{context['body']}</div>"

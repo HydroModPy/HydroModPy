@@ -88,9 +88,9 @@ def test_a_period_with_no_complete_year_is_refused():
 
 
 def test_heads_keys_without_the_heads_rule_are_refused():
-    with pytest.raises(ValidationError, match="heads_radius.*drawn_by = 'heads'"):
+    with pytest.raises(ValidationError, match='heads_radius needs drawn_by = "heads"'):
         NetworkOptions(drawn_by="crossing", heads_radius="200 m")
-    with pytest.raises(ValidationError, match="heads_min_area.*drawn_by = 'heads'"):
+    with pytest.raises(ValidationError, match='heads_min_area needs drawn_by = "heads"'):
         NetworkOptions(drawn_by="touch", heads_min_area="0.05 km2")
 
 

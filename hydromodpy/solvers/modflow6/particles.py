@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
@@ -62,9 +62,10 @@ from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import top_active_layer
 from hydromodpy.model.streams import drain_cells_of
 from hydromodpy.options import Options as OptionsBase
+from hydromodpy.options import dev, expert, needs, needs_one, user
 from hydromodpy.solvers import Sim, transport
 from hydromodpy.solvers.modflow6 import coupled_transport, packages
-from hydromodpy.solvers.transport import Duration
+from hydromodpy.solvers.transport import SECONDS_PER_DAY, Duration
 from hydromodpy.time import lengths
 
 KIND = "transport"
@@ -82,11 +83,8 @@ TRANSPORT = "modflow6_prt"
 PRT_TAG = "prt"
 """The tag of the work folder and of the PRT model name, after the one of the flow."""
 
-RELEASE_DELAY_S = 1.0e-3
-"""Delay of a release after the start of the run, s: far under the time a particle needs to move."""
-
-TRACK_TIME_TOLERANCE_S = 1.0e-9 * 86400.0
-"""Seconds of rounding allowed when the last regular track time is clipped to stop_time."""
+TRACK_TIME_TOLERANCE_S = 1.0e-9 * SECONDS_PER_DAY
+"""Two track times this close are the same one, s."""
 
 
 class Options(OptionsBase):
@@ -101,81 +99,173 @@ class Options(OptionsBase):
         "river",
         "outlet",
         "custom",
-    ] = Field("domain", description="The cells the particles leave from, one per cell.")
-    upstream_top_quantile: float = Field(
-        0.90, ge=0.0, le=1.0, description="Upstream cutoff, as a quantile of the grounds."
+    ] = user("domain", description="The cells the particles leave from, one particle per cell.")
+    upstream_top_quantile: float = user(
+        0.90,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description='Quantile of the ground elevations above which a cell is of the zone "upstream": '
+        "0.9 takes the highest tenth of the cells.",
     )
-    outlet_bottom_quantile: float = Field(
-        0.10, ge=0.0, le=1.0, description="Outlet cutoff, as a quantile of the grounds."
+    outlet_bottom_quantile: float = user(
+        0.10,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="Quantile of the ground elevations of the river cells under which a cell is of "
+        'the zone "outlet": 0.1 takes the lowest tenth of them.',
     )
-    porosity: float | None = Field(None, gt=0.0, le=1.0, description="Effective porosity, -.")
-    local_z: float = Field(
-        0.5, ge=0.0, le=1.0, description="Release height in its cell, 0 bottom, 1 top."
-    )
-    cells: list[int] | None = Field(
-        None, min_length=1, description="The release cells of release = 'custom', from 0."
-    )
-    max_particles: int | None = Field(
-        None, ge=1, description="Most release cells kept, spread over the zone."
-    )
-    every: int | None = Field(None, ge=1, description="Keep one release cell out of this many.")
-    release_times: list[Duration] | None = Field(
-        None,
-        min_length=1,
-        description='Release times from the start of the run, e.g. ["0 days", "30 days"]; unset, once at the start.',
-    )
-    track_times: list[Duration] | None = Field(
-        None, min_length=1, description='Times the positions are written at, e.g. ["30 days"].'
-    )
-    track_time_step: Duration | None = Field(
+    porosity: float | None = user(
         None,
         gt=0.0,
-        description='Spacing of regular track times from 0 to stop_time, e.g. "1 day".',
+        le=1.0,
+        unit="-",
+        unset="the specific yield, with a warning",
+        examples=[0.05],
+        description="Effective porosity. A particle moves at the specific discharge over it, so "
+        "the travel times are in proportion to it.",
     )
-    stop_time: Duration | None = Field(None, gt=0.0, description="Time all particles stop at.")
-    stop_travel_time: Duration | None = Field(
-        None, gt=0.0, description="Longest travel time of a particle."
+    local_z: float = user(
+        0.5,
+        ge=0.0,
+        le=1.0,
+        unit="-",
+        description="Release height in the water of its cell: 0 at the bottom, 1 at the water table.",
     )
-    extend_tracking: bool = Field(
-        True, description="Keep tracking after the last flow step, with the last flow field."
+    cells: list[int] | None = user(
+        None,
+        min_length=1,
+        unset="no cell",
+        examples=[[120, 121]],
+        description='The release cells of release = "custom", numbered from 0.',
     )
-    dry_tracking_method: Literal["drop", "stop", "stay"] = Field(
-        "drop", description="What happens to a particle in a dry cell."
+    max_particles: int | None = user(
+        None,
+        ge=1,
+        unset="every cell of the zone",
+        examples=[500],
+        description="Most release cells kept, as far from each other as the zone allows.",
     )
-    exit_solve_tolerance: float = Field(1.0e-5, gt=0.0, description="Pollock exit solve tolerance.")
-    write_track_csv: bool = Field(True, description="Write the track CSV beside the solver files.")
-    write_track_binary: bool = Field(True, description="Write the binary track file as well.")
+    every: int | None = user(
+        None,
+        ge=1,
+        unset="every cell of the zone",
+        examples=[10],
+        description="Keep one release cell out of this many.",
+    )
+    release_times: list[Duration] | None = user(
+        None,
+        min_length=1,
+        unset="once, at the start of the run",
+        examples=[["0 days", "30 days"]],
+        description="Times of the releases, from the start of the run.",
+    )
+    track_times: list[Duration] | None = user(
+        None,
+        min_length=1,
+        unset="the ends of the time steps and the changes of cell only",
+        examples=[["30 days", "60 days"]],
+        description="Times the positions are written at as well, from the start of the run.",
+    )
+    track_time_step: Duration | None = user(
+        None,
+        gt=0.0,
+        unset="no regular time",
+        examples=["1 day"],
+        description="Spacing of regular times the positions are written at, from 0 to stop_time. "
+        "`track_times` wins over it.",
+    )
+    stop_time: Duration | None = user(
+        None,
+        gt=0.0,
+        unset="the end of the tracking",
+        examples=["10 years"],
+        description="Time all the particles stop at, from the start of the run.",
+    )
+    stop_travel_time: Duration | None = user(
+        None,
+        gt=0.0,
+        unset="no limit",
+        examples=["10 years"],
+        description="Longest travel time of a particle, from its own release.",
+    )
+    extend_tracking: bool = user(
+        True,
+        description="Go on after the last time step, in the last flow field held as it is, until "
+        "the particles leave the aquifer.",
+    )
+    dry_tracking_method: Literal["drop", "stop", "stay"] = expert(
+        "drop",
+        description="What happens to a particle in a dry cell: it falls to the water table, ends "
+        "its track, or waits for the water.",
+    )
+    exit_solve_tolerance: float = expert(
+        1.0e-5,
+        gt=0.0,
+        description="Tolerance on the place and the time a particle leaves its cell at, where the path "
+        "has no closed form. A smaller one gives more exact paths and costs time.",
+    )
+    weak_sinks: Literal["pass", "stop"] = expert(
+        "pass",
+        description="A cell with a sink that takes less water than the cell receives lets the particle "
+        "through, or stops it (STOP_AT_WEAK_SINK).",
+    )
+    drape: bool = expert(
+        False,
+        description="Release a particle in the highest active cell under its point, when the point is in "
+        "a dry cell (DRAPE). Else `dry_tracking_method` rules.",
+    )
+    release_tolerance: float | None = dev(
+        None,
+        gt=0,
+        unit="s",
+        unset="the value of MODFLOW",
+        examples=[1e-6],
+        description="Difference under which two release times are the same one "
+        "(RELEASE_TIME_TOLERANCE).",
+    )
+    check_coordinates: bool = dev(
+        True,
+        description="Check that each particle is released inside its cell (COORDINATE_CHECK_METHOD). "
+        "Without it a very large release starts faster.",
+    )
+    release_delay: float = dev(
+        1.0e-3,
+        gt=0.0,
+        unit="s",
+        description="Delay of a release that is not at the start of the run. Exactly between two "
+        "time steps, MODFLOW 6 would release the particle twice.",
+    )
+    write_track_csv: bool = expert(
+        True, description="Write the tracks as a CSV file beside the files of the solver."
+    )
+    write_track_binary: bool = expert(
+        True, description="Write the tracks as a binary file, which is read first: it is exact."
+    )
+
+    ties = (
+        needs_one(
+            None, "write_track_csv", "write_track_binary", why="the tracks are read from that file"
+        ),
+        needs(("release", "custom"), "cells"),
+        needs_one(
+            "track_time_step",
+            "track_times",
+            "stop_time",
+            why="it spaces the times from 0 to stop_time",
+        ),
+    )
 
     @model_validator(mode="after")
-    def _what_prt_can_honor(self) -> Options:
-        if not (self.write_track_csv or self.write_track_binary):
-            raise ValueError(
-                "the tracks are read from the track file, keep write_track_csv = true or "
-                "write_track_binary = true"
-            )
-        if self.release == "custom" and self.cells is None:
-            raise ValueError("release = 'custom' needs its cells in cells")
-        if self.track_time_step is not None and self.track_times is None and not self.stop_time:
-            raise ValueError("track_time_step spaces the times from 0 to stop_time, set stop_time")
+    def _particles_leave_before_they_stop(self) -> Options:
+        """Every one of release_times comes before stop_time."""
         if self.stop_time and self.release_times and max(self.release_times) >= self.stop_time:
             raise ValueError(
                 f"release_times holds {max(self.release_times):g} s and all particles stop at "
                 f"stop_time = {self.stop_time:g} s; release before it"
             )
         return self
-
-
-def _cells_asked(model: Model, options: Options) -> np.ndarray:
-    """The release cells the section asks for."""
-    return release_cells(
-        model,
-        options.release,
-        cells=options.cells,
-        upstream_top_quantile=options.upstream_top_quantile,
-        outlet_bottom_quantile=options.outlet_bottom_quantile,
-        every=options.every,
-        max_particles=options.max_particles,
-    )
 
 
 # --- where and when the particles leave, and when they are written -----------------------------
@@ -257,25 +347,14 @@ def spread_over(cells: np.ndarray, centres: np.ndarray, count: int) -> np.ndarra
     return cells[chosen]
 
 
-def release_cells(
-    model: Model,
-    zone: str,
-    *,
-    cells: list[int] | None = None,
-    upstream_top_quantile: float = 0.9,
-    outlet_bottom_quantile: float = 0.1,
-    every: int | None = None,
-    max_particles: int | None = None,
-) -> np.ndarray:
-    """The cells the particles are released from, one particle per cell, in cell order.
-
-    `zone` is the `release` of the section; the other arguments are its keys of the same name.
-    """
+def release_cells(model: Model, options: Options) -> np.ndarray:
+    """The cells the particles are released from, one particle per cell, in cell order."""
+    zone = options.release
     active = active_planar(model)
     rivers = river_mask(model)
     ground = np.asarray(model.ground, dtype=float)
     if zone == "custom":
-        selected = _custom_cells(model, cells or [], active)
+        selected = _custom_cells(model, options.cells or [], active)
     elif zone == "river":
         selected = np.flatnonzero(rivers & active)
     elif zone == "domain":
@@ -283,20 +362,22 @@ def release_cells(
     elif zone == "domain_nonriver":
         selected = np.flatnonzero(active & ~rivers)
     elif zone == "upstream":
-        selected = np.flatnonzero(_upstream_mask(model, active, upstream_top_quantile))
+        selected = np.flatnonzero(_upstream_mask(model, active, options.upstream_top_quantile))
     elif zone == "upstream_nonriver":
-        selected = np.flatnonzero(_upstream_mask(model, active, upstream_top_quantile) & ~rivers)
+        upstream = _upstream_mask(model, active, options.upstream_top_quantile)
+        selected = np.flatnonzero(upstream & ~rivers)
     else:  # outlet: the lowest cells of the rivers, or of the domain without rivers
         candidate = active & rivers
         if not candidate.any():
             candidate = active
         with_ground = candidate & np.isfinite(ground)
-        cutoff = float(np.nanpercentile(ground[with_ground], 100.0 * float(outlet_bottom_quantile)))
+        quantile = float(options.outlet_bottom_quantile)
+        cutoff = float(np.nanpercentile(ground[with_ground], 100.0 * quantile))
         selected = np.flatnonzero(candidate & (ground <= cutoff))
-    if every is not None:
-        selected = selected[:: int(every)]
-    if max_particles is not None and selected.size > int(max_particles):
-        selected = spread_over(selected, model.grid.centres, int(max_particles))
+    if options.every is not None:
+        selected = selected[:: options.every]
+    if options.max_particles is not None and selected.size > options.max_particles:
+        selected = spread_over(selected, model.grid.centres, options.max_particles)
     if selected.size == 0:
         raise SolverError(f"release {zone!r} selected no cell", code="E405")
     return np.asarray(selected, dtype=np.int64)
@@ -335,24 +416,25 @@ def release_points(model: Model, cells: np.ndarray, local_z: float) -> list[tupl
     return rows
 
 
-def release_times_s(model: Model, release_times: list[float] | None) -> list[float]:
+def release_times_s(model: Model, options: Options) -> list[float]:
     """The times the particles are released at, in s from the start of the run, sorted.
 
     Unset, one release at the start of the run. MODFLOW 6 takes a time that falls between two
     steps in both of them and releases the particle twice under one number, so a release after
-    the start is moved by `RELEASE_DELAY_S`, inside the step that begins there.
+    the start is moved by `release_delay`, inside the step that begins there.
     """
-    if release_times is None:
+    if options.release_times is None:
         return [0.0]
+    delay = options.release_delay
     end = float(lengths(model.time).sum())
-    times = np.unique(np.asarray(release_times, dtype=float))
-    if times[-1] + RELEASE_DELAY_S >= end:
+    times = np.unique(np.asarray(options.release_times, dtype=float))
+    if times[-1] + delay >= end:
         raise SolverError(
-            f"release_times holds {times[-1] / 86400.0:g} d and the run ends at "
-            f"{end / 86400.0:g} d, no water moves after it; release before the end",
+            f"release_times holds {times[-1] / SECONDS_PER_DAY:g} d and the run ends at "
+            f"{end / SECONDS_PER_DAY:g} d, no water moves after it; release before the end",
             code="E405",
         )
-    return [0.0 if t == 0.0 else float(t) + RELEASE_DELAY_S for t in times]
+    return [0.0 if t == 0.0 else float(t) + delay for t in times]
 
 
 def track_times_s(
@@ -381,8 +463,22 @@ def track_times_s(
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a porosity, a zone or a release time PRT cannot take."""
     transport.require_porosity(options.porosity, model, label)
-    _cells_asked(model, options)
-    release_times_s(model, options.release_times)
+    release_cells(model, options)
+    release_times_s(model, options)
+
+
+def release_switches(options: Options) -> dict:
+    """The arguments of the PRP package the user asked for, MODFLOW 6 has its own for the others."""
+    found = {}
+    if options.weak_sinks == "stop":
+        found["stop_at_weak_sink"] = True
+    if options.drape:
+        found["drape"] = True
+    if options.release_tolerance is not None:
+        found["release_time_tolerance"] = options.release_tolerance
+    if not options.check_coordinates:
+        found["coordinate_check_method"] = "none"
+    return found
 
 
 def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
@@ -406,9 +502,9 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         )
         ems = flopy.mf6.ModflowEms(simulation, filename=f"{safe}.ems")
         simulation.register_solution_package(ems, [prt.name])
-        cells = _cells_asked(model, options)
+        cells = release_cells(model, options)
         packagedata = release_points(model, cells, options.local_z)
-        releasetimes = release_times_s(model, options.release_times)
+        releasetimes = release_times_s(model, options)
         flopy.mf6.ModflowPrtprp(
             prt,
             boundnames=True,
@@ -423,6 +519,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
             packagedata=packagedata,
             releasetimes=[(time,) for time in releasetimes],
             pname="PRP",
+            **release_switches(options),
         )
         track_times = track_times_s(options.track_times, options.track_time_step, options.stop_time)
         flopy.mf6.ModflowPrtoc(

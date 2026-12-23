@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
-from matplotlib.colors import BoundaryNorm, LightSource, ListedColormap
+from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch, PathPatch, Rectangle
 from matplotlib.path import Path
@@ -26,11 +26,12 @@ from matplotlib.path import Path
 from hydromodpy.data.geology import GeologyLoaded, classes_of
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DisplayError, HmpError, nearest
+from hydromodpy.figure_style import OverviewFigures
 from hydromodpy.runs.run import Run
 from hydromodpy.terrain.dem import Site
 
 from . import theme
-from .backdrop import SUN_AZIMUTH, backdrop_of, lines_on, overlay
+from .backdrop import backdrop_of, lines_on, overlay, shade_of
 from .maps import draw_cells
 from .quantities import MM_PER_DAY, colour_map, norm_of, shown, written_unit
 from .timeseries import DAY_S, SCORES, catchment_recharge, time_bounds_of
@@ -42,11 +43,20 @@ Variable = Annotated[
 ]
 
 
+Overview = Annotated[OverviewFigures, "what the figures of the overview show, [figures.overview]"]
+
+
 # -- the maps ---------------------------------------------------------------------------------
 
 
 def site_map(
-    site: Site, data: Data, *, show: Show = "relief", width: theme.Width = "double"
+    site: Site,
+    data: Data,
+    *,
+    show: Show = "relief",
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+    options: Overview = OverviewFigures(),
 ) -> Figure:
     """One map of the site: the DEM with its shade, the geology, or the hydrography.
 
@@ -56,40 +66,48 @@ def site_map(
     """
     if show not in SHOWS:
         raise DisplayError(f"no map {show!r}{nearest(show, SHOWS)}", code="E701")
-    fig, axes = theme.new_figure(width, 1.0)
-    _map_on(axes[0, 0], site, data, show)
-    _locator(axes[0, 0], site)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
+    _map_on(axes[0, 0], site, data, show, options.smallest_unit)
+    _locator(axes[0, 0], site, options.locator_below)
     theme.fit_the_map(fig)
     return fig
 
 
-def site_card(site: Site, data: Data, *, width: theme.Width = "double") -> Figure:
+def site_card(
+    site: Site,
+    data: Data,
+    *,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+    options: Overview = OverviewFigures(),
+) -> Figure:
     """The card of the catchment: the relief map beside its table of numbers.
 
     The table gets the height its rows need whatever the shape of the domain: beside the map
     when the catchment is as tall as wide, under it when the map is wide.
     """
-    rows = _card_rows(site, data)
+    rows = _card_rows(site, data, options)
     left, bottom, right, top = site.bounds
     fig, map_ax, card_ax, fitted = _card_figure(
-        width, _n_lines(rows), (top - bottom) / (right - left)
+        width, _n_lines(rows), (top - bottom) / (right - left), style
     )
-    _map_on(map_ax, site, data, "relief")
+    _map_on(map_ax, site, data, "relief", options.smallest_unit)
     _card_on(card_ax, rows, site.name)
     if fitted:
         theme.fit_the_map(fig)
     return fig
 
 
-def _map_on(ax: Axes, site: Site, data: Data, show: str) -> None:
+def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -> None:
     """The base layer of `show`, then what every map carries."""
     if show == "relief":
-        drawn = _raster_on(ax, site.dem, site.transform, colour_map("relief"))
+        ramp = colour_map("relief", theme.style_of(ax).ramps)
+        drawn = _raster_on(ax, site.dem, site.transform, ramp)
         _shade_on(ax, site.dem, site.transform)
         theme.colour_bar(ax, drawn, shown("ground_altitude").title)
         theme.title(ax, "Relief")
     elif show == "geology":
-        _geology_on(ax, site, data)
+        _geology_on(ax, site, data, smallest_unit)
         theme.title(ax, "Geology")
     else:
         if _streams_of(site, data) is None:
@@ -105,20 +123,25 @@ def _map_on(ax: Axes, site: Site, data: Data, show: str) -> None:
 
 def _common_on(ax: Axes, site: Site, data: Data) -> None:
     """The outline, the mapped streams, the stations by kind, the outlet, the scale bar."""
+    style = theme.style_of(ax)
     left, bottom, right, top = site.bounds
     ax.set_xlim(left, right)
     ax.set_ylim(bottom, top)
     outline = site.polygons.get("watershed") or site.outline
     if outline is not None:
-        lines_on(ax, outline.boundary, theme.COLOURS["outline"], 2.5 * theme.LINE)
+        lines_on(ax, outline.boundary, style.colours.outline, 2.5 * style.line_width)
     streams = _streams_of(site, data)
     if streams is not None:
         lines_on(
-            ax, streams.geometry.union_all(), theme.COLOURS["streams"], 1.6 * theme.LINE, halo=True
+            ax,
+            streams.geometry.union_all(),
+            style.colours.streams,
+            1.6 * style.line_width,
+            halo=True,
         )
     kinds = [k for k in STATION_KINDS if any(_xy_in(site, r) for r in _records_of(data, k))]
     for (kind, marker, label), colour in zip(
-        [(k, *STATION_KINDS[k]) for k in kinds], theme.colours(len(kinds)), strict=True
+        [(k, *STATION_KINDS[k]) for k in kinds], theme.colours(len(kinds), style), strict=True
     ):
         points = [p for r in _records_of(data, kind) if (p := _xy_in(site, r)) is not None]
         if points:
@@ -127,8 +150,8 @@ def _common_on(ax: Axes, site: Site, data: Data) -> None:
                 marker,
                 color=colour,
                 markersize=5,
-                markeredgecolor="black",
-                markeredgewidth=theme.LINE,
+                markeredgecolor=style.colours.ink,
+                markeredgewidth=style.line_width,
                 linestyle="none",
                 label=label,
                 zorder=12,
@@ -137,10 +160,10 @@ def _common_on(ax: Axes, site: Site, data: Data) -> None:
         ax.plot(
             *site.outlet,
             "v",
-            color=theme.COLOURS["outlet"],
+            color=style.colours.outlet,
             markersize=6,
-            markeredgecolor="black",
-            markeredgewidth=theme.LINE,
+            markeredgecolor=style.colours.ink,
+            markeredgewidth=style.line_width,
             zorder=12,
             label="Outlet",
         )
@@ -154,9 +177,10 @@ def _raster_on(
     ax: Axes, values: np.ndarray, transform: tuple, cmap: Any, *, interpolation: str = "bilinear"
 ) -> Any:
     """A raster at its own resolution, NaN left in the no-data colour of the map."""
+    style = theme.style_of(ax)
     a, _, c, _, e, f = transform
     rows, cols = values.shape
-    ax.set_facecolor(theme.PAPER)
+    ax.set_facecolor(style.colours.paper)
     return ax.imshow(
         np.where(np.isfinite(values), values, np.nan),
         cmap=cmap,
@@ -171,12 +195,11 @@ def _shade_on(ax: Axes, values: np.ndarray, transform: tuple, *, grey: bool = Fa
     """The hillshade of the DEM, black-and-white over colours or grey on its own."""
     a, _, c, _, e, f = transform
     rows, cols = values.shape
-    light = LightSource(SUN_AZIMUTH, 45.0).hillshade(
-        np.where(np.isfinite(values), values, np.nan), vert_exag=3.0, dx=abs(a), dy=abs(e)
-    )
+    altitude = np.where(np.isfinite(values), values, np.nan)
+    shade = shade_of(altitude, abs(a), abs(e), theme.style_of(ax), grey=grey)
     if grey:
         ax.imshow(
-            light,
+            shade,
             cmap="gray",
             vmin=0.0,
             vmax=1.0,
@@ -186,10 +209,6 @@ def _shade_on(ax: Axes, values: np.ndarray, transform: tuple, *, grey: bool = Fa
             zorder=1,
         )
         return
-    flat = np.sin(np.radians(45.0))
-    shade = np.zeros((*light.shape, 4))
-    shade[..., :3] = (light > flat)[..., None]
-    shade[..., 3] = np.nan_to_num(np.clip(np.abs(light - flat), 0, 0.45))
     ax.imshow(
         shade,
         extent=(c, c + a * cols, f + e * rows, f),
@@ -199,11 +218,12 @@ def _shade_on(ax: Axes, values: np.ndarray, transform: tuple, *, grey: bool = Fa
     )
 
 
-def _locator(ax: Axes, site: Site) -> None:
+def _locator(ax: Axes, site: Site, below: float) -> None:
     """A small map of the whole DEM the site was cut from, with the site as a rectangle."""
+    style = theme.style_of(ax)
     routed = site.routed
     left, bottom, right, top = site.bounds
-    if routed is None or (right - left) * (top - bottom) > LARGE_SHARE * abs(
+    if routed is None or (right - left) * (top - bottom) > below * abs(
         routed.values.size * routed.transform[0] * routed.transform[4]
     ):  # a site as large as its DEM needs no locator
         return
@@ -226,7 +246,7 @@ def _locator(ax: Axes, site: Site) -> None:
             right - left,
             top - bottom,
             fill=False,
-            edgecolor=theme.COLOURS["outlet"],
+            edgecolor=style.colours.outlet,
             linewidth=1.2,
             zorder=3,
         )
@@ -234,10 +254,10 @@ def _locator(ax: Axes, site: Site) -> None:
     inset.set_xticks([])
     inset.set_yticks([])
     for spine in inset.spines.values():
-        spine.set_linewidth(theme.LINE)
+        spine.set_linewidth(style.line_width)
 
 
-def _geology_on(ax: Axes, site: Site, data: Data) -> None:
+def _geology_on(ax: Axes, site: Site, data: Data, smallest_unit: float) -> None:
     """The geological units as polygons with their names in the legend, or as classes.
 
     A vector unit is drawn as one patch per polygon, exterior ring and holes together, so a
@@ -245,6 +265,7 @@ def _geology_on(ax: Axes, site: Site, data: Data) -> None:
     class whatever their number, the no-data colour for the pixels that hold no class, and
     no interpolation (a bilinear blend of class codes invents classes at the edges).
     """
+    style = theme.style_of(ax)
     geology = data.get("geology")
     if geology is None or (geology.features is None and not geology.rasters):
         raise DisplayError(
@@ -252,13 +273,15 @@ def _geology_on(ax: Axes, site: Site, data: Data) -> None:
             code="E700",
         )
     if geology.features is not None:
-        units = _geology_units(site, geology)
+        units = _geology_units(site, geology, smallest_unit)
         handles = []
-        for (label, _share, geometry), colour in zip(units, theme.colours(len(units)), strict=True):
+        for (label, _share, geometry), colour in zip(
+            units, theme.colours(len(units), style), strict=True
+        ):
             for part in _polygon_parts(geometry):
-                ax.add_patch(_polygon_patch(part, colour))
-            handles.append(Patch(facecolor=colour, edgecolor="white", label=label))
-        ax.set_facecolor(theme.PAPER)
+                ax.add_patch(_polygon_patch(part, colour, style.colours.paper))
+            handles.append(Patch(facecolor=colour, edgecolor=style.colours.paper, label=label))
+        ax.set_facecolor(style.colours.paper)
     else:
         raster = geology.rasters[0]
         codes = classes_of(raster)
@@ -268,9 +291,9 @@ def _geology_on(ax: Axes, site: Site, data: Data) -> None:
                 "the geology raster holds no class over this domain: check its codes and nodata",
                 code="E700",
             )
-        colours = theme.colours(len(keys))
+        colours = theme.colours(len(keys), style)
         cmap = ListedColormap(colours)
-        cmap.set_bad(theme.COLOURS["no_data"])  # the pixels with no class
+        cmap.set_bad(style.colours.no_data)  # the pixels with no class
         values = np.asarray(raster.values, dtype=float)
         drawn = _raster_on(
             ax,
@@ -288,7 +311,7 @@ def _geology_on(ax: Axes, site: Site, data: Data) -> None:
     ax.figure.legend(
         handles=handles,
         loc="outside center right",
-        fontsize=theme.SMALL,
+        fontsize=style.small_text_size,
         frameon=False,
         title="Geology",
     )
@@ -305,7 +328,7 @@ def _polygon_parts(geometry: Any) -> list[Any]:
     return [part for part in shapely.get_parts(geometry) if shapely.get_type_id(part) == 3]
 
 
-def _polygon_patch(poly: Any, colour: str) -> PathPatch:
+def _polygon_patch(poly: Any, colour: str, edge: str) -> PathPatch:
     """One polygon as a patch of all its rings: the fill leaves the holes out.
 
     `orient` winds the exterior counter-clockwise and the holes clockwise, the two windings
@@ -324,13 +347,15 @@ def _polygon_patch(poly: Any, colour: str) -> PathPatch:
     return PathPatch(
         Path(np.concatenate(vertices), np.concatenate(codes)),
         facecolor=colour,
-        edgecolor="white",
+        edgecolor=edge,
         linewidth=0.4,
         zorder=1,
     )
 
 
-def _geology_units(site: Site, geology: Loaded) -> list[tuple[str, float, Any]]:
+def _geology_units(
+    site: Site, geology: Loaded, smallest_unit: float
+) -> list[tuple[str, float, Any]]:
     """The units of the geological map with their share of the catchment, small ones grouped.
 
     The label is the description of `GeologyLoaded.values` when it has one, else the code.
@@ -353,8 +378,8 @@ def _geology_units(site: Site, geology: Loaded) -> list[tuple[str, float, Any]]:
         share = float(inside.area) / whole if whole > 0 else 0.0
         shares.append((str(descriptions.get(code, code)), share, geometry))
     shares.sort(key=lambda row: -row[1])
-    kept = [row for row in shares if row[1] >= SMALL_UNIT_SHARE]
-    rest = [row for row in shares if row[1] < SMALL_UNIT_SHARE]
+    kept = [row for row in shares if row[1] >= smallest_unit]
+    rest = [row for row in shares if row[1] < smallest_unit]
     if rest:
         kept.append(
             (
@@ -366,7 +391,7 @@ def _geology_units(site: Site, geology: Loaded) -> list[tuple[str, float, Any]]:
     return kept
 
 
-def _raster_units(site: Site, geology: Loaded) -> list[tuple[str, float]]:
+def _raster_units(site: Site, geology: Loaded, smallest_unit: float) -> list[tuple[str, float]]:
     """The classes of a raster geology with their share of the pixels inside the catchment."""
     raster = geology.rasters[0]
     codes = classes_of(raster)
@@ -381,13 +406,13 @@ def _raster_units(site: Site, geology: Loaded) -> list[tuple[str, float]]:
         share = float(count.sum()) / total if total else 0.0
         shares.append((str(descriptions.get(key, key)), share))
     shares.sort(key=lambda row: -row[1])
-    return _grouped(shares)
+    return _grouped(shares, smallest_unit)
 
 
-def _grouped(units: list[tuple[str, float]]) -> list[tuple[str, float]]:
+def _grouped(units: list[tuple[str, float]], smallest_unit: float) -> list[tuple[str, float]]:
     """The units above the small share, the smaller ones grouped into Other."""
-    kept = [row for row in units if row[1] >= SMALL_UNIT_SHARE]
-    rest = [row for row in units if row[1] < SMALL_UNIT_SHARE]
+    kept = [row for row in units if row[1] >= smallest_unit]
+    rest = [row for row in units if row[1] < smallest_unit]
     if rest:
         kept.append(("Other", sum(row[1] for row in rest)))
     return kept
@@ -410,11 +435,20 @@ def _streams_of(site: Site, data: Data) -> Any:
 # -- the records ------------------------------------------------------------------------------
 
 
-def records(site: Site, data: Data, variable: Variable, *, width: theme.Width = "double") -> Figure:
-    """The records of one variable: one line per record, one panel per record above three.
+def records(
+    site: Site,
+    data: Data,
+    variable: Variable,
+    *,
+    width: theme.Width = "double",
+    style: theme.Look = theme.Style(),
+    options: Overview = OverviewFigures(),
+) -> Figure:
+    """The records of one variable: one line per record, one panel per record when they are many.
 
-    A line breaks where the record has no sample for more than 1.5 times its usual step, and
-    a record of scattered samples (usual step above three days, or steps all over the place)
+    A line breaks where the record has no sample for more than `options.gap_factor` times its usual
+    step, and a record of scattered samples (usual step above `options.scatter_step`, or steps all
+    over the place)
     is drawn with dots and no line. The unit is on the axis. The intermittence of the
     streams (`flow_state`, ONDE) draws the state of each visit as a coloured dot; the water
     quality draws one panel per parameter.
@@ -425,10 +459,10 @@ def records(site: Site, data: Data, variable: Variable, *, width: theme.Width = 
             f"no {variable} record is loaded: add a [data.{variable}] source", code="E700"
         )
     if variable == "flow_state":
-        return _states_figure(found, width)
+        return _states_figure(found, width, options, style)
     if variable == "water_quality":
-        return _quality_figure(found, width)
-    return _series_figure(found, variable, width)
+        return _quality_figure(found, width, options, style)
+    return _series_figure(found, variable, width, options, style)
 
 
 def _record_names(found: tuple[Record, ...]) -> list[str]:
@@ -441,24 +475,32 @@ def _record_names(found: tuple[Record, ...]) -> list[str]:
     ]
 
 
-def _series_figure(found: tuple[Record, ...], variable: str, width: theme.Width) -> Figure:
-    """One record per line on one panel, or one panel per record above three records."""
+def _series_figure(
+    found: tuple[Record, ...],
+    variable: str,
+    width: theme.Width,
+    options: OverviewFigures,
+    style: theme.Style,
+) -> Figure:
+    """One record per line on one panel, or one panel per record above `max_lines` records."""
     names = _record_names(found)
     unit = next((r.unit for r in found if r.unit), "")
-    rows = 1 if len(found) <= 3 else len(found)
-    fig, axes = theme.new_figure(width, 0.32 if rows > 1 else 0.5, rows, 1, sharex=True)
+    rows = 1 if len(found) <= options.max_lines else len(found)
+    fig, axes = theme.new_figure(
+        width, 0.32 if rows > 1 else 0.5, rows, 1, sharex=True, style=style
+    )
     panels = [ax for ax in axes.flat if ax.get_visible()]
-    colours = theme.colours(len(found))
+    colours = theme.colours(len(found), style)
     if rows == 1:
         ax = panels[0]
         for rec, name, colour in zip(found, names, colours, strict=True):
-            _record_on(ax, rec, colour, name)
+            _record_on(ax, rec, colour, name, options)
         theme.dress(ax, ylabel=_axis_label(variable, unit))
         theme.legend(ax, ncols=2)
         theme.title(ax, variable.replace("_", " ").capitalize())
     else:
         for ax, rec, name, colour in zip(panels, found, names, colours, strict=True):
-            _record_on(ax, rec, colour, name)
+            _record_on(ax, rec, colour, name, options)
             theme.dress(ax, ylabel=written_unit(unit) if ax is panels[-1] else "")
             theme.title(ax, name)
         theme.title(panels[0], right=variable.replace("_", " ").capitalize())
@@ -466,25 +508,28 @@ def _series_figure(found: tuple[Record, ...], variable: str, width: theme.Width)
     return fig
 
 
-def _record_on(ax: Axes, rec: Record, colour: str, label: str) -> None:
+def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: OverviewFigures) -> None:
     """One record on an axis: a line that breaks at its gaps, or dots when it is scattered."""
-    stamps, values = _series_of_record(rec)
-    if _is_scattered(rec):
+    style = theme.style_of(ax)
+    stamps, values = _series_of_record(rec, options.gap_factor)
+    if _is_scattered(rec, options):
         ax.plot(
             stamps, values, linestyle="none", marker="o", markersize=3, color=colour, label=label
         )
     else:
-        ax.plot(stamps, values, color=colour, linewidth=theme.DATA_LINE, label=label)
+        ax.plot(stamps, values, color=colour, linewidth=style.data_line_width, label=label)
 
 
-def _states_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
+def _states_figure(
+    found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
+) -> Figure:
     """The ONDE flow state of each visit as a coloured dot, one panel per record."""
     names = _record_names(found)
-    fig, axes = theme.new_figure(width, 0.3, len(found), 1, sharex=True)
+    fig, axes = theme.new_figure(width, 0.3, len(found), 1, sharex=True, style=style)
     panels = [ax for ax in axes.flat if ax.get_visible()]
-    colours = {code: colour for code, _label, colour in ONDE_STATES}
+    colours = {code: getattr(style.colours, key) for code, _label, key in ONDE_STATES}
     for ax, rec, name in zip(panels, found, names, strict=True):
-        stamps, values = _series_of_record(rec)
+        stamps, values = _series_of_record(rec, options.gap_factor)
         kept = np.isfinite(values)
         ax.scatter(
             np.asarray(stamps)[kept],
@@ -492,7 +537,7 @@ def _states_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
             marker="|",
             s=60,
             linewidths=1.2,
-            c=[colours.get(int(v), "#999999") for v in values[kept]],
+            c=[colours.get(int(v), style.colours.reference) for v in values[kept]],
         )
         ax.set_yticks([code for code, _label, _c in ONDE_STATES])
         ax.set_yticklabels([label for _code, label, _c in ONDE_STATES])
@@ -503,21 +548,23 @@ def _states_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
     return fig
 
 
-def _quality_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
+def _quality_figure(
+    found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
+) -> Figure:
     """The water quality, one panel per parameter, one record per line on each panel."""
     names = _record_names(found)
     by_param: dict[str, list[tuple[Record, str]]] = {}
     for rec, name in zip(found, names, strict=True):
         by_param.setdefault(str(rec.variable or "water_quality"), []).append((rec, name))
-    fig, axes = theme.new_figure(width, 0.32, len(by_param), 1, sharex=True)
+    fig, axes = theme.new_figure(width, 0.32, len(by_param), 1, sharex=True, style=style)
     panels = [ax for ax in axes.flat if ax.get_visible()]
     stations = sorted({str(r.station_id) for r in found})
-    colours = dict(zip(stations, theme.colours(len(stations)), strict=True))
+    colours = dict(zip(stations, theme.colours(len(stations), style), strict=True))
     for ax, (param, recs) in zip(panels, by_param.items(), strict=True):
         unit = next((r.unit for r, _ in recs if r.unit), "")
         for rec, name in recs:
-            stamps, values = _series_of_record(rec)
-            if _is_scattered(rec):
+            stamps, values = _series_of_record(rec, options.gap_factor)
+            if _is_scattered(rec, options):
                 ax.plot(
                     stamps,
                     values,
@@ -532,7 +579,7 @@ def _quality_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
                     stamps,
                     values,
                     color=colours[str(rec.station_id)],
-                    linewidth=theme.DATA_LINE,
+                    linewidth=style.data_line_width,
                     marker="o",
                     markersize=2.5,
                     label=name,
@@ -545,14 +592,17 @@ def _quality_figure(found: tuple[Record, ...], width: theme.Width) -> Figure:
     return fig
 
 
-def _series_of_record(rec: Record) -> tuple[np.ndarray, np.ndarray]:
-    """The stamps and values of a record as (dates, floats), NaN where it has no value, and one
-    NaN point inserted at each gap wider than 1.5 times the usual step, so the line breaks there."""
+def _series_of_record(
+    rec: Record, gap_factor: float | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """The stamps and values of a record as (dates, floats), NaN where it has no value. With
+    `gap_factor`, one NaN point is inserted at each gap wider than this times the usual step, so
+    a line breaks there."""
     stamps = pd.to_datetime(np.asarray(rec.stamps)).to_numpy()
     raw = np.asarray(rec.values, dtype=float)
     values = np.where(np.isfinite(raw), raw, np.nan)
-    if stamps.size > 1:
-        big = np.flatnonzero(np.diff(stamps) > GAP_FACTOR * np.median(np.diff(stamps)))
+    if gap_factor is not None and stamps.size > 1:
+        big = np.flatnonzero(np.diff(stamps) > gap_factor * np.median(np.diff(stamps)))
         if big.size:
             # a NaN at the stamp before the gap: both segments around it are left undrawn
             stamps = np.insert(stamps, big + 1, stamps[big])
@@ -560,16 +610,17 @@ def _series_of_record(rec: Record) -> tuple[np.ndarray, np.ndarray]:
     return stamps, values
 
 
-def _is_scattered(rec: Record) -> bool:
-    """Whether a record is scattered samples: a usual step above three days, or gaps all over."""
+def _is_scattered(rec: Record, options: OverviewFigures) -> bool:
+    """Whether a record is scattered samples: a usual step above `scatter_step` days, or gaps all
+    over."""
     stamps = pd.to_datetime(np.asarray(rec.stamps)).to_numpy()
     if stamps.size < 2:
         return True
     steps = np.diff(stamps) / np.timedelta64(1, "D")
     usual = float(np.median(steps))
-    if usual > SCATTER_STEP_D:
+    if usual > options.scatter_step:
         return True
-    return bool((steps > GAP_FACTOR * usual).mean() > SCATTER_GAP_SHARE)
+    return bool((steps > options.gap_factor * usual).mean() > options.scatter_gap_share)
 
 
 def _axis_label(variable: str, unit: str) -> str:
@@ -580,7 +631,9 @@ def _axis_label(variable: str, unit: str) -> str:
 # -- the climate ------------------------------------------------------------------------------
 
 
-def climate_summary(site: Site, data: Data, *, width: theme.Width = "double") -> Figure:
+def climate_summary(
+    site: Site, data: Data, *, width: theme.Width = "double", style: theme.Look = theme.Style()
+) -> Figure:
     """The mean precipitation and potential evapotranspiration of each month, in mm/day.
 
     The totals sit on the right of the title: a yearly total when the twelve months are there,
@@ -596,14 +649,14 @@ def climate_summary(site: Site, data: Data, *, width: theme.Width = "double") ->
             code="E700",
         )
     unit = _unit_of(data.get("precipitation")) or _unit_of(data.get("pet")) or "mm/day"
-    fig, axes = theme.new_figure(width, 0.45)
+    fig, axes = theme.new_figure(width, 0.45, style=style)
     ax = axes[0, 0]
     months = np.arange(1, 13)
     side = 0.0 if rain is None or pet is None else 0.2
     if rain is not None:
-        ax.bar(months - side, rain, 0.4, color=theme.COLOURS["recharge"], label="Precipitation")
+        ax.bar(months - side, rain, 0.4, color=style.colours.recharge, label="Precipitation")
     if pet is not None:
-        ax.bar(months + side, pet, 0.4, color=theme.COLOURS["evapotranspiration"], label="PET")
+        ax.bar(months + side, pet, 0.4, color=style.colours.evapotranspiration, label="PET")
     totals = ([] if rain is None else [_total_text(rain, "P")]) + (
         [] if pet is None else [_total_text(pet, "PET")]
     )
@@ -611,7 +664,7 @@ def climate_summary(site: Site, data: Data, *, width: theme.Width = "double") ->
     theme.dress(ax, ylabel=f"Mean daily rate ({unit})", grid=False)
     ax.set_xticks(months)
     ax.set_xticklabels(list(MONTH_LETTERS))
-    ax.grid(True, axis="y", color=theme.INK, alpha=0.1, linewidth=0.5)
+    ax.grid(True, axis="y", color=style.colours.ink, alpha=0.1, linewidth=0.5)
     ax.set_axisbelow(True)
     theme.legend(ax)
     return fig
@@ -741,7 +794,7 @@ def _missing_share(rec: Record) -> float:
     return round(min(max(1.0 - held_days / span_days, 0.0), 1.0), 4)
 
 
-def _card_rows(site: Site, data: Data) -> list[tuple[str, str]]:
+def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[str, str]]:
     """The numbers of the card: name, area, altitude, slope, streams, geology, stations, period."""
     outline = site.polygons.get("watershed") or site.outline
     if outline is None:  # a site always has an outline, but the card still reads without one
@@ -767,7 +820,7 @@ def _card_rows(site: Site, data: Data) -> list[tuple[str, str]]:
         ("Mean slope", f"{float(np.nanmean(np.hypot(gx, gy)[inside])) * 100:.1f} %"),
         ("Stream length", "not loaded" if length_km is None else f"{length_km:.1f} km"),
         ("Drainage density", "-" if length_km is None else f"{length_km / area_km2:.2f} km/km²"),
-        ("Geology", _geology_row(site, data)),
+        ("Geology", _geology_row(site, data, options)),
     ]
     counts = {k: len(_records_of(data, k)) for k in STATION_KINDS}
     rows.append(("Stations", ", ".join(f"{k} {n}" for k, n in counts.items() if n) or "none"))
@@ -785,22 +838,23 @@ def _card_rows(site: Site, data: Data) -> list[tuple[str, str]]:
     return rows
 
 
-def _geology_row(site: Site, data: Data) -> str:
+def _geology_row(site: Site, data: Data, options: OverviewFigures) -> str:
     """The geology of the card: one wrapped line per unit with its share, and how many units
     are left out. Reads the vector map and the raster classes alike."""
     geology = data.get("geology")
     if geology is None or (geology.features is None and not geology.rasters):
         return "not loaded"
     if geology.features is not None:
-        units = [(label, share) for label, share, _geometry in _geology_units(site, geology)]
+        grouped = _geology_units(site, geology, options.smallest_unit)
+        units = [(label, share) for label, share, _geometry in grouped]
     else:
-        units = _raster_units(site, geology)
-    units = _grouped(units)
+        units = _raster_units(site, geology, options.smallest_unit)
+    units = _grouped(units, options.smallest_unit)
     lines = []
-    for label, share in units[:MAX_CARD_UNITS]:
+    for label, share in units[: options.max_units]:
         lines += textwrap.wrap(f"{label} {share * 100:.0f} %", CARD_WRAP) or [""]
-    if len(units) > MAX_CARD_UNITS:
-        lines.append(f"and {len(units) - MAX_CARD_UNITS} more units")
+    if len(units) > options.max_units:
+        lines.append(f"and {len(units) - options.max_units} more units")
     return "\n".join(lines)
 
 
@@ -818,7 +872,9 @@ def _pixels_in(transform: tuple, shape: tuple[int, int], outline: Any) -> np.nda
 # -- the card of a run --------------------------------------------------------------------------
 
 
-def id_card(run: Run, *, width: theme.Width = "double") -> Figure:
+def id_card(
+    run: Run, *, width: theme.Width = "double", style: theme.Look = theme.Style()
+) -> Figure:
     """The card of a run: the ground with the streams and the outlet beside its numbers.
 
     The streams are the mapped ones when the run holds them, else the network routed on the
@@ -834,7 +890,8 @@ def id_card(run: Run, *, width: theme.Width = "double") -> Figure:
         back.grid.vertices[:, :2].min(axis=0),
         back.grid.vertices[:, :2].max(axis=0),
     )
-    fig, map_ax, card_ax, fitted = _card_figure(width, _n_lines(rows), (y1 - y0) / (x1 - x0))
+    aspect = (y1 - y0) / (x1 - x0)
+    fig, map_ax, card_ax, fitted = _card_figure(width, _n_lines(rows), aspect, style)
     drawn = draw_cells(map_ax, back, ground, how, norm)
     overlay(map_ax, back, ("outline", "streams", "outlet", "lakes"))
     theme.colour_bar(map_ax, drawn, how.title, extend=extend)
@@ -958,7 +1015,7 @@ def _n_lines(rows: list[tuple[str, str]]) -> int:
 
 
 def _card_figure(
-    width: theme.Width, n_lines: int, map_aspect: float
+    width: theme.Width, n_lines: int, map_aspect: float, style: theme.Style
 ) -> tuple[Figure, Axes, Axes, bool]:
     """A figure with a map and its card table: the table axes is tall enough for its lines.
 
@@ -966,14 +1023,15 @@ def _card_figure(
     under the map when the domain is wide. The last value says whether `theme.fit_the_map` may
     still resize the figure, which it may not when the table sits under the map.
     """
-    across = theme.WIDTHS_MM[width] * theme.MM
-    table_h = CARD_ROW_IN * n_lines + CARD_TITLE_IN
-    if map_aspect >= CARD_MIN_ASPECT:
+    across = getattr(style, f"{width}_width") * theme.MM
+    table_h = style.card_row_height * n_lines + style.card_title_height
+    if map_aspect >= style.card_beside_aspect:
         fig, axes = theme.new_figure(
             width,
             max(1.0, table_h / across),
             1,
             2,
+            style=style,
             gridspec_kw={"width_ratios": [1.7, 1.0]},
         )
         return fig, axes[0, 0], axes[0, 1], True
@@ -983,6 +1041,7 @@ def _card_figure(
         (map_h + table_h) / (2.0 * across),
         2,
         1,
+        style=style,
         gridspec_kw={"height_ratios": [map_h, table_h]},
     )
     return fig, axes[0, 0], axes[1, 0], False
@@ -991,16 +1050,23 @@ def _card_figure(
 def _card_on(ax: Axes, rows: list[tuple[str, str]], title: str) -> None:
     """A two-column table of (label, value) rows beside or under a map, one share of the height
     per line a value wraps to."""
+    style = theme.style_of(ax)
     ax.set_axis_off()
-    ax.set_title(title, loc="left", fontsize=theme.TITLE, pad=4)
+    ax.set_title(title, loc="left", fontsize=style.title_size, pad=4)
     total = _n_lines(rows) or 1
     y = 0.98
     for label, value in rows:
         share = 0.96 * (str(value).count("\n") + 1) / total
         ax.text(
-            0.0, y, label, transform=ax.transAxes, va="top", fontsize=theme.TEXT, fontweight="bold"
+            0.0,
+            y,
+            label,
+            transform=ax.transAxes,
+            va="top",
+            fontsize=style.text_size,
+            fontweight="bold",
         )
-        ax.text(0.52, y, str(value), transform=ax.transAxes, va="top", fontsize=theme.TEXT)
+        ax.text(0.52, y, str(value), transform=ax.transAxes, va="top", fontsize=style.text_size)
         y -= share
 
 
@@ -1040,19 +1106,13 @@ STATION_KINDS = {
 """The station kinds drawn on a map, with their marker and legend label."""
 
 ONDE_STATES = (
-    (1, "Dry", "#800000"),
-    (2, "Invisible", "#FF9800"),
-    (3, "Low", "#7AFF7D"),
-    (4, "Acceptable", "#007DFF"),
-    (5, "Visible", "#000080"),
+    (1, "Dry", "onde_dry"),
+    (2, "Invisible", "onde_invisible"),
+    (3, "Low", "onde_low"),
+    (4, "Acceptable", "onde_acceptable"),
+    (5, "Visible", "onde_visible"),
 )
-"""The ONDE flow states, 1 dry to 5 visible flow, with their colours."""
-
-LARGE_SHARE = 0.5
-"""A site that covers more than this share of its DEM has no locator."""
-
-SMALL_UNIT_SHARE = 0.02
-"""A geological unit below this share of the catchment is grouped into Other."""
+"""The ONDE flow states, 1 dry to 5 visible flow, with the name of their colour in `Colours`."""
 
 MONTH_LETTERS = "JFMAMJJASOND"
 """The twelve month letters of the climate figure."""
@@ -1063,29 +1123,8 @@ MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "O
 DAYS_OF_MONTH = (31.0, 28.25, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0)
 """The days of each month of a mean year, for the yearly totals of the climate figure."""
 
-GAP_FACTOR = 1.5
-"""A record has a gap where it holds no sample for more than this times its usual step."""
-
-SCATTER_STEP_D = 3.0
-"""A record whose usual step is above this many days is a scatter of samples, drawn with dots."""
-
-SCATTER_GAP_SHARE = 0.25
-"""A record whose gaps above the usual step make more than this share of its steps is scattered."""
-
 CARD_WRAP = 20
 """The characters per line of a card value, at 8 points in the narrow column of a card."""
-
-MAX_CARD_UNITS = 4
-"""The geological units the card lists, the ones left out are counted on their line."""
-
-CARD_ROW_IN = 0.22
-"""The inches one line of the card table needs at 8 points, padding included."""
-
-CARD_TITLE_IN = 0.3
-"""The inches the title of the card table needs."""
-
-CARD_MIN_ASPECT = 1.0
-"""Below this height over width of the domain, the card table goes under the map instead of beside it."""
 
 FIGURES = {"id_card": id_card}
 """The figures of this family that take a run; the others are functions a script calls."""

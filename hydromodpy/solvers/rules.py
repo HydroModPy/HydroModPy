@@ -30,7 +30,7 @@ def traits_of(model) -> list[str]:
 
 
 def refuse_the_traits_the_solver_ignores(solver, model) -> str | None:
-    """Refuse (E407) a trait the flow solver would ignore without a word."""
+    """The flow solver must read every part of [model] the project asks for (E407)."""
     from hydromodpy.solvers import known_solvers
 
     known = known_solvers()
@@ -50,7 +50,7 @@ def refuse_the_traits_the_solver_ignores(solver, model) -> str | None:
 
 
 def solver_reads_the_mesh(solver, mesh) -> str | None:
-    """The flow solver must read the mesh engine the project names."""
+    """The flow solver must read the meshes of the engine [mesh] names."""
     from hydromodpy.solvers import known_solvers
 
     meshes = known_solvers()[solver.name].MESHES
@@ -60,7 +60,7 @@ def solver_reads_the_mesh(solver, mesh) -> str | None:
 
 
 def refuse_a_transport_its_flow_does_not_feed(solver, transport) -> str | None:
-    """Refuse (E407) a transport that cannot follow the flow solver of the run."""
+    """Each transport must follow a flow solver it can read, with the flows it needs (E407)."""
     from hydromodpy.solvers import known_solvers, refuse_the_flow
 
     transports = known_solvers("transport")

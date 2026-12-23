@@ -28,7 +28,7 @@ import pandas as pd
 
 from hydromodpy.calibration.journal import Mark, mark_of
 from hydromodpy.calibration.method import Score
-from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions
+from hydromodpy.calibration.options import CalibrationOptions, MemoryNumbers, PhaseOptions
 from hydromodpy.calibration.targets import (
     Ready,
     Scene,
@@ -73,13 +73,6 @@ from hydromodpy.units import to_si
 
 TOUCHED = ("model", "data", "solver")
 """The sections a parameter may write. The others move the cells or the steps, so the targets too."""
-
-CASES_KEPT = 4
-"""Catchments a process holds ready at once, the last ones it played."""
-
-INPUTS_KEPT = 2
-"""Catchments whose site and data a process holds, for the next phase."""
-
 
 # -- the project of a trial -----------------------------------------------------------------------
 
@@ -217,15 +210,16 @@ class Bench:
     """What a process keeps from one trial to the next."""
 
     folder: Path  # where its solvers write
+    memory: MemoryNumbers = MemoryNumbers()
     inputs: dict[str, Prepared] = field(default_factory=dict)  # site and data, by digest
     cases: dict[Path, CasePhase] = field(default_factory=dict)
     last: dict[Path, Sim] = field(default_factory=dict)  # the flow the next trial starts from
     kept: dict[tuple, Sim] = field(default_factory=dict)  # (place, mark) -> a flow worth a run
 
 
-def open_bench(folder: Path) -> Bench:
+def open_bench(folder: Path, memory: MemoryNumbers = MemoryNumbers()) -> Bench:
     """The bench of a process of `workers.py`."""
-    return Bench(folder)
+    return Bench(folder, memory)
 
 
 def _newest(held: dict, key: Any, value: Any, size: int) -> None:
@@ -273,7 +267,8 @@ def prepare_case(
     asked = [project.site, project.data, *([estimates] if estimates is not None else [])]
     digest = sha256_value([window, str(call.root), *(o.model_dump(mode="json") for o in asked)])
     if digest not in bench.inputs:
-        _newest(bench.inputs, digest, prepare_inputs(project, call), INPUTS_KEPT)
+        inputs = prepare_inputs(project, call)
+        _newest(bench.inputs, digest, inputs, bench.memory.inputs_held)
     prepared = prepare_model(dataclasses.replace(bench.inputs[digest], project=project, call=call))
     _check_the_floor(bench.inputs[digest], document, keys, options, phase, call)
     weights = (
@@ -305,7 +300,7 @@ def prepare_case(
         ),
     )
     place.write_bytes(pickle.dumps(slim, protocol=pickle.HIGHEST_PROTOCOL))
-    _newest(bench.cases, place, case, CASES_KEPT)
+    _newest(bench.cases, place, case, bench.memory.cases_held)
     return Brief(
         key,
         ready.signed,
@@ -422,7 +417,7 @@ def _case_at(bench: Bench, place: Path) -> CasePhase:
         case = dataclasses.replace(
             case, prepared=dataclasses.replace(case.prepared, project=project, call=call)
         )
-    _newest(bench.cases, place, case, CASES_KEPT)
+    _newest(bench.cases, place, case, bench.memory.cases_held)
     for gone in [p for p in bench.last if p not in bench.cases]:
         _forget(bench, bench.last.pop(gone))
     return case

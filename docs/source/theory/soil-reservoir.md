@@ -521,7 +521,8 @@ provenance, with three numbers that say how firm it is:
 The value is an effective capacity, since a bias of the rain moves it as much as the range of
 the soils of Brittany. Writing it as the capacity and calibrating K and Sy with it fixed
 separates the volume, which the budget sets, from the dynamics, which the heads and the
-hydrograph set. Only the calendar years the gauge covers on 90 % of their days count.
+hydrograph set. Only the calendar years the gauge covers on 90 % of their days count. The bias of 5 %, the
+10 mm/year, the share of the days and the capacities tried are keys of `[model.soil.budget]`.
 
 The run keeps the numbers in `provenance.json`, under `reports.soil_budget.ru_closing`
 (`ru_mm` and its `band_mm`). A first calibration phase whose target has `metric = "mean_gap"`

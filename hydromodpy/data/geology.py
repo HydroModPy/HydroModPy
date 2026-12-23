@@ -21,6 +21,7 @@ from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
+from hydromodpy.options import dev, expert, user
 from hydromodpy.terrain.dem import Raster
 
 from . import cache, france, http
@@ -43,8 +44,9 @@ BRGM_LICENSE = "etalab-2.0"
 """The SPDX licence the BRGM service states, declared at its sources."""
 
 BRGM_CODE_FIELD = "CODE_LEG"
-BRGM_1M_URL = "https://infoterre.brgm.fr/telechargements/BDCharm50/FR_vecteur.zip"
-BRGM_50K_URL = "https://infoterre.brgm.fr/telechargements/BDCharm50/GEO050K_HARM_{dept}.zip"
+BRGM_1M_ARCHIVE = "FR_vecteur.zip"
+BRGM_50K_ARCHIVE = "GEO050K_HARM_{dept}.zip"
+"""The archives of the BRGM maps, under the address `brgm_maps` of [data.network.addresses]."""
 FGEOL_LAYER = "S_FGEOL_2154"
 
 
@@ -55,12 +57,24 @@ class _Base(MaskedOptions, RefreshOptions):
 class _Map(_Base, PointColumns, CrsOptions):
     """A map read from a file: its code column, its labels table and the columns of a csv."""
 
-    code_column: str | None = Field(
+    code_column: str | None = user(
         None,
-        description="Column of the zone code. Required for a vector file; defaults to 'geology_code' for CSV points.",
+        unset="geology_code for CSV points",
+        examples=["CODE_LEG"],
+        description="Column of the zone code. A vector file needs it.",
     )
-    labels: Path | None = Field(
-        None, description="CSV with geology_code and description columns, one row per code."
+    labels: Path | None = user(
+        None,
+        unset="the codes have no name",
+        examples=["data:geology/labels.csv"],
+        description="CSV with geology_code and description columns, one row per code.",
+    )
+    points_margin: float = dev(
+        0.1,
+        ge=0,
+        unit="-",
+        description="Margin of the area mapped from CSV points without a box, as a share of "
+        "their largest width.",
     )
 
 
@@ -69,7 +83,8 @@ class GeologyFile(_Map):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Geology file or folder. Relative to the project file, or data:<path>."
+        examples=["data:geology/map.gpkg"],
+        description="Geology file or folder, relative to the project file, or data:<path>.",
     )
 
 
@@ -102,10 +117,15 @@ class GeologyData(DataSection):
     ] = Field(
         default_factory=lambda: [GeologyBrgm1m()],
         min_length=1,
+        examples=[[{"source": "brgm_50k"}]],
         description="Where the geological map comes from. Unset: the BRGM map of France at 1:1 000 000.",
     )
-    samples: int = Field(
-        8, ge=2, description="Points per side of a cell that measure a raster map."
+    samples: int = expert(
+        8,
+        ge=2,
+        unit="points",
+        description="Points per side of a cell that measure a raster map. More points follow the "
+        "classes more closely and take longer.",
     )
 
 
@@ -115,7 +135,7 @@ class GeologyLoaded(Loaded):
 
     code_field: str = BRGM_CODE_FIELD
     values: dict[str, str] = field(default_factory=dict)  # code to description
-    samples: int = 8  # [data] geology samples
+    samples: int = GeologyData.model_fields["samples"].default
 
 
 def zone_key(code: Any) -> str:
@@ -269,7 +289,7 @@ def _points(path: Path, spec: Any, request: Request) -> Any:
         envelope = box(*bbox)
     else:
         size = max(multi.bounds[2] - multi.bounds[0], multi.bounds[3] - multi.bounds[1])
-        envelope = multi.convex_hull.buffer(size * 0.1)
+        envelope = multi.convex_hull.buffer(size * spec.points_margin)
     rows = []
     for poly in voronoi_diagram(multi, envelope=envelope).geoms:
         centre = poly.centroid
@@ -389,11 +409,12 @@ def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) ->
 
     folder.mkdir(parents=True, exist_ok=True)
     national = folder / "geology_brgm_1m_france.gpkg"
-    archive = folder / "FR_vecteur.zip"
+    archive = folder / BRGM_1M_ARCHIVE
     with FileLock(f"{archive}.lock"):
         if not national.exists():
             if not archive.exists():
-                http.download(call, BRGM_1M_URL, archive)
+                url = f"{http.network_of(call).addresses.brgm_maps}/{BRGM_1M_ARCHIVE}"
+                http.download(call, url, archive)
             with tempfile.TemporaryDirectory(prefix="_brgm_1m_extract_", dir=folder) as unpacked:
                 with zipfile.ZipFile(str(archive)) as zf:
                     zf.extractall(unpacked)
@@ -419,13 +440,14 @@ def _department_gpkg(code: str, folder: Path, call: Call) -> Path:
 
     dept_dir = folder / f"GEO050K_HARM_{code}"
     gpkg = dept_dir / f"geology_50k_{code}.gpkg"
-    archive = folder / f"GEO050K_HARM_{code}.zip"
+    archive = folder / BRGM_50K_ARCHIVE.format(dept=code)
     with FileLock(f"{archive}.lock"):
         if gpkg.exists():
             return gpkg
         if not archive.exists():
             try:
-                http.download(call, BRGM_50K_URL.format(dept=code), archive)
+                address = http.network_of(call).addresses.brgm_maps
+                http.download(call, f"{address}/{BRGM_50K_ARCHIVE.format(dept=code)}", archive)
             except DataError as error:
                 raise DataError(
                     f"the 1:50K map of department {code} could not be downloaded "

@@ -21,7 +21,7 @@ from hydromodpy.model.lake_cells import apply_lake_mask
 from hydromodpy.model.lakes import Lake, Outlet, lake_connections, release_key
 from hydromodpy.solvers.modflow6.lakes import apply_lake_stages, write_lakes
 from hydromodpy.solvers.modflow6.libmf6_process import band_runoff
-from hydromodpy.solvers.modflow6.packages import Options
+from hydromodpy.solvers.modflow6.options import Options
 from hydromodpy.time import TimeAxis
 from tests.small_lakes_and_streams import (
     EVAP_M_S,

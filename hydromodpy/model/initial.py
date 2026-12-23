@@ -20,12 +20,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import Field, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.periods import over_periods, window_of
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert, needs_one, user
 from hydromodpy.time import TimeAxis, lengths
 from hydromodpy.units import Length, Rate
 
@@ -55,8 +54,8 @@ class SteadyStateStrategy:
 class CyclicSpinupStrategy:
     """Convergence policy for a `CyclicStart` spin-up loop (`tol_head_m` in m)."""
 
-    max_cycles: int = 4
-    tol_head_m: float = 0.01
+    max_cycles: int
+    tol_head_m: float
     first_cycle_from: str = "top"
 
 
@@ -89,7 +88,7 @@ class SteadyStart:
 class CyclicStart:
     """Start from repeated transient spin-up cycles under `strategy`."""
 
-    strategy: CyclicSpinupStrategy = field(default_factory=CyclicSpinupStrategy)
+    strategy: CyclicSpinupStrategy
 
 
 @dataclass(frozen=True)
@@ -319,21 +318,40 @@ def first_period(model: Model) -> Model:
 class SteadyOptions(Options):
     """`initial.steady`: the steady solve a run starts from."""
 
-    rate: Rate | None = Field(
-        None, description="Recharge of the steady solve. Unset: its mean over the run."
+    rate: Rate | None = user(
+        None,
+        unset="the mean recharge of the run",
+        examples=["200 mm/year"],
+        description="Recharge of the steady solve.",
     )
-    boundaries: Literal["mean", "first_period"] = Field(
+    boundaries: Literal["mean", "first_period"] = expert(
         "mean",
-        description="Fixed heads and drains: their mean over the run, or their first period.",
+        description="Fixed heads and drains of the steady solve: their mean over the run (mean), "
+        "or the values of its first period (first_period).",
     )
 
 
 class CyclesOptions(Options):
     """`initial.cycles`: the periods of the run played again until the head stops moving."""
 
-    max: int = Field(4, ge=1, le=50, description="Most cycles played.")
-    tol_head: Length = Field(0.01, gt=0, description="Head change that ends the cycles, m.")
-    start: Literal["top", "steady"] = Field("top", description="Head the first cycle starts from.")
+    max: int = expert(
+        4,
+        ge=1,
+        le=50,
+        unit="cycles",
+        description="Most times the run is played before the run itself. A slow aquifer needs more.",
+    )
+    tol_head: Length = expert(
+        0.01,
+        gt=0,
+        description="The cycles end when no head and no lake stage moved more than this from one "
+        "cycle to the next.",
+    )
+    start: Literal["top", "steady"] = expert(
+        "top",
+        description="Head the first cycle starts from: the top of the cells (top), or a steady "
+        "solve (steady), which often needs fewer cycles.",
+    )
 
 
 class InitialOptions(Options):
@@ -343,16 +361,46 @@ class InitialOptions(Options):
     """
 
     choices = ({"at": (), "head": (), "depth": (), "steady": (), "cycles": (), "run": ()},)
+    ties = (needs_one(None, "at", "head", "depth", "steady", "cycles", "run"),)
 
-    at: Literal["top", "bottom"] | None = Field(None, description="Top of the cell, or its bottom.")
-    head: Length | None = Field(None, description="One head everywhere, m.")
-    depth: Length | None = Field(None, description="Depth under the top of the cell, m.")
-    steady: SteadyOptions | None = Field(None, description="The head of a steady solve.")
-    cycles: CyclesOptions | None = Field(None, description="The head cycles of the run settle on.")
-    run: str | None = Field(
+    at: Literal["top", "bottom"] | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=["top"],
+        description="Start with the head at the ground (top), or at the base of the model "
+        "(bottom).",
+    )
+    head: Length | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[75.0],
+        description="Start with this one head everywhere.",
+    )
+    depth: Length | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=["3 m"],
+        description="Start with the water table at this depth under the ground.",
+    )
+    steady: SteadyOptions | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[{"rate": "200 mm/year"}],
+        description="Start from the head of a steady solve with a mean recharge.",
+    )
+    cycles: CyclesOptions | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[{"max": 10}],
+        description="Play the run several times and start from the head it settles on.",
+    )
+    run: str | None = user(
         None,
         min_length=1,
-        description="The last head of a sealed run, by its name, its id or its folder.",
+        unset="the first head is given another way",
+        examples=["warmup"],
+        description="Start from the last head of a finished run, by its name, its id or its "
+        "folder.",
     )
 
     short_form = {"enum": ["top", "bottom", "steady", "cycles"]}
@@ -364,21 +412,39 @@ class InitialOptions(Options):
             return {"at": value}
         return {value: {}} if value in ("steady", "cycles") else value
 
-    @model_validator(mode="after")
-    def _names_a_start(self) -> InitialOptions:
-        if all(getattr(self, way) is None for way in self.choices[0]):
-            raise ValueError('write "top", "bottom", "steady", "cycles", a head, a depth or a run')
-        return self
-
 
 class SpinupOptions(Options):
     """[run.spinup] the run played again from its own end until head and lake stage stop moving."""
 
-    max_cycles: int = Field(10, ge=1, description="Most runs played.")
-    tol_head: Length = Field(0.01, gt=0, description="Head change that ends the loop, m.")
-    tol_stage: Length = Field(0.01, gt=0, description="Lake stage change that ends the loop, m.")
-    start: str | None = Field(None, description="First day of the window played again.")
-    end: str | None = Field(None, description="Last day of the window played again.")
+    max_cycles: int = expert(
+        10,
+        ge=1,
+        unit="cycles",
+        description="Most times the window is played. A slow aquifer needs more.",
+    )
+    tol_head: Length = expert(
+        0.01,
+        gt=0,
+        description="The loop ends when no head moved more than this from one time to the next.",
+    )
+    tol_stage: Length = expert(
+        0.01,
+        gt=0,
+        description="The loop ends when no lake stage moved more than this from one time to the "
+        "next.",
+    )
+    start: str | None = user(
+        None,
+        unset="the first day of the run",
+        examples=["2010-08-01"],
+        description="First day of the window that is played again.",
+    )
+    end: str | None = user(
+        None,
+        unset="the last day of the run",
+        examples=["2015-07-31"],
+        description="Last day of the window that is played again.",
+    )
 
 
 def initial_of(

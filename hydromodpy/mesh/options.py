@@ -1,9 +1,11 @@
 """The [mesh] section: the engine, the cell size, the refinements, the line families.
 
-A bare number is SI (m). A length written with another unit is a text ("75 m"). The
-keys of one engine sit in the table of [mesh] itself: `path` reads a mesh file, `shape`
-fixes the regular grid, `algorithm`, `seeds` and `lloyd_tolerance` go to their engine.
-A refinement that is present is on: `rivers`, `lakes`, `wells`, `zones`.
+A bare number is SI (m). A length written with another unit is a text ("75 m"). `path` reads
+a mesh file, `shape` fixes the regular grid, `algorithm`, `seeds` and `lloyd_tolerance` go to
+their engine. A refinement that is present is on: `rivers`, `lakes`, `wells`, `zones`.
+
+The numbers inside the algorithms are in the last tables, `[mesh.lines]` to `[mesh.touch]`. Their
+classes are in `numbers.py`.
 """
 
 from __future__ import annotations
@@ -11,10 +13,27 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ConfigDict, Field, PositiveInt, model_validator
+from pydantic import ConfigDict, Field, PositiveInt, field_validator, model_validator
 
-from hydromodpy.options import Options
+from hydromodpy.grid import TouchNumbers
+from hydromodpy.mesh.numbers import (
+    GapNumbers,
+    LineNumbers,
+    OutlineNumbers,
+    PairNumbers,
+    QualityNumbers,
+    ShoreNumbers,
+    SillNumbers,
+    TriangleNumbers,
+    VoronoiNumbers,
+)
+from hydromodpy.options import Options, dev, expert, needs, needs_one, refuses, rises, user
+from hydromodpy.terrain.descent import DescentNumbers
 from hydromodpy.units import Length, as_length, as_rate
+
+THIN = "a band thinner than one cell slips between the points where the size is read"
+ONE_SIZE = "these engines have cells of one size"
+ITS_CELLS = "a mesh read from a file keeps its cells"
 
 
 class ZoneOptions(Options):
@@ -28,70 +47,85 @@ class ZoneOptions(Options):
             "run": ("field", "below", "above", "buffer"),
             "above_stream": ("buffer",),
         },
+        {"below": (), "above": ()},
     )
-    """The three ways to draw the zone; `cell_size` is read by every way."""
+    """The three ways to draw the zone, `cell_size` is read by every way; the two thresholds."""
 
-    polygon: Path | None = Field(
+    ties = (
+        needs_one(None, "polygon", "run", "above_stream", why="to draw the zone"),
+        needs("run", "field"),
+        needs_one("run", "below", "above"),
+        needs("fill_rise", "above_stream"),
+        rises("cell_size", "buffer", equal=True, why=THIN),
+    )
+
+    polygon: Path | None = user(
         None,
+        unset="the zone is drawn by `run` or `above_stream`",
+        examples=["gis/wetland.gpkg"],
         description="Vector layer of the zone (gpkg, shp, GeoJSON): polygons refine as "
         "they are, points and lines become corridors of `buffer`.",
     )
-    run: str | None = Field(
-        None, description="A previous run whose field draws the zone, outlined in polygons."
-    )
-    field: Literal["water_table_depth", "seepage"] | None = Field(
-        None, description="The field of `run` that draws the zone."
-    )
-    below: float | str | None = Field(
+    run: str | None = user(
         None,
+        unset="the zone is drawn by `polygon` or `above_stream`",
+        examples=["first-run"],
+        description="A previous run whose field draws the zone, outlined in polygons.",
+    )
+    field: Literal["water_table_depth", "seepage"] | None = user(
+        None,
+        unset="no field, for a zone without `run`",
+        examples=["water_table_depth"],
+        description="The field of `run` that draws the zone.",
+    )
+    below: float | str | None = user(
+        None,
+        unset="no lower threshold",
+        unit="m or m/s",
+        examples=["2 m"],
         description="The zone holds the cells where the field went below this at some step: "
         'm for water_table_depth, a rate like "0.5 mm/day" for seepage.',
     )
-    above: float | str | None = Field(
+    above: float | str | None = user(
         None,
+        unset="no upper threshold",
+        unit="m or m/s",
+        examples=["0.5 mm/day"],
         description="The zone holds the cells where the field went above this at some step.",
     )
-    above_stream: Length | None = Field(
+    above_stream: Length | None = user(
         None,
         gt=0,
-        description="Height in m above the stream below which the ground refines, computed "
+        unset="the zone is drawn by `polygon` or `run`",
+        examples=["2 m"],
+        description="Height above the stream below which the ground refines, computed "
         "from the DEM and the traced river network.",
     )
-    cell_size: Length = Field(gt=0, description="Cell size inside the zone, m.")
-    buffer: Length | None = Field(
+    fill_rise: Length = dev(
+        DescentNumbers().fill_rise,
+        gt=0,
+        description="Rise from one pixel to the next where a hollow of the DEM is filled, so that "
+        "the ground of `above_stream` drains to a stream.",
+    )
+    cell_size: Length = Field(gt=0, examples=["25 m"], description="Cell size inside the zone.")
+    buffer: Length | None = expert(
         None,
         gt=0,
-        description="Distance over which the size ramps back outside the zone, and corridor "
-        "half-width of `polygon`. Default 2 * cell_size.",
+        unset="twice `cell_size`",
+        examples=["100 m"],
+        description="Distance over which the size grows back outside the zone, and corridor "
+        "half-width of the points and lines of `polygon`.",
     )
 
     @model_validator(mode="after")
-    def _one_source_and_si_thresholds(self) -> ZoneOptions:
-        if self.polygon is None and self.run is None and self.above_stream is None:
-            raise ValueError(
-                '[[mesh.zones]] draws the zone with one of polygon = "file", '
-                'run = "name" or above_stream = "2 m"'
-            )
+    def _si_thresholds(self) -> ZoneOptions:
+        """`below` and `above` have the unit of `field`, `below` is over 0 and `above` 0 or more."""
         if self.run is not None:
-            if self.field is None:
-                raise ValueError(
-                    f'[[mesh.zones]] run = {self.run!r} takes field = "water_table_depth" '
-                    'or "seepage"'
-                )
-            if (self.below is None) == (self.above is None):
-                raise ValueError(
-                    f"[[mesh.zones]] run = {self.run!r} takes one threshold: below or above"
-                )
             parse = as_length if self.field == "water_table_depth" else as_rate
             self.below = None if self.below is None else parse(self.below)
             self.above = None if self.above is None else parse(self.above)
             if (self.below is not None and self.below <= 0) or (self.above or 0) < 0:
                 raise ValueError("[[mesh.zones]] below is above 0, and above is 0 or more")
-        if self.buffer is not None and self.buffer < self.cell_size:
-            raise ValueError(
-                "[[mesh.zones]] buffer is thinner than one cell and slips between the size "
-                "nodes: give buffer >= cell_size"
-            )
         return self
 
 
@@ -100,14 +134,19 @@ class RiversOptions(Options):
 
     shorthand = "cell_size"
 
-    cell_size: Length | None = Field(
-        None, gt=0, description="Cell size along the rivers, m; default the pixel of the DEM."
-    )
-    band: Length | None = Field(
+    cell_size: Length | None = user(
         None,
         gt=0,
-        description="Distance over which the size ramps back from a river, m. "
-        "Default 2 * cell_size of [mesh].",
+        unset="the DEM pixel",
+        examples=["25 m"],
+        description="Cell size along the rivers, never finer than the DEM pixel.",
+    )
+    band: Length | None = expert(
+        None,
+        gt=0,
+        unset="twice the `cell_size` of [mesh]",
+        examples=["200 m"],
+        description="Distance over which the size grows back from a river.",
     )
 
 
@@ -116,26 +155,56 @@ class LakesOptions(Options):
 
     shorthand = "cell_size"
 
-    cell_size: Length = Field(40.0, gt=0, description="Cell size on the lake shores, m.")
-    shoreline_band: Length | None = Field(
-        None, gt=0, description="Width of the shore band, m. Default 2 * cell_size."
+    ties = (
+        rises("cell_size", "interior_size", equal=True, why="the shore holds the finest cells"),
+        rises("cell_size", "shoreline_band", equal=True, why=THIN),
+        rises("dam_cell_size", "hfb_buffer", equal=True, why=THIN),
     )
-    buffer: Length = Field(200.0, ge=0, description="Ramp from the lake interior size, m.")
-    interior_size: Length | None = Field(
-        None, gt=0, description="Cell size inside the lakes, m; none leaves the shore size."
-    )
-    dam_cell_size: Length = Field(30.0, gt=0, description="Cell size on the dams, m.")
-    dam_buffer: Length = Field(150.0, gt=0, description="Ramp around the dams, m.")
-    hfb_buffer: Length | None = Field(
+
+    cell_size: Length = Field(40.0, gt=0, description="Cell size on the lake shores.")
+    shoreline_band: Length | None = expert(
         None,
         gt=0,
-        description="Half-width of the corridor around the cutoff walls, m. "
-        "Default 2 * dam_buffer.",
+        unset="twice `cell_size`",
+        examples=["80 m"],
+        description="Distance over which the size grows back from the lake shores.",
     )
-    dam_outlet_disk: bool | None = Field(
+    buffer: Length = expert(
+        200.0,
+        ge=0,
+        description="Distance over which the size grows from `interior_size` back to the size "
+        "of the mesh, outside the lake.",
+    )
+    interior_size: Length | None = user(
         None,
-        description="Refine a disk at the outlet of the lake, default when no wall reaches it.",
+        gt=0,
+        unset="no size of its own, the cells grow from the shore",
+        examples=["80 m"],
+        description="Cell size inside the lakes, at least the size on the shores.",
     )
+    dam_cell_size: Length = Field(
+        30.0, gt=0, description="Cell size on the dams and the cutoff walls."
+    )
+    dam_buffer: Length = expert(
+        150.0,
+        gt=0,
+        description="Radius of the refined disk on a dam, and distance over which the size "
+        "then grows back.",
+    )
+    hfb_buffer: Length | None = expert(
+        None,
+        gt=0,
+        unset="twice `dam_buffer`",
+        examples=["300 m"],
+        description="Half-width of the corridor around the cutoff walls.",
+    )
+    dam_outlet_disk: bool | None = expert(
+        None,
+        unset="a disk when no wall reaches the outlet",
+        examples=[True],
+        description="Refine a disk at the outlet of the lake.",
+    )
+    sill: SillNumbers = expert(SillNumbers(), description="Cells of the land between two lakes.")
 
 
 class WellsOptions(Options):
@@ -143,9 +212,16 @@ class WellsOptions(Options):
 
     shorthand = "cell_size"
 
-    cell_size: Length = Field(gt=0, description="Cell size inside the disk around each well, m.")
-    radius: Length | None = Field(
-        None, gt=0, description="Radius of the disk around each well, m. Default 2 * cell_size."
+    cell_size: Length = Field(
+        gt=0, examples=["10 m"], description="Cell size inside the disk around each well."
+    )
+    radius: Length | None = expert(
+        None,
+        gt=0,
+        unset="twice `cell_size`",
+        examples=["50 m"],
+        description="Radius of the disk around each well, and distance over which the size "
+        "then grows back.",
     )
 
 
@@ -169,59 +245,174 @@ class Families(Options):
     )
 
 
+REFINEMENTS = ("rivers", "lakes", "wells", "zones")
+"""The tables that ask for finer cells in some place."""
+
+
 class MeshOptions(Options):
     """[mesh] the cells of the model."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
+    choices = ({"shape": (), "cell_size": ()},)
+    """Two ways to size the regular grid."""
+
+    ties = (
+        needs("shape", ("engine", "regular")),
+        needs("path", ("engine", ("triangle", "voronoi"))),
+        needs("algorithm", ("engine", "triangle")),
+        needs("triangle", ("engine", "triangle")),
+        needs("seeds", ("engine", "voronoi")),
+        needs(("seeds", "triangulation"), "path"),
+        needs("lloyd_tolerance", ("engine", "voronoi")),
+        needs("shores", ("engine", "voronoi")),
+        needs("voronoi", ("engine", "voronoi")),
+        needs("mirror_pairs", ("engine", "voronoi")),
+        *(refuses(key, ("engine", ("regular", "catchment")), why=ONE_SIZE) for key in REFINEMENTS),
+        *(refuses(key, "path", why=ITS_CELLS) for key in (*REFINEMENTS, "lloyd_tolerance")),
+        refuses(("seeds", "generated"), "path", why=ITS_CELLS),
+    )
+
     engine: str = Field(
-        "regular", description="Mesh engine: regular, triangle, voronoi, catchment."
+        "regular",
+        description="Mesh engine: regular (squares), triangle, voronoi, or catchment (one cell).",
     )
-    cell_size: Length | None = Field(
-        None, gt=0, description="Cell size in m; default the pixel of the DEM."
-    )
-    path: Path | None = Field(
+    cell_size: Length | None = user(
         None,
-        description="A mesh file (.msh, or a bundle folder) read instead of generated; "
-        "triangle and voronoi engines.",
+        gt=0,
+        unset="the DEM pixel",
+        examples=["75 m"],
+        description="Cell size, the side of the square of the same area. Never finer than the "
+        "DEM pixel.",
     )
-    algorithm: Literal["delaunay", "frontal", "meshadapt"] = Field(
-        "delaunay", description="gmsh algorithm of the triangle engine."
-    )
-    shape: tuple[PositiveInt, PositiveInt] | None = Field(
-        None, description="[rows, cols] of a regular grid; regular engine."
-    )
-    seeds: Literal["generated", "triangulation"] | None = Field(
+    path: Path | None = user(
         None,
-        description="Where the voronoi generators come from: generated, or the "
-        "triangulation of `path`.",
+        unset="the mesh is generated",
+        examples=["gis/mesh.msh"],
+        description="A mesh file (.msh, or a bundle folder) read instead of generated.",
     )
-    lloyd_tolerance: float = Field(
-        0.01, gt=0, description="Lloyd relaxation tolerance of the voronoi engine."
+    algorithm: Literal["delaunay", "frontal", "meshadapt"] = expert(
+        "delaunay",
+        description="Algorithm of gmsh. frontal makes the most regular triangles, meshadapt "
+        "bears the most crowded lines.",
     )
-    rivers: RiversOptions | None = Field(
-        None, description="Refinement along the rivers, on when present."
+    shape: tuple[PositiveInt, PositiveInt] | None = user(
+        None,
+        unset="from `cell_size`",
+        examples=[[120, 150]],
+        description="Rows and columns of the regular grid.",
     )
-    lakes: LakesOptions | None = Field(
-        None, description="Refinement on the lake shores, dams and cutoff walls, on when present."
+    seeds: Literal["generated", "triangulation"] | None = expert(
+        None,
+        unset="the triangulation when there is a `path`, else generated",
+        examples=["triangulation"],
+        description="Where the centres of the Voronoi cells come from: generated, or the "
+        "points of the triangulation of `path`.",
     )
-    wells: WellsOptions | None = Field(
-        None, description="Refinement around each well of [model.wells], on when present."
+    lloyd_tolerance: float = expert(
+        0.01,
+        gt=0,
+        unit="cell size",
+        description="The Voronoi centres stop moving when their mean move is under this. A "
+        "smaller value gives more regular cells and takes longer.",
+    )
+    rivers: RiversOptions | None = user(
+        None,
+        unset="no finer cells asked there",
+        examples=[{"cell_size": "25 m"}],
+        description="Refinement along the rivers, on when present.",
+    )
+    lakes: LakesOptions | None = user(
+        None,
+        unset="no finer cells asked there",
+        examples=[{"cell_size": "40 m"}],
+        description="Refinement on the lake shores, dams and cutoff walls, on when present.",
+    )
+    wells: WellsOptions | None = user(
+        None,
+        unset="no finer cells asked there",
+        examples=[{"cell_size": "10 m"}],
+        description="Refinement around each well of [model.wells], on when present.",
     )
     zones: list[ZoneOptions] = Field(
-        default_factory=list, description="Regions meshed at their own cell_size."
+        default_factory=list,
+        examples=[[{"polygon": "gis/wetland.gpkg", "cell_size": "25 m"}]],
+        description="Regions meshed at their own cell_size.",
     )
     families: Families = Field(
         default_factory=Families, description="Which line families the mesh follows."
     )
-    seed: int = Field(0, ge=0, description="Random seed of the engines that draw.")
-    outside_factor: float = Field(2.0, ge=1, description="Coarsening factor outside the catchment.")
-    transition_distance: Length = Field(
-        500.0, ge=0, description="Distance over which the outside size ramps back, m."
+    seed: int = expert(
+        0,
+        ge=0,
+        description="Random seed of the engines that draw. Another seed gives another mesh of "
+        "the same quality, which shows how much a result depends on the mesh.",
     )
-    max_slope: float = Field(
-        0.5, gt=0, le=1, description="Largest slope of a size ramp, size per distance."
+    outside_factor: float = expert(
+        2.0,
+        ge=1,
+        description="How many times larger the cells are outside the catchment. 1 keeps one size.",
     )
-    gap_cells: float = Field(
-        2.0, ge=0, description="Cells the size follows across a gap between face lines, 0 for none."
+    transition_distance: Length = expert(
+        500.0, ge=0, description="Distance from the catchment where the outside size is reached."
     )
+    max_slope: float = expert(
+        0.5,
+        gt=0,
+        le=1,
+        unit="m of size per m",
+        description="Fastest growth of the cell size with distance. A smaller value gives a "
+        "smoother mesh with more cells.",
+    )
+    gap_cells: float = expert(
+        2.0,
+        ge=0,
+        unit="cells",
+        description="Cells the size keeps across a gap between two lines, 0 for none.",
+    )
+    lines: LineNumbers = expert(
+        LineNumbers(), description="How the lines are cleaned, then cut at the cell size."
+    )
+    outline: OutlineNumbers = expert(
+        OutlineNumbers(), description="How the pixel steps of the catchment outline are smoothed."
+    )
+    gaps: GapNumbers = dev(
+        GapNumbers(), description="How two lines close to each other are found, for `gap_cells`."
+    )
+    shores: ShoreNumbers = expert(
+        ShoreNumbers(), description="The lake outline a Voronoi mesh follows."
+    )
+    triangle: TriangleNumbers = expert(
+        TriangleNumbers(), description="What gmsh is given to make the triangles."
+    )
+    voronoi: VoronoiNumbers = expert(
+        VoronoiNumbers(), description="How the centres of the Voronoi cells are placed."
+    )
+    mirror_pairs: PairNumbers = dev(
+        PairNumbers(), description="The pairs of Voronoi centres that lay cell sides on a line."
+    )
+    quality: QualityNumbers = expert(
+        QualityNumbers(), description="When a mesh is reported as poor."
+    )
+    touch: TouchNumbers = dev(
+        TouchNumbers(), description="When a point or a line lies on a side of a cell."
+    )
+
+    @field_validator("gap_cells")
+    @classmethod
+    def _a_whole_cell_or_none(cls, value: float) -> float:
+        """`gap_cells` is 1 or more, or 0 to leave the gaps out."""
+        if 0.0 < value < 1.0:
+            raise ValueError("give 1 cell or more across a gap, or 0 for none")
+        return value
+
+    @model_validator(mode="after")
+    def _rivers_are_the_finer_ones(self) -> MeshOptions:
+        """The cells along the rivers are not larger than those of the mesh: rivers.cell_size <=
+        cell_size."""
+        fine = None if self.rivers is None else self.rivers.cell_size
+        if fine is not None and self.cell_size is not None and fine > self.cell_size:
+            raise ValueError(
+                f"rivers.cell_size ({fine:g} m) is larger than cell_size ({self.cell_size:g} m)"
+            )
+        return self

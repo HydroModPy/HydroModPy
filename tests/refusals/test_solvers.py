@@ -17,7 +17,7 @@ from hydromodpy.mesh.regular import quad_grid
 from hydromodpy.model import Model, ModelOptions
 from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.column import Column
-from hydromodpy.model.initial import CyclicStart, HeadRule
+from hydromodpy.model.initial import CyclicSpinupStrategy, CyclicStart, HeadRule
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.solvers import SOLVERS, rules, solve
 from hydromodpy.solvers.modflow6 import flow as mf6
@@ -224,7 +224,7 @@ WALL = Barrier("w", np.array([1]), np.array([2]), np.array([0]), np.array([1e-9]
         ("modflow_nwt", {"barriers": (WALL,)}, "flow_barriers"),
         ("modflow_nwt", {"K22": np.full((1, 5), 1e-5)}, "k_tensor"),
         ("modflow_nwt", {"angles": {"angle1": np.full((1, 5), 30.0)}}, "k_tensor"),
-        ("modflow_nwt", {"initial": CyclicStart()}, "cyclic_start"),
+        ("modflow_nwt", {"initial": CyclicStart(CyclicSpinupStrategy(4, 0.01))}, "cyclic_start"),
         ("modflow_nwt", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
         ("boussinesq", {"rivers": ("a network",)}, "sfr"),
         ("boussinesq", {"lakes": ("a lake",)}, "lake"),

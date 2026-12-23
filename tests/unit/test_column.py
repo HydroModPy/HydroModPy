@@ -11,7 +11,6 @@ from hydromodpy.errors import ConfigError, DataError, MeshError
 from hydromodpy.grid import Chain, Grid
 from hydromodpy.model import ModelOptions, surface
 from hydromodpy.model.column import (
-    FLAT_MIN_GAP,
     ColumnOptions,
     bottom_of,
     bottom_under_lowered_top,
@@ -63,9 +62,15 @@ def test_depth_models_follow_their_equations():
     assert np.all(c_bot[~valid] == NODATA)
 
     f_bot = _bottom({"bottom": 55.0})
-    expected_flat = np.minimum(55.0, DEM - FLAT_MIN_GAP)
+    expected_flat = np.minimum(55.0, DEM - 1.0)
     np.testing.assert_allclose(f_bot[valid], expected_flat[valid])
     assert np.all(f_bot[~valid] == NODATA)
+    deeper = _bottom({"bottom": {"value": 55.0, "min_thickness": 4.0}})
+    np.testing.assert_allclose(deeper[valid], np.minimum(55.0, DEM - 4.0)[valid])
+
+    assumed = _bottom({})
+    np.testing.assert_allclose(DEM[valid] - assumed[valid], 50.0)
+    np.testing.assert_allclose(DEM[valid] - _bottom({"assumed_thickness": 8.0})[valid], 8.0)
 
     sub = DEM - 10.0
     sub[2, 2] = DEM[2, 2] + 1.0  # capped to top - min_thickness
@@ -116,10 +121,13 @@ def test_bottom_tracks_lowered_top_when_column_thins():
     top = np.array([50.0, 50.0, 50.0, NODATA])
     centroid = np.array([56.0, 56.0, 50.0, NODATA])
     bottom = np.array([54.0, 40.0, 40.0, NODATA])
-    out = bottom_under_lowered_top(top, centroid, bottom, 0.1, -9999.0)
+    out = bottom_under_lowered_top(top, centroid, bottom, 0.1, -9999.0, 0.1)
     # Cell 0: centre column = 2 m, lowered top < bottom -> bottom shifts to 50 - 2 = 48 m.
     # Cell 1: remaining column 10 m >= 10% of 16 m -> unchanged.
     np.testing.assert_array_equal(out, [48.0, 40.0, 40.0, NODATA])
+    # A share of 70 % is not left in cell 1 either: 16 m under 50 m puts its bottom at 34 m.
+    out = bottom_under_lowered_top(top, centroid, bottom, 0.1, -9999.0, 0.7)
+    np.testing.assert_array_equal(out, [48.0, 34.0, 40.0, NODATA])
 
 
 def _three_cells(offset: float) -> Grid:

@@ -10,6 +10,7 @@ The command line is made from this file: `VERBS` lists the functions, the signat
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -439,6 +440,17 @@ def subject_named(path: str | Path) -> Any:
     return run_of(path)
 
 
+def _look_of(subject: Any) -> Any:
+    """The `[figures.style]` recorded with a run or a session, the default one elsewhere."""
+    from hydromodpy.figure_style import Style
+
+    recorded = getattr(subject, "path", None) and subject.path / "config.toml"
+    if not recorded or not recorded.is_file():
+        return Style()
+    tables = tomllib.loads(recorded.read_text(encoding="utf-8"))
+    return Style.model_validate(tables.get("figures", {}).get("style", {}))
+
+
 def figure(
     subject: Annotated[
         str | None, "run, folder of a calibration session, or result table of a campaign"
@@ -468,7 +480,9 @@ def figure(
     if file is None and not hasattr(found, "path"):
         raise UsageError("a table has no folder, give --file", code="E001")
     path = Path(file).expanduser() if file else found.path / "figures" / name
-    return [str(one) for one in write(draw(name, found, options), path, format)]
+    return [
+        str(one) for one in write(draw(name, found, options, style=_look_of(found)), path, format)
+    ]
 
 
 def report(
@@ -476,11 +490,16 @@ def report(
     file: Annotated[str | None, "page to write, figures/report.html of the folder if unset"] = None,
     *,
     figure: Annotated[list[str], "figure of the page, may be repeated"] = (),
+    mapped_cases: Annotated[int, "most cases the maps of a campaign show"] = 4,
 ) -> dict[str, Any]:
     """Write the report of a run, a calibration or a campaign: one HTML page with its figures."""
     from hydromodpy.figures.report import report as write
 
-    return {"report": str(write(subject_named(subject), file, figures=figure or None))}
+    found = subject_named(subject)
+    page = write(
+        found, file, figures=figure or None, mapped_cases=mapped_cases, style=_look_of(found)
+    )
+    return {"report": str(page)}
 
 
 def overview(

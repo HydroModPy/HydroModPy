@@ -163,6 +163,7 @@ def test_zonal_top_lowers_the_channel_cell_and_guards_spikes():
         channel_mask=channel,
         min_pixels=1,
         bottom=np.full(6, 4.0),
+        min_thickness_m=0.1,
     )
     # the hillslope cell 0 takes the median of its one pixel, clamped above bottom + thickness
     assert out.top[0] == pytest.approx(4.1)

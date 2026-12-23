@@ -26,16 +26,10 @@ from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import period_values
 from hydromodpy.model.descent import Descent
-from hydromodpy.model.streams_options import ReachNetworkOptions, ReachWidth
+from hydromodpy.model.streams_options import ReachNetworkOptions, ReachTolerances, ReachWidth
 from hydromodpy.model.streams_rectify import rectify_reaches
 from hydromodpy.terrain.site import missing_streams_refusal
 from hydromodpy.time import TimeAxis
-
-MIN_PIECE_LENGTH_M = 1.0e-6
-"""A share shorter than this [m] is a corner graze, not a reach."""
-
-RTP_ABOVE_BOTTOM_M = 0.1
-"""A bed on the cell bottom leaves no saturated thickness for the exchange."""
 
 
 @dataclass(frozen=True)
@@ -123,7 +117,13 @@ def reach_width(width: ReachWidth, *, strahler: int, area_km2: float) -> float:
     return float(width.coef * max(float(area_km2), 0.0) ** width.exp)
 
 
-def chain_pieces(grid: Grid, lines: list, *, family: str = "rivers") -> list[list[LinePiece]]:
+def chain_pieces(
+    grid: Grid,
+    lines: list,
+    *,
+    family: str = "rivers",
+    tolerances: ReachTolerances = ReachTolerances(),
+) -> list[list[LinePiece]]:
     """Share each line among the chain cells of `family` nearest to it, length conserved."""
     import shapely
     from shapely.strtree import STRtree
@@ -151,12 +151,16 @@ def chain_pieces(grid: Grid, lines: list, *, family: str = "rivers") -> list[lis
             gap = shapely.distance(line, centres)
             within = np.flatnonzero(gap <= sizes)
             owned = within[np.argmin(gap[within])][None] if within.size else owned
-        pieces.append(_shared_along(line, cells[owned], grid.centres[cells[owned]]))
+        mine = cells[owned]
+        pieces.append(_shared_along(line, mine, grid.centres[mine], tolerances.shortest_piece))
     return pieces
 
 
-def _shared_along(line, cells: np.ndarray, centres: np.ndarray) -> list[LinePiece]:
-    """Share the line among cells cut halfway between their projections on it."""
+def _shared_along(line, cells: np.ndarray, centres: np.ndarray, shortest: float) -> list[LinePiece]:
+    """Share the line among cells cut halfway between their projections on it.
+
+    A share under `shortest` (m) goes to the piece before it.
+    """
     import shapely
 
     if cells.size == 0:
@@ -167,7 +171,7 @@ def _shared_along(line, cells: np.ndarray, centres: np.ndarray) -> list[LinePiec
     length = float(line.length)
     cuts = np.concatenate([[0.0], 0.5 * (along[1:] + along[:-1]), [length]])
     shares = np.diff(cuts)
-    keep = shares >= MIN_PIECE_LENGTH_M
+    keep = shares >= shortest
     if not keep.any():
         keep[np.argmax(shares)] = True
     starts = cuts[:-1][keep]
@@ -179,7 +183,9 @@ def _shared_along(line, cells: np.ndarray, centres: np.ndarray) -> list[LinePiec
     ]
 
 
-def crossing_pieces(grid: Grid, line) -> list[LinePiece]:
+def crossing_pieces(
+    grid: Grid, line, tolerances: ReachTolerances = ReachTolerances()
+) -> list[LinePiece]:
     """Cut the line at the cell boundaries and give each cell the length inside it."""
     import shapely
     from shapely.strtree import STRtree
@@ -209,7 +215,7 @@ def crossing_pieces(grid: Grid, line) -> list[LinePiece]:
     for cell in np.unique(holder):
         mine = holder == cell
         total = float(pieces[mine].sum())
-        if total < MIN_PIECE_LENGTH_M:
+        if total < tolerances.shortest_piece:
             continue
         walked = np.cumsum(pieces[mine])
         half = int(np.searchsorted(walked, 0.5 * total))
@@ -327,9 +333,9 @@ def resolve_trace_network(
     lines = [parent.line for parent in parents]
     on_chains = any(chain.family == "rivers" for chain in grid.chains)
     if on_chains:
-        pieces_by_parent = chain_pieces(grid, lines, family="rivers")
+        pieces_by_parent = chain_pieces(grid, lines, family="rivers", tolerances=options.tolerances)
     else:
-        pieces_by_parent = [crossing_pieces(grid, line) for line in lines]
+        pieces_by_parent = [crossing_pieces(grid, line, options.tolerances) for line in lines]
     for parent, pieces in zip(parents, pieces_by_parent, strict=True):
         if pieces:
             continue
@@ -533,18 +539,18 @@ def resolve_explicit_network(
                 "terminal_lake": None,
             }
         )
-    _validate_ustrf_siblings(records, location=location)
+    _validate_ustrf_siblings(records, options.tolerances.split_sum, location=location)
     return freeze_network(name, records, options)
 
 
-def _validate_ustrf_siblings(records: list[dict], *, location: str) -> None:
-    """The ustrf of the reaches fed by one bifurcation must sum to 1.0."""
+def _validate_ustrf_siblings(records: list[dict], tolerance: float, *, location: str) -> None:
+    """The ustrf of the reaches fed by one bifurcation must sum to 1.0, within `tolerance`."""
     by_ifno = {record["ifno"]: record for record in records}
     for record in records:
         if len(record["downstream"]) <= 1:
             continue
         total = sum(by_ifno[d]["ustrf"] for d in record["downstream"])
-        if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-6):
+        if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=tolerance):
             raise ConfigError(
                 f"{location} reaches downstream of reach {record['ifno'] + 1} have ustrf "
                 f"summing to {total}; siblings fed by one reach must sum to 1.0.",
@@ -600,6 +606,7 @@ def bed_profile(
     min_slope: float,
     bed_incision: float | None,
     max_bed_sag: float,
+    bed_clearance: float,
     location: str,
 ) -> np.ndarray:
     """One solved streambed top per reach: inside its own cell, downhill where the box allows.
@@ -607,6 +614,7 @@ def bed_profile(
     The cell is the hard constraint (a bed never sits above the top of its own cell, an empty
     band is refused); the downhill order is held wherever the boxes allow it, the box wins
     where they disagree. `bed_incision` None only drops the sag floor.
+    The underside of the bed stays `bed_clearance` (m) above the bottom of the cell.
     """
     top = np.asarray(column.top, dtype=float)
     botm = np.asarray(column.botm, dtype=float)
@@ -624,7 +632,7 @@ def bed_profile(
         if network.cell[i] < 0:
             continue
         layer, cell = int(network.layer[i]), int(network.cell[i])
-        low = float(botm[layer, cell]) + rbth + RTP_ABOVE_BOTTOM_M
+        low = float(botm[layer, cell]) + rbth + float(bed_clearance)
         cell_top = float(top[cell]) if layer <= 0 else float(botm[layer - 1, cell])
         if bed_incision is None:
             high = cell_top
@@ -666,6 +674,7 @@ def apply_bed_profile(
         min_slope=options.min_slope,
         bed_incision=options.bed_incision,
         max_bed_sag=options.max_bed_sag,
+        bed_clearance=options.bed_clearance,
         location=location,
     )
     return replace(network, rtp=rtp)
@@ -839,22 +848,6 @@ def feeding_reaches(
     return outlets
 
 
-def check_network_options(options: ReachNetworkOptions, *, location: str) -> None:
-    """Refuse the options that need another way to build the network."""
-    if options.rectify_on_mesh and (options.reaches or not options.connected_to_aquifer):
-        raise ConfigError(
-            f"{location}.rectify_on_mesh re-draws a traced network on aquifer cells; remove "
-            "the reaches table and keep connected_to_aquifer = true, or set it to false.",
-            code="E101",
-        )
-    if options.diversions and not options.reaches:
-        raise ConfigError(
-            f"{location}.diversions requires the explicit reaches table; delineated reach ids "
-            "are renumbered at build time so a config diversion cannot target them.",
-            code="E101",
-        )
-
-
 def resolve_network(
     grid: Grid,
     column: Column,
@@ -872,7 +865,6 @@ def resolve_network(
 
     `descent` and `spillway_cells` are read by `rectify_on_mesh` only.
     """
-    check_network_options(options, location=location)
     if options.reaches:
         network = resolve_explicit_network(grid, column, options, name=name, location=location)
     elif parents is not None:

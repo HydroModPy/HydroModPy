@@ -17,17 +17,17 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.events import warn
 from hydromodpy.grid import Grid
-from hydromodpy.model.column import DEFAULT_THICKNESS_M, Column
+from hydromodpy.model.column import Column
 from hydromodpy.model.layers import Layers, layer_proportions
 from hydromodpy.model.profile import VerticalProfile, layer_depths, vertical_factor
 from hydromodpy.model.raster import raster_cells
-from hydromodpy.model.supports import Support, ZoneFractions, zone_fractions
-from hydromodpy.options import Options
+from hydromodpy.model.supports import CellSampling, Support, ZoneFractions, zone_fractions
+from hydromodpy.options import Options, dev, expert, needs_one, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.units import parse, to_si
 
@@ -37,8 +37,6 @@ CATCHMENT = "catchment"
 """Zone name of a value that holds on the whole catchment."""
 
 CONDUCTIVITY_IDS = ("K", "Kv", "K22")
-TRANSIENT_DEFAULTS = {"Sy": 0.05, "Ss": 1e-5}
-"""Storage of a transient model that gives none: a weathered bedrock, Sy in -, Ss in 1/m."""
 KINDS = {
     "K": "velocity",
     "Kv": "velocity",
@@ -59,9 +57,6 @@ BOUNDS = {
     "angle2": ("K-tensor dip angle2 (deg)", -90.0, 90.0, "-"),
     "angle3": ("K-tensor rotation angle3 (deg)", -360.0, 360.0, "-"),
 }
-# Five equal layers over 2.5 decay lengths of an exponential profile put the layered
-# transmissivity within about 1 % of its integral; fewer layers sample it more coarsely.
-MIN_PROFILE_LAYERS = 5
 
 
 # -- SI conversion and mapping -----------------------------------------------------------
@@ -220,7 +215,7 @@ def _zonal(
     field: PropertyValue,
     grid: Grid,
     supports: Mapping[str, Support],
-    fractions: dict[str, ZoneFractions],
+    fractions: dict[tuple[str, CellSampling], ZoneFractions],
     folder: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
     sid = field.zones
@@ -229,9 +224,10 @@ def _zonal(
             f"[model.{pid}] reads the zones {sid!r}, write [model.zones.{sid}] or load [data.{sid}]",
             code="E101",
         )
-    if sid not in fractions:
-        fractions[sid] = zone_fractions(grid, supports[sid])
-    shares, values = fractions[sid], zone_values(pid, field, folder)
+    key = (sid, field.sampling)
+    if key not in fractions:
+        fractions[key] = zone_fractions(grid, supports[sid], field.sampling)
+    shares, values = fractions[key], zone_values(pid, field, folder)
     if missing := [k for k in shares.keys if k not in values]:
         raise ConfigError(
             f"[model.{pid}] has no value for the zones {', '.join(sorted(missing))} of {sid!r}, add them",
@@ -248,8 +244,8 @@ def _map_one(
     interfaces: np.ndarray,
     supports: Mapping[str, Support],
     maps: Mapping[str, Raster],
-    fractions: dict[str, ZoneFractions],
-    read: dict[tuple[str, str], np.ndarray],
+    fractions: dict[tuple[str, CellSampling], ZoneFractions],
+    read: dict[tuple[str, str, CellSampling], np.ndarray],
     folder: Path,
 ) -> np.ndarray:
     n, nlay = len(grid.cells), interfaces.shape[0] - 1
@@ -261,9 +257,11 @@ def _map_one(
                 f"[model.{pid}] reads the map {field.map!r}, declare it under [data.maps]",
                 code="E101",
             )
-        key = (field.map, mean)
+        key = (field.map, mean, field.sampling)
         if key not in read:
-            read[key] = raster_cells(grid, maps[field.map], mean=mean, name=field.map)
+            read[key] = raster_cells(
+                grid, maps[field.map], mean=mean, name=field.map, sampling=field.sampling
+            )
         covered = np.isfinite(read[key])
         base = np.where(covered, read[key], 0.0)
         scale = float(to_si(1.0, field.unit, KINDS[pid]))
@@ -294,8 +292,8 @@ def map_properties(
 ) -> dict[str, np.ndarray]:
     """Map the declared properties to `(nlay, n)` float64 SI arrays on `column` interfaces."""
     interfaces = np.vstack([np.asarray(column.ground)[None, :], np.asarray(column.botm)])
-    fractions: dict[str, ZoneFractions] = {}
-    read: dict[tuple[str, str], np.ndarray] = {}
+    fractions: dict[tuple[str, CellSampling], ZoneFractions] = {}
+    read: dict[tuple[str, str, CellSampling], np.ndarray] = {}
     mapped = {
         pid: _map_one(
             pid, field, grid, interfaces, supports or {}, maps or {}, fractions, read, folder
@@ -315,11 +313,11 @@ def map_properties(
 
 
 def properties_of(options: PropertyOptions, *, transient: bool) -> dict[str, PropertyValue]:
-    """The properties the user declared, with the default storage of a transient model."""
+    """The properties the user declared, with the assumed storage of a transient model."""
     found = {pid: getattr(options, pid) for pid in PROPERTY_IDS}
     found = {pid: field for pid, field in found.items() if field is not None}
     if found and transient:
-        for pid, value in TRANSIENT_DEFAULTS.items():
+        for pid, value in (("Sy", options.assumed_Sy), ("Ss", options.assumed_Ss)):
             found.setdefault(pid, PropertyValue(value=value))
     return found
 
@@ -334,38 +332,80 @@ class PropertyValue(Options):
     choices = (
         {
             "value": (),
-            "map": ("unit", "mean"),
-            "zones": ("unit", "values", "path", "key_column", "value_column"),
+            "map": ("unit", "mean", "sampling"),
+            "zones": ("unit", "values", "path", "key_column", "value_column", "sampling"),
         },
         {"values": (), "path": ("key_column", "value_column")},
     )
+    ties = (needs_one(None, "value", "map", "zones"), needs_one("zones", "values", "path"))
 
-    value: float | str | None = Field(
-        None, description="Uniform value, SI or a text with its unit."
+    value: float | str | None = user(
+        None,
+        unset="the property comes from map or zones",
+        examples=["5e-5 m/s"],
+        description="One value for the whole aquifer: a number in SI, or a text with its unit.",
     )
-    map: str | None = Field(None, description="Name of a map of [data.maps].")
-    mean: Literal["arithmetic", "geometric", "harmonic"] | None = Field(
-        None, description="Mean of the pixels of a cell. Unset: geometric for K, else arithmetic."
+    map: str | None = user(
+        None,
+        unset="the property is value, or comes from zones",
+        examples=["k_map"],
+        description="Name of a map of [data.maps] that gives the property on each pixel.",
     )
-    zones: str | None = Field(None, description='An entry of [model.zones], or "geology".')
-    values: dict[str, float | str] | None = Field(None, min_length=1, description="Value per zone.")
-    path: Path | None = Field(None, description="CSV table with a value per zone.")
-    key_column: str = Field("zone", description="Column of the zone names in the table.")
-    value_column: str = Field("value", description="Column of the values in the table.")
-    unit: str | None = Field(None, description="Unit of the map, the zone values or the table.")
-    factor: float = Field(
-        1.0, gt=0, description="Multiplies the value, the map or the zones: one number to fit."
+    mean: Literal["arithmetic", "geometric", "harmonic"] | None = expert(
+        None,
+        unset="geometric for a conductivity, arithmetic for the others",
+        examples=["harmonic"],
+        description="Mean of the pixels of a cell. For a conductivity the geometric mean is the "
+        "one of a flow in two directions (Matheron, 1967).",
     )
-    profile: VerticalProfile | None = Field(None, description="Factor of the depth.")
+    zones: str | None = user(
+        None,
+        unset="the property is value, or comes from map",
+        examples=["geology"],
+        description='Zones the property has one value on: an entry of [model.zones], or "geology" '
+        "for the map of [data.geology].",
+    )
+    values: dict[str, float | str] | None = user(
+        None,
+        min_length=1,
+        unset="the values of the zones come from path",
+        examples=[{"granite": "1e-6 m/s", "schist": "5e-6 m/s"}],
+        description="Value of each zone, by its name.",
+    )
+    path: Path | None = user(
+        None,
+        unset="the values of the zones are written in values",
+        examples=["k_by_zone.csv"],
+        description="CSV table with one row per zone, its name and its value.",
+    )
+    key_column: str = user("zone", description="Column of the table that holds the zone names.")
+    value_column: str = user("value", description="Column of the table that holds the values.")
+    unit: str | None = user(
+        None,
+        unset="SI",
+        examples=["m/day"],
+        description="Unit of the map, of the values of the zones or of the table.",
+    )
+    factor: float = user(
+        1.0,
+        gt=0,
+        unit="-",
+        description="Number the value, the map or the values of the zones are multiplied by. It "
+        "calibrates a whole map with one number.",
+    )
+    profile: VerticalProfile | None = user(
+        None,
+        unset="the same value at every depth",
+        examples=["20 m"],
+        description="Factor that changes the property with the depth under the ground.",
+    )
+    sampling: CellSampling = dev(
+        CellSampling(), description="How a cell reads the pixels of a map, or the zones it holds."
+    )
 
     @model_validator(mode="after")
     def _complete(self) -> PropertyValue:
-        if self.value is None and self.map is None and self.zones is None:
-            raise ValueError("write a value, a map, or zones with their values")
-        if (self.values is not None or self.path is not None) != (self.zones is not None):
-            raise ValueError("zones go with their values, or with the path of a table")
-        if self.value is not None and self.unit is not None:
-            raise ValueError('write the unit in the value, "5e-5 m/s"')
+        """No zone is called "catchment", which names a uniform value."""
         if CATCHMENT in (self.values or {}):
             raise ValueError(f"{CATCHMENT!r} names a uniform value, give the zone another name")
         return self
@@ -376,22 +416,98 @@ class PropertyOptions(Options):
 
     choices = ({"Kv": (), "K_over_Kv": ()},)
 
-    K: PropertyValue | None = Field(None, description="Horizontal hydraulic conductivity, m/s.")
-    Kv: PropertyValue | None = Field(None, description="Vertical hydraulic conductivity, m/s.")
-    K_over_Kv: float | None = Field(None, gt=0, description="Ratio K / Kv, 1 when neither is set.")
-    Sy: PropertyValue | None = Field(None, description="Specific yield, 0.05 in a transient run.")
-    Ss: PropertyValue | None = Field(
-        None, description="Specific storage, 1/m, 1e-5 in a transient run."
+    K: PropertyValue | None = user(
+        None,
+        unit="m/s",
+        unset="the model has no aquifer property, for a solver that reads none",
+        examples=["5e-5 m/s", {"map": "k_map", "unit": "m/s"}],
+        description="Hydraulic conductivity along the layers, the horizontal one.",
+        words="HK KX permeability",
     )
-    K22: PropertyValue | None = Field(None, description="Conductivity on the second axis, m/s.")
-    angle1: PropertyValue | None = Field(None, description="Azimuth of the first axis, degrees.")
-    angle2: PropertyValue | None = Field(None, description="Dip of the first axis, degrees.")
-    angle3: PropertyValue | None = Field(
-        None, description="Rotation around the first axis, degrees."
+    Kv: PropertyValue | None = user(
+        None,
+        unit="m/s",
+        unset="K divided by K_over_Kv",
+        examples=["5e-6 m/s"],
+        description="Hydraulic conductivity across the layers, the vertical one.",
+        words="VKA K33 permeability",
+    )
+    K_over_Kv: float | None = user(
+        None,
+        gt=0,
+        unit="-",
+        unset="1, unless Kv is written",
+        examples=[10.0],
+        description="Ratio of the horizontal to the vertical conductivity. A larger one holds the "
+        "vertical flow back.",
+        words="anisotropy VKA",
+    )
+    Sy: PropertyValue | None = user(
+        None,
+        unit="-",
+        unset="assumed_Sy in a transient run",
+        examples=["2 %"],
+        description="Specific yield, the water a rock gives when its water table falls.",
+        words="drainable porosity storage",
+    )
+    Ss: PropertyValue | None = user(
+        None,
+        unit="1/m",
+        unset="assumed_Ss in a transient run",
+        examples=["1e-5 1/m"],
+        description="Specific storage, the water a full rock gives when its head falls.",
+        words="storage STO",
+    )
+    assumed_Sy: float = expert(
+        0.05,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Specific yield of a transient run that writes no Sy. 0.05 is a weathered "
+        "bedrock.",
+    )
+    assumed_Ss: float = expert(
+        1e-5,
+        gt=0,
+        le=1e-3,
+        unit="1/m",
+        description="Specific storage of a transient run that writes no Ss. 1e-5 is a weathered "
+        "bedrock.",
+    )
+    K22: PropertyValue | None = expert(
+        None,
+        unit="m/s",
+        unset="K, the same in every horizontal direction",
+        examples=["1e-5 m/s"],
+        description="Hydraulic conductivity on the second horizontal axis, at a right angle to K.",
+        words="anisotropy KY HANI",
+    )
+    angle1: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="the first axis is the x axis",
+        examples=[30.0],
+        description="Angle of the axis of K in the horizontal plane, from the x axis, "
+        "counterclockwise.",
+    )
+    angle2: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="the axis of K is horizontal",
+        examples=[15.0],
+        description="Angle between the axis of K and the horizontal plane.",
+    )
+    angle3: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="no rotation around the axis of K",
+        examples=[10.0],
+        description="Rotation of the two other axes around the axis of K.",
     )
 
     @model_validator(mode="after")
     def _within_the_bounds(self) -> PropertyOptions:
+        """A property is written with K, inside its physical range, and an angle has no profile."""
         for pid, field in properties_of(self, transient=False).items():
             if self.K is None:
                 raise ValueError(f"{pid} is written without K, write K")
@@ -442,7 +558,7 @@ def _profile_transmissivity_error_pct(
 
 
 def warn_a_k_profile_on_few_layers(model) -> None:
-    """Warn (never refuse) when a vertical K profile is resolved by fewer than 5 layers.
+    """Warn (never refuse) when a vertical K profile is resolved by too few layers.
 
     A layer reads K at one depth of its own, so on few layers the layered transmissivity
     sum K(z_k) b_k departs from the integral of K over the column. The warning gives the
@@ -454,11 +570,11 @@ def warn_a_k_profile_on_few_layers(model) -> None:
     """
     layers = model.layers
     profile = None if model.K is None else model.K.profile
-    if profile is None or layers.count >= MIN_PROFILE_LAYERS:
+    if profile is None or layers.count >= profile.fewest_layers:
         return
     uniform = model.bottom is None and (model.thickness is None or model.thickness.map is None)
     if profile.depth is not None and profile.depth_high is None and uniform and not layers.surfaces:
-        depth = DEFAULT_THICKNESS_M if model.thickness is None else model.thickness.value
+        depth = model.assumed_thickness if model.thickness is None else model.thickness.value
         error = _profile_transmissivity_error_pct(profile, layers, depth)
         detail = (
             f"the layered transmissivity is off by {error:+.1f} % against the integral of "
@@ -471,7 +587,7 @@ def warn_a_k_profile_on_few_layers(model) -> None:
         )
     warn(
         f"[model.K] has a profile and [model] layers gives {layers.count}, "
-        f"fewer than {MIN_PROFILE_LAYERS}: {detail}. Use at least {MIN_PROFILE_LAYERS} layers.",
+        f"fewer than {profile.fewest_layers}: {detail}. Use at least {profile.fewest_layers} layers.",
     )
 
 

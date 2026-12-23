@@ -21,6 +21,7 @@ from hydromodpy.model.climate import (
     on_each_day,
 )
 from hydromodpy.model.estimates import (
+    GapRules,
     RechargeEstimatesOptions,
     estimate_recharge,
     gauge_infiltration_ratio,
@@ -65,8 +66,9 @@ def soil_report(soil: SoilProduct, loaded: dict[str, Loaded], area_km2: float | 
         "catchment_area_km2": area_km2,
     }
     report["ru_closing"] = asdict(ru_closing_budget(soil, gauge.to_numpy()))
+    gaps = GapRules(covered_share=soil.options.budget.gauged_share)
     try:
-        ratio, yearly = gauge_infiltration_ratio(gauge.dropna())
+        ratio, yearly = gauge_infiltration_ratio(gauge.dropna(), gaps)
     except DataError as error:
         report["infiltration_ratio"] = {"reason": str(error)}
     else:
@@ -118,7 +120,9 @@ def estimates_report(
         )
     if options.laws():
         try:
-            laws_soil = soil or soil_of(step.loaded, options.soil, time, site)
+            laws_soil = soil or soil_of(
+                step.loaded, options.soil, time, site, config.model.weather_limits
+            )
         except HmpError as error:
             skipped["soil_methods"] = str(error)  # a comparison never stops the run
         else:

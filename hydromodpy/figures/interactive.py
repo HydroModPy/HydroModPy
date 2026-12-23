@@ -9,7 +9,7 @@ its value with its unit, the ground and the water table; a cell without water sa
 `map_3d` is the block of the model seen in 3D: the ground, the water table and the base as
 surfaces, or each layer coloured by a field. plotly is imported inside each function, so
 `import hydromodpy` stays fast. A browser keeps every cell of a mesh in the page, so a mesh larger
-than `MAX_CELLS` is refused with its count and the static figure to draw instead.
+than `max_cells` is refused with its count and the static figure to draw instead.
 
 The vertical exaggeration of `map_3d` sits only in the aspect ratio of the scene: the elevations
 stay in metres on the z axis and in the hover, so the ticks read the real altitudes.
@@ -22,10 +22,10 @@ from typing import Annotated, Any, Literal
 
 import numpy as np
 from matplotlib.colors import LogNorm, to_hex
-from pydantic import Field
 
 from hydromodpy.errors import DisplayError
 from hydromodpy.grid import Grid
+from hydromodpy.options import expert, user
 from hydromodpy.runs.run import Run
 
 from . import theme
@@ -43,15 +43,14 @@ from .maps import (
 from .quantities import colour_map, norm_of, shown
 from .timeseries import middle_of, series_table, shown_factor, simulated_label, value_columns
 
-MAX_CELLS = 100_000
-"""Most cells an interactive figure draws. A browser keeps every cell of the page in memory:
-measured with the hover text of each cell, 27 004 cells (example 04) give 15.9 MB of figure data
-(20.5 MB of HTML with plotly.js embedded) written in 0.2 s and open in a browser, so 0.59 kB per
-cell, and 100 000 cells give about 59 MB, which no browser loads. The limit sits there: a larger
-mesh goes to `maps.map`, the static map."""
-
+MaxCells = Annotated[
+    int,
+    "most cells the page draws: a browser keeps each one in memory, about 0.6 kB with its hover "
+    "text, so 100 000 cells are about 59 MB",
+    expert(ge=1),
+]
 Exaggeration = Annotated[
-    float, "vertical stretch of the 3D block, 1 for the true proportions", Field(gt=0)
+    float, "vertical stretch of the 3D block, 1 for the true proportions", user(gt=0, unit="-")
 ]
 
 SURFACES = ("ground_altitude", "water_table_altitude", "layer_bottom")
@@ -61,11 +60,11 @@ SURFACES = ("ground_altitude", "water_table_altitude", "layer_bottom")
 # -- the refusals and the shared pieces -------------------------------------------------------
 
 
-def refuse_too_large(count: int) -> None:
-    """Refuse a mesh of more than `MAX_CELLS` cells, naming the count and the static figure."""
-    if count > MAX_CELLS:
+def refuse_too_large(count: int, max_cells: int = 100_000) -> None:
+    """Refuse a mesh of more than `max_cells` cells, naming the count and the static figure."""
+    if count > max_cells:
         raise DisplayError(
-            f"the mesh has {count:,} cells and an interactive figure draws up to {MAX_CELLS:,}: "
+            f"the mesh has {count:,} cells and an interactive figure draws up to {max_cells:,}: "
             "draw it with figures.map, the static map",
             code="E700",
         )
@@ -109,13 +108,13 @@ def _plain(text: str) -> str:
     return text.replace("\\,", " ").replace("\\%", "%")
 
 
-def _colouring(how: Any, norm: Any) -> tuple[Any, dict]:
+def _colouring(how: Any, norm: Any, style: theme.Style) -> tuple[Any, dict]:
     """The colours of a quantity for plotly: the intensity to send for some values, and the style of
     the trace. A log scale sends the log10 of the values and writes the values on its bar. A category
     has one flat band per class, with its name."""
     bar: dict[str, Any] = {"title": _plain(how.title)}
     if how.classes:
-        colours, bands = class_colours(how)
+        colours, bands = class_colours(how, style)
         edges = np.asarray(bands.boundaries, dtype=float)
         stops = (edges - edges[0]) / (edges[-1] - edges[0])
         scale = [
@@ -133,7 +132,7 @@ def _colouring(how: Any, norm: Any) -> tuple[Any, dict]:
             "cmax": edges[-1],
             "colorbar": bar,
         }
-    ramp = colour_map(how.colours)
+    ramp = colour_map(how.colours, style.ramps)
     scale = [[t, to_hex(ramp(t))] for t in np.linspace(0, 1, 16)]
     if not isinstance(norm, LogNorm):
         return np.asarray, {
@@ -216,7 +215,8 @@ def _surface(
     colour: str | None = None,
     opacity: float = 1.0,
     intensity: np.ndarray | None = None,
-    style: dict | None = None,
+    scaled: dict | None = None,
+    no_data: str = theme.Style().colours.no_data,
     showscale: bool = False,
 ) -> list[Any]:
     """The `Mesh3d` of the cells, flat coloured or coloured by `intensity`, with one hover per cell.
@@ -254,7 +254,7 @@ def _surface(
         go.Mesh3d(
             **shared,
             **corners(triangles[valued]),
-            **style,
+            **scaled,
             intensity=np.repeat(intensity, k).astype("float32"),
             showscale=showscale,
         )
@@ -264,7 +264,7 @@ def _surface(
             go.Mesh3d(
                 **shared,
                 **corners(triangles[~valued]),
-                color=theme.COLOURS["no_data"],
+                color=no_data,
                 showscale=False,
             )
         )
@@ -290,6 +290,8 @@ def interactive_map(
     solute: Solute = None,
     limits: Limits = None,
     scale: Scale = None,
+    max_cells: MaxCells = 100_000,
+    style: theme.Look = theme.Style(),
 ) -> Any:
     """A map the reader pans and zooms, with the numbers of each cell under the pointer.
 
@@ -306,7 +308,7 @@ def interactive_map(
     values = cell_values(run, variable, period, None, layer, solute)
     grid = run.grid()
     active = _active(run)
-    refuse_too_large(int(active.sum()))
+    refuse_too_large(int(active.sum()), max_cells)
     cells = np.flatnonzero(active)
     x, y, triangles, k = _fan(grid, cells)
     ground = np.asarray(run.field("ground_altitude").values, dtype=float).reshape(-1)
@@ -323,7 +325,7 @@ def interactive_map(
     norm, _ = norm_of(
         np.where(active, values, np.nan), how, limits, how.log if scale is None else scale == "log"
     )
-    intensity, style = _colouring(how, norm)
+    intensity, scaled = _colouring(how, norm, style)
     traces = _surface(
         go,
         x,
@@ -333,7 +335,8 @@ def interactive_map(
         np.zeros(cells.size),
         hover,
         intensity=intensity(values[cells]),
-        style=style,
+        scaled=scaled,
+        no_data=style.colours.no_data,
         showscale=True,
     )
     span = (float(x.max() - x.min()), float(y.max() - y.min()))
@@ -341,8 +344,8 @@ def interactive_map(
     fig.update_scenes(**_scene(grid.crs, span, top=True))
     fig.update_layout(
         title=f"{_plain(how.title)}, {period_name(run, period)}",
-        font={"color": theme.INK},
-        paper_bgcolor=theme.PAPER,
+        font={"color": style.colours.ink},
+        paper_bgcolor=style.colours.paper,
         margin={"l": 10, "r": 10, "t": 50, "b": 10},
         height=620,
     )
@@ -352,9 +355,14 @@ def interactive_map(
 def interactive_series(
     run: Run,
     variable: Variable,
-    station: Annotated[str | None, "the station of the series, the only one when unset"] = None,
+    station: Annotated[
+        str | None,
+        "the station of the series, the only one when unset",
+        user(unset="the only one"),
+    ] = None,
     *,
     scale: Annotated[Literal["linear", "log"], "scale of the values"] = "linear",
+    style: theme.Look = theme.Style(),
 ) -> Any:
     """A series of the run along time with the measure beside it, a zoom slider and range buttons.
 
@@ -368,7 +376,7 @@ def interactive_series(
     how = shown(variable)
     factor = shown_factor(table, how)
     names = value_columns(table)
-    colours = [theme.COLOURS["simulated"]] if len(names) == 1 else theme.colours(len(names))
+    colours = [style.colours.simulated] if len(names) == 1 else theme.colours(len(names), style)
     fig = go.Figure()
     edge_x = np.append(table["start"].to_numpy(), table["end"].to_numpy()[-1])
     for name, colour in zip(names, colours, strict=True):
@@ -390,14 +398,14 @@ def interactive_series(
                     y=table[key].to_numpy() * factor,
                     name=f"observed, {name}",
                     mode="markers",
-                    marker={"color": theme.COLOURS["observed"], "size": 5},
+                    marker={"color": style.colours.observed, "size": 5},
                 )
             )
     fig.update_layout(
         title=_plain(how.title),
-        font={"color": theme.INK},
-        paper_bgcolor=theme.PAPER,
-        plot_bgcolor=theme.PAPER,
+        font={"color": style.colours.ink},
+        paper_bgcolor=style.colours.paper,
+        plot_bgcolor=style.colours.paper,
         margin={"l": 70, "r": 20, "t": 90, "b": 60},  # room for the title above the range buttons
         height=420,
         yaxis={"title": _plain(how.title), "type": "log" if scale == "log" else "linear"},
@@ -429,6 +437,8 @@ def map_3d(
     solute: Solute = None,
     limits: Limits = None,
     scale: Scale = None,
+    max_cells: MaxCells = 100_000,
+    style: theme.Look = theme.Style(),
 ) -> Any:
     """The block of the model in 3D: its surfaces, or its layers coloured by a field.
 
@@ -446,7 +456,7 @@ def map_3d(
         )
     period = run.period(time)
     grid = run.grid()
-    refuse_too_large(grid.n_cells)
+    refuse_too_large(grid.n_cells, max_cells)
     active = _active(run)
     cells = np.flatnonzero(active)
     x, y, triangles, k = _fan(grid, cells)
@@ -475,9 +485,9 @@ def map_3d(
         traces = [
             trace
             for altitude, colour, opacity in (  # plotly sorts one see-through surface, not two
-                (ground[cells], theme.COLOURS["ground"], 0.4),
-                (table[cells], theme.COLOURS["water_table"], 1.0),
-                (base[cells], theme.COLOURS["bed"], 1.0),
+                (ground[cells], style.colours.ground, 0.4),
+                (table[cells], style.colours.water_table, 1.0),
+                (base[cells], style.colours.bed, 1.0),
             )
             for trace in _surface(
                 go, x, y, triangles, k, altitude, hover, colour=colour, opacity=opacity
@@ -500,7 +510,7 @@ def map_3d(
         log = how.log if scale is None else scale == "log"
         drawn = np.concatenate([values[one][cells] for one in chosen])
         norm, _ = norm_of(drawn, how, limits, log)  # one scale for all the drawn layers
-        intensity, style = _colouring(how, norm)
+        intensity, scaled = _colouring(how, norm, style)
         tops = np.asarray(run.field("layer_top").values, dtype=float)
         unit = _plain(how.unit)
         traces = []
@@ -520,7 +530,8 @@ def map_3d(
                 tops[one][cells],
                 hover,
                 intensity=intensity(values[one][cells]),
-                style=style,
+                scaled=scaled,
+                no_data=style.colours.no_data,
                 showscale=rank == len(chosen) - 1,  # one colour bar for all the layers
             )
             altitudes.append(tops[one][cells])
@@ -533,8 +544,8 @@ def map_3d(
     fig.update_scenes(**_scene(grid.crs, span, z_span=z_span, exaggeration=exaggeration))
     fig.update_layout(
         title=f"{title}, vertical exaggeration x{exaggeration:g}",
-        font={"color": theme.INK},
-        paper_bgcolor=theme.PAPER,
+        font={"color": style.colours.ink},
+        paper_bgcolor=style.colours.paper,
         margin={"l": 10, "r": 10, "t": 50, "b": 10},
         height=620,
         showlegend=False,

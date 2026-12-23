@@ -9,6 +9,8 @@ inputs in mm/day are converted to SI velocity (m/s).
 Also provides monthly mean-year scenario generation with optional dry-year blocks, the
 daily basin series of a loaded variable, and the basin volume closure: recharge and runoff
 times ``F = mean(Q_gauge) / mean(R + Q_runoff)`` over common days.
+
+`WeatherLimits` holds the values no weather reaches, `InverseDistance` the numbers of `idw`.
 """
 
 from __future__ import annotations
@@ -24,17 +26,71 @@ from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.soil_columns import cell_weights
+from hydromodpy.options import Numbers, expert, rises
 from hydromodpy.time import TimeAxis, covers, mean_on_periods
 from hydromodpy.units import to_si
 
-MIN_CLOSURE_DAYS = 365
 DAYS_PER_YEAR = 365.25  # mean calendar year length (days)
-# No daily rainfall on Earth reaches 1000 mm/day; a bigger daily value is a unit error (mm/h, m).
-MAX_PLAUSIBLE_MM_DAY = 1000.0
 ORIGIN_STEP_M = 1000.0
-IDW_NEIGHBOURS = 16
 RAIN_PHASES = ("precipitation_liquid", "precipitation_solid")
 CLIP_CHUNK_SIZE = 100_000
+
+
+class WeatherLimits(Numbers):
+    """[model.weather_limits] the values no daily weather reaches: past them, the unit is wrong."""
+
+    ties = (rises("min_temperature", "max_temperature"),)
+
+    max_rain: float = expert(
+        1000.0,
+        gt=0.0,
+        unit="mm/day",
+        description="Largest daily rain or recharge. A larger one is refused, because its record "
+        "is most often in another unit. The wettest days on Earth stay near this value.",
+    )
+    min_peak_rain: float = expert(
+        0.5,
+        ge=0.0,
+        unit="mm/day",
+        description="A rain record of a year or more whose wettest day stays under this value is "
+        "refused, because it is most often in another unit. Lower it in a desert.",
+    )
+    max_pet: float = expert(
+        30.0,
+        gt=0.0,
+        unit="mm/day",
+        description="Largest daily potential evapotranspiration. A larger one is refused.",
+    )
+    min_temperature: float = expert(
+        -60.0,
+        unit="degC",
+        description="Lowest daily temperature. A lower one is refused.",
+    )
+    max_temperature: float = expert(
+        60.0,
+        unit="degC",
+        description="Highest daily temperature. A higher one is refused: it is most often in "
+        "kelvin.",
+    )
+
+
+class InverseDistance(Numbers):
+    """The numbers of interpolation = "idw", where a cell takes its neighbours by their distance."""
+
+    neighbours: int = expert(
+        16,
+        ge=1,
+        unit="-",
+        description="Number of stations or pixels a cell reads, the nearest ones. More of them "
+        "give a smoother field.",
+    )
+    power: float = expert(
+        2.0,
+        gt=0.0,
+        unit="-",
+        description="Power of the distance in the weight 1 / d^power. A larger one gives more to "
+        "the nearest station.",
+    )
 
 
 @dataclass(frozen=True)
@@ -293,7 +349,9 @@ def area_mean(weights, stack) -> np.ndarray:
     return mean.T
 
 
-def on_cells(stack, x, y, grid: Grid, method: str) -> np.ndarray:
+def on_cells(
+    stack, x, y, grid: Grid, method: str, idw: InverseDistance = InverseDistance()
+) -> np.ndarray:
     """Interpolate ``(k, ny, nx)`` slices onto ``grid`` cells, shape ``(k, n_cells)``."""
     stack = np.asarray(stack, dtype=float)
     if method == "area":
@@ -320,7 +378,7 @@ def on_cells(stack, x, y, grid: Grid, method: str) -> np.ndarray:
                 nearest_idx, last_mask = cKDTree(pts[ok]).query(centres)[1], ok
             out[i] = values[ok][nearest_idx]
         else:
-            out[i] = _interpolate(pts[ok], values[ok], centres, method)
+            out[i] = _interpolate(pts[ok], values[ok], centres, method, idw)
     return out
 
 
@@ -332,6 +390,8 @@ def grids_on_cells(
     factor: float = 1.0,
     policy: str = "refuse",
     peak_label: str | None = None,
+    idw: InverseDistance = InverseDistance(),
+    limits: WeatherLimits = WeatherLimits(),
 ) -> np.ndarray:
     """Project gridded forcing(s) in mm/day onto ``(nper, n_cells)`` rates in m/s (equal weights)."""
     unit = to_si(1.0, "mm/day", "velocity")
@@ -344,16 +404,16 @@ def grids_on_cells(
             if g.stamps is None
             else on_periods(time, g.stamps, pixels, policy, f"the grid {g.source}")
         )
-        _refuse_nodata(read, g.x, g.y, grid, method, g.source)
+        _refuse_nodata(read, g.x, g.y, grid, method, g.source, idw.neighbours)
         if peak_label is not None:
             _, means = spatial_mean(Gridded(g.stamps, g.x, g.y, pixels, g.crs, g.source))
             peak = float(np.nanmax(np.abs(means)))
-            if peak > MAX_PLAUSIBLE_MM_DAY:
+            if peak > limits.max_rain:
                 raise DataError(
                     f"{peak_label} reaches {peak:g} mm/day, beyond any daily rainfall; check unit",
                     code="E209",
                 )
-        out = on_cells(read, g.x, g.y, grid, method)
+        out = on_cells(read, g.x, g.y, grid, method, idw)
         if g.stamps is None:
             out = np.repeat(out, time.ends.size, axis=0)
         total = total + out * unit
@@ -367,7 +427,7 @@ def stations_on_cells(
     method: str = "nearest",
     factor: float = 1.0,
     policy: str = "refuse",
-    power: float = 2.0,
+    idw: InverseDistance = InverseDistance(),
 ) -> np.ndarray:
     """Interpolate located station records onto ``(nper, n_cells)`` rates in m/s."""
     if method == "area":
@@ -399,7 +459,7 @@ def stations_on_cells(
     xy = np.array([[r.x, r.y] for r in records], dtype=float)
     return np.array(
         [
-            _interpolate(xy, means[:, k] * units, grid.centres, method, power)
+            _interpolate(xy, means[:, k] * units, grid.centres, method, idw)
             for k in range(means.shape[1])
         ]
     )
@@ -565,12 +625,15 @@ def closure_days(first, last, gauge, recharge, runoff=None) -> tuple[np.ndarray,
     return g[ok], r[ok] + q[ok]
 
 
-def closure_factor(first, last, gauge, recharge, runoff=None) -> float:
-    """Volume closure ratio ``F = mean(gauge) / mean(recharge + runoff)`` on common finite days (mm/day)."""
+def closure_factor(first, last, gauge, recharge, runoff=None, *, min_days: int) -> float:
+    """Volume closure ratio ``F = mean(gauge) / mean(recharge + runoff)`` on common finite days (mm/day).
+
+    It is refused under `min_days` common days.
+    """
     g, water = closure_days(first, last, gauge, recharge, runoff)
-    if g.size < MIN_CLOSURE_DAYS:
+    if g.size < min_days:
         raise DataError(
-            f"[data] closure needs {MIN_CLOSURE_DAYS} common finite days, found {g.size}; "
+            f"[data] closure needs {min_days} common finite days, found {g.size}; "
             "widen the window or write factor = <number>",
             code="E206",
         )
@@ -641,7 +704,7 @@ def volume_closure(
     first, last = run_window or (gauge.index[0].date(), gauge.index[-1].date())
     first, last = options.start or first, options.end or last
     series = [None if s is None else (s.index.values, s.values) for s in (gauge, recharge, runoff)]
-    factor = closure_factor(first, last, *series)
+    factor = closure_factor(first, last, *series, min_days=options.fewest_days)
     g, water = closure_days(first, last, *series)
     return VolumeClosure(
         factor,
@@ -690,16 +753,16 @@ def _pixels(x, y) -> np.ndarray:
     return np.column_stack([px.ravel(), py.ravel()])
 
 
-def _idw(points, values, targets, power: float) -> np.ndarray:
-    """Inverse-distance weighting of ``values`` at ``targets`` over the ``IDW_NEIGHBOURS`` nearest."""
+def _idw(points, values, targets, idw: InverseDistance) -> np.ndarray:
+    """Inverse-distance weighting of ``values`` at ``targets`` over the nearest neighbours."""
     from scipy.spatial import cKDTree
 
-    k = min(len(points), IDW_NEIGHBOURS)
+    k = min(len(points), idw.neighbours)
     distances, indices = cKDTree(points).query(targets, k=k)
     if k == 1:
         distances, indices = distances.reshape(-1, 1), indices.reshape(-1, 1)
     weights = np.zeros_like(distances, dtype=float)
-    np.divide(1.0, np.power(distances, power), out=weights, where=distances > 0)
+    np.divide(1.0, np.power(distances, idw.power), out=weights, where=distances > 0)
     exact = distances == 0.0
     has_exact = exact.any(axis=1)
     out = np.zeros(len(targets))
@@ -713,10 +776,10 @@ def _idw(points, values, targets, power: float) -> np.ndarray:
     return out
 
 
-def _interpolate(points, values, targets, method: str, power: float = 2.0) -> np.ndarray:
+def _interpolate(points, values, targets, method: str, idw: InverseDistance) -> np.ndarray:
     """``nearest``, ``linear`` or ``idw`` interpolation; outside the hull, the nearest sample."""
     if method == "idw":
-        return _idw(points, values, targets, power)
+        return _idw(points, values, targets, idw)
     from scipy.interpolate import griddata
 
     out = np.asarray(griddata(points, values, (targets[:, 0], targets[:, 1]), method=method))
@@ -793,7 +856,7 @@ def refuse_other_crs(name: str, found, crs: str | None, what: str) -> None:
         )
 
 
-def _refuse_nodata(stack, x, y, grid: Grid, method: str, name: str) -> None:
+def _refuse_nodata(stack, x, y, grid: Grid, method: str, name: str, neighbours: int) -> None:
     """Refuse nodata pixels that the chosen ``method`` would read under a mesh cell."""
     nodata = ~np.isfinite(stack.reshape(stack.shape[0], -1))
     if method == "linear" and min(len(x), len(y)) < 2:
@@ -817,7 +880,7 @@ def _refuse_nodata(stack, x, y, grid: Grid, method: str, name: str) -> None:
         rows.append(over.row)
         cols.append(over.col)
     elif method == "idw":
-        k = min(len(pts), IDW_NEIGHBOURS)
+        k = min(len(pts), neighbours)
         near = tree.query(centres, k=k)[1].reshape(len(centres), k)
         apart = np.flatnonzero(distance > 0.0)
         rows.append(np.repeat(apart, k))

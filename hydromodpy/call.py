@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 LOCKFILE_NAME = "hydromodpy.lock"
 """The file of a project that pins its input data, see `Call.lock`."""
@@ -26,10 +27,7 @@ STOP_SCHEMA = "hydromodpy.stop.v1"
 """Schema of a stop flag `<run>/.hmp/stop.json`: `{"schema", "at", "host"}`."""
 
 MAX_DOWNLOAD_BYTES = 2_147_483_648
-"""Ceiling of one download, 2 GiB."""
-
-TIMEOUT_S = 30.0
-"""Delay of one network request."""
+"""Ceiling of one download, 2 GiB, of a call that names no other."""
 
 
 @dataclass(frozen=True)
@@ -81,12 +79,14 @@ class Bounds:
 
     `hosts=None` allows every host, an empty set means offline. `roots=None` bounds no
     path. A named root is absolute and resolved, so a link out of it is refused.
+    `timeout_s` is the longest wait for one network request, None when the call gives none.
+    A project file may lower these limits in [data.network], never raise them.
     """
 
     hosts: frozenset[str] | None = None
     roots: tuple[Path, ...] | None = None
     max_download_bytes: int = MAX_DOWNLOAD_BYTES
-    timeout_s: float = TIMEOUT_S
+    timeout_s: float | None = None
     seconds: float | None = None
 
     def __post_init__(self) -> None:
@@ -98,7 +98,7 @@ class Bounds:
             raise ValueError(
                 f"max_download_bytes={self.max_download_bytes!r} is not a positive number of bytes"
             )
-        if (
+        if self.timeout_s is not None and (
             isinstance(self.timeout_s, bool)
             or not isinstance(self.timeout_s, (int, float))
             or self.timeout_s <= 0
@@ -303,6 +303,8 @@ class Call:
     same places, so a run says it is alive. `work` is the folder the solvers write in, another
     one for each process of a calibration, so what a killed process leaves is found and deleted.
     `listeners` hear what the run says, see `events.py`. They stay in this process.
+    `network` is the [data.network] table of the project, which the steps that load data set and
+    `data/http.py` reads. None stands for its defaults.
     """
 
     root: Path
@@ -315,6 +317,7 @@ class Call:
     deadline: float | None = None  # time.monotonic() at which `bounds.seconds` is used up
     work: Path | None = None  # where the solvers write, `<root>/.hmp/work` when None
     listeners: tuple[Listener, ...] = field(default=(), repr=False)
+    network: Any = None  # a `NetworkNumbers` of data/http.py, which is above this module
 
     def __getstate__(self) -> dict:
         # a display or an open log does not travel to another process
@@ -341,15 +344,20 @@ class Call:
         hosts: frozenset[str] | set[str] | tuple[str, ...] = (),
         roots: tuple[Path | str, ...] | None = None,
         seconds: float | None = None,
+        timeout_s: float | None = 300.0,
         stop_flag: Path | str | None = None,
         data_root: Path | str | None = None,
         clock: Clock | None = None,
     ) -> Call:
-        """A call for a server: named hosts (none means offline), the root and named roots."""
+        """A call for a server: named hosts (none means offline), the root and named roots.
+
+        One network request waits `timeout_s` at most, the longest default of the data sources,
+        whatever the project file asks.
+        """
         base = Path(root).expanduser().resolve()
         data = Path(data_root).expanduser().resolve() if data_root is not None else base
         allowed = (base, data, *(roots or ()))
-        bounds = Bounds(hosts=frozenset(hosts), roots=allowed, seconds=seconds)
+        bounds = Bounds(hosts=frozenset(hosts), roots=allowed, seconds=seconds, timeout_s=timeout_s)
         flag = Path(stop_flag) if stop_flag is not None else None
         return cls(root=base, data_root=data, bounds=bounds, stop_flag=flag, clock=clock or off())
 

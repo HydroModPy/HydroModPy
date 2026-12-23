@@ -48,7 +48,7 @@ from hydromodpy.events import warn
 from hydromodpy.fields import DIMENSIONS, FIELDS, SERIES, solute_slug
 from hydromodpy.grid import Grid
 from hydromodpy.io import read_document, sha256_file, write_document
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.runs import FORMATS
 from hydromodpy.runs.changes import Changes, changes
 from hydromodpy.runs.deliver import deliver, without_password
@@ -58,6 +58,7 @@ from hydromodpy.runs.run import Run
 from hydromodpy.store import FORMAT, TABLES
 from hydromodpy.terrain.delineate import CATCHMENT_TABLES, STORED_RASTERS
 from hydromodpy.terrain.streams import NETWORK_TABLES
+from hydromodpy.units import Length
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -71,7 +72,6 @@ RATE = re.compile(r"^(.*\S)\s*s-1$")  # a unit per second, whose sum over time i
 MESH = "mesh"  # the mesh itself, for the msh format
 RUN = "run"  # the run itself, for the metadata formats of the annex
 RASTER_PREFIX = "terrain/"
-DEFAULT_NODATA = -9999.0  # the usual no-data value of a GIS raster
 PATHLINES = "pathlines"
 LAYERS = (*CATCHMENT_TABLES, *NETWORK_TABLES.values(), PATHLINES)
 """What is exported as a layer: the GeoParquet tables of a run, and one line per particle."""
@@ -92,42 +92,120 @@ DEFAULTS = {
 class ZoneOptions(Options):
     """A file of zones: `space = { path = "zones.gpkg", zone_id = "name" }`."""
 
-    path: Path = Field(description="A polygon file: GeoPackage, Shapefile, GeoJSON or GeoParquet.")
+    path: Path = Field(
+        description="A polygon file: GeoPackage, Shapefile, GeoJSON or GeoParquet.",
+        examples=["zones.gpkg"],
+    )
     zone_id: str = Field("zone_id", description="Column of the file that names each zone.")
 
 
 class ExportOptions(Options):
     """[[export]] One export request, with the same words as the arguments of `export`."""
 
+    choices = ({"time": (), "period": ()},)
+
     variable: str | list[str] = Field(
-        description="A field, a series, a table, a layer, a terrain/<name> raster, 'mesh' or 'run'."
+        description="What is written: a field, a series, a table, a layer, a `terrain/<name>` "
+        "raster, `mesh` for the mesh itself or `run` for the description of the run.",
+        examples=["water_table_depth", ["head", "seepage"]],
     )
-    time: str | dt.date | None = Field(None, description='A date, "first" or "last".')
-    period: tuple[str | dt.date, str | dt.date] | None = Field(
-        None, description="Two dates; every period they overlap."
+    time: str | dt.date | None = user(
+        None,
+        unset="every step",
+        description='The step that holds this date, or "first" or "last".',
+        examples=["2002-10-15"],
     )
-    space: Literal["catchment", "points"] | ZoneOptions | None = Field(
-        None, description='"catchment", "points" (stations) or a zone file { path, zone_id }.'
+    period: tuple[str | dt.date, str | dt.date] | None = user(
+        None,
+        unset="the whole run",
+        description="Two dates. Every step they overlap is written.",
+        examples=[["2002-01-01", "2002-12-31"]],
     )
-    every: Literal["month", "year", "run"] | None = Field(None, description="Grouping in time.")
-    statistic: str = Field("mean", description='mean, min, max, sum, median or "p10".')
-    format: str | None = Field(None, description="A name of FORMATS, else read from `file`.")
-    folder: Path | None = Field(None, description="A folder under <run>/exports/.")
-    file: Path | None = Field(None, description="One exact file under <run>/exports/.")
-    crs: str | None = Field(None, description="Output CRS of a raster or vector file.")
-    resolution: float | None = Field(
-        None, gt=0, description="Pixel size of a GeoTIFF, in metres on the ground."
+    space: Literal["catchment", "points"] | ZoneOptions | None = user(
+        None,
+        unset="every cell",
+        description='Reduce a field to one series: over the "catchment", at the "points" of '
+        "`[run.points]`, or over each polygon of a file.",
+        examples=["catchment", {"path": "zones.gpkg", "zone_id": "name"}],
     )
-    layer: int | None = Field(None, ge=0, description="Model layer of a 3D field, 0 at the top.")
-    nodata: float = Field(DEFAULT_NODATA, description="Fill of a GeoTIFF cell with no data.")
-    solute: str | None = Field(None, description="The solute of a concentration field.")
-    deliver_to: list[str] | None = Field(
-        None, description="Local folders, or ftp, ftps or sftp addresses, that receive a copy."
+    every: Literal["month", "year", "run"] | None = user(
+        None,
+        unset="the steps of the run",
+        description="Group the steps in months, in years or over the whole run, with `statistic`.",
+        examples=["month"],
+    )
+    statistic: str = Field(
+        "mean",
+        description='How values are grouped: mean, min, max, sum, median, or a quantile like "p10".',
+    )
+    format: str | None = user(
+        None,
+        unset="the suffix of `file`, else the usual format of what is written",
+        description="Format of the file: netcdf, geotiff, csv, geopackage and so on.",
+        examples=["geotiff"],
+    )
+    folder: Path | None = user(
+        None,
+        unset="`exports/`",
+        description="A folder under the `exports/` of the run.",
+        examples=["maps"],
+    )
+    file: Path | None = user(
+        None,
+        unset="a name made of the variable",
+        description="One exact file under the `exports/` of the run.",
+        examples=["depth.tif"],
+    )
+    crs: str | None = user(
+        None,
+        unset="the CRS of the site",
+        description="CRS the raster or the vector file is written in.",
+        examples=["EPSG:4326"],
+    )
+    resolution: Length | None = user(
+        None,
+        gt=0,
+        unset="the side of the smallest cell",
+        description="Pixel size of a GeoTIFF on the ground.",
+        examples=["25 m"],
+    )
+    layer: int | None = user(
+        None,
+        ge=0,
+        unset="every layer in NetCDF, else the only one",
+        description="Layer of a field with layers, 0 at the top.",
+        examples=[0],
+    )
+    nodata: float = expert(-9999.0, description="Value of a GeoTIFF pixel that holds no data.")
+    max_pixels: int = expert(
+        100_000_000,
+        ge=1,
+        unit="pixels",
+        description="Largest GeoTIFF written. A finer raster is refused before it fills the memory.",
+    )
+    solute: str | None = user(
+        None,
+        unset="the only solute of the run",
+        description="The transport whose concentration is written, by the name of its table.",
+        examples=["nitrate"],
+    )
+    deliver_to: list[str] | None = user(
+        None,
+        unset="no copy",
+        description="Local folders, or ftp, ftps or sftp addresses, that receive a copy.",
+        examples=[["sftp://server.org/results"]],
+    )
+    delivery_tries: int = dev(
+        3, ge=1, le=20, description="Times one file is sent before its delivery fails."
+    )
+    delivery_wait: float = dev(
+        1.0, ge=0, unit="s", description="Wait before a file is sent again, doubled at each try."
     )
 
     @field_validator("statistic")
     @classmethod
     def _a_statistic(cls, value: str) -> str:
+        """A quantile is written p1 to p99."""
         text = str(value).strip().lower()
         if text in STATISTICS:
             return text
@@ -141,6 +219,7 @@ class ExportOptions(Options):
     @field_validator("variable")
     @classmethod
     def _at_least_one(cls, value):
+        """The list of variables holds at least one name."""
         names = [value] if isinstance(value, str) else list(value)
         if not names:
             raise ValueError("variable names at least one field, table or series")
@@ -234,10 +313,6 @@ def check(
             f"({', '.join(f'{n}: {k}' for n, k in kinds.items())}): split the request, one "
             "format writes one kind"
         )
-    if o.time is not None and o.period is not None:
-        raise _refused(
-            "time and period say the same thing: time picks instants, period a window, keep one"
-        )
     kind = next(iter(kinds.values()))
     if kind in _REFUSED:
         why, keys = _REFUSED[kind]
@@ -320,7 +395,7 @@ def _check_the_format(options: ExportOptions, format_name: str, kind: str, count
         raise _refused(
             f"resolution is the pixel size of a GeoTIFF, the format {format_name!r} has no pixel"
         )
-    if options.nodata != DEFAULT_NODATA and format_name != "geotiff":
+    if "nodata" in options.model_fields_set and format_name != "geotiff":
         raise _refused(f"nodata is the fill of a GeoTIFF, the format {format_name!r} has none")
 
 
@@ -615,7 +690,7 @@ def export(
     written: list[Path] = []
     for batch in batches:
         context = WriteContext(
-            run, grid, batch, folder, target, writer, o.crs, o.resolution, o.nodata
+            run, grid, batch, folder, target, writer, o.crs, o.resolution, o.nodata, o.max_pixels
         )
         written += writer.function(context)
     _record(run, o, written, conversions)
@@ -624,7 +699,11 @@ def export(
         place = f"{target.rstrip('/')}/{run.name}" if run.provenance()["chain"] else target
         try:
             deliver(
-                written, place if "://" in place else root / Path(place).expanduser(), call=call
+                written,
+                place if "://" in place else root / Path(place).expanduser(),
+                call=call,
+                tries=o.delivery_tries,
+                wait_s=o.delivery_wait,
             )
         except (HmpError, OSError) as error:
             if undelivered is None:

@@ -43,9 +43,6 @@ from .maps import (
 from .quantities import norm_of, shown
 from .timeseries import time_bounds_of
 
-DPI = 150
-"""Resolution of a frame of the GIF, a screen image rather than a print."""
-
 Seconds = Annotated[float, "seconds a frame stays on screen", Field(gt=0)]
 Every = Annotated[int, "one frame every so many saved periods", Field(ge=1)]
 Period = Annotated[
@@ -85,6 +82,7 @@ def animation(
     layer: Layer = None,
     solute: Solute = None,
     width: theme.Width = "single",
+    style: theme.Look = theme.Style(),
 ) -> list[Path]:
     """One map per saved period of a field of the run, written as a GIF at `path`.
 
@@ -119,7 +117,7 @@ def animation(
     log = how.log if scale is None else scale == "log"
     norm, _ = norm_of(np.concatenate(values), how, limits, log)
 
-    fig, axes = theme.new_figure(width, 1.0)
+    fig, axes = theme.new_figure(width, 1.0, style=style)
     ax = axes[0, 0]
     back = backdrop_at(run, overlays, periods[0])
     # the seepage mask and the pumping wells change per frame
@@ -127,7 +125,7 @@ def animation(
     colours = draw_cells(ax, back, values[0], how, norm)
     overlay(ax, back, static)  # after the cells: the scale bar reads the limits of the map
     bar = theme.colour_bar(ax, colours, how.title)
-    bar.ax.tick_params(labelsize=theme.SMALL)
+    bar.ax.tick_params(labelsize=style.small_text_size)
     theme.signed(fig, run)
     theme.fit_the_map(fig)
 
@@ -148,7 +146,7 @@ def animation(
         colours.set_array(np.where(back.active, drawn, np.nan))  # the relief stays as it was drawn
         theme.title(ax, how.title, period_name(run, p))
         buffer = io.BytesIO()
-        fig.savefig(buffer, format="png", dpi=DPI)
+        fig.savefig(buffer, format="png", dpi=style.screen_dpi)
         buffer.seek(0)
         frames.append(PIL.Image.open(buffer).copy())
     path = Path(path)

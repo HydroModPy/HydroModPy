@@ -18,7 +18,7 @@ import pytest
 from shapely.geometry import LineString, box
 
 from hydromodpy.errors import MeshError
-from hydromodpy.grid import VERTEX_MERGE_M, Grid, edge_between, geometry
+from hydromodpy.grid import Grid, TouchNumbers, edge_between, geometry
 from hydromodpy.mesh.inputs import LineFamily, MeshPlan, RasterGrid, SizeField
 from hydromodpy.mesh.options import MeshOptions
 from hydromodpy.mesh.voronoi import (
@@ -115,8 +115,8 @@ def assert_faces_are_perpendicular_to_the_seed_segment(grid) -> None:
     """A face is the perpendicular bisector of its two generators.
 
     Up to the 1 mm vertex merge: a merged vertex tilts a face by at most
-    VERTEX_MERGE_M over the face length, so the cosine of the angle between the
-    face and the seed segment is under 2 * VERTEX_MERGE_M / face_length.
+    `vertex_merge` over the face length, so the cosine of the angle between the
+    face and the seed segment is under 2 * vertex_merge / face_length.
     """
     geo = geometry(grid)
     inner = geo.edge_cells[:, 1] >= 0
@@ -125,7 +125,7 @@ def assert_faces_are_perpendicular_to_the_seed_segment(grid) -> None:
     segment = grid.centres[cells[:, 1]] - grid.centres[cells[:, 0]]
     dot = np.abs((face * segment).sum(axis=1))
     norm = np.hypot(*face.T) * np.hypot(*segment.T)
-    assert (dot / norm <= 2.0 * VERTEX_MERGE_M / np.hypot(*face.T)).all()
+    assert (dot / norm <= 2.0 * TouchNumbers().vertex_merge / np.hypot(*face.T)).all()
 
 
 def assert_face_lines_are_chains_of_faces(grid, plan, scene: str) -> None:

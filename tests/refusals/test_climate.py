@@ -40,11 +40,11 @@ def req(root: Path, variable="recharge", start=None, end=None, bbox=None, crs="E
             "unknown",
         ),
         (climate.PetData, {"sources": [{"source": "sim2"}], "formula": "oudin"}, "one of the two"),
-        (climate.WindData, {"sources": [{"source": "file"}]}, "needs 'path'"),
+        (climate.WindData, {"sources": [{"source": "file"}]}, "needs path"),
         (climate.WindData, {"sources": [{"source": "sim2", "path": "a.nc"}]}, "reads no file"),
-        (climate.WindData, {"sources": [{"source": "explore2"}]}, "needs 'path'"),
+        (climate.WindData, {"sources": [{"source": "explore2"}]}, "needs path"),
         (climate.WindData, {"sources": [{"source": "custom", "path": "a"}]}, "source"),
-        (climate.WindData, {"start": "2020-02-01", "end": "2020-01-01"}, "must be before end"),
+        (climate.WindData, {"start": "2020-02-01", "end": "2020-01-01"}, "start < end"),
         (
             recharge.RechargeData,
             {"sources": [{"source": "synthetic", "values": [1], "amplitude": 1}]},
@@ -74,7 +74,7 @@ def test_a_section_refuses(section, body, words):
         ({"factor": 1.1, "start": "2010-01-01"}, "start goes with station, not with factor"),
         ({"factor": 1.1, "station": "J001"}, "station"),
         ({"factor": 0.0}, "greater than 0"),
-        ({"start": "2012-01-01", "end": "2011-01-01"}, "swap them"),
+        ({"start": "2012-01-01", "end": "2011-01-01"}, "start <= end"),
     ],
 )
 def test_a_closure_refuses(body, words):

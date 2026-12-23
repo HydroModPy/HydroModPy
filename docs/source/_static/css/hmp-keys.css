@@ -1,0 +1,73 @@
+/* The reference of the project file (_ext/parameters.py) and its search (js/hmp-keys.js). */
+
+/* One key: its path, then what it does, the line that writes it, what holds without it, its rules. */
+.bd-article dl.hmp-keys { margin: 0 0 1.5rem; }
+.bd-article dl.hmp-keys > dt {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem;
+  margin: 0; padding-top: .8rem; border-top: 1px solid var(--pst-color-border); font-weight: 600;
+}
+.bd-article dl.hmp-keys > dt:first-child { border-top: 0; padding-top: 0; }
+.bd-article dl.hmp-keys > dd { margin: .15rem 0 .8rem; }
+.bd-article dl.hmp-keys > dd > p { margin: 0 0 .15rem; max-width: 60rem; }
+.bd-article dl.hmp-keys > dt:target { background: var(--pst-color-target); }
+.hmp-keys dt code, .hmp-result a code, .hmp-copies code, .hmp-tables code, .hmp-sections dt code {
+  background: none; border: 0; padding: 0; color: inherit; font-weight: 600; overflow-wrap: anywhere;
+}
+.hmp-above { color: var(--pst-color-text-muted); font-weight: 400; }
+.bd-article p.hmp-line { font-size: .95em; }
+.hmp-facts { color: var(--pst-color-text-muted); font-size: .875rem; }
+.hmp-facts > span + span::before { content: "·"; margin: 0 .45em; }
+.hmp-facts .required { color: var(--pst-color-text-base); font-weight: 600; }
+.bd-article p.hmp-rule { font-size: .875rem; padding-left: .7rem; border-left: 3px solid var(--pst-color-border); }
+
+/* The level of a key is a word, its colour only helps. A user key has none. */
+.hmp-level {
+  font: 600 .72rem/1.5 var(--pst-font-family-base); padding: 0 .45rem; border-radius: 1rem;
+  border: 1px solid currentcolor; color: var(--pst-color-text-muted);
+}
+.hmp-level.expert { color: var(--pst-color-primary); }
+.bd-article .hmp-group { font-weight: 600; font-size: 1.02rem; }
+.bd-article p.rubric.hmp-group { margin: 1.4rem 0 0; }
+.hmp-meaning { color: var(--pst-color-text-muted); font-size: .875rem; }
+details.hmp-dev { margin: 1rem 0 1.5rem; border: 1px solid var(--pst-color-border); border-radius: .45rem; padding: .5rem .9rem; }
+details.hmp-dev > summary code { background: none; border: 0; color: var(--pst-color-text-muted); font-size: .82rem; }
+.hmp-copies p { line-height: 1.9; }
+.hmp-copies code { font-weight: 400; }
+
+/* The sections on the index page. */
+.bd-article dl.hmp-sections > dt { display: flex; gap: .7rem; align-items: baseline; margin-top: 1.1rem; font-size: 1.05rem; }
+.bd-article dl.hmp-sections > dd { margin: 0; }
+.bd-article dl.hmp-sections > dd > p { margin: 0 0 .2rem; max-width: 60rem; }
+.hmp-count { color: var(--pst-color-text-muted); font-size: .85rem; font-weight: 400; }
+.hmp-tables { font-size: .875rem; line-height: 1.9; }
+.hmp-tables a { margin-right: .7rem; }
+.hmp-tables code { font-weight: 400; }
+
+/* The search box. */
+.hmp-find {
+  display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; align-items: center; margin: 1rem 0 1.4rem;
+}
+.hmp-find > label:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hmp-find input[type="search"] {
+  flex: 1 0 100%; font-size: 1.1rem; padding: .6rem .9rem; border-radius: .45rem;
+  border: 1px solid var(--pst-color-border); background: var(--pst-color-background); color: var(--pst-color-text-base);
+}
+.hmp-find input[type="search"]:focus-visible { outline: 3px solid var(--pst-color-primary); outline-offset: 1px; }
+.hmp-find fieldset { display: flex; flex-wrap: wrap; gap: .2rem .9rem; border: 0; margin: 0; padding: 0; }
+.hmp-find legend { float: left; width: auto; font-size: 1rem; margin: 0 .6rem 0 0; }
+.hmp-find select {
+  background: var(--pst-color-background); color: var(--pst-color-text-base);
+  border: 1px solid var(--pst-color-border); border-radius: .3rem; padding: .15rem .4rem;
+}
+.hmp-found { flex: 1 0 100%; margin: 0; color: var(--pst-color-text-muted); font-size: .9rem; }
+.hmp-found:empty { display: none; }
+.hmp-more { border: 0; background: none; padding: 0; color: var(--pst-color-link); text-decoration: underline; }
+.hmp-results { list-style: none; flex: 1 0 100%; margin: 0; padding: 0; }
+.hmp-result { padding: .6rem 0; border-top: 1px solid var(--pst-color-border); }
+.hmp-result p { margin: .1rem 0 0; }
+.hmp-result .hmp-line { margin-left: .7rem; font-size: .85em; }
+.hmp-result .hmp-level, .hmp-result .hmp-which { margin-left: .5rem; }
+.hmp-which { color: var(--pst-color-text-muted); font-size: .85rem; }
+@media (max-width: 600px) { .hmp-result .hmp-line { display: block; margin: .1rem 0 0; } }
+.hmp-found-keys h2 { font-size: 1.1rem; margin: .6rem 0 .3rem; }
+.hmp-found-keys .hmp-results { font-size: .95rem; }

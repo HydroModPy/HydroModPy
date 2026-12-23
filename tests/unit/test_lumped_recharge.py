@@ -145,3 +145,12 @@ def test_an_evapotranspiration_without_a_rate_takes_a_negative_recharge():
     )
     np.testing.assert_allclose(model.evaporation.rate, MM)
     assert model.evaporation.depth == 3.0
+
+
+def test_the_defaults_of_a_negative_recharge_do_not_depend_on_the_table():
+    recharge = {"value": -1.0, "unit": "mm/day"}
+    without, empty = _build(recharge=recharge), _build(recharge=recharge, evapotranspiration={})
+    deeper = _build(recharge=recharge, evapotranspiration={"extinction_depth": "3 m"})
+    assert (without.evaporation.depth, empty.evaporation.depth) == (1.0, 1.0)
+    for model in (empty, deeper):  # writing the depth alone does not lower the surface
+        np.testing.assert_array_equal(model.evaporation.surface, without.evaporation.surface)

@@ -258,7 +258,7 @@ def test_network_head_candidates_noding_rings_and_cut_outline():
     stem = LineString([(0.0, 0.0), (100.0, 0.0)])
     tributary = LineString([(50.0, 50.0), (50.0, 0.0)])
     ring = LineString([(80.0, 0.0), (90.0, 10.0), (90.0, -10.0), (80.0, 0.0)])
-    cand = _candidates([stem, tributary, ring], sample_step_m=25.0)
+    cand = _candidates([stem, tributary, ring], map_lines=H.MapLineNumbers(sample_step=25.0))
     # Free ends are (0, 0), (100, 0), (50, 50); the ring adds zero free ends.
     assert cand.n_candidates == 3
     assert cand.map_points_xy.shape[0] > 0
@@ -342,11 +342,6 @@ REFUSALS = [
     ),
     ("negative snap radius", lambda: H.HeadsSettings(-1.0, 0.0), "E1003"),
     ("negative min drained area", lambda: H.HeadsSettings(10.0, -5.0), "E1003"),
-    (
-        "non-positive sample_step_m",
-        lambda: H.network_head_candidates([], mesh_crs=CRS, geometry_crs=CRS, sample_step_m=0.0),
-        "E1003",
-    ),
     (
         "non-line geometry",
         lambda: H.network_head_candidates(

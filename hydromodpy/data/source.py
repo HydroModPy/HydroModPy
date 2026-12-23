@@ -28,7 +28,7 @@ from hydromodpy.call import LOCKFILE_NAME, Call, OutOfBounds, require_host, requ
 from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import warn
 from hydromodpy.io import file_lock, sha256_file, sha256_value
-from hydromodpy.options import Options, classes_of, entry_annotation
+from hydromodpy.options import Options, classes_of, dev, entry_annotation, expert, rises, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.units import Length, kind_of, to_si
 
@@ -44,10 +44,6 @@ from .masks import read_mask
 
 Kind = Literal["points", "fields", "features", "files"]
 Period = Literal["required", "optional", "refused"]
-
-
-LONGEST_FETCH_S = 3600.0
-"""How long a process waits for the one that downloads the same thing."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +125,7 @@ class _Plan:
     kind: Kind
     names: tuple[str, ...]
     selectors: tuple[str, ...]
+    service: str = ""
 
 
 def _declared(spec: Any, name: str) -> Any:
@@ -218,10 +215,17 @@ def over_mask(request: Request, given: Path, call: Call) -> Request:
     return replace(request, mask=shape, bbox=box, crs=request.crs or crs)
 
 
+def _hosts(plan: _Plan, spec: Any, call: Call) -> tuple[str, ...]:
+    """The hosts a source declares: the one of its service in [data.network.addresses], or its own."""
+    if plan.service:
+        address = getattr(http.network_of(call).addresses, plan.service)
+        return (urlsplit(address).hostname or "",)
+    return plan.hosts(spec) if callable(plan.hosts) else plan.hosts
+
+
 def _run(fn: Callable, plan: _Plan, spec: Any, request: Request, call: Call) -> Loaded:
     """Call the source function once, after the check of the hosts it declared."""
-    hosts = plan.hosts(spec) if callable(plan.hosts) else plan.hosts
-    for host in hosts:
+    for host in _hosts(plan, spec, call):
         _refuse_bounds(require_host, call.bounds, host, f"asking {plan.variable}_{plan.name}")
     return fn(spec, request, call)
 
@@ -388,18 +392,22 @@ def _seal_files(
 
 
 @contextmanager
-def _one_at_a_time(plan: _Plan, spec: Any, request: Request, *, frozen: bool) -> Iterator[None]:
+def _one_at_a_time(
+    plan: _Plan, spec: Any, request: Request, call: Call, *, frozen: bool
+) -> Iterator[None]:
     """Let one process ask a server for a thing, the ones that want the same then find it cached.
 
     The cases of a campaign often want the same grid or the same station at the same time. A frozen
     call downloads nothing, and a cache that is read only holds what it holds: neither waits.
     """
     folder = request.folder
-    if not plan.hosts or frozen or (folder.is_dir() and not os.access(folder, os.W_OK)):
+    online = plan.service or plan.hosts
+    if not online or frozen or (folder.is_dir() and not os.access(folder, os.W_OK)):
         yield
         return
     asked = [plan.name, repr(spec), request.bbox, str(request.start), str(request.end)]
-    with file_lock(folder / f".{sha256_value(asked)[:16]}.lock", timeout_s=LONGEST_FETCH_S):
+    wait = http.network_of(call).shared_download_wait
+    with file_lock(folder / f".{sha256_value(asked)[:16]}.lock", timeout_s=wait):
         yield
 
 
@@ -413,15 +421,25 @@ def source(
     kind: Kind = "files",
     names: tuple[str, ...] | None = None,
     selectors: tuple[str, ...] = (),
+    service: str = "",
 ) -> Callable[[Callable[[Any, Request, Call], Loaded]], Callable[[Any, Request, Call], Loaded]]:
     """Wrap `fn(spec, request, call) -> Loaded` with the checks, the cache and the lockfile.
 
     `hosts` are the hosts the source contacts, a function of the spec when they depend on
-    it; a source that names none is guarded by the HTTP client on each request. `license`
+    it; a source of a service names instead `service`, its key in [data.network.addresses].
+    A source that names neither is guarded by the HTTP client on each request. `license`
     is the SPDX token written to the sidecars of what the source fetches.
     """
     plan = _Plan(
-        variable, name, hosts or (), license, period, kind, names or (variable,), selectors
+        variable,
+        name,
+        hosts or (),
+        license,
+        period,
+        kind,
+        names or (variable,),
+        selectors,
+        service,
     )
 
     def wrap(fn: Callable[[Any, Request, Call], Loaded]) -> Callable[[Any, Request, Call], Loaded]:
@@ -438,7 +456,7 @@ def source(
             locked = locked_of(call)
             entered = time.time_ns()
             read_at = datetime.now(UTC).replace(tzinfo=None)
-            with _one_at_a_time(plan, spec, request, frozen=locked is not None):
+            with _one_at_a_time(plan, spec, request, call, frozen=locked is not None):
                 if (
                     kind == "fields"
                     and request.bbox is not None
@@ -997,7 +1015,7 @@ def convert(data, from_unit: str, to_unit: str):
 StationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 DATA_PREFIX = "data:"
 """Starts an input path read under the data root of the call, `data:dem/site.tif`."""
-INPUT_PATHS = ("path", "mask", "hsg_path", "labels")
+INPUT_PATHS = ("path", "mask", "hsg_path", "labels", "curve_number_table")
 """The keys of a source entry that name an input file."""
 
 
@@ -1108,20 +1126,26 @@ class DataSection(Options):
 class Window(DataSection):
     """The window of a `[data.<kind>]` section: ISO dates `start` and `end`."""
 
-    start: date | None = Field(None, description="First day loaded, ISO date.")
-    end: date | None = Field(None, description="Last day loaded, included, ISO date.")
+    ties = (rises("start", "end"),)
 
-    @model_validator(mode="after")
-    def _ordered(self) -> Window:
-        if self.start is not None and self.end is not None and self.start >= self.end:
-            raise ValueError(f"start ({self.start}) must be before end ({self.end})")
-        return self
+    start: date | None = user(
+        None,
+        unset="the start of [run]",
+        examples=["2010-01-01"],
+        description="First day loaded, as an ISO date.",
+    )
+    end: date | None = user(
+        None,
+        unset="the end of [run]",
+        examples=["2020-12-31"],
+        description="Last day loaded, included, as an ISO date.",
+    )
 
 
 class RefreshOptions(Options):
     """Shared by every source that reads a cache and can force a new fetch or build."""
 
-    refresh: bool = Field(
+    refresh: bool = expert(
         False, description="Download or build again instead of reading the cache."
     )
 
@@ -1129,26 +1153,42 @@ class RefreshOptions(Options):
 class MaskedOptions(Options):
     """Shared by every spatial or station source that takes a mask polygon or raster."""
 
-    mask: Path | None = Field(None, description="Mask polygon or raster the source is asked over.")
+    mask: Path | None = user(
+        None,
+        unset="the watershed",
+        examples=["data:masks/area.gpkg"],
+        description="Polygon or raster file that says where the source is asked, instead of the "
+        "watershed.",
+    )
 
 
 class CrsOptions(Options):
     """Shared by every source that accepts an explicit CRS when the file declares none."""
 
-    crs: str | None = Field(None, description="CRS of a file that declares none.")
+    crs: str | None = user(
+        None,
+        unset="the CRS written in the file",
+        examples=["EPSG:2154"],
+        description="Coordinate reference system of a file that declares none.",
+    )
 
 
 class PointColumns(Options):
     """Shared by every CSV point source (chronicle locations and geology points)."""
 
-    x_column: str = Field("x", description="Column of the X coordinate.")
-    y_column: str = Field("y", description="Column of the Y coordinate.")
+    x_column: str = Field("x", description="Name of the column of the X coordinate in a CSV file.")
+    y_column: str = Field("y", description="Name of the column of the Y coordinate in a CSV file.")
 
 
 class StationSelect(Options):
     """Shared by every source that selects named stations (one id or a list)."""
 
-    stations: list[StationName] | None = Field(None, description="Station id(s) to select.")
+    stations: list[StationName] | None = user(
+        None,
+        unset="every station found over the domain",
+        examples=[["J001401001"]],
+        description="Code of the station to read, or a list of codes.",
+    )
 
     @field_validator("stations", mode="before")
     @classmethod
@@ -1159,44 +1199,79 @@ class StationSelect(Options):
 class StationSearch(StationSelect, MaskedOptions, RefreshOptions):
     """Shared by online station services (Hub'Eau and SHOM)."""
 
-    search_radius: Length | None = Field(
-        None, gt=0.0, description="Radius the search box grows by when empty, m (e.g. '10 km')."
+    search_radius: Length | None = expert(
+        None,
+        gt=0.0,
+        unset="no wider search",
+        examples=["10 km"],
+        description="Distance the search box grows by when it holds no station. A SHOM search "
+        "instead takes no gauge farther than this.",
     )
 
 
 class WfsPaging(RefreshOptions):
     """Shared by paged vector services (BD Topage, EU-Hydro, BD TOPO, ROE)."""
 
-    page_size: int = Field(1000, ge=1, description="Features requested per page.")
+    page_size: int = dev(
+        1000,
+        ge=1,
+        description="Features asked in one page of the service. Every page is read. A service "
+        "may refuse a page that is too large.",
+    )
 
 
 class FileOptions(PointColumns, StationSelect, CrsOptions, MaskedOptions, RefreshOptions):
     """Shared by every source that reads a file or a folder of chronicles."""
 
-    path: Path | None = Field(
+    path: Path | None = user(
         None,
-        description="File or folder to read. Relative to the project file, or data:<path> under the data root.",
+        unset="no file read",
+        examples=["data:discharge"],
+        description="File or folder to read, relative to the project file, or data:<path> under "
+        "the data root.",
     )
-    id_column: str = Field("id", description="Column of the station id in a location file.")
-    crs_column: str = Field("crs", description="Column of the CRS in a location file.")
-    date_column: str = Field("datetime", description="Column of the dates in a chronicle.")
-    value_column: str = Field("value", description="Column of the values in a chronicle.")
-    unit: str | None = Field(None, description="Unit of the file when it declares none.")
+    id_column: str = Field(
+        "id", description="Name of the column of the station id in a location file."
+    )
+    crs_column: str = Field("crs", description="Name of the column of the CRS in a location file.")
+    date_column: str = Field(
+        "datetime", description="Name of the column of the dates in a chronicle."
+    )
+    value_column: str = Field(
+        "value", description="Name of the column of the values in a chronicle."
+    )
+    unit: str | None = user(
+        None,
+        unset="the unit of the file, else the SI one of the variable",
+        examples=["mm/day"],
+        description="Unit of the values of a file that declares none.",
+    )
 
 
 class UrlOptions(Options):
     """The `url`, `sha256` and `license` of a `source = "url"` entry."""
 
-    url: str = Field(description="Remote URL of the one file this source reads.")
-    sha256: str | None = Field(
-        None, pattern=r"^[0-9a-fA-F]{64}$", description="Digest pinning the file, 64 hex digits."
+    url: str = Field(
+        examples=["https://example.org/data.tif"],
+        description="Remote address of the one file this source reads.",
     )
-    license: str | None = Field(
-        None, description="Licence of the file, written to its sidecar. Unset: undetermined."
+    sha256: str | None = expert(
+        None,
+        pattern=r"^[0-9a-fA-F]{64}$",
+        unset="not checked",
+        examples=["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"],
+        description="SHA-256 digest of the file, 64 hex digits. A download that differs is refused.",
+    )
+    license: str | None = expert(
+        None,
+        unset="undetermined",
+        examples=["CC-BY-4.0"],
+        description="Licence of the file, written beside it in the data cache.",
     )
 
     @model_validator(mode="after")
     def _guarded(self) -> UrlOptions:
+        """A url is https, or http with a sha256, without a password or a signature in it."""
         try:
             http.guard_url(Call.local("."), self.url, pinned=bool(self.sha256), resolve_dns=False)
         except ConfigError as error:

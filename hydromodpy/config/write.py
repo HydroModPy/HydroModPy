@@ -22,7 +22,8 @@ Note = Callable[[tuple[str, ...]], str | None]
 """The comment of a key from its path, None for no comment."""
 
 
-def _key(name: str) -> str:
+def _key(name: str | int) -> str:
+    name = str(name)  # a zone may be numbered
     return name if BARE_KEY.fullmatch(name) else json.dumps(name, ensure_ascii=False)
 
 
@@ -43,6 +44,11 @@ def _literal(value: Any) -> str:
         return f"[{', '.join(_literal(v) for v in value)}]"
     text = value.as_posix() if isinstance(value, PurePath) else str(value)
     return json.dumps(text, ensure_ascii=False)
+
+
+def line_of(name: str, value: Any) -> str:
+    """The line of a project file that gives a value to a key, "" for None."""
+    return "" if value is None else f"{_key(name)} = {_literal(value)}"
 
 
 def _on_its_line(value: Any) -> bool:

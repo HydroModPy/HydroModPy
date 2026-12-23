@@ -29,8 +29,9 @@ import numpy as np
 
 from hydromodpy.errors import MeshError
 from hydromodpy.events import warn
-from hydromodpy.grid import vertex_keys
+from hydromodpy.grid import TouchNumbers, vertex_keys
 from hydromodpy.mesh.inputs import LineFamily, SizeField, sample
+from hydromodpy.mesh.numbers import LineNumbers, PairNumbers
 
 # The local frame sits on a multiple of 1 km: at Lambert-93 coordinates (~1e6 m)
 # a double still resolves 1e-10 m, but the geometry kernel's own tolerances are
@@ -99,10 +100,6 @@ class SizeSampler:
 # one: a lake shore or a barrier does not yield to a geology contact.
 FACE_PRIORITY = ("lakes", "barriers", "geology", "watershed_boundary")
 
-# Share of a line's length above which the clip to the domain warns the user. Below it
-# the cut is rounding noise of a line read on the catchment ring.
-CLIP_WARN_SHARE = 1.0e-3
-
 
 def family_sort_key(spec: LineFamily) -> tuple[int, int, str]:
     """Cell families first, by name; face families by priority, then by name."""
@@ -161,8 +158,11 @@ def _line_key(coords: np.ndarray) -> tuple[float, ...]:
     return (*head, *coords.ravel().tolist())
 
 
-def _clip_line_to_domain(line: object, domain: object) -> list:
-    """Return the in-domain LineString pieces of `line`, preserving its original orientation."""
+def _clip_line_to_domain(line: object, domain: object, step: float) -> list:
+    """Return the in-domain LineString pieces of `line`, preserving its original orientation.
+
+    `step` is the share of the line followed to compare the direction of a piece.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -173,7 +173,7 @@ def _clip_line_to_domain(line: object, domain: object) -> list:
         if not isinstance(part, LineString) or part.length <= 0.0:
             continue
         head = line.project(shapely.Point(part.coords[0]))
-        ahead = line.project(part.interpolate(min(0.5 * part.length, 1.0e-3 * line.length)))
+        ahead = line.project(part.interpolate(min(0.5 * part.length, step * line.length)))
         advance = ahead - head
         if line.is_closed:
             advance %= line.length
@@ -200,14 +200,17 @@ def _first_cut_place(line: object, removed: object, domain: object) -> tuple[flo
 
 
 def clip_families_to_domain(
-    families: Sequence[LineFamily], domain: object, boundary_tol: float
+    families: Sequence[LineFamily],
+    domain: object,
+    boundary_tol: float,
+    numbers: LineNumbers = LineNumbers(),
 ) -> tuple[LineFamily, ...]:
     """Clip every line of `families` that extends outside `domain`, preserving orientation and zones.
 
     A line covered by `domain` buffered by `boundary_tol` is kept whole: a line within the
     tolerance outside the domain, a DEM stream cut on the catchment ring, stays one line,
     never dropped or cut in pieces. The other lines are cut at the domain boundary; a cut
-    longer than `CLIP_WARN_SHARE` of the line warns (`UserWarning`) with its share and its
+    longer than `cut_warning` of the line warns (`UserWarning`) with its share and its
     first place. A family that has lines and keeps none after the clip is refused (E301)
     with the place: check the CRS and the outline. This is the only clip of the build.
     """
@@ -224,9 +227,9 @@ def clip_families_to_domain(
             if shapely.covers(cover, line):
                 parts = [line]
             else:
-                parts = _clip_line_to_domain(line, domain)
+                parts = _clip_line_to_domain(line, domain, numbers.direction_step)
                 cut_share = 1.0 - sum(part.length for part in parts) / line.length
-                if cut_share > CLIP_WARN_SHARE:
+                if cut_share > numbers.cut_warning:
                     x, y = _first_cut_place(line, line.difference(cover), domain)
                     warn(
                         f"{family.name!r}: {100.0 * cut_share:.2f}% of a {line.length:.1f} m "
@@ -265,6 +268,7 @@ def canonical_lines(
     domain: object,
     boundary_tol: float,
     zone_names: tuple[str, ...],
+    merge: float = TouchNumbers().vertex_merge,
 ) -> tuple[list[CanonicalLine], list[SharedStretch], tuple[str, ...]]:
     """Step 1: every line in the local frame, families in priority order, sorted in each.
 
@@ -302,12 +306,14 @@ def canonical_lines(
                 if spec.intent == "cell":
                     lines.append(CanonicalLine(len(lines), index, piece, piece_closed, left, right))
                     continue
-                for owner_id, run, run_closed in _own_runs(piece, piece_closed, segment_owner):
+                for owner_id, run, run_closed in _own_runs(
+                    piece, piece_closed, segment_owner, merge
+                ):
                     if owner_id >= 0:
                         shared.append(SharedStretch(index, owner_id, run))
                         continue
                     lines.append(CanonicalLine(len(lines), index, run, run_closed, left, right))
-                    _claim_segments(segment_owner, run, len(lines) - 1)
+                    _claim_segments(segment_owner, run, len(lines) - 1, merge)
         if removed > 0.0:
             notes.append(
                 f"{spec.name}: {removed:.1f} m of face line along the domain boundary "
@@ -316,26 +322,26 @@ def canonical_lines(
     return lines, shared, tuple(notes)
 
 
-def _segment_keys(coords: np.ndarray) -> list[tuple[int, int]]:
+def _segment_keys(coords: np.ndarray, merge: float) -> list[tuple[int, int]]:
     """The unordered vertex-key pair of each segment of a line."""
-    keys = vertex_keys(coords).tolist()
+    keys = vertex_keys(coords, merge).tolist()
     return [(min(a, b), max(a, b)) for a, b in zip(keys[:-1], keys[1:], strict=True)]
 
 
 def _claim_segments(
-    segment_owner: dict[tuple[int, int], int], coords: np.ndarray, line_id: int
+    segment_owner: dict[tuple[int, int], int], coords: np.ndarray, line_id: int, merge: float
 ) -> None:
     """Give each segment of `coords` to `line_id` unless another line claimed it first."""
-    for pair in _segment_keys(coords):
+    for pair in _segment_keys(coords, merge):
         segment_owner.setdefault(pair, line_id)
 
 
 def _own_runs(
-    coords: np.ndarray, closed: bool, segment_owner: dict[tuple[int, int], int]
+    coords: np.ndarray, closed: bool, segment_owner: dict[tuple[int, int], int], merge: float
 ) -> list[tuple[int, np.ndarray, bool]]:
     """Split a line into the runs that follow segments already claimed, with their owner."""
     owner_id = np.asarray(
-        [segment_owner.get(pair, -1) for pair in _segment_keys(coords)], dtype=np.int64
+        [segment_owner.get(pair, -1) for pair in _segment_keys(coords, merge)], dtype=np.int64
     )
     if (owner_id < 0).all():
         return [(-1, coords, closed)]
@@ -500,7 +506,9 @@ class ConstraintState:
     """The working state of the constraint stage, all in the local frame, lengths in metres.
 
     `domain`: the domain polygon. `boundary_tol`: absolute tolerance [m] for
-    "on the domain boundary" (`BOUNDARY_TOL_REL` times the domain extent).
+    "on the domain boundary" (`outline` of `[mesh.voronoi]` times the domain extent).
+    `merge`: the distance [m] under which two vertices are one. `pairs` and
+    `line_numbers`: the numbers of `[mesh.mirror_pairs]` and `[mesh.lines]`.
     `h`: the `SizeSampler`. `family_names`: family name per family id.
     `cover`: the domain buffered by `boundary_tol`, for the chord tests.
     `lines`: the canonical lines. `seeds`: the `SeedTable`. `chains`: the river chains.
@@ -524,6 +532,9 @@ class ConstraintState:
     boundary_tol: float
     h: SizeSampler
     family_names: tuple[str, ...]
+    merge: float = TouchNumbers().vertex_merge
+    pairs: PairNumbers = PairNumbers()
+    line_numbers: LineNumbers = LineNumbers()
     cover: object = field(init=False)
     lines: list[CanonicalLine] = field(default_factory=list)
     seeds: SeedTable = field(default_factory=SeedTable)
@@ -649,21 +660,12 @@ def conformal_vertices(state: ConstraintState) -> np.ndarray:
     return np.flatnonzero(state.vertex_intact & ~broken & (state.degree() > 0))
 
 
-# Two chain seeds closer than half the local size share one seed: the thalweg is
-# one line, not two parallel lines half a cell apart.
-THALWEG_SHARE = 0.5
-# When a river crosses a face line, a face vertex within this share of the local
-# size of a new crossing end is closer to that end than to the middle of the
-# one-cell crossing segment, so it is absorbed into the crossing segment.
-CROSSING_ABSORB_SHARE = 0.4
-
-
 def place_chain_seeds(state: ConstraintState, cell_lines: list[CanonicalLine]) -> None:
-    """Step 2: one seed per node of the cell lines; thalwegs closer than half a cell share one."""
+    """Step 2: one seed per node of the cell lines; thalwegs closer than `shared_river` share one."""
     if not cell_lines:
         return
     coords = np.vstack([line.coords for line in cell_lines])
-    keys = vertex_keys(coords)
+    keys = vertex_keys(coords, state.merge)
     _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
     order = np.argsort(first, kind="stable")
     rank = np.empty(first.size, dtype=np.int64)
@@ -691,7 +693,10 @@ def place_chain_seeds(state: ConstraintState, cell_lines: list[CanonicalLine]) -
 
 
 def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
-    """Merge the chain seeds that lie closer than `THALWEG_SHARE` of the size, along a domain chord."""
+    """Merge the chain seeds that lie closer than `shared_river` of the size, along a domain chord.
+
+    The thalweg is one line there, and two lines half a cell apart would cross their cells.
+    """
     from scipy.spatial import cKDTree
 
     seeds = state.seeds
@@ -708,7 +713,8 @@ def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
             )
         )
     tree = cKDTree(xy)
-    near = tree.query_ball_point(xy, THALWEG_SHARE * size)
+    share = state.pairs.shared_river
+    near = tree.query_ball_point(xy, share * size)
     alive = np.ones(len(ids), dtype=bool)
     for j in range(len(ids)):
         best, best_gap = -1, math.inf
@@ -716,7 +722,7 @@ def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
             if i >= j or not alive[i] or (i, j) in linked:
                 continue
             gap = float(np.hypot(*(xy[i] - xy[j])))
-            if gap < THALWEG_SHARE * min(size[i], size[j]) and gap < best_gap:
+            if gap < share * min(size[i], size[j]) and gap < best_gap:
                 if chords_inside_domain(state, xy[i][None, :], xy[j][None, :]).all():
                     best, best_gap = i, gap
         if best >= 0:
@@ -754,14 +760,17 @@ def open_river_crossings(
     import shapely
 
     editable = []
-    river_keys = _key_counts([vertex_keys(c.line.coords) for c in state.chains])
+    river_keys = _key_counts([vertex_keys(c.line.coords, state.merge) for c in state.chains])
     occurrences = _key_counts(
-        [vertex_keys(line.coords[:-1] if line.closed else line.coords) for line in face_lines]
+        [
+            vertex_keys(line.coords[:-1] if line.closed else line.coords, state.merge)
+            for line in face_lines
+        ]
     )
     boundary = state.domain.boundary
     for line in face_lines:
         points = line.coords[:-1] if line.closed else line.coords
-        keys = vertex_keys(points).tolist()
+        keys = vertex_keys(points, state.merge).tolist()
         on_boundary = shapely.distance(shapely.points(points), boundary) <= state.boundary_tol
         fixed = [
             occurrences[key] > 1 or key in river_keys or bool(on_boundary[i])
@@ -773,11 +782,11 @@ def open_river_crossings(
     found: list[RiverCrossing] = []
     face_by_key = {}
     for index, face in enumerate(editable):
-        for key in vertex_keys(np.asarray(face.points)).tolist():
+        for key in vertex_keys(np.asarray(face.points), state.merge).tolist():
             face_by_key.setdefault(key, index)
     for chain_index, chain in enumerate(state.chains):
         coords = chain.line.coords
-        keys = vertex_keys(coords).tolist()
+        keys = vertex_keys(coords, state.merge).tolist()
         for pos in range(1, len(coords) - 1):
             key = keys[pos]
             if occurrences.get(key) != 1 or river_keys.get(key) != 1:
@@ -805,8 +814,8 @@ def open_river_crossings(
 
 def _seed_of(state: ConstraintState, chain: RiverChain, xy: np.ndarray) -> int:
     """The own chain seed at the vertex key of `xy`, -1 when the chain has none there."""
-    key = int(vertex_keys(xy)[0])
-    keys = vertex_keys(state.seeds.xy[chain.ids])
+    key = int(vertex_keys(xy, state.merge)[0])
+    keys = vertex_keys(state.seeds.xy[chain.ids], state.merge)
     match = np.flatnonzero((keys == key) & chain.own)
     return int(chain.ids[match[0]]) if match.size else -1
 
@@ -819,7 +828,7 @@ def _open_crossing(
 
     points = face.points
     n = len(points)
-    found = [i for i, p in enumerate(points) if int(vertex_keys(p)[0]) == key]
+    found = [i for i, p in enumerate(points) if int(vertex_keys(p, state.merge)[0]) == key]
     if not found:
         return None
     index = found[0]
@@ -853,7 +862,7 @@ def _open_crossing(
             if j == index:
                 return None
             v = points[j]
-            close = np.hypot(*(v - end)) < CROSSING_ABSORB_SHARE * size
+            close = np.hypot(*(v - end)) < state.pairs.crossing_absorb * size
             inside = sign * float(np.dot(v - x, tangent)) < 0.5 * size
             if not (close or inside):
                 break
@@ -873,7 +882,7 @@ def _open_crossing(
         new_points.append(p)
         new_fixed.append(f)
     face.points, face.fixed = new_points, new_fixed
-    keys = vertex_keys(np.vstack([low, high]))
+    keys = vertex_keys(np.vstack([low, high]), state.merge)
     return side_before > 0.0, (int(keys[0]), int(keys[1]))
 
 
@@ -881,7 +890,7 @@ def join_crossing_pairs(state: ConstraintState, crossings: list[RiverCrossing]) 
     """Step 6: put the pair of each crossing segment into its river chain, upstream side first."""
     if not crossings:
         return
-    node_of = {int(k): i for i, k in enumerate(vertex_keys(state.vertices).tolist())}
+    node_of = {int(k): i for i, k in enumerate(vertex_keys(state.vertices, state.merge).tolist())}
     for crossing in crossings:
         a, b = node_of.get(crossing.end_keys[0]), node_of.get(crossing.end_keys[1])
         if a is None or b is None:

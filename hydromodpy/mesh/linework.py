@@ -5,7 +5,7 @@ shapely LineStrings with the zone on each side for the face families. Resampling
 line at its fixed nodes (ends, crossings, contacts with the outline, barrier corners) and
 places new vertices between them so that each segment holds an equal share of the
 integral of ds / h, the gradation rule of Persson (2006), with no segment shorter than
-`MIN_SEGMENT_SHARE` of the local size unless the whole edge between two fixed nodes is.
+`shortest_segment` of the local size unless the whole edge between two fixed nodes is.
 """
 
 from __future__ import annotations
@@ -29,35 +29,14 @@ from hydromodpy.mesh.inputs import (
     SizeField,
     sample,
 )
+from hydromodpy.mesh.numbers import LineNumbers, OutlineNumbers
 from hydromodpy.mesh.options import MeshOptions
 
-# Cleanup and resampling rules, as shares of the DEM pixel or of a local cell size.
-CLEANUP_PIXEL_SHARE = (
-    0.1  # merge tolerance as a share of the DEM pixel: geometry moves by at most a tenth of a pixel
-)
-STUB_TOLERANCES = (
-    2.0  # a line end running this many tolerances along another line is a stub: cut it
-)
-OUTLINE_CUT_SHARE = (
-    0.5  # a staircase corner is cut at this share of the pixel before simplification
-)
-OUTLINE_SIMPLIFY_SHARE = 0.5  # Douglas-Peucker tolerance after the cut, in pixels
-STAIR_EDGE_SHARE = 2.0  # an edge this short, in pixels, marks a staircase corner
-MIN_SEGMENT_SHARE = 0.8  # shortest resampled segment between fixed nodes, in local cells
-KINK_TURN_RAD = math.radians(20.0)  # a barrier vertex turning more than this is a fixed node
-KINK_MIN_SHARE = 0.5  # ... unless a segment beside it is under this share of the finest size
-RIVER_STUB_SHARE = 0.25  # share of a short river part cut back at a lake end
-RIVER_MARGIN_SHARE = 0.5  # river distance to a lake outline, in river cells
+_NODE_TOL_REL = 1.0e-9
+"""A fixed node lies on a line within this share of the domain extent."""
 
-_RING_SEGMENTS = 3  # a closed line keeps at least this many segments, so a small ring stays a ring
-_NODE_TOL_REL = 1.0e-9  # a fixed node lies on a line within this share of the domain extent
-_SAMPLES_PER_CELL = 4  # samples of the integral of ds/h per finest cell
-_SAME_OUTLINE_TOL = 1.0e-6  # m: two outlines closer than this are the same outline
-_SIDE_PROBE_REL = 1.0e-7  # left/right probe offset for the contacts, this share of the map extent
-_TOUCH_REL = 1.0e-6  # a river end this close to a lake, as a share of the margin, touches it
-_SAME_VERTEX_REL = 1.0e-9  # two vertices closer than this share of the tolerance are one
-_SIDE_PROBE_GRIDS = 2.0  # ... and at least two noding grids, so a short contact is not missed
-_RING_QUAD_SEGS = 64  # segments per quarter circle of a disc of an analytical support
+_SAME_VERTEX_REL = 1.0e-9
+"""Two points of the smoothed outline closer than this share of the tolerance are one."""
 
 
 def node_tolerance(domain) -> float:
@@ -76,8 +55,16 @@ def barrier_shapes(inputs: MeshInputs) -> list:
     return [line for _, line in inputs.barriers]
 
 
-def contact_lines(zones: Iterable[tuple[str, object]], *, grid: float = 0.0) -> GeologyLines:
-    """The shared boundaries between polygons of different zone keys, as oriented lines."""
+def contact_lines(
+    zones: Iterable[tuple[str, object]],
+    *,
+    grid: float = 0.0,
+    numbers: LineNumbers = LineNumbers(),
+) -> GeologyLines:
+    """The shared boundaries between polygons of different zone keys, as oriented lines.
+
+    The outlines are rounded on a grid of `grid` m first, 0 for none.
+    """
     import shapely
     from shapely.geometry import LineString
     from shapely.strtree import STRtree
@@ -94,7 +81,8 @@ def contact_lines(zones: Iterable[tuple[str, object]], *, grid: float = 0.0) -> 
     if not merged:
         return GeologyLines((), (), ())
     minx, miny, maxx, maxy = shapely.total_bounds(merged)
-    probe = max(_SIDE_PROBE_REL * max(maxx - minx, maxy - miny), _SIDE_PROBE_GRIDS * grid)
+    extent = max(maxx - minx, maxy - miny)
+    probe = max(numbers.contact_probe * extent, numbers.contact_probe_grids * grid)
     pairs = STRtree(merged).query(merged, predicate="dwithin", distance=grid)
     rows = []
     for first, second in sorted((int(a), int(b)) for a, b in pairs.T if a < b):
@@ -160,6 +148,7 @@ def ring_zones(
     *,
     centre: tuple[float | None, float | None] = (None, None),
     relative: bool,
+    circle_segments: int = LineNumbers().circle_segments,
 ) -> list[tuple[str, object]]:
     """The concentric zones of an analytical support: a disc and annuli inside `bounds`."""
     from shapely.geometry import Point, Polygon, box
@@ -179,7 +168,7 @@ def ring_zones(
             "around its centre",
             code="E303",
         )
-    discs = [Point(x, y).buffer(radius, quad_segs=_RING_QUAD_SEGS) for radius in values]
+    discs = [Point(x, y).buffer(radius, quad_segs=circle_segments) for radius in values]
     inner = [Polygon(), *discs]
     outer = [*discs, box(xmin, ymin, xmax, ymax)]
     return [
@@ -193,6 +182,7 @@ def requested_families(
     """The line families `[mesh.families]` asks for, clipped to `domain`, and the notes."""
     ignored = frozenset(FAMILY_NAMES) if options.engine in LUMPED else frozenset()
     wanted = options.families
+    step = options.lines.direction_step
     notes: list[str] = []
     families: list[LineFamily] = []
 
@@ -214,33 +204,37 @@ def requested_families(
     if wanted.rivers == "cell" and inputs.rivers:
         if follows_shores_by_pairs(options, inputs):
             rivers = _rivers_off_lakes(
-                inputs.rivers, lake_shapes(inputs), domain, river_margin(options, pixel)
+                inputs.rivers,
+                lake_shapes(inputs),
+                domain,
+                river_margin(options, pixel),
+                options.lines,
             )
         else:
-            rivers, _ = _clipped(inputs.rivers, domain)
+            rivers, _ = _clipped(inputs.rivers, domain, step)
     take(RIVERS, wanted.rivers, rivers, "cell")
     geology = inputs.geology
     if wanted.geology == "face" and geology is not None:
         lines, zones = _clipped(
-            geology.lines, domain, zip(geology.zone_left, geology.zone_right, strict=True)
+            geology.lines, domain, step, zip(geology.zone_left, geology.zone_right, strict=True)
         )
     else:
         lines, zones = (), ()
     take("geology", wanted.geology, lines, "face", zones=zones)
     lakes = (
-        _clipped(_rings(lake_shapes(inputs)), domain)[0]
+        _clipped(_rings(lake_shapes(inputs)), domain, step)[0]
         if wanted.lakes == "face" and inputs.lakes
         else ()
     )
     take("lakes", wanted.lakes, lakes, "face", closed=True)
     barriers = (
-        _clipped(barrier_shapes(inputs), domain)[0]
+        _clipped(barrier_shapes(inputs), domain, step)[0]
         if wanted.barriers == "face" and inputs.barriers
         else ()
     )
     take(BARRIERS, wanted.barriers, barriers, "face")
     boundary = (
-        _clipped(_rings((inputs.catchment,)), domain)[0]
+        _clipped(_rings((inputs.catchment,)), domain, step)[0]
         if wanted.watershed_boundary == "face" and inputs.catchment is not None
         else ()
     )
@@ -251,7 +245,7 @@ def requested_families(
 def river_margin(options: MeshOptions, pixel: float) -> float:
     """How far [m] a river of a generated Voronoi mesh stays off the lake outlines."""
     size = options.rivers.cell_size if options.rivers is not None else None
-    return RIVER_MARGIN_SHARE * max(size or pixel, pixel)
+    return options.lines.river_margin * max(size or pixel, pixel)
 
 
 def follows_shores_by_pairs(options: MeshOptions, inputs: MeshInputs) -> bool:
@@ -271,18 +265,19 @@ def with_shore_rings(
     shores,
     *,
     margin: float,
+    numbers: LineNumbers = LineNumbers(),
 ) -> tuple[tuple[LineFamily, ...], tuple[str, ...]]:
     """The families with the lake rings a generated Voronoi mesh can follow, and the notes.
 
     `shores` is the `FollowedShores` of the lakes at the local cell size.
     """
-    lines, _ = _clipped(_rings(shores.polygons), domain)
+    lines, _ = _clipped(_rings(shores.polygons), domain, numbers.direction_step)
     if not lines:
         return families, ()
     rivers: tuple = ()
     if inputs.rivers:
         rivers = _rivers_off_lakes(
-            inputs.rivers, (*lake_shapes(inputs), *shores.polygons), domain, margin
+            inputs.rivers, (*lake_shapes(inputs), *shores.polygons), domain, margin, numbers
         )
     out = []
     for family in families:
@@ -295,17 +290,20 @@ def with_shore_rings(
     return tuple(out), shores.notes
 
 
-def _rivers_off_lakes(lines: Iterable, lakes: Iterable, domain, margin: float) -> tuple:
+def _rivers_off_lakes(
+    lines: Iterable, lakes: Iterable, domain, margin: float, numbers: LineNumbers
+) -> tuple:
+    """The river parts outside the lakes, each cut back by `margin` m where it meets a lake."""
     import shapely
     from shapely.ops import substring
 
     union = shapely.union_all(list(lakes))
-    parts, _ = _clipped(lines, domain.difference(union))
-    touch = _TOUCH_REL * max(margin, 1.0)
+    parts, _ = _clipped(lines, domain.difference(union), numbers.direction_step)
+    touch = numbers.lake_touch * max(margin, 1.0)
     kept = []
     for part in parts:
         length = part.length
-        cut = min(margin, RIVER_STUB_SHARE * length)
+        cut = min(margin, numbers.river_stub * length)
         head = cut if union.distance(shapely.Point(part.coords[0])) <= touch else 0.0
         tail = cut if union.distance(shapely.Point(part.coords[-1])) <= touch else 0.0
         if length - head - tail > 0.0:
@@ -321,7 +319,13 @@ def _rings(polygons: Iterable) -> list:
     return sorted(rings, key=lambda ring: tuple(map(tuple, ring.coords)))
 
 
-def _clipped(lines: Iterable, domain, tags: Iterable | None = None) -> tuple[tuple, list]:
+def _clipped(
+    lines: Iterable, domain, step: float, tags: Iterable | None = None
+) -> tuple[tuple, list]:
+    """The parts of `lines` inside `domain`, in line order and direction, each with its tag.
+
+    `step` is the share of the line followed to compare the direction of a part.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -334,7 +338,7 @@ def _clipped(lines: Iterable, domain, tags: Iterable | None = None) -> tuple[tup
             if not isinstance(part, LineString) or part.length <= 0.0:
                 continue
             head = line.project(shapely.Point(part.coords[0]))
-            ahead = line.project(part.interpolate(min(0.5 * part.length, 1.0e-3 * line.length)))
+            ahead = line.project(part.interpolate(min(0.5 * part.length, step * line.length)))
             advance = ahead - head
             if line.is_closed:
                 advance %= line.length
@@ -540,6 +544,7 @@ def resample_families(
     domain,
     size_field: SizeField,
     fixed_points: np.ndarray | None = None,
+    numbers: LineNumbers = LineNumbers(),
 ) -> Resampled:
     """Resample every line of `families` on `size_field`; names, zones and orientation kept.
 
@@ -547,7 +552,7 @@ def resample_families(
     with the domain outline and the corners of a barrier line, so a barrier keeps its
     exact course. `fixed_points` (k, 2) are fixed nodes besides those. Between two fixed
     nodes a line is cut into segments of equal share of the integral of ds / h, none
-    shorter than `MIN_SEGMENT_SHARE` of the local size, except a whole edge between two
+    shorter than `shortest_segment` of the local size, except a whole edge between two
     fixed nodes that is shorter: it is kept whole and counted.
     """
     import shapely
@@ -562,7 +567,7 @@ def resample_families(
         [np.asarray(fixed_points, dtype=float).reshape(-1, 2)] if fixed_points is not None else []
     )
     extra += [
-        _kinks(line, KINK_MIN_SHARE * finest)
+        _kinks(line, numbers.corner_segment * finest, numbers.corner_angle)
         for family in families
         if family.name == BARRIERS
         for line in family.lines
@@ -571,7 +576,7 @@ def resample_families(
     tree = STRtree(shapely.points(nodes))
     cover = domain.buffer(tol)
     shapely.prepare(cover)
-    step = finest / _SAMPLES_PER_CELL
+    step = finest / numbers.samples_per_cell
 
     def size_at(xy: np.ndarray) -> np.ndarray:
         return sample(size_field, xy)
@@ -581,7 +586,9 @@ def resample_families(
     for family in families:
         new_lines = []
         for line in family.lines:
-            new_line, line_short = _resample_line(line, nodes, tree, tol, step, size_at, cover)
+            new_line, line_short = _resample_line(
+                line, nodes, tree, tol, step, size_at, cover, numbers
+            )
             new_lines.append(new_line)
             short += line_short
         resampled.append(replace(family, lines=tuple(new_lines)))
@@ -603,38 +610,38 @@ def _fixed_nodes(lines: list, domain) -> np.ndarray:
     return np.unique(ends, axis=0)
 
 
-def _kinks(line, shortest: float) -> np.ndarray:
-    """The inner vertices (k, 2) of `line` that turn more than the kink angle and whose
+def _kinks(line, shortest: float, corner_angle: float) -> np.ndarray:
+    """The inner vertices (k, 2) of `line` that turn more than `corner_angle` and whose
     two adjacent segments are both at least `shortest` long."""
     import shapely
 
     coords = shapely.get_coordinates(line)
-    kinks = _kink_indices(coords)
+    kinks = _kink_indices(coords, corner_angle)
     length = np.hypot(*np.diff(coords, axis=0).T)
     kept = (length[kinks] >= shortest) & (length[kinks + 1] >= shortest)
     return coords[1:-1][kinks[kept]]
 
 
-def kink_pieces(line) -> list:
-    """`line` cut at the vertices where it turns by more than `KINK_TURN_RAD`."""
+def kink_pieces(line, corner_angle: float = LineNumbers().corner_angle) -> list:
+    """`line` cut at the vertices where it turns by more than `corner_angle` degrees."""
     import shapely
     from shapely.geometry import LineString
 
     coords = shapely.get_coordinates(line)
-    cuts = [0, *(_kink_indices(coords) + 1).tolist(), len(coords) - 1]
+    cuts = [0, *(_kink_indices(coords, corner_angle) + 1).tolist(), len(coords) - 1]
     return [LineString(coords[a : b + 1]) for a, b in zip(cuts[:-1], cuts[1:], strict=True)]
 
 
-def _kink_indices(coords: np.ndarray) -> np.ndarray:
+def _kink_indices(coords: np.ndarray, corner_angle: float) -> np.ndarray:
     if len(coords) < 3:
         return np.empty(0, dtype=np.int64)
     step = np.diff(coords, axis=0)
     heading = np.arctan2(step[:, 1], step[:, 0])
     turn = np.abs(np.mod(np.diff(heading) + np.pi, 2.0 * np.pi) - np.pi)
-    return np.flatnonzero(turn > KINK_TURN_RAD)
+    return np.flatnonzero(turn > math.radians(corner_angle))
 
 
-def _resample_line(line, nodes, tree, tol, step, size_at, cover) -> tuple:
+def _resample_line(line, nodes, tree, tol, step, size_at, cover, numbers: LineNumbers) -> tuple:
     """One line cut at its fixed nodes, each piece resampled; returns the short piece count."""
     from shapely.geometry import LineString
     from shapely.ops import substring
@@ -646,7 +653,7 @@ def _resample_line(line, nodes, tree, tol, step, size_at, cover) -> tuple:
     short = 0
     for (start, _), (end, end_xy) in zip(stops[:-1], stops[1:], strict=True):
         inner, positions, piece_short = positions_at_local_size(
-            substring(line, start, end), step, size_at, ring=ring
+            substring(line, start, end), step, size_at, ring=ring, numbers=numbers
         )
         distances.extend(start + positions)
         coords.extend(inner)
@@ -724,7 +731,12 @@ def _stops(line, nodes: np.ndarray, tree, tol: float) -> list[tuple[float, np.nd
 
 
 def positions_at_local_size(
-    piece, step: float, size_at: Callable[[np.ndarray], np.ndarray], *, ring: bool
+    piece,
+    step: float,
+    size_at: Callable[[np.ndarray], np.ndarray],
+    *,
+    ring: bool,
+    numbers: LineNumbers = LineNumbers(),
 ) -> tuple[list, np.ndarray, int]:
     """New vertices strictly inside `piece`, their distances along it, and the short flag."""
     import shapely
@@ -739,11 +751,11 @@ def positions_at_local_size(
     )
     total = float(cumulative[-1])
     segments = max(1, round(total))
-    if segments > 1 and total / segments < MIN_SEGMENT_SHARE:
+    if segments > 1 and total / segments < numbers.shortest_segment:
         segments -= 1
     if ring:
-        segments = max(segments, _RING_SEGMENTS)
-    short = int(total / segments < MIN_SEGMENT_SHARE)
+        segments = max(segments, numbers.ring_segments)
+    short = int(total / segments < numbers.shortest_segment)
     if segments == 1:
         return [], np.empty(0), short
     targets = total * np.arange(1, segments) / segments
@@ -819,6 +831,7 @@ def clean_lines(inputs: MeshInputs, options: MeshOptions, tol: float) -> MeshInp
         rings,
         tol,
         node_tolerance(domain),
+        options.lines.stub_length,
     )
     rivers = open_lines[: len(rivers)]
     barriers = open_lines[len(rivers) : len(rivers) + len(barriers)]
@@ -894,10 +907,13 @@ def _merged(geometry, tol: float, pinned):
     return LineString(merged)
 
 
-def _ends_cleaned(lines: list, cuttable: list[bool], rings: list, tol: float, touch: float) -> list:
+def _ends_cleaned(
+    lines: list, cuttable: list[bool], rings: list, tol: float, touch: float, stub_length: float
+) -> list:
     """`lines` with each loose end within `tol` m of a line or ring cut back and snapped on it.
 
-    An end closer than `touch` m is already connected and stays.
+    An end closer than `touch` m is already connected and stays. A stub is cut when it runs over
+    more than `stub_length` times `tol`.
     """
     import shapely
     from shapely.geometry import LineString, Point
@@ -931,7 +947,7 @@ def _ends_cleaned(lines: list, cuttable: list[bool], rings: list, tol: float, to
                 for part in shapely.get_parts(line.intersection(target.buffer(tol))):
                     if isinstance(part, LineString) and part.distance(end) <= touch:
                         stretch = part.length
-                if STUB_TOLERANCES * tol < stretch < line.length - touch:
+                if stub_length * tol < stretch < line.length - touch:
                     line = (
                         substring(line, stretch, line.length)
                         if head
@@ -984,9 +1000,10 @@ def smooth_catchment(
     touching = [line for geometry in geometries for line in _lines_of(geometry)]
     if outlet is not None:
         touching.append(outlet)
+    cleanup, numbers = options.lines.cleanup, options.outline
     changes: dict[str, object] = {}
-    if shapely.equals_exact(domain, catchment, tolerance=_SAME_OUTLINE_TOL):
-        smooth = smooth_polygon(catchment, pixel, touching)
+    if shapely.equals_exact(domain, catchment, tolerance=options.outline.same_outline):
+        smooth = smooth_polygon(catchment, pixel, touching, cleanup=cleanup, outline=numbers)
         if smooth is not None and smooth is not catchment:
             changes = {"catchment": smooth, "domain": smooth}
     else:
@@ -994,14 +1011,30 @@ def smooth_catchment(
         if options.families.watershed_boundary == "face":
             outlines.insert(0, ("catchment", catchment, domain))
         for key, polygon, other in outlines:
-            smooth = smooth_polygon(polygon, pixel, [*touching, *_lines_of(other.boundary)])
+            smooth = smooth_polygon(
+                polygon,
+                pixel,
+                [*touching, *_lines_of(other.boundary)],
+                cleanup=cleanup,
+                outline=numbers,
+            )
             if smooth is not None and smooth is not polygon:
                 changes[key] = smooth
     return replace(inputs, **changes) if changes else inputs
 
 
-def smooth_polygon(polygon, pixel: float, touching: Sequence = ()):
-    """`polygon` with the staircase of its rings smoothed, or None when that leaves it invalid."""
+def smooth_polygon(
+    polygon,
+    pixel: float,
+    touching: Sequence = (),
+    *,
+    cleanup: float = LineNumbers().cleanup,
+    outline: OutlineNumbers = OutlineNumbers(),
+):
+    """`polygon` with the staircase of its rings smoothed, or None when that leaves it invalid.
+
+    A corner within `cleanup` pixels of one of the `touching` lines stays.
+    """
     import shapely
     from shapely.geometry import Polygon
 
@@ -1014,7 +1047,7 @@ def smooth_polygon(polygon, pixel: float, touching: Sequence = ()):
     changed = False
     for ring in polygon_rings(polygon):
         coords = np.asarray(ring.coords)[:, :2]
-        smooth = _smoothed_ring(coords, pixel, others)
+        smooth = _smoothed_ring(coords, pixel, others, cleanup * pixel, outline)
         changed = changed or smooth is not None
         rings.append(coords if smooth is None else smooth)
     if not changed:
@@ -1038,18 +1071,19 @@ def _lines_of(geometry) -> list:
     ]
 
 
-def _smoothed_ring(coords: np.ndarray, pixel: float, touching) -> np.ndarray | None:
+def _smoothed_ring(
+    coords: np.ndarray, pixel: float, touching, tol: float, outline: OutlineNumbers
+) -> np.ndarray | None:
     points = coords[:-1]
     points = points[np.hypot(*(points - np.roll(points, 1, axis=0)).T) > 0.0]
     if len(points) < 4:
         return None
-    tol = CLEANUP_PIXEL_SHARE * pixel
     points, pinned = _with_contacts(points, touching, tol)
-    free = _step_corners(points, pixel) & ~pinned
+    free = _step_corners(points, outline.stair_edge * pixel) & ~pinned
     if not free.any():
         return None
-    cut, anchors = _cut_corners(points, free, OUTLINE_CUT_SHARE * pixel)
-    ring = _simplified(cut, anchors, OUTLINE_SIMPLIFY_SHARE * pixel)
+    cut, anchors = _cut_corners(points, free, outline.corner_cut * pixel)
+    ring = _simplified(cut, anchors, outline.simplify * pixel)
     return ring if len(ring) >= 4 else None
 
 
@@ -1089,10 +1123,11 @@ def _with_contacts(points: np.ndarray, touching, tol: float) -> tuple[np.ndarray
     return points, np.asarray(pinned, dtype=bool)
 
 
-def _step_corners(points: np.ndarray, pixel: float) -> np.ndarray:
+def _step_corners(points: np.ndarray, longest: float) -> np.ndarray:
+    """Whether each corner of a ring is beside an edge of at most `longest` m."""
     before = np.hypot(*(points - np.roll(points, 1, axis=0)).T)
     after = np.hypot(*(np.roll(points, -1, axis=0) - points).T)
-    return np.minimum(before, after) <= STAIR_EDGE_SHARE * pixel * (1.0 + 1.0e-9)
+    return np.minimum(before, after) <= longest * (1.0 + 1.0e-9)
 
 
 def _cut_corners(

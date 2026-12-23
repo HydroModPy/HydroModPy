@@ -27,7 +27,12 @@ import numpy as np
 
 from hydromodpy.calibration.journal import Journal, Mark, case_line, line_of, mark_of
 from hydromodpy.calibration.method import Score, Trial, what_failed
-from hydromodpy.calibration.options import CalibrationOptions, PhaseOptions, method_of
+from hydromodpy.calibration.options import (
+    CalibrationOptions,
+    PhaseOptions,
+    ReportNumbers,
+    method_of,
+)
 from hydromodpy.calibration.search import Result, Search, drive
 from hydromodpy.calibration.sharing import Shared
 from hydromodpy.calibration.uncertainty import Misfit, Signed, linearised, steps
@@ -38,12 +43,7 @@ from hydromodpy.events import count, doing, note, warn
 from hydromodpy.io import sha256_value
 from hydromodpy.pipeline.trial import Brief, Played, play_trial, record_trial
 from hydromodpy.runs.folder import stem_of
-
-ON_BOUND = 1e-3
-"""Share of its range within which a value is said to be on its bound."""
-
-KEPT_DRAWS = 1000
-"""The most draws of a posterior a session keeps."""
+from hydromodpy.scoring import MetricNumbers
 
 
 @dataclass(frozen=True)
@@ -153,6 +153,7 @@ def search_group(
         parallel=at_once,
         known=trials.known,
         signed=signed,
+        stopping=stage.options.stopping,
         **options,
     )
     if seeking.method.signed and not signed:
@@ -203,32 +204,34 @@ def search_group(
             "cost": result.best.cost,
             "parts": result.best.score.parts,
             "values": result.values,
-            "at_bounds": at_bounds(result),
+            "at_bounds": at_bounds(result, stage.options.report.at_bound_share),
             "cases": {s: group.shared.on(s, result.values) for s in group.places},
             "runs": runs,
         },
         "unrecorded": unrecorded,
         "laws": group.shared.laws(result.values),
         "uncertainty": sure,
-        "sample": sample_of(result),
+        "sample": sample_of(result, stage.options.report.kept_draws),
     }
 
 
-def sample_of(result: Result) -> list[dict[str, float]] | None:
-    """The posterior sample of a phase in SI, at most `KEPT_DRAWS` even draws, None for a point."""
+def sample_of(
+    result: Result, kept: int = ReportNumbers().kept_draws
+) -> list[dict[str, float]] | None:
+    """The posterior sample of a phase in SI, at most `kept` even draws, None for a point."""
     points = result.answer.sample
     if points is None:
         return None
-    even = np.unique(np.linspace(0, len(points) - 1, min(len(points), KEPT_DRAWS)).astype(int))
+    even = np.unique(np.linspace(0, len(points) - 1, min(len(points), kept)).astype(int))
     return [result.space.values(points[i]) for i in even]
 
 
-def at_bounds(result: Result) -> list[str]:
-    """The parameters whose value ended on one of its bounds."""
+def at_bounds(result: Result, share: float = ReportNumbers().at_bound_share) -> list[str]:
+    """The parameters whose value ended within `share` of its range from one of its bounds."""
     space = result.space
     point = space.point(result.values)
     gap = np.minimum(point - space.low, space.high - point) / space.width
-    return [name for name, one in zip(space.names, gap, strict=True) if one <= ON_BOUND]
+    return [name for name, one in zip(space.names, gap, strict=True) if one <= share]
 
 
 def series_of(
@@ -443,7 +446,7 @@ class Trials:
                 | {
                     "status": "completed" if result.settled else "partial",
                     "windows": self.group.briefs[site].windows,
-                    "at_bounds": at_bounds(result),
+                    "at_bounds": at_bounds(result, session.options.report.at_bound_share),
                 }
             }
         else:
@@ -471,7 +474,7 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
     point = space.point(result.values)
     rows = [(site, name) for site in group.places for name in group.briefs[site].compared]
     maps = [name for name in group.phase.targets if stage.options.targets[name].kind == "network"]
-    step = steps(space, point, network=bool(maps))
+    step = steps(space, point, network=bool(maps), numbers=stage.options.widths)
     ranges = group.ranges
     asked = [
         (f"{name} moved", space.values(point + step * unit), None)
@@ -533,6 +536,7 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
                 signed,
                 days,
                 how["step_days"],
+                getattr(stage.options.targets[name], "scoring", MetricNumbers()),
             )
         )
     played = [
@@ -540,7 +544,16 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
         for t in result.trials
         if not t.failed and t.score.signed is not None
     ]
-    found = linearised(space, point, step, misfits, ranges, seed=result.seed, played=played)
+    found = linearised(
+        space,
+        point,
+        step,
+        misfits,
+        ranges,
+        seed=result.seed,
+        played=played,
+        numbers=stage.options.widths,
+    )
     if not result.settled:
         found.sentences.insert(0, "The search did not converge, so the best value may be elsewhere")
     if lost:

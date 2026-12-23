@@ -32,11 +32,13 @@ OPTION_ROWS = [
         "say the same thing",
         id="outlet_and_synthetic",
     ),
-    pytest.param({"outlet": [1, 2]}, "site.snap_window", id="outlet_without_window"),
+    pytest.param({"outlet": [1, 2]}, "outlet needs snap_window", id="outlet_without_window"),
     pytest.param(
-        {"outlet": [1, 2], "snap_window": 75.0}, "site.buffer", id="outlet_without_buffer"
+        {"outlet": [1, 2], "snap_window": 75.0},
+        "needs snap_window and buffer",
+        id="outlet_without_buffer",
     ),
-    pytest.param({"polygon": "a.shp"}, "site.buffer", id="polygon_without_buffer"),
+    pytest.param({"polygon": "a.shp"}, "polygon needs buffer", id="polygon_without_buffer"),
     pytest.param(
         {"bbox": [1000, 1400, 1600, 2000], "buffer": "2 km"},
         "buffer goes with outlet, not with bbox",
@@ -65,7 +67,7 @@ OPTION_ROWS = [
     pytest.param({"breach": {"max_depth": 1.0}}, "capped_breach", id="breach_without_capped"),
     pytest.param(
         {**OUTLET_10, "streams": STREAMS, "lakes": True},
-        "read by site.crossings and site.bed only",
+        "lakes needs crossings or bed",
         id="lakes_without_a_correction",
     ),
     pytest.param(
@@ -75,25 +77,23 @@ OPTION_ROWS = [
     ),
     pytest.param(
         {**OUTLET_10, "crossings": {}},
-        "site.crossings needs the river network",
+        "crossings needs streams",
         id="crossings_without_streams",
     ),
     pytest.param(
         {"crossings": {}, "streams": STREAMS},
-        "needs site.outlet or site.polygon",
+        "needs outlet or polygon",
         id="crossings_on_the_whole_dem",
     ),
-    pytest.param(
-        {**OUTLET_10, "bed": {}}, "site.bed needs the river network", id="bed_without_streams"
-    ),
+    pytest.param({**OUTLET_10, "bed": {}}, "bed needs streams", id="bed_without_streams"),
     pytest.param(
         {"bbox": [0, 0, 1, 1], "bed": {}, "streams": STREAMS},
-        "needs site.outlet or site.polygon",
+        "needs outlet or polygon",
         id="bed_on_a_bbox_domain",
     ),
     pytest.param(
         {"synthetic": {"size": [10, 10], "cells": [2, 2]}, "crossings": {}, "streams": STREAMS},
-        "needs site.outlet or site.polygon",
+        "needs outlet or polygon",
         id="crossings_on_a_synthetic_site",
     ),
     pytest.param(

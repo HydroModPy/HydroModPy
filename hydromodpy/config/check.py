@@ -6,15 +6,15 @@ from pydantic import BaseModel
 
 from hydromodpy.errors import ConfigError
 from hydromodpy.fields import solute_slug
-from hydromodpy.mesh.plan import check as check_mesh
 from hydromodpy.model import RULES as MODEL_RULES
+from hydromodpy.options import Rule
 from hydromodpy.runs.export import check as check_export
 from hydromodpy.solvers import RULES as SOLVER_RULES
 from hydromodpy.solvers import module_of
 
 
 def refuse_windows(run, transport, initial, solver) -> str | None:
-    """A run in windows needs a state to hand from one to the next, and nothing that reads it whole."""
+    """A run cut in windows (`[run] chunk`) is transient, has dates, no transport, and a solver that can start from the state of another run."""
     if run.chunk is None:
         return None
     name = "[run] chunk"
@@ -27,6 +27,16 @@ def refuse_windows(run, transport, initial, solver) -> str | None:
     if "prior_state" not in module_of(solver.name).SUPPORTS:
         return f"{name}: {solver.name} cannot start from the state of another run"
     return None
+
+
+def rules_between_sections() -> list[Rule]:
+    """The rules on several sections, each with the sections it reads and its sentence."""
+    found = []
+    for sections, rule in (SOLVER_RULES | MODEL_RULES | RULES).values():
+        first = (rule.__doc__ or "").split("\n\n")[0]
+        said = " ".join(first.split()).rstrip(".")
+        found.append(Rule(tuple(sections), said))
+    return found
 
 
 def problems(project: BaseModel) -> list[str]:
@@ -51,12 +61,11 @@ def _section(project: BaseModel, path: str):
 def check(project: BaseModel) -> BaseModel:
     """The project itself, or a refusal E101 with every broken rule.
 
-    The cross checks of [mesh] and of each [[export]] run here too, so a table the engine never reads or
-    a file no format writes is refused at load, and not after the terrain step or the solve. The rules
+    The cross checks of each [[export]] run here too, so a file no format writes is refused at load, and
+    not after the solve. The rules
     between sections wait when there is a [sites]: the campaign checks the project of each site, once
     the columns of the table are laid over it.
     """
-    check_mesh(project.mesh)
     for request in project.export:
         check_export(request, project.root)
     found = problems(project) if project.sites is None else []
@@ -66,7 +75,7 @@ def check(project: BaseModel) -> BaseModel:
 
 
 def refuse_one_field_for_two(transport) -> str | None:
-    """Two transports write in one run, each under the plain form of its label."""
+    """Two transports of one run have names that stay different in plain letters, since each one names a field."""
     seen: dict[str, str] = {}
     for label in transport:
         other = seen.setdefault(solute_slug(label), label)

@@ -21,6 +21,7 @@ from hydromodpy.model.initial import HeadRule, PriorState, SteadyStart
 from hydromodpy.solvers import LABEL_FIELDS, Sim, bring, work_folder
 from hydromodpy.solvers.forcing import APPLIED_FORCING
 from hydromodpy.solvers.modflow6.initial_state import steady_start
+from hydromodpy.solvers.modflow6.options import Options
 from hydromodpy.solvers.modflow6.packages import (
     areal_rates,
     changing_periods,
@@ -102,7 +103,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     native["spent"] = True
     with work_folder(call, native["name"]) as folder:
         flopy_sim, gwf, ic = native["flopy"], native["gwf"], native["ic"]
-        packages = changed_packages(model, moved)
+        packages = changed_packages(model, moved, options)
         # the same rule as `set_start_state`: a steady run does not depend on its start
         restart = (
             not np.all(model.time.steady)
@@ -133,13 +134,13 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     return new
 
 
-def changed_packages(after: Model, moved: set[str]) -> dict[str, dict]:
+def changed_packages(after: Model, moved: set[str], options: Options) -> dict[str, dict]:
     """The flopy packages the moved fields reach, with their new data, by package name."""
     packages = {}
     if moved & {"K", "K33", "K22", "angles"}:
         packages["NPF"] = {
             "k": np.asarray(after.K, dtype=float),
-            "k33": vertical_conductivity(after),
+            "k33": vertical_conductivity(after, options.equal_thickness),
         } | k_tensor_kwargs(after)
     if moved & {"Sy", "Ss"}:
         packages["STO"] = {
@@ -148,7 +149,9 @@ def changed_packages(after: Model, moved: set[str]) -> dict[str, dict]:
         }
     if "boundaries" in moved:
         rows = [b for b in after.boundaries if isinstance(b, Drain)]
-        packages["DRN"] = {"stress_period_data": drain_period_data(after, rows)}
+        packages["DRN"] = {
+            "stress_period_data": drain_period_data(after, rows, options.flow_terms.drain_depth)
+        }
     if "recharge" in moved:
         packages["RCHA"] = {"recharge": areal_rates(after.recharge)}
     return packages

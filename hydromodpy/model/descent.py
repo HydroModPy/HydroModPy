@@ -16,7 +16,9 @@ from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.descent import (
-    DEFAULT_EPSILON_M,
+    Descent as Kernel,
+)
+from hydromodpy.terrain.descent import (
     build_descent,
     channel_exits,
     dam_foot_cells,
@@ -26,10 +28,8 @@ from hydromodpy.terrain.descent import (
     read_channel_tree,
     stopping_receiver,
 )
-from hydromodpy.terrain.descent import (
-    Descent as Kernel,
-)
 from hydromodpy.terrain.routing import (
+    DescentNumbers,
     cell_adjacency_from_face_connectivity,
     domain_edge_cells,
     resolve_outlet,
@@ -130,6 +130,7 @@ def descent_of(
     site: Site | None = None,
     extent: str = "box",
     spillway_seeds: dict[str, int] | None = None,
+    numbers: DescentNumbers = DescentNumbers(),
 ) -> Descent:
     """Build the descent on the final column: the filled top, the receivers, the basin, the dam feet.
 
@@ -167,7 +168,7 @@ def descent_of(
             lake_of=lakes,
             pinned_receiver=pinned_receiver,
             channel=channel,
-            epsilon=DEFAULT_EPSILON_M,
+            epsilon=numbers.fill_rise,
             outlet=outlet,
         )
 
@@ -186,12 +187,18 @@ def descent_of(
             near=near,
             within=within,
             adjacency=kernel.adjacency,
+            rings=numbers.snap_rings,
             cell_area_m2=grid.area,
         )
         kernel = flood(outlet)
         seeded = True
     basin = descent_basin(
-        kernel, cell_area_m2=grid.area, near=near, within=within, seeded_at_outlet=seeded
+        kernel,
+        cell_area_m2=grid.area,
+        near=near,
+        within=within,
+        seeded_at_outlet=seeded,
+        rings=numbers.snap_rings,
     )
     fraction = None
     if basin.is_catchment and site is not None:
@@ -209,7 +216,7 @@ def descent_of(
         raised=kernel.raised,
         channel=kernel.channel,
         pinned=kernel.pinned,
-        epsilon=float(DEFAULT_EPSILON_M),
+        epsilon=float(numbers.fill_rise),
         dam_foot=foot,
         n_raised=kernel.n_raised,
         max_raise_m=kernel.max_raise_m,

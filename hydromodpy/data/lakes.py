@@ -16,7 +16,7 @@ from pydantic import Field
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, user
 from hydromodpy.terrain.dem import Raster
 
 from .chronicles import read_chronicles
@@ -39,7 +39,10 @@ class LakeGeometryFile(CrsOptions):
     """A lake footprint (polygons, and the dam line or outlet points) as SHP, GPKG or GeoJSON."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="Vector file. Relative to the project file, or data:<path>.")
+    path: Path = Field(
+        examples=["data:lakes/footprint.gpkg"],
+        description="Vector file, relative to the project file, or data:<path>.",
+    )
 
 
 class LakeGeometryUrl(UrlOptions, CrsOptions):
@@ -49,11 +52,15 @@ class LakeGeometryUrl(UrlOptions, CrsOptions):
 
 
 class LakeGeometryData(DataSection):
-    """[data.lake_geometry]: the footprint sources."""
+    """[data.lake_geometry]: the outline of each lake and its dam or outlet."""
 
     variable: ClassVar[str] = "lake_geometry"
     sources: list[Annotated[LakeGeometryFile | LakeGeometryUrl, Field(discriminator="source")]] = (
-        Field(min_length=1, description="At least one lake-geometry data source.")
+        Field(
+            min_length=1,
+            examples=[[{"source": "file", "path": "data:lakes/footprint.gpkg"}]],
+            description="Files of the lake outlines, with the dam line or the outlet points.",
+        )
     )
 
 
@@ -81,7 +88,10 @@ class LakeBathymetryFile(CrsOptions):
     """A lake bed raster (GeoTIFF, ASC), used when a lake enables bed reconstruction."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="Raster file. Relative to the project file, or data:<path>.")
+    path: Path = Field(
+        examples=["data:lakes/bed.tif"],
+        description="Raster file, relative to the project file, or data:<path>.",
+    )
 
 
 class LakeBathymetryUrl(UrlOptions, CrsOptions):
@@ -96,7 +106,11 @@ class LakeBathymetryData(DataSection):
     variable: ClassVar[str] = "lake_bathymetry"
     sources: list[
         Annotated[LakeBathymetryFile | LakeBathymetryUrl, Field(discriminator="source")]
-    ] = Field(min_length=1, description="At least one lake-bathymetry data source.")
+    ] = Field(
+        min_length=1,
+        examples=[[{"source": "file", "path": "data:lakes/bed.tif"}]],
+        description="Rasters of the lake beds, one per lake, the lake id in the file name.",
+    )
 
 
 def read_bathymetry(spec: Any, request: Request, call: Call) -> Loaded:
@@ -108,7 +122,12 @@ lake_bathymetry_file = source("lake_bathymetry", "file", kind="files")(read_bath
 
 
 ABACUS_COLUMNS = ("lake_id", "stage", "volume", "sarea")
-_LAKE_ID = Field(None, description="Lake id written into the table when the file has no lake_id.")
+_LAKE_ID = user(
+    None,
+    unset="the file name",
+    examples=["cheze"],
+    description="Id of the lake of a table that has no lake_id column.",
+)
 
 
 class LakeAbacusFile(Options):
@@ -116,7 +135,8 @@ class LakeAbacusFile(Options):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="CSV or Parquet table. Relative to the project file, or data:<path>."
+        examples=["data:lakes/abacus.csv"],
+        description="CSV or Parquet table, relative to the project file, or data:<path>.",
     )
     lake_id: str | None = _LAKE_ID
 
@@ -129,11 +149,13 @@ class LakeAbacusUrl(UrlOptions):
 
 
 class LakeAbacusData(DataSection):
-    """[data.lake_abacus]: the table sources."""
+    """[data.lake_abacus]: the volume and area of each lake against its stage."""
 
     variable: ClassVar[str] = "lake_abacus"
     sources: list[Annotated[LakeAbacusFile | LakeAbacusUrl, Field(discriminator="source")]] = Field(
-        min_length=1, description="At least one lake-abacus data source."
+        min_length=1,
+        examples=[[{"source": "file", "path": "data:lakes/abacus.csv"}]],
+        description="Tables of the volume and the area of a lake against its stage.",
     )
 
 
@@ -198,29 +220,33 @@ SERIES = ("lake_level", "lake_inflow", "lake_outflow", "lake_withdrawal")
 class LakeSeriesData(Window):
     """Base for lake time-series sections."""
 
-    sources: list[StationFile] = Field(min_length=1, description="At least one source.")
+    sources: list[StationFile] = Field(
+        min_length=1,
+        examples=[[{"source": "file", "path": "data:lakes/series"}]],
+        description="Files of the series, the station id is the lake id.",
+    )
 
 
 class LakeLevelData(LakeSeriesData):
-    """[data.lake_level]"""
+    """[data.lake_level] the observed water level of each lake."""
 
     variable: ClassVar[str] = "lake_level"
 
 
 class LakeInflowData(LakeSeriesData):
-    """[data.lake_inflow]"""
+    """[data.lake_inflow] the water that enters each lake by a pipe or a river."""
 
     variable: ClassVar[str] = "lake_inflow"
 
 
 class LakeOutflowData(LakeSeriesData):
-    """[data.lake_outflow]"""
+    """[data.lake_outflow] the water that leaves each lake by its outlet."""
 
     variable: ClassVar[str] = "lake_outflow"
 
 
 class LakeWithdrawalData(LakeSeriesData):
-    """[data.lake_withdrawal]"""
+    """[data.lake_withdrawal] the water pumped out of each lake."""
 
     variable: ClassVar[str] = "lake_withdrawal"
 

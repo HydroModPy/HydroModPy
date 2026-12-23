@@ -24,7 +24,8 @@ says whether the run sits inside what the data allow.
 The weather is reduced to one basin series, the mean of the grid cells or of the stations.
 The gauge is turned into mm/day over the catchment area. A gap of 3 days or less in the gauge,
 5 days or less in a piezometer, is filled by a straight line, and a longer gap cuts the series.
-A year counts when its series covers 90 % of its days. A sample of a monthly or yearly record
+A year counts when its series covers 90 % of its days. These limits are the keys of
+`[model.recharge_estimates.gaps]`. A sample of a monthly or yearly record
 of rain, temperature, recharge or runoff stands for every day of its month or year. A method
 whose data is missing is skipped with a sentence that says why.
 

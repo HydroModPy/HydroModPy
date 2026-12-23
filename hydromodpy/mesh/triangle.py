@@ -34,16 +34,17 @@ from hydromodpy.mesh.families import (
 )
 from hydromodpy.mesh.inputs import BARRIERS, LineFamily, MeshPlan, SizeField
 from hydromodpy.mesh.linework import kink_pieces, resample_families
+from hydromodpy.mesh.numbers import LineNumbers
 from hydromodpy.mesh.options import MeshOptions
 
 _GMSH = threading.Lock()
 """Serializes gmsh calls across threads because gmsh holds one global state per process."""
 
 ALGORITHMS: dict[str, int] = {"meshadapt": 1, "delaunay": 5, "frontal": 6}
-"""gmsh `Mesh.Algorithm` number of each `[mesh.triangle] algorithm` value."""
+"""gmsh `Mesh.Algorithm` number of each `[mesh] algorithm` value."""
 
 MESH_SIZE_PER_CELL_SIZE: dict[str, float] = {"meshadapt": 1.58, "delaunay": 1.62, "frontal": 1.52}
-"""gmsh mesh size per cell size of each algorithm [-].
+"""Length of the triangle sides asked from gmsh per cell size, without `edge_per_cell`.
 
 A cell size is the side of the square of the same mean area and gmsh reads a size as an
 edge length: the area l^2 needs the edge s = 1.52 l of an equilateral triangle. Frontal-
@@ -55,18 +56,10 @@ ORIGIN_STEP_M = 1000.0
 """The local frame origin is the domain centre rounded to this step [m], so the coordinates
 handed to gmsh stay small and keep their precision."""
 
-ON_LINE_M = 1.0e-6
-"""A noded vertex within this distance [m] of a line splits it."""
 
 EDGE_ON_LINE_SHARE = 1.0e-8
 """Share of the vertex extent within which a mesh edge lies on a line."""
 
-EDGE_ON_LINE_MIN_M = 1.0e-4
-"""Smallest on-line distance [m]: 0.1 mm, above the float64 noise of Lambert-93
-coordinates, so an edge that truly follows a line is never missed."""
-
-MAX_FIELD_NODES = 2_000_000
-"""Largest node count of the size field handed to gmsh, above which it is coarsened."""
 
 GMSH_LINE = 1
 """gmsh element type of a two-node line."""
@@ -142,13 +135,14 @@ def triangulate(options: MeshOptions, plan: MeshPlan) -> Triangulated:
         crs=plan.grid.crs,
         center_kind="vertex_mean",
         seed=None if triangulation is not None else plan.seed,
+        touch=options.touch,
     )
     lookup = edge_lookup(vertices, triangles)
     if triangulation is None:
         families = _families_from_line_edges(plan, lookup, line_edges)
         notes = (_generated_note(), *plan.notes)
     else:
-        families, read_notes = _read_families(plan, grid, lookup)
+        families, read_notes = _read_families(plan, grid, lookup, options.lines.edge_on_line)
         notes = (*read_notes, *plan.notes)
     sides = box_side_edges(grid, lookup)
     labelled = {family.name for family in families.families}
@@ -199,9 +193,10 @@ def _generated_note() -> str:
 # -- gmsh ---------------------------------------------------------------------------------------
 
 
-def algorithm_of(options: MeshOptions) -> str:
-    """The `mesh.algorithm` of the triangle engine."""
-    return options.algorithm
+def edge_per_cell(options: MeshOptions) -> float:
+    """Length of the triangle sides asked from gmsh, for one cell size."""
+    asked = options.triangle.edge_per_cell
+    return MESH_SIZE_PER_CELL_SIZE[options.algorithm] if asked is None else asked
 
 
 def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ...]:
@@ -210,7 +205,7 @@ def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ..
     lines, since gmsh splits each segment at its own mesh size."""
     if plan.triangulation is not None or plan.size_field is None or not plan.lines:
         return plan.lines
-    scale = MESH_SIZE_PER_CELL_SIZE[algorithm_of(options)]
+    scale = edge_per_cell(options)
     field = plan.size_field
     scaled = SizeField(scale * np.asarray(field.values, dtype=float), field.grid)
     corners = [
@@ -218,13 +213,14 @@ def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ..
         for family in plan.lines
         if family.name == BARRIERS
         for line in family.lines
-        for piece in kink_pieces(line)[1:]
+        for piece in kink_pieces(line, options.lines.corner_angle)[1:]
     ]
     return resample_families(
         plan.lines,
         domain=plan.domain,
         size_field=scaled,
         fixed_points=np.asarray(corners, dtype=float).reshape(-1, 2) if corners else None,
+        numbers=options.lines,
     ).families
 
 
@@ -243,8 +239,13 @@ def _origin(domain) -> np.ndarray:
     return np.round(centre / ORIGIN_STEP_M) * ORIGIN_STEP_M
 
 
-def _node(domain, lines: tuple[LineFamily, ...], origin: np.ndarray) -> LineGraph:
-    """Split every ring and line at every crossing, then merge vertices on a mm grid."""
+def _node(
+    domain, lines: tuple[LineFamily, ...], origin: np.ndarray, on_line: float, merge: float
+) -> LineGraph:
+    """Split every ring and line at every crossing, then merge the vertices on a grid.
+
+    A vertex within `on_line` m of a line splits it. `merge` is the step of the grid in m.
+    """
     import shapely
     from shapely.geometry.polygon import orient
     from shapely.strtree import STRtree
@@ -252,7 +253,7 @@ def _node(domain, lines: tuple[LineFamily, ...], origin: np.ndarray) -> LineGrap
     domain = orient(shapely.transform(domain, lambda xy: xy - origin), 1.0)
     rings = polygon_rings(domain)
     noded_lines: dict[tuple[str, int], object] = {}
-    cover = domain.buffer(ON_LINE_M)
+    cover = domain.buffer(on_line)
     for family in lines:
         for index, line in enumerate(family.lines):
             shifted = shapely.transform(line, lambda xy: xy - origin)
@@ -272,11 +273,11 @@ def _node(domain, lines: tuple[LineFamily, ...], origin: np.ndarray) -> LineGrap
     vertices: list[tuple[float, float]] = []
 
     def vertex_ids(source, *, closed: bool) -> list[int]:
-        hits = tree.query(source, predicate="dwithin", distance=ON_LINE_M)
+        hits = tree.query(source, predicate="dwithin", distance=on_line)
         along = shapely.line_locate_point(source, points[hits])
         coords = shapely.get_coordinates(points[hits])[np.argsort(along, kind="stable")]
         ids: list[int] = []
-        for (x, y), key in zip(coords, vertex_keys(coords).tolist(), strict=True):
+        for (x, y), key in zip(coords, vertex_keys(coords, merge).tolist(), strict=True):
             if key not in keys:
                 keys[key] = len(vertices)
                 vertices.append((float(x), float(y)))
@@ -292,20 +293,27 @@ def _node(domain, lines: tuple[LineFamily, ...], origin: np.ndarray) -> LineGrap
     for key, ids in line_ids.items():
         if len(ids) < 2:
             raise MeshError(
-                f"line {key[1]} of family {key[0]!r} is shorter than 1 mm, "
+                f"line {key[1]} of family {key[0]!r} is shorter than {1000.0 * merge:g} mm, "
                 "remove the line or lengthen it",
                 code="E303",
             )
     return LineGraph(vertices=vertices, rings=ring_ids, lines=line_ids)
 
 
-def _write_size_field(gmsh, size_field: SizeField, scale: float, origin: np.ndarray, scratch: Path):
+def _write_size_field(
+    gmsh,
+    size_field: SizeField,
+    scale: float,
+    origin: np.ndarray,
+    scratch: Path,
+    field_nodes: int,
+):
     """Hand the size field times `scale` to gmsh as a `Structured` background field on the
-    pixel centres. A field above `MAX_FIELD_NODES` nodes is coarsened by an integer factor,
+    pixel centres. A field above `field_nodes` nodes is coarsened by an integer factor,
     keeping the minimum of each block."""
     grid = size_field.grid
     values = scale * np.asarray(size_field.values, dtype=float)
-    factor = max(1, int(np.ceil(np.sqrt(values.size / MAX_FIELD_NODES))))
+    factor = max(1, int(np.ceil(np.sqrt(values.size / field_nodes))))
     if factor > 1:
         nrow = -(-values.shape[0] // factor)
         ncol = -(-values.shape[1] // factor)
@@ -337,11 +345,10 @@ def _mesh_with_gmsh(
     origin: np.ndarray,
     scratch: Path,
 ):
-    algorithm = algorithm_of(options)
     gmsh.option.setNumber("General.Terminal", 0)
     # One thread: gmsh meshes differ from run to run when multi-threaded.
     gmsh.option.setNumber("General.NumThreads", 1)
-    gmsh.option.setNumber("Mesh.Algorithm", ALGORITHMS[algorithm])
+    gmsh.option.setNumber("Mesh.Algorithm", ALGORITHMS[options.algorithm])
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
@@ -376,9 +383,11 @@ def _mesh_with_gmsh(
     embedded = sorted({abs(tag) for tags in line_curves.values() for tag in tags} - on_boundary)
     if embedded:
         gmsh.model.mesh.embed(1, embedded, 2, surface)
-    scale = MESH_SIZE_PER_CELL_SIZE[algorithm]
+    scale = edge_per_cell(options)
     if plan.size_field is not None:
-        _write_size_field(gmsh, plan.size_field, scale, origin, scratch)
+        _write_size_field(
+            gmsh, plan.size_field, scale, origin, scratch, options.triangle.field_nodes
+        )
     else:
         gmsh.option.setNumber("Mesh.MeshSizeMin", scale * plan.nominal_size)
         gmsh.option.setNumber("Mesh.MeshSizeMax", scale * plan.nominal_size)
@@ -437,7 +446,9 @@ def _generate(options: MeshOptions, plan: MeshPlan):
         ) from exc
     lines = embedded_lines(options, plan)
     origin = _origin(plan.domain)
-    graph = _node(plan.domain, lines, origin)
+    graph = _node(
+        plan.domain, lines, origin, options.triangle.node_on_line, options.touch.vertex_merge
+    )
     with _GMSH:
         gmsh.initialize(interruptible=False)
         try:
@@ -489,14 +500,16 @@ def _families_from_line_edges(
 
 
 def _read_families(
-    plan: MeshPlan, grid: Grid, lookup: EdgeLookup
+    plan: MeshPlan, grid: Grid, lookup: EdgeLookup, edge_on_line: float
 ) -> tuple[TriangleFamilies, tuple[str, ...]]:
     """Families of a read triangulation: physical line groups first, else the plan lines."""
     labelled, label_zones, notes = families_from_labels(
         plan.triangulation.edge_labels, lookup, grid
     )
     from_labels = frozenset(family.name for family in labelled)
-    matched = families_from_matching(plan, grid, lookup, skip=from_labels)
+    matched = families_from_matching(
+        plan, grid, lookup, skip=from_labels, edge_on_line=edge_on_line
+    )
     cell_families = {family.name for family in plan.lines if family.intent == "cell"}
     if "rivers" in from_labels:
         cell_families.add("rivers")
@@ -508,14 +521,18 @@ def _read_families(
     return families, (READ_NOTE, *notes)
 
 
-def _matching_tolerance(vertices: np.ndarray) -> float:
-    """Distance [m] within which an edge lies on a line."""
+def _matching_tolerance(vertices: np.ndarray, edge_on_line: float) -> float:
+    """Distance [m] within which an edge lies on a line, over the noise of the coordinates."""
     extent = float(np.ptp(vertices, axis=0).max())
-    return max(EDGE_ON_LINE_SHARE * extent, EDGE_ON_LINE_MIN_M)
+    return max(EDGE_ON_LINE_SHARE * extent, edge_on_line)
 
 
 def _matched_family(
-    family: LineFamily, grid: Grid, lookup: EdgeLookup, names: tuple[str, ...]
+    family: LineFamily,
+    grid: Grid,
+    lookup: EdgeLookup,
+    names: tuple[str, ...],
+    edge_on_line: float,
 ) -> FamilyEdges:
     """Rows of the mesh edges whose ends and middle lie on a line of `family`."""
     import shapely
@@ -523,7 +540,7 @@ def _matched_family(
 
     geo = geometry(grid)
     vertices = grid.vertices
-    tolerance = _matching_tolerance(vertices)
+    tolerance = _matching_tolerance(vertices, edge_on_line)
     lines = np.asarray(family.lines, dtype=object)
     tree = STRtree(lines)
     start = shapely.points(vertices[geo.edge_nodes[:, 0]])
@@ -549,12 +566,17 @@ def _matched_family(
 
 
 def families_from_matching(
-    plan: MeshPlan, grid: Grid, lookup: EdgeLookup, *, skip: frozenset[str] = frozenset()
+    plan: MeshPlan,
+    grid: Grid,
+    lookup: EdgeLookup,
+    *,
+    skip: frozenset[str] = frozenset(),
+    edge_on_line: float = LineNumbers().edge_on_line,
 ) -> tuple[FamilyEdges, ...]:
     """Families of a read triangulation, by matching its edges to the plan lines."""
     names = zone_names(plan.lines)
     return tuple(
-        _matched_family(family, grid, lookup, names)
+        _matched_family(family, grid, lookup, names, edge_on_line)
         for family in plan.lines
         if family.name not in skip
     )

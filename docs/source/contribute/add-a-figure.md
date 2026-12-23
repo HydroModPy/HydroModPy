@@ -18,20 +18,21 @@ wants. To make it part of the library, do this in a file of `hydromodpy/figures/
        *,
        time: Annotated[str | None, "a date of the run, the last step when unset"] = None,
        bins: Annotated[int, "the number of bars"] = 20,
+       style: theme.Look = theme.Style(),
    ) -> Figure:
        """The water table depth of the cells of the catchment at one time."""
        depth = run.field("water_table_depth")
        depth = depth.isel(time=-1 if time is None else run.period(time))
        values = np.asarray(depth.values, dtype=float).reshape(-1)[zone_cells(run)]
-       fig, axes = theme.new_figure("single", 2.5)
+       fig, axes = theme.new_figure("single", 0.75, style=style)
        ax = axes[0, 0]
-       ax.hist(values[np.isfinite(values)], bins=bins, color=theme.COLOURS["simulated"])
+       ax.hist(values[np.isfinite(values)], bins=bins, color=style.colours.simulated)
        theme.dress(ax, xlabel="Water table depth (m)", ylabel="Cells", grid=True)
        return fig
    ```
 
-   `theme` holds the sizes and colours of every figure, and `zone_cells` the cells of the
-   catchment.
+   `style` holds the sizes and colours of every figure, the table `[figures.style]` of a project.
+   The height of a figure is a share of its width. `zone_cells` gives the cells of the catchment.
 
 2. Add its line to the `FIGURES` at the end of the file, and add the name to the imports and
    `__all__` of `figures/__init__.py` so a script can call `hmp.figures.depth_histogram`.

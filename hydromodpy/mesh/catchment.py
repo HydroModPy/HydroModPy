@@ -27,6 +27,7 @@ def catchment(options: MeshOptions, plan: MeshPlan) -> Grid:
         crs=plan.grid.crs,
         center_kind="interior_point",
         notes=plan.notes,
+        touch=options.touch,
     )
 
 

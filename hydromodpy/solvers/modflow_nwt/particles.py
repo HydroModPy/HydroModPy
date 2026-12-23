@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator
 
 from hydromodpy.budget import seepage_mask
 from hydromodpy.call import Call
@@ -48,9 +48,11 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.options import Options as OptionsBase
+from hydromodpy.options import dev, expert, refuses, user
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, bring, execute, time_limit, work_folder
 from hydromodpy.solvers.transport import (
+    Duration,
     porosity_of,
     require_porosity,
     tracks_of,
@@ -70,13 +72,6 @@ BINARIES = ("mp6",)
 
 TRANSPORT = "modpath"
 """The name of this transport in `TRANSPORTS` and in [transport]."""
-
-SELECTION_SEED = 20261221
-"""Seed of the random draw of `draw`, so a run with it releases the same particles."""
-
-WATER_TABLE_ZLOC = 1.0 - 1.0e-6
-"""zloc of a release at the water table. At exactly 1 a particle under a dry layer belongs to
-that layer, and MODPATH ends it at once."""
 
 TOP_FACE_TERMS = ("RECHARGE", "DRAINS", "ET")
 """The budget terms that cross the top face of their cell: rain enters at the water table, and
@@ -111,33 +106,114 @@ lower-left corner and from the bottom of the cell."""
 class Options(OptionsBase):
     """[transport.<label>] with solver = "modpath": the release of the particles and the direction."""
 
+    ties = (refuses("bore_depth", "zloc_div", why="there is no layer left to divide"),)
+
     solver: Literal["modpath"] = "modpath"
-    release: Literal["domain", "seepage_clip"] | Path = Field(
+    release: Literal["domain", "seepage_clip"] | Path = user(
         "domain",
-        description="Where particles are released: 'domain', 'seepage_clip', or the path of "
-        "a raster that marks the release cells.",
+        description='Where the particles leave from: "domain" is every active cell, "seepage_clip" '
+        "the cells of the catchment where the aquifer seeps out, and a path is a raster on the grid "
+        "of the solver, above zero in the release cells.",
     )
-    direction: Literal["forward", "backward"] = Field(
-        "forward", description="Tracking direction: with the flow, or against it."
+    direction: Literal["forward", "backward"] = user(
+        "forward",
+        description="Follow the water from where it enters, or go back from where it is at the end of "
+        "the run to where it entered.",
     )
-    bore_depth: list[Length] | None = Field(
-        None, description="Depths under the ground where the particles are released, m."
+    bore_depth: list[Length] | None = user(
+        None,
+        unset="the water table forward, `backward_height` backward",
+        examples=[["10 m", "30 m"]],
+        description="Depths under the ground where the particles are released, one particle at each.",
     )
-    cell_div: int = Field(1, ge=1, description="Particles per cell axis in each cell.")
-    zloc_div: bool = Field(
-        False, description="Divide the water of the release layer by cell_div as well."
+    cell_div: int = user(
+        1,
+        ge=1,
+        description="Particles along each side of a release cell, so 3 releases nine in each cell.",
     )
-    draw: int | None = Field(
-        None, ge=1, description="Draw this many released particles at random, without replacement."
+    zloc_div: bool = user(
+        False, description="Release `cell_div` particles over the depth of the water as well."
     )
-    every: int | None = Field(
-        None, ge=1, description="Keep one released particle of every this many, in release order."
+    backward_height: float = expert(
+        0.5,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Release height of a backward particle in the water of the highest wet layer: 0 at "
+        "its bottom, 1 at the water table.",
     )
-    porosity: float | None = Field(None, gt=0, le=1, description="Effective porosity, -.")
+    draw: int | None = user(
+        None,
+        ge=1,
+        unset="every particle",
+        examples=[500],
+        description="Keep this many particles, drawn at random.",
+    )
+    draw_seed: int = expert(
+        20261221,
+        ge=0,
+        description="Seed of the random draw. The same seed keeps the same particles, another one "
+        "says how much a result depends on the draw.",
+    )
+    every: int | None = user(
+        None,
+        ge=1,
+        unset="every particle",
+        examples=[10],
+        description="Keep one particle out of this many, in the order of the release.",
+    )
+    porosity: float | None = user(
+        None,
+        gt=0,
+        le=1,
+        unit="-",
+        unset="the specific yield, with a warning",
+        examples=[0.05],
+        description="Effective porosity. A particle moves at the specific discharge over it, so "
+        "the travel times are in proportion to it.",
+    )
+    weak_sinks: Literal["pass", "stop"] = expert(
+        "pass",
+        description="A cell with a sink that takes less water than the cell receives lets the particle "
+        "through, or stops it.",
+    )
+    weak_sources: Literal["pass", "stop"] = expert(
+        "pass",
+        description="The same for a source, which a backward particle meets.",
+    )
+    extend_tracking: bool = expert(
+        True,
+        description="Go on past the start or the end of the run when its period there is steady, "
+        "until the particles leave the aquifer.",
+    )
+    stop_travel_time: Duration | None = user(
+        None,
+        gt=0,
+        unset="until it leaves the aquifer",
+        examples=["10000 days"],
+        description="Longest time a particle is followed, at most the length of the run.",
+    )
+    retardation: float | None = user(
+        None,
+        ge=1,
+        unit="-",
+        unset="none, as 1",
+        examples=[2.0],
+        description="Factor that slows the particle down, for a solute that the rock holds back.",
+    )
+    water_table_gap: float = dev(
+        1.0e-6,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Share of the water of the cell left above a particle released at the water "
+        "table. Exactly there, a particle under a dry layer belongs to that layer and ends at once.",
+    )
 
     @field_validator("direction", mode="before")
     @classmethod
     def _refuse_custom(cls, value: object) -> object:
+        """MODPATH takes no release cells from `direction`."""
         if isinstance(value, str) and value.strip().lower() == "custom":
             raise ValueError(
                 "direction = 'custom' gives MODPATH no starting location, so no particle would "
@@ -148,18 +224,10 @@ class Options(OptionsBase):
     @field_validator("bore_depth")
     @classmethod
     def _depths_are_positive(cls, value: list[float] | None) -> list[float] | None:
+        """The depths of bore_depth are all above zero."""
         if value is not None and any(d <= 0.0 for d in value):
             raise ValueError("bore_depth holds depths under the ground in m, all above zero")
         return value
-
-    @model_validator(mode="after")
-    def _zloc_div_needs_a_free_layer(self) -> Options:
-        if self.bore_depth is not None and self.zloc_div:
-            raise ValueError(
-                "bore_depth sets the release depth of every particle, so zloc_div has no layer "
-                "left to divide; drop one of them"
-            )
-        return self
 
 
 # --- the release and stop cells -----------------------------------------------------------
@@ -279,7 +347,7 @@ def starting_locations(
 
     `head` is the release head (nlay, n) of the flow, NaN where a cell is dry; the cells of
     the mask hold water. Without `bore_depth` the particles start in the topmost wet layer, at
-    the water table forward and at mid-height of the water backward. MODPATH measures zloc in
+    the water table forward and at `backward_height` of the water backward. MODPATH measures zloc in
     an unconfined cell from its bottom up to its head. With `bore_depth`, one row per depth
     under the ground, at the elevation ground minus the depth, or at the water table when it
     is lower. `cell_div` subdivides the cell in that many particles per horizontal axis, and
@@ -289,11 +357,14 @@ def starting_locations(
     cells = np.nonzero(np.asarray(mask, dtype=bool))[0]
     head = np.asarray(head, dtype=float)[:, cells]
     table, table_layer = water_table(head)
+    highest = 1.0 - options.water_table_gap
     if options.bore_depth is None:
         if options.zloc_div and options.cell_div > 1:
             zlocs = (np.arange(options.cell_div) + 0.5) / options.cell_div
         else:
-            zlocs = np.array([WATER_TABLE_ZLOC if options.direction == "forward" else 0.5])
+            zlocs = np.array(
+                [highest if options.direction == "forward" else options.backward_height]
+            )
         k_cell = np.repeat(table_layer[None, :], zlocs.size, axis=0)  # (nz, ncell)
         z_cell = np.repeat(zlocs[:, None], cells.size, axis=1)
     else:
@@ -316,7 +387,7 @@ def starting_locations(
         floor = np.take_along_axis(botm, k_cell, axis=0)
         roof = np.vstack([ground[None, :], botm[:-1]])
         roof = np.minimum(np.take_along_axis(roof, k_cell, axis=0), table)
-        z_cell = np.clip((elevation - floor) / (roof - floor), 0.0, WATER_TABLE_ZLOC)
+        z_cell = np.clip((elevation - floor) / (roof - floor), 0.0, highest)
     div = options.cell_div
     nz = z_cell.shape[0]
     per_cell = nz * div * div
@@ -335,13 +406,14 @@ def starting_locations(
     return rows
 
 
-def select_rows(count: int, draw: int | None, every: int | None) -> np.ndarray:
+def select_rows(count: int, options: Options) -> np.ndarray:
     """The indices of the release rows to keep, in release order.
 
-    `draw` draws that many rows without replacement with SELECTION_SEED, so a run
+    `draw` draws that many rows without replacement from `draw_seed`, so a run
     repeats; `every` then keeps one row of every `every`.
     """
     idx = np.arange(count)
+    draw = options.draw
     if draw is not None:
         if draw >= count:
             raise SolverError(
@@ -349,10 +421,10 @@ def select_rows(count: int, draw: int | None, every: int | None) -> np.ndarray:
                 "draw below the number of released particles",
                 code="E405",
             )
-        idx = np.random.default_rng(SELECTION_SEED).choice(count, size=draw, replace=False)
+        idx = np.random.default_rng(options.draw_seed).choice(count, size=draw, replace=False)
         idx.sort()
-    if every is not None:
-        idx = idx[::every]
+    if options.every is not None:
+        idx = idx[:: options.every]
     return idx
 
 
@@ -419,9 +491,21 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
 # --- the solver ----------------------------------------------------------------------------
 
 
+def refuse_a_late_stop(model: Model, options: Options, label: str) -> None:
+    """Refuse a stop_travel_time longer than the run, with which MODPATH follows no particle."""
+    stop, end = options.stop_travel_time, float(lengths(model.time).sum())
+    if stop is not None and stop > end:
+        raise SolverError(
+            f"[transport.{label}] stop_travel_time is longer than the run of {end:g} s, and MODPATH "
+            "then follows no particle; make it shorter, or remove it",
+            code="E405",
+        )
+
+
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a run MODPATH can say nothing about."""
     require_porosity(options.porosity, model, label)
+    refuse_a_late_stop(model, options, label)
     drained = any(isinstance(boundary, Drain) for boundary in model.boundaries)
     dry = model.recharge is None or not np.any(model.recharge)
     if options.direction == "forward" and drained and dry:
@@ -444,6 +528,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     """
     import flopy
 
+    refuse_a_late_stop(model, options, label or TRANSPORT)
     flow = upstream[0]
     forward = options.direction == "forward"
     if model.grid.engine != "regular" or model.grid.shape is None:
@@ -522,7 +607,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         holds_water = (ibound > 0).any(axis=0) & np.isfinite(watertable)
         mask = release_mask(model, options, call, watertable, holds_water)
         rows = starting_locations(model, options, mask, head)
-        rows = rows[select_rows(rows.size, options.draw, options.every)]
+        rows = rows[select_rows(rows.size, options)]
         porosity = porosity.reshape(nlay, nrow, ncol)
         flopy.modpath.Modpath6Bas(
             mp,
@@ -541,16 +626,30 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         track, stops = (1, 2) if forward else (2, 1)
         unit_s = dis_time_unit_s(folder / f"{sim_name}.dis")
         ref_time = reference_time_s(model, options.direction) / unit_s
-        # pathline output, weak sinks and weak sources passed, a single reference time,
-        # tracking extended past a steady first or last period, starting locations file,
-        # one record per time step, no budget output, the zone array below or none, no retardation.
-        flopy.modpath.Modpath6Sim(
+        sinks, sources = (
+            1 if way == "pass" else 2 for way in (options.weak_sinks, options.weak_sources)
+        )
+        past_the_run = 2 if options.extend_tracking else 1
+        if options.stop_travel_time is not None:
+            past_the_run = 3
+        slows = 1 if options.retardation is None else 2
+        # pathline output, the direction, the weak sinks and sources, a single reference time,
+        # the end of the tracking, starting locations file, one record per time step, no budget
+        # output, the zone array below or none, no retardation.
+        simulation = flopy.modpath.Modpath6Sim(
             model=mp,
-            option_flags=[2, track, 1, 1, 1, 2, 2, 1, 1, stops, 1, 1],
+            option_flags=[2, track, sinks, sources, 1, past_the_run, 2, 1, 1, stops, slows, 1],
             stop_zone=STOP_ZONE,
             zone=zone,
             ref_time=ref_time,
+            stop_time=(options.stop_travel_time or 0.0) / unit_s,
         )
+        if options.retardation is not None:  # flopy writes an array and takes a number as it is
+            for part in ("retard_fac", "retard_fcCB"):
+                slowed = flopy.utils.Util3d(
+                    mp, (nlay, nrow, ncol), np.float32, options.retardation, name=part, locat=86
+                )
+                setattr(simulation, part, slowed)
         locations = flopy.modpath.mp6sim.StartingLocationsFile(model=mp, inputstyle=1)
         data = locations.get_empty_starting_locations_data(npt=rows.size)
         data["k0"] = rows["k"]

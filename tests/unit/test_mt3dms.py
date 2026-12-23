@@ -357,9 +357,8 @@ def test_a_cell_dried_by_nwt_is_nan_and_keeps_its_mass(scratch):
 
 
 @needs_binaries
-def test_a_run_that_stops_at_mxstrn_is_refused(scratch, monkeypatch):
+def test_a_run_that_stops_at_mxstrn_is_refused(scratch):
     """MXSTRN = 1 stops the first period early: run refuses it instead of reading it."""
-    monkeypatch.setattr(mt3dms, "MAX_TRANSPORT_STEPS", 1)
     model = strip_model(
         recharge=np.full((2, 60), 1.0e-8),
         time=stepped_time(10 * 86400.0, 2),
@@ -377,7 +376,7 @@ def test_a_run_that_stops_at_mxstrn_is_refused(scratch, monkeypatch):
     sim = solve(
         model,
         "mt3dms",
-        mt3dms.Options(porosity=POROSITY),
+        mt3dms.Options(porosity=POROSITY, time_steps={"most": 1}),
         Call.local(scratch / "mt"),
         upstream=(flow,),
         build_only=True,

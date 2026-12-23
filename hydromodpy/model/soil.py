@@ -26,7 +26,7 @@ import numpy as np
 
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError, DataError
-from hydromodpy.model.climate import MAX_PLAUSIBLE_MM_DAY, Gridded, grids_of, refuse_other_crs
+from hydromodpy.model.climate import Gridded, WeatherLimits, grids_of, refuse_other_crs
 from hydromodpy.model.soil_columns import (
     SOILMAPS,
     SoilColumns,
@@ -48,6 +48,7 @@ from hydromodpy.model.soil_laws import (
 from hydromodpy.model.soil_options import (
     SeasonalKc,
     SoilOptions,
+    SoilSettling,
     has_soil,
     refuse_a_comparison_the_run_cannot_make,
     refuse_a_soil_raster_without_the_soil,
@@ -61,15 +62,7 @@ from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.time import TimeAxis
 
 RU_TOLERANCE_MM = 1e-9
-SAME_PIXEL_M = 1.0  # two grids share their pixels when their centres agree to this
 YEAR_DAYS = 365
-SPINUP_TOL_MM = 0.1
-SPINUP_MAX_CYCLES = 20
-MIN_TEMP_C, MAX_TEMP_C = -60.0, 60.0
-# A year whose peak daily rain stays under 0.5 mm/day is not a daily series in mm/day.
-MIN_ANNUAL_PEAK_P_MM_DAY = 0.5
-# No daily potential ETP exceeds about 30 mm/day; a bigger value is a unit error.
-MAX_DAILY_ETP_MM_DAY = 30.0
 _MONTH_START_DAY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
 
 
@@ -93,6 +86,7 @@ class SoilParameters:
     snow_melt_start_c: float | None = None
     snow_melt_full_c: float | None = None
     infiltration_ratio: float | np.ndarray = 1.0
+    initial_abstraction: float = 0.2  # share of the retention, SCS (1972)
 
 
 @dataclass(frozen=True)
@@ -237,7 +231,8 @@ def soil_step(
         wetness = np.ones_like(precipitation)
         has_store = ru_mm > 0
         wetness[has_store] = np.clip(state.soil_mm[has_store] / ru_mm[has_store], 0.0, 1.0)
-        q_cn = curve_number_runoff(precipitation, retention_mm(params.curve_number, wetness))
+        retention = retention_mm(params.curve_number, wetness)
+        q_cn = curve_number_runoff(precipitation, retention, params.initial_abstraction)
 
     infiltrating = precipitation - q_cn
     demand = (params.kc if kc is None else kc) * etp
@@ -348,17 +343,16 @@ def spinup_state(
     etp: np.ndarray,
     params: SoilParameters,
     *,
-    tol_mm: float = SPINUP_TOL_MM,
-    max_cycles: int = SPINUP_MAX_CYCLES,
+    settling: SoilSettling = SoilSettling(),
     kc_by_day: np.ndarray | None = None,
     temperature: np.ndarray | None = None,
 ) -> Spinup:
-    """Repeat the spin-up forcing cycle from a full soil until all stores change by < ``tol_mm``."""
+    """Repeat the weather of one cycle from a full soil until no store moves by `tolerance`."""
     state = full_soil(params)
     previous = (state.soil_mm, state.transit_mm, state.cn_storage_mm, state.snow_mm)
     settled, change, cycles_run = np.zeros(params.ru_mm.shape, bool), float("inf"), 0
     last_soil, last_cn = np.empty_like(precipitation), np.empty_like(precipitation)
-    for cycle in range(1, max_cycles + 1):
+    for cycle in range(1, settling.max_cycles + 1):
         cycles_run = cycle
         for t in range(precipitation.shape[0]):
             state, day = soil_step(
@@ -372,7 +366,7 @@ def spinup_state(
             last_soil[t], last_cn[t] = state.soil_mm, day.runoff_cn
         current = (state.soil_mm, state.transit_mm, state.cn_storage_mm, state.snow_mm)
         moved = np.max([np.abs(c - p) for c, p in zip(current, previous, strict=True)], axis=0)
-        settled, change = moved < tol_mm, float(moved.max())
+        settled, change = moved < settling.tolerance, float(moved.max())
         if settled.all():
             break
         previous = current
@@ -383,7 +377,9 @@ def spinup_state(
 # -- gridded driver and forcing guards ------------------------------------------------------
 
 
-def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
+def guard_forcing(
+    values: np.ndarray, family: str, days: np.ndarray, limits: WeatherLimits = WeatherLimits()
+) -> None:
     """Refuse missing, negative or physically implausible ``(T, N)`` daily climate arrays."""
     sec = f"[data.{family}]"
 
@@ -397,7 +393,7 @@ def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
         )
     if family == "temperature":
         lo, hi = float(values.min()), float(values.max())
-        if lo < MIN_TEMP_C or hi > MAX_TEMP_C:
+        if lo < limits.min_temperature or hi > limits.max_temperature:
             raise DataError(
                 f"{sec} spans {lo:g} to {hi:g} degC (likely kelvin); convert to degC", code="E201"
             )
@@ -408,11 +404,11 @@ def guard_forcing(values: np.ndarray, family: str, days: np.ndarray) -> None:
             f"{sec} has {int(m.sum())} negative values (first {first(m)}); check unit", code="E201"
         )
     peak = float(values.max())
-    if family == "precipitation" and len(values) >= YEAR_DAYS and peak < MIN_ANNUAL_PEAK_P_MM_DAY:
+    if family == "precipitation" and len(values) >= YEAR_DAYS and peak < limits.min_peak_rain:
         raise DataError(
             f"{sec} never exceeds {peak:g} mm/day over {len(values)} days; check unit", code="E201"
         )
-    limit = MAX_PLAUSIBLE_MM_DAY if family == "precipitation" else MAX_DAILY_ETP_MM_DAY
+    limit = limits.max_rain if family == "precipitation" else limits.max_pet
     if family in ("precipitation", "pet") and peak > limit:
         raise DataError(
             f"{sec} peaks at {peak:g} mm/day on {first(values == peak)}, above {limit:g}; check unit",
@@ -436,6 +432,7 @@ def soil_parameters(
         bypass_fraction=options.bypass_fraction,
         transit_time_days=options.transit_time,
         curve_number=options.curve_number if col_cn is None else col_cn,
+        initial_abstraction=options.initial_abstraction,
         infiltration_ratio=options.infiltration_ratio if col_ir is None else col_ir,
         runoff_time_days=options.runoff_time,
         runoff_lag_days=options.runoff_lag,
@@ -466,12 +463,14 @@ def column_balance(
     if options.spinup == "none":
         initial, spun = full_soil(params), None
     else:
+        cycle = slice(options.settling.cycle_days)
         spun = spinup_state(
-            precipitation[:YEAR_DAYS],
-            etp[:YEAR_DAYS],
+            precipitation[cycle],
+            etp[cycle],
             params,
-            kc_by_day=None if kc_by_day is None else kc_by_day[:YEAR_DAYS],
-            temperature=None if temperature is None else temperature[:YEAR_DAYS],
+            settling=options.settling,
+            kc_by_day=None if kc_by_day is None else kc_by_day[cycle],
+            temperature=None if temperature is None else temperature[cycle],
         )
         if not spun.settled.all():
             return params, spun, None
@@ -502,6 +501,7 @@ def compute_soil(
     capacity: Raster | None = None,
     outline: object | None = None,
     maps: dict[str, Raster] | None = None,
+    limits: WeatherLimits = WeatherLimits(),
 ) -> SoilProduct:
     """Run the daily soil balance on ``(T, ny, nx)`` grids (mm/day, degC) and return gridded fluxes."""
     days = np.asarray(days, dtype="datetime64[ns]")
@@ -522,15 +522,15 @@ def compute_soil(
     temp_cells = None
     if temperature is not None and options.snow is not None:
         temp_cells = np.asarray(temperature, dtype=np.float64).reshape(n_days, n_cells)
-        guard_forcing(temp_cells, "temperature", days)
-    guard_forcing(precip, "precipitation", days)
-    guard_forcing(etp_cells, "pet", days)
+        guard_forcing(temp_cells, "temperature", days, limits)
+    guard_forcing(precip, "precipitation", days, limits)
+    guard_forcing(etp_cells, "pet", days, limits)
 
     weights = cell_weights(x, y, outline)
     columns = (
         uniform_columns(x, y, weights)
         if capacity is None
-        else capacity_classes(capacity, x, y, crs, bbox, weights)
+        else capacity_classes(capacity, x, y, crs, bbox, weights, options.capacity.classes)
     )
     maps = maps or {}
     columns = with_maps(
@@ -552,8 +552,9 @@ def compute_soil(
     )
     if fluxes is None:
         raise ConfigError(
-            f"soil spin-up did not settle after {SPINUP_MAX_CYCLES} cycles ({spun.last_change_mm:.2f} mm); "
-            "set spinup = 'none' or start on a wetter year",
+            f"soil spin-up did not settle after {spun.cycles} cycles ({spun.last_change_mm:.2f} mm); "
+            "set spinup = 'none', start on a wetter year or raise max_cycles in "
+            "[model.soil.settling]",
             code="E101",
         )
 
@@ -597,12 +598,16 @@ def _capacity_raster(loaded: dict[str, Loaded], options: SoilOptions) -> Raster 
 
 
 def soil_of(
-    loaded: dict[str, Loaded], options: SoilOptions, time: TimeAxis, site: Site
+    loaded: dict[str, Loaded],
+    options: SoilOptions,
+    time: TimeAxis,
+    site: Site,
+    limits: WeatherLimits = WeatherLimits(),
 ) -> SoilProduct:
     """The daily soil balance of `options` on the loaded weather, over the days of the run."""
     first = np.asarray(time.start, dtype="datetime64[D]")
     days = np.arange(first, np.asarray(time.ends[-1], dtype="datetime64[D]"))
-    precipitation, etp, temperature = weather_grids(loaded, days, site.crs)
+    precipitation, etp, temperature = weather_grids(loaded, days, site.crs, options.pixel_tolerance)
     maps = {n: loaded[n].rasters[0] for n in SOILMAPS if n in loaded and loaded[n].rasters}
     return compute_soil(
         precipitation.values,
@@ -617,16 +622,18 @@ def soil_of(
         capacity=_capacity_raster(loaded, options),
         outline=(site.polygons or {}).get("watershed"),
         maps=maps or None,
+        limits=limits,
     )
 
 
 def weather_grids(
-    loaded: dict[str, Loaded], days: np.ndarray, crs: str
+    loaded: dict[str, Loaded], days: np.ndarray, crs: str, pixel_tolerance: float = 1.0
 ) -> tuple[Gridded, Gridded, Gridded | None]:
     """The rain, the ETP and the temperature on the days of the run, on the same pixels.
 
     The balance pairs them pixel by pixel and day by day, so another grid, another CRS or a
-    missing day is refused. The temperature is None when none is loaded.
+    missing day is refused. Two pixels are one when their centres agree within
+    `pixel_tolerance` (m). The temperature is None when none is loaded.
     """
     found: dict[str, Gridded] = {}
     for name in ("precipitation", "pet", "temperature"):
@@ -646,7 +653,9 @@ def weather_grids(
     for name, grid in found.items():
         for axis in ("x", "y"):
             own, other = getattr(rain, axis), getattr(grid, axis)
-            if own.shape != other.shape or not np.allclose(own, other, rtol=0.0, atol=SAME_PIXEL_M):
+            if own.shape != other.shape or not np.allclose(
+                own, other, rtol=0.0, atol=pixel_tolerance
+            ):
                 raise DataError(
                     f"the grids of precipitation and {name} differ along {axis}, load both "
                     "from one product",

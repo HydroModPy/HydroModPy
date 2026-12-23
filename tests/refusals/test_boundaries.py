@@ -101,7 +101,11 @@ OPTIONS = [
     ),
     # wells
     pytest.param(
-        lambda: placed(), ValidationError, None, "place the well", id="well_without_place"
+        lambda: placed(),
+        ValidationError,
+        None,
+        "needs at or cell or share",
+        id="well_without_place",
     ),
     pytest.param(
         lambda: placed(cell=[0, 1], at=[1.0, 1.0]),

@@ -9,10 +9,10 @@ gives the same points again whatever `parallel`.
 from __future__ import annotations
 
 import numpy as np
-from pydantic import Field
+from pydantic import field_validator
 
 from hydromodpy.errors import CalibrationError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert
 
 from ..method import FAILED_COST, Answer, BudgetSpent, Method, Proposals, best_of
 from ..parameters import Space
@@ -21,9 +21,30 @@ from ..parameters import Space
 class CmaEsOptions(Options):
     """CMA-ES in the unit cube of the bounds, from the `cma` package."""
 
-    sigma0: float = Field(0.25, gt=0, description="Step size in the unit cube")
-    popsize: int = Field(6, ge=2, description="Points per generation")
-    restarts: int = Field(0, ge=0, description="Fresh strategies when one stops before the budget")
+    sigma0: float = expert(
+        0.25,
+        gt=0,
+        unit="-",
+        description="First step size, as a share of the bounds of each parameter. A larger "
+        "value searches wider before it closes.",
+    )
+    popsize: int = expert(
+        6,
+        ge=2,
+        description="Points per generation. A larger generation is more robust and needs more "
+        "trials.",
+    )
+    restarts: int = expert(
+        0, ge=0, description="Fresh strategies started when one stops before the budget."
+    )
+    restart_spread: float = dev(
+        0.1,
+        ge=0,
+        le=1,
+        unit="-",
+        description="How far a fresh strategy starts from the first start point, drawn evenly "
+        "within this share of the bounds on each side.",
+    )
 
 
 def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget: int) -> Proposals:
@@ -81,7 +102,8 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
             if es.stop():
                 if restarts > 0:
                     restarts -= 1
-                    es = make_strategy(np.clip(x0 + rng.uniform(-0.1, 0.1, size), 0.0, 1.0))
+                    spread = options.restart_spread
+                    es = make_strategy(np.clip(x0 + rng.uniform(-spread, spread, size), 0.0, 1.0))
                     continue
                 settled = True  # cma's own rule fired and no restart is left
                 break
@@ -108,22 +130,52 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
 class DeOptions(Options):
     """Differential evolution, best1bin with dithering as in Storn and Price (1997)."""
 
-    popsize: int = Field(
+    popsize: int = expert(
         15,
         ge=1,
-        description="Points per generation, times the number of parameters, less on a small budget",
+        description="Points per generation, times the number of parameters, less on a small "
+        "budget.",
     )
-    tol: float = Field(0.01, ge=0, description="Relative spread of the costs at which it stops")
+    tol: float = expert(
+        0.01,
+        ge=0,
+        unit="-",
+        description="Relative spread of the costs of the generation at which the search stops.",
+    )
+    recombination: float = expert(
+        0.7,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Probability that a parameter of a new point comes from the mutant. 0.7 is "
+        "the default of scipy.",
+    )
+    mutation: tuple[float, float] = expert(
+        (0.5, 1.0),
+        unit="-",
+        description="Range the scale factor F of the mutation is drawn from, the dithering of "
+        "Storn and Price (1997). A larger F moves farther.",
+    )
+    min_generations: int = expert(
+        5,
+        ge=1,
+        description="Generations a budget has room for, at the least: the population shrinks to "
+        "leave them.",
+    )
+    min_members: int = dev(
+        5,
+        ge=3,
+        description="Smallest population. A move takes the best member and two others, so "
+        "three at least.",
+    )
 
-
-RECOMBINATION = 0.7
-"""Probability a dimension of the trial vector comes from the mutant, scipy's default."""
-
-MUTATION = (0.5, 1.0)
-"""Range the scale factor F is drawn from, the dithering of Storn and Price."""
-
-GENERATIONS = 5
-"""Generations a budget has room for, at the least: the population shrinks to leave them."""
+    @field_validator("mutation")
+    @classmethod
+    def _mutation_rises(cls, value: tuple[float, float]) -> tuple[float, float]:
+        """The mutation range goes from its low value to its high one, between 0 and 2."""
+        if not 0 <= value[0] <= value[1] <= 2:
+            raise ValueError(f"{value} is no [low, high] between 0 and 2")
+        return value
 
 
 def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget: int) -> Proposals:
@@ -131,9 +183,8 @@ def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget:
     from scipy.stats import qmc
 
     size = space.size
-    # A small budget is better spent on generations than on members. Five members at least: a
-    # move takes the best one and two others.
-    pop = max(5, min(options.popsize * size, budget // GENERATIONS))
+    # a small budget is better spent on generations than on members
+    pop = max(options.min_members, min(options.popsize * size, budget // options.min_generations))
     unit = qmc.LatinHypercube(size, rng=rng).random(pop)
     seen: list = []
     settled = False
@@ -143,7 +194,7 @@ def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget:
         cost = np.array([t.cost for t in trials])
         while len(seen) < budget and not settled:
             # the last generation plays the members the budget has room for
-            moved = _mutants(unit, cost, rng)[: budget - len(seen)]
+            moved = _mutants(unit, cost, rng, options)[: budget - len(seen)]
             trials = yield space.from_unit(moved)
             seen += trials
             for i, trial in enumerate(trials):
@@ -159,11 +210,13 @@ def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget:
     return Answer(best_of(seen), settled=settled)
 
 
-def _mutants(unit: np.ndarray, cost: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+def _mutants(
+    unit: np.ndarray, cost: np.ndarray, rng: np.random.Generator, options: DeOptions
+) -> np.ndarray:
     """One trial vector per member: the best one, moved by the difference of two others."""
     pop, size = unit.shape
-    best, scale = unit[int(np.argmin(cost))], rng.uniform(*MUTATION)
-    crosses = rng.random((pop, size)) < RECOMBINATION
+    best, scale = unit[int(np.argmin(cost))], rng.uniform(*options.mutation)
+    crosses = rng.random((pop, size)) < options.recombination
     crosses[np.arange(pop), rng.integers(size, size=pop)] = True  # one dimension moves at least
     out = np.empty((pop, size))
     for i in range(pop):

@@ -99,14 +99,15 @@ def contacts_of(
     if mesh.engine in GRADED and mesh.path is None:
         for name in filter(None, read):
             if name in model.zones:
-                return support_contacts(build_support(name, model.zones[name], bounds), bounds)
+                support = build_support(name, model.zones[name], bounds)
+                return support_contacts(support, bounds, mesh.lines)
     if "geology" not in read:
         return None
     geology = loaded.get("geology")
     if geology is None or any(p.source.startswith("geology_brgm") for p in geology.provenance):
         return None
     zones = geology_zones(geology)
-    return vector_contacts(zones) if isinstance(zones, VectorZones) else None
+    return vector_contacts(zones, mesh.lines) if isinstance(zones, VectorZones) else None
 
 
 def structures_of(
@@ -353,8 +354,8 @@ def mesh_of(
         warn(f"mesh: {note}")
     # A mesh is never refused for its quality, but a cell crossing a threshold is said.
     declarations = getattr(engine, "declarations", None)
-    for sentence in quality_warnings(
-        quality(grid, domain=inputs.domain, declarations=declarations)
-    ):
+    numbers = mesh.quality
+    found = quality(grid, domain=inputs.domain, declarations=declarations, numbers=numbers)
+    for sentence in quality_warnings(found, numbers):
         warn(f"mesh quality: {sentence}")
     return grid

@@ -38,11 +38,13 @@ constraint and the downhill order the soft one. Each reach has a box from its ow
 cell:
 
 $$
-z^{\mathrm{bot}}_j + b_s + 0.1\ \mathrm{m} \;\leq\; z^{\mathrm{rtp}}_j \;\leq\; z^{\mathrm{top}}_j - \beta_\mathrm{inc},
+z^{\mathrm{bot}}_j + b_s + c_b \;\leq\; z^{\mathrm{rtp}}_j \;\leq\; z^{\mathrm{top}}_j - \beta_\mathrm{inc},
 $$ (eq-reach-box)
 
 where $z^{\mathrm{top}}_j$ and $z^{\mathrm{bot}}_j$ are the top and the bottom of
-the reach cell, and $\beta_\mathrm{inc}$ is zero when the incision is not set. A
+the reach cell, $c_b$ is
+{toml}`bed_clearance|model.streams.<name>.bed_clearance`, and $\beta_\mathrm{inc}$ is zero when
+the incision is not set. A
 bed never sits above the ground of its own cell. When the incision is set, the
 bed may also not sink more than
 {toml}`max_bed_sag|model.streams.<name>.max_bed_sag` below the upper

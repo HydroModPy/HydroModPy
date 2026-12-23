@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -16,8 +17,9 @@ import numpy as np
 import pytest
 
 from hydromodpy.call import Bounds, Call
-from hydromodpy.data import cache, http
+from hydromodpy.data import SOURCES, cache, http, oceanic
 from hydromodpy.data.source import INTERNAL_UNIT, Request, Window, convert
+from hydromodpy.data.stations import DischargeHubeau
 from hydromodpy.errors import ConfigError, DataError
 
 D = datetime
@@ -131,8 +133,8 @@ def test_the_internal_units_convert_to_themselves():
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"start": "2020-01-01", "end": "2020-01-01"}, "must be before"),
-        ({"start": "2020-02-01", "end": "2020-01-01"}, "must be before"),
+        ({"start": "2020-01-01", "end": "2020-01-01"}, "start < end"),
+        ({"start": "2020-02-01", "end": "2020-01-01"}, "start < end"),
     ],
 )
 def test_a_window_needs_both_dates_in_order(fields, said):
@@ -509,8 +511,9 @@ def test_the_backoff_doubles_up_to_the_retries_then_gives_up(wire):
 
     sent, queue = wire
     queue.append(requests.ConnectionError("down"))
+    slow = replace(call(), network=http.NetworkNumbers(retry_wait=1.0))
     with pytest.raises(DataError, match="failed after 5 attempts") as raised:
-        http.get(call(), "https://a.example/x", backoff=1.0)
+        http.get(slow, "https://a.example/x")
     assert raised.value.code == "E205"
     delays = [float(s[1]) for s in sent if s[0] == "sleep"]
     assert len(delays) == 4
@@ -623,6 +626,74 @@ def test_a_download_is_hashed_ceilinged_and_atomic(wire, scratch):
     with pytest.raises(ConfigError, match="byte ceiling") as raised:
         http.download(small, "https://a.example/f", scratch / "d" / "h.bin")
     assert raised.value.code == "E107" and not list((scratch / "d").glob("h.bin*"))
+
+
+# -- [data.network]: the limits of the call hold ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("limit", "asked", "waited"),
+    [
+        (None, {}, 30.0),  # the default table, a call with no limit
+        (None, {"answer_time_limit": 900}, 900.0),
+        (10.0, {"answer_time_limit": 900}, 10.0),  # a project never raises the limit of the call
+        (10.0, {"answer_time_limit": 2}, 2.0),  # and may lower it
+    ],
+)
+def test_one_request_waits_the_smaller_of_the_two_limits(wire, limit, asked, waited):
+    sent, queue = wire
+    queue.append(Reply(200, payload={}))
+    bounded = replace(call(timeout_s=limit), network=http.NetworkNumbers(**asked))
+    http.get_json(bounded, "https://a.example/x")
+    assert sent[0][2]["timeout"] == waited
+
+
+def test_a_server_call_caps_a_long_wait_a_project_asks(wire, scratch):
+    sent, queue = wire
+    queue.append(Reply(200, payload={}))
+    server = Call.bounded(scratch, hosts=("a.example",))
+    network = http.NetworkNumbers(answer_time_limit=3600)
+    http.get_json(replace(server, network=network), "https://a.example/x")
+    assert sent[0][2]["timeout"] == 300.0
+
+
+@pytest.mark.parametrize(("of_call", "asked"), [(500, 10 * 2**30), (2**31, 500)])
+def test_a_download_stops_at_the_smaller_of_the_two_ceilings(wire, scratch, of_call, asked):
+    _, queue = wire
+    queue += [Reply(200), Reply(200, body=b"x" * 1000)]
+    bounded = call(max_download_bytes=of_call)
+    bounded = replace(bounded, network=http.NetworkNumbers(largest_download=asked))
+    with pytest.raises(ConfigError, match=r"byte ceiling \(500 bytes\)"):
+        http.download(bounded, "https://a.example/f", scratch / "f.bin")
+
+
+def test_an_address_never_widens_the_hosts_of_the_call(wire, scratch):
+    network = http.NetworkNumbers(addresses={"hubeau": "https://mirror.example/api"})
+    bounds = Bounds(hosts=frozenset({"hubeau.eaufrance.fr"}))
+    bounded = Call(scratch, scratch, bounds, network=network)
+    spec = DischargeHubeau(source="hubeau", stations=["J001401001"])
+    request = Request(
+        variable="discharge", folder=scratch, start=datetime(2001, 1, 1), end=datetime(2001, 2, 1)
+    )
+    with pytest.raises(ConfigError, match="the host 'mirror.example'") as raised:
+        SOURCES["discharge_hubeau"](spec, request, bounded)
+    assert raised.value.code == "E107" and wire[0] == []
+
+
+def test_a_service_that_moved_is_repaired_by_its_address(wire):
+    sent, queue = wire
+    queue.append(Reply(200, payload={}))
+    network = http.NetworkNumbers(addresses={"shom_tides": "https://mirror.example/tides"})
+    oceanic._get(replace(call("mirror.example"), network=network), "service/tidegauges")
+    assert sent[0][1] == "https://mirror.example/tides/service/tidegauges"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://a.example/api", "ftp://a.example/api", "https://me:pw@a.example/api", "a/b"]
+)
+def test_a_service_address_that_cannot_be_asked_is_refused(url):
+    with pytest.raises(ValueError, match="overpass"):
+        http.ServiceAddresses(overpass=url)
 
 
 def test_the_session_ignores_the_environment():

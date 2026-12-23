@@ -53,6 +53,7 @@ def record(
         n_cells=model.grid.n_cells,
         n_layers=int(np.asarray(model.column.botm).shape[0]),
         precision=project.run.precision,
+        storage=project.run.storage,
         study=project.study.model_copy(update={"site": project.study.site or project.site.name}),
         footer={"run": folder.name, "solver": project.solver.name},
     )

@@ -29,13 +29,13 @@ import time
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import ConfigError, DataError, SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.recharge import native_pieces
 from hydromodpy.options import Options as OptionsBase
+from hydromodpy.options import expert, user
 from hydromodpy.solvers import Sim, StepView, time_limit
 from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s
@@ -61,9 +61,17 @@ class Options(OptionsBase):
     """[solver] with name = "linear_reservoir": the time constant of the recession."""
 
     name: Literal["linear_reservoir"] = "linear_reservoir"
-    time_constant: Duration = Field(description='Recession time constant, e.g. "30 days".')
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    time_constant: Duration = user(
+        examples=["30 days"],
+        description="Time after which the discharge without recharge is divided by 2.7. A longer one "
+        "holds the low flows up and flattens the floods.",
+    )
+    time_limit: Duration | None = expert(
+        None,
+        gt=0,
+        unset="the seconds of the call",
+        examples=["2 h"],
+        description="Longest time one solve may take; never above the seconds of the call.",
     )
 
 

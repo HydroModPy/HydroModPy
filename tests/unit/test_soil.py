@@ -184,10 +184,13 @@ def test_curve_number_threshold_and_monotonicity():
     s_dry = retention_mm(75.0, np.array([0.0]))
     s_wet = retention_mm(75.0, np.array([1.0]))
     assert s_wet[0] < s_dry[0]
-    assert curve_number_runoff(np.array([0.19 * s_dry[0]]), s_dry)[0] == 0.0
-    q_dry = curve_number_runoff(np.array([60.0]), s_dry)[0]
-    q_wet = curve_number_runoff(np.array([60.0]), s_wet)[0]
+    assert curve_number_runoff(np.array([0.19 * s_dry[0]]), s_dry, 0.2)[0] == 0.0
+    q_dry = curve_number_runoff(np.array([60.0]), s_dry, 0.2)[0]
+    q_wet = curve_number_runoff(np.array([60.0]), s_wet, 0.2)[0]
     assert 0.0 < q_dry < q_wet < 60.0
+    # less rain kept before the runoff starts makes more of it, and none kept gives P^2 / (P + S)
+    assert curve_number_runoff(np.array([60.0]), s_dry, 0.05)[0] > q_dry
+    assert curve_number_runoff(np.array([60.0]), np.array([60.0]), 0.0)[0] == 30.0
 
 
 def test_linear_reservoir_and_fractional_runoff_lag_conserve_mass():

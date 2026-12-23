@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.grid import Grid
@@ -27,7 +27,7 @@ from hydromodpy.mesh.cells import label_cells, side_cells
 from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import RECORD_KEYS, Series, period_values
-from hydromodpy.options import Options
+from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.time import TimeAxis, undated
 from hydromodpy.units import Length, read_si, to_si
 
@@ -440,15 +440,24 @@ class BoundaryOptions(Series):
         },
     )
 
-    level: Literal["mean", "record"] | None = Field(
+    level: Literal["mean", "record"] | None = user(
         None,
-        description='Ocean only, from [data.sea_level]: "mean" holds the mean of the record, '
-        '"record" follows it period by period (a steady period takes the mean).',
+        unset="the head is written",
+        examples=["mean"],
+        description="For the ocean, how [data.sea_level] is read: the mean of the record for the "
+        "whole run (mean), or its mean on each period (record). A steady period takes the mean of "
+        "the record.",
     )
-    cells: str | None = Field(None, description="Cell group of the mesh that holds this head.")
+    cells: str | None = user(
+        None,
+        unset="the side of the model the table is named after",
+        examples=["west"],
+        description="Side of the model, or group of cells of the mesh, that holds this head.",
+    )
 
     @model_validator(mode="after")
     def _is_written_once(self) -> BoundaryOptions:
+        """The head is written in one way, or level reads it from the record of the sea level."""
         if self.level is None:
             super()._is_written_once()
             check_series(self, "length")
@@ -477,21 +486,44 @@ Conductance = Annotated[
 class DrainOptions(Options):
     """[model] drain: drainage at the ground, `true`, a conductance, or a table."""
 
-    conductance: Series | None = Field(
-        None, description="Conductance, m2/s. Unset or 0: K * cell area / bed_thickness."
+    conductance: Series | None = user(
+        None,
+        unit="m2/s",
+        unset="K * area of the cell / bed_thickness",
+        examples=["1e-3 m2/s"],
+        description="Conductance of the drain of one cell. A larger one keeps the water table "
+        "closer to the ground. 0 reads it from K, as when it is unset.",
     )
-    bed_thickness: Length = Field(
-        1.0, gt=0.0, description="Bed a conductance read from K crosses, m."
+    bed_thickness: Length = expert(
+        1.0,
+        gt=0.0,
+        description="Thickness the water crosses to come out, when the conductance is read from "
+        "K. A thinner one drains more easily.",
     )
-    floor: Conductance = Field(1e-12, ge=0.0, description="Least conductance, m2/s.")
-    band_depth: Length = Field(
-        0.0, ge=0.0, description="Depth of the discharge band under the ground, m."
+    floor: Conductance = dev(
+        1e-12,
+        ge=0.0,
+        unit="m2/s",
+        description="Least conductance of a drain. It keeps every open cell drained where K is "
+        "nearly 0.",
     )
-    skip_depressions: bool = Field(
-        False, description="Closed depressions keep a drain of zero conductance."
+    band_depth: Length = expert(
+        0.0,
+        ge=0.0,
+        description="Depth under the ground over which the drainage grows to its full rate. The "
+        "drain then sits at half of it. A deeper band helps the solver converge.",
     )
-    cells: str | None = Field(
-        None, description="Side or cell group that drains. Unset: every open cell. MODFLOW only."
+    skip_depressions: bool = expert(
+        False,
+        description="Close the drain of the cells of closed depressions, where the water cannot "
+        "run away.",
+    )
+    cells: str | None = user(
+        None,
+        unset="every open cell",
+        examples=["west"],
+        description="Side of the model, or group of cells of the mesh, that drains. Read by "
+        "MODFLOW only.",
     )
 
     short_form = {"description": "true, a conductance or a series of conductances"}
@@ -508,6 +540,7 @@ class DrainOptions(Options):
 
     @model_validator(mode="after")
     def _valid_conductance(self) -> DrainOptions:
+        """conductance is a conductance, 0 or more."""
         if self.conductance is not None:
             check_series(self.conductance, "diffusivity", non_negative=True)
         return self

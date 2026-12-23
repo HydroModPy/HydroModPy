@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 from hydromodpy.budget import budget_rows, outflow_per_cell, percent_error, water_table_altitude
 from hydromodpy.call import Call
@@ -42,6 +41,7 @@ from hydromodpy.model.column import layered_column
 from hydromodpy.model.column import top_active_layer as column_top_active_layer
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import SteadyStart, start_heads, steady_forcing
+from hydromodpy.options import Numbers, dev, expert, needs
 from hydromodpy.options import Options as OptionsBase
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import (
@@ -83,9 +83,6 @@ ITMUNI_SECONDS = 1
 LENUNI_METERS = 2
 """The DIS length unit the run writes: metres."""
 
-FLUXTOL_M3_S = 500.0 / 86400.0
-"""The NWT flux closure in m3/s: 500 m3/day, the MODFLOW-NWT default."""
-
 NOT_A_FLUX_RECORDS = frozenset(
     (
         "FLOW RIGHT FACE",
@@ -101,6 +98,128 @@ NOT_A_FLUX_RECORDS = frozenset(
 # --- the options ------------------------------------------------------------------------------
 
 
+SPECIFIED = ("complexity", "specified")
+"""The complexity that writes the numbers of the solver, the others hide them in the program."""
+
+
+class UnderRelaxation(Numbers):
+    """How NWT shortens the head change of an outer iteration that oscillates (delta-bar-delta)."""
+
+    theta: float = expert(
+        0.4,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Factor on the weight of a head change that changes sign (DBDTHETA). A smaller one "
+        "calms an oscillation and takes more iterations.",
+    )
+    kappa: float = expert(
+        1.0e-5,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Amount added to the weight when the change keeps its sign (DBDKAPPA).",
+    )
+    gamma: float = expert(
+        0.0, ge=0, le=1, unit="-", description="Weight of the past head changes (DBDGAMMA)."
+    )
+    momentum: float = expert(
+        0.1,
+        ge=0,
+        le=1,
+        unit="-",
+        description="Share of the past change added to the new one (MOMFACT).",
+    )
+
+
+class Backtracking(Numbers):
+    """How NWT shortens a head change that made the residual larger."""
+
+    iterations: int = expert(
+        50, ge=1, description="Times a head change may be shortened (MAXBACKITER)."
+    )
+    tolerance: float = expert(
+        1.1,
+        gt=0,
+        unit="-",
+        description="Growth of the residual accepted before it is shortened (BACKTOL).",
+    )
+    reduction: float = expert(
+        0.7, gt=0, lt=1, unit="-", description="Factor that shortens it (BACKREDUCE)."
+    )
+
+
+class Gmres(Numbers):
+    """The linear solver GMRES."""
+
+    iterations: int = expert(
+        50, ge=1, description="Linear iterations in one outer iteration (MAXITINNER)."
+    )
+    factorization: Literal[1, 2] = expert(
+        2,
+        description="Incomplete factorisation (ILUMETHOD): 1 with a drop tolerance and a fill limit, 2 "
+        "of order `fill_level`.",
+    )
+    fill_level: int = expert(
+        5,
+        ge=0,
+        description="Fill limit of method 1, 5 to 10, or order of method 2, 0 to 2 (LEVFILL). More of it "
+        "takes memory and saves iterations.",
+    )
+    restart: int = expert(15, ge=1, description="Iterations between two restarts (MSDR).")
+
+
+class Xmd(Numbers):
+    """The linear solver XMD."""
+
+    acceleration: Literal["cg", "orthomin", "bicgstab"] = expert(
+        "bicgstab",
+        description="Method (IACL). The conjugate gradient (cg) is for a symmetric matrix only.",
+    )
+    ordering: Literal["none", "rcm", "md"] = expert(
+        "rcm",
+        description="Order of the unknowns (NORDER): as the cells come, reverse Cuthill McKee, or "
+        "minimum degree.",
+    )
+    fill_level: int = expert(
+        5, ge=0, description="Level of fill of the incomplete factorisation (LEVEL)."
+    )
+    orthogonalizations: int = expert(
+        7,
+        ge=1,
+        description="Directions kept by orthomin (NORTH), 4 to 10. More of them take memory and save "
+        "iterations.",
+    )
+    reduced_system: bool = expert(
+        False, description="Eliminate half of the unknowns before the solve (IREDSYS)."
+    )
+    residual_reduction: float = expert(
+        0.0,
+        ge=0,
+        unit="-",
+        description="Share of the first residual at which the solve stops (RRCTOLS). At 0 only `closure` "
+        "stops it.",
+    )
+    drop_terms: bool = expert(
+        True, description="Drop the small terms of the preconditioner (IDROPTOL)."
+    )
+    drop_tolerance: float = expert(
+        1.0e-4,
+        ge=0,
+        unit="-",
+        description="Size under which a term is dropped (EPSRN). A smaller one keeps more terms.",
+    )
+    closure: float = expert(
+        1.0e-4,
+        gt=0,
+        unit="m",
+        description="Head change under which the linear solve stops (HCLOSEXMD).",
+    )
+    iterations: int = expert(
+        50, ge=1, description="Linear iterations in one outer iteration (MXITERXMD)."
+    )
+
+
 class Options(OptionsBase):
     """[solver] with name = "modflow_nwt": MODFLOW-NWT on a regular grid, flat.
 
@@ -111,30 +230,148 @@ class Options(OptionsBase):
     """
 
     name: Literal["modflow_nwt"] = "modflow_nwt"
-    version: str = Field("mfnwt", description="Program version flopy writes.")
-    headtol: float = Field(1e-4, gt=0, description="NWT head closure of the outer loop, m.")
-    fluxtol: float = Field(FLUXTOL_M3_S, gt=0, description="NWT flux closure, m3/s.")
-    maxiterout: int = Field(5000, gt=0, description="NWT outer iterations.")
-    thickfact: float = Field(1e-5, ge=0, lt=0.5, description="NWT thickness factor for a dry cell.")
-    linmeth: Literal[1, 2] = Field(2, description="NWT linear method: 1 GMRES, 2 chi-MD.")
-    ibotav: Literal[0, 1] = Field(1, description="NWT averages the bottom of a cell.")
-    complexity: Literal["simple", "moderate", "complex"] = Field(
-        "moderate", description="NWT OPTIONS keyword: SIMPLE, MODERATE or COMPLEX."
+    ties = (
+        needs("relaxation", SPECIFIED),
+        needs("backflag", SPECIFIED),
+        needs("backtracking", SPECIFIED, ("backflag", 1)),
+        needs("gmres", SPECIFIED, ("linmeth", 1)),
+        needs("stoptol", SPECIFIED, ("linmeth", 1)),
+        needs("xmd", SPECIFIED, ("linmeth", 2)),
+        needs("ievt", ("nevtop", 2)),
+        needs("hdry", ("iphdry", 1)),
     )
-    continue_run: bool = Field(False, description="NWT CONTINUE: start from the last heads.")
-    backflag: int = Field(0, description="NWT BACKFLAG.")
-    stoptol: float = Field(1e-10, description="NWT stop tolerance of the nonlinear loop.")
-    hnoflo: float = Field(-9999.0, description="BAS6 head of an inactive cell, m.")
-    iphdry: Literal[0, 1] = Field(1, description="UPW writes HDRY in a dry cell.")
-    hdry: float = Field(-100.0, description="UPW head of a dry cell, m.")
-    nevtop: int = Field(3, description="EVT reads the surface from the layer tops.")
-    ievt: int = Field(1, description="EVT extinction depth in the top layer.")
-    compact: bool = Field(True, description="OC writes its budget in the compact form.")
-    link: str | None = Field(
-        None, description='Path of the LMT link file to write for MT3D-USGS, e.g. "mt3d_link.ftl".'
+
+    version: str = dev("mfnwt", description="Program version flopy writes the files for.")
+    headtol: float = expert(
+        1e-4,
+        gt=0,
+        unit="m",
+        description="Largest head change of the last outer iteration of a step.",
     )
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    fluxtol: float = expert(
+        500.0 / 86400.0,
+        gt=0,
+        unit="m3/s",
+        description="Largest norm of the flow left without balance at the end of a step. The "
+        "default is the 500 m3/day of MODFLOW-NWT; a small catchment may want less.",
+    )
+    maxiterout: int = expert(
+        5000, gt=0, description="Outer iterations of a time step before it counts as failed."
+    )
+    thickfact: float = expert(
+        1e-5,
+        ge=0,
+        lt=0.5,
+        unit="-",
+        description="Share of the thickness of a cell over which its conductance and its storage go "
+        "smoothly to zero as it dries.",
+    )
+    linmeth: Literal[1, 2] = expert(
+        2, description="Method of the linear solver: 1 GMRES, 2 chi-MD."
+    )
+    ibotav: Literal[0, 1] = expert(
+        1,
+        description="1 corrects the head of a cell among dry cells from the altitude of its bottom, "
+        "0 does not.",
+    )
+    complexity: Literal["simple", "moderate", "complex", "specified"] = expert(
+        "moderate",
+        description="Preset of the solver. A harder one takes more care and time on an aquifer "
+        'whose cells dry. With "specified" the numbers come from `relaxation`, `backflag`, '
+        "`backtracking`, and `gmres` or `xmd`, which no preset reads.",
+    )
+    relaxation: UnderRelaxation = expert(
+        UnderRelaxation(), description="How an outer iteration that oscillates is shortened."
+    )
+    backtracking: Backtracking = expert(
+        Backtracking(), description="How a head change that made the residual larger is shortened."
+    )
+    gmres: Gmres = expert(Gmres(), description="Numbers of the linear solver of linmeth = 1.")
+    xmd: Xmd = expert(Xmd(), description="Numbers of the linear solver of linmeth = 2.")
+    continue_run: bool = expert(
+        False,
+        description="Go on to the next step when a step did not converge. The heads are then "
+        "not a solution.",
+    )
+    backflag: Literal[0, 1] = expert(
+        0,
+        description="1 shortens a head change that made the residual larger, 0 does not. A preset has "
+        "its own.",
+    )
+    stoptol: float = expert(
+        1e-10,
+        gt=0,
+        unit="-",
+        description="Residual, as a share of the outer one, under which GMRES stops. A preset has its "
+        "own.",
+    )
+    hnoflo: float = expert(
+        -9999.0,
+        unit="m",
+        description="Head written in an inactive cell. Keep it far from the heads of the aquifer.",
+    )
+    iphdry: Literal[0, 1] = expert(
+        1,
+        description="1 writes `hdry` in a dry cell, 0 the head the solver found under its bottom.",
+    )
+    hdry: float = expert(
+        -100.0,
+        unit="m",
+        description="Head written in a dry cell. Keep it far from the heads of the aquifer.",
+    )
+    mark_tolerance: float = dev(
+        1.0,
+        gt=0,
+        unit="m",
+        description="Distance to `hnoflo` or to `hdry` under which a saved head is that mark, and "
+        "so no water level.",
+    )
+    nevtop: int = expert(
+        3,
+        description="Layer the evapotranspiration is taken from: 1 the first one, 2 the one of "
+        "`ievt`, 3 the highest active one.",
+    )
+    ievt: int = expert(1, description="Layer of the evapotranspiration when nevtop = 2.")
+    recharge_layer: Literal["highest", "first"] = expert(
+        "highest",
+        description="Layer that takes the recharge (NRCHOP): the highest active cell of the column, or "
+        "the first layer, where the recharge of a dry cell is lost.",
+    )
+    cell_averaging: Literal["harmonic", "logarithmic", "arithmetic_logarithmic"] = expert(
+        "harmonic",
+        description="Mean of the K of two neighbour cells (LAYAVG). The harmonic one is for a sharp "
+        "contact, the two others for a K that changes slowly; the last one takes the plain mean of "
+        "the thicknesses.",
+    )
+    fixed_head_flow: bool = expert(
+        False,
+        description="Count the flow between two cells of fixed head in the water balance (CHTOCH).",
+    )
+    well_reduction: float | None = expert(
+        None,
+        gt=0,
+        le=1,
+        unit="-",
+        unset="the value of MODFLOW",
+        examples=[0.1],
+        description="Share of the thickness of a cell under which MODFLOW-NWT reduces what a well pumps "
+        "(PHIRAMP). A larger one helps to converge and pumps less.",
+    )
+    compact: bool = expert(
+        True, description="Write the budget file in its compact form, which is smaller."
+    )
+    link: str | None = expert(
+        None,
+        unset="no file, or the one a [transport] with MT3D-USGS asks for",
+        examples=["mt3d_link.ftl"],
+        description="Name of the link file to write for MT3D-USGS.",
+    )
+    time_limit: Duration | None = expert(
+        None,
+        gt=0,
+        unset="the seconds of the call",
+        examples=["2 h"],
+        description="Longest time one solve may take; never above the seconds of the call.",
     )
 
 
@@ -303,6 +540,37 @@ def writes_recharge(model: Model) -> bool:
     )
 
 
+def solver_numbers(options: Options) -> dict:
+    """The arguments of the NWT package that it writes with complexity = "specified"."""
+    relaxation, back = options.relaxation, options.backtracking
+    gmres, xmd = options.gmres, options.xmd
+    return {
+        "dbdtheta": relaxation.theta,
+        "dbdkappa": relaxation.kappa,
+        "dbdgamma": relaxation.gamma,
+        "momfact": relaxation.momentum,
+        "backflag": options.backflag,
+        "maxbackiter": back.iterations,
+        "backtol": back.tolerance,
+        "backreduce": back.reduction,
+        "maxitinner": gmres.iterations,
+        "ilumethod": gmres.factorization,
+        "levfill": gmres.fill_level,
+        "stoptol": options.stoptol,
+        "msdr": gmres.restart,
+        "iacl": XMD_METHODS[xmd.acceleration],
+        "norder": XMD_ORDERINGS[xmd.ordering],
+        "level": xmd.fill_level,
+        "north": xmd.orthogonalizations,
+        "iredsys": int(xmd.reduced_system),
+        "rrctols": xmd.residual_reduction,
+        "idroptol": int(xmd.drop_terms),
+        "epsrn": xmd.drop_tolerance,
+        "hclosexmd": xmd.closure,
+        "mxiterxmd": xmd.iterations,
+    }
+
+
 def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, link: bool):
     """Build every package of the flopy `Modflow` model in `folder`, and return it with ibound."""
     import flopy
@@ -335,8 +603,7 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         ibotav=options.ibotav,
         options=options.complexity,
         Continue=options.continue_run,
-        backflag=options.backflag,
-        stoptol=options.stoptol,
+        **solver_numbers(options),
     )
     flopy.modflow.ModflowDis(
         mf,
@@ -360,7 +627,9 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
     )
     ibound, strt, chd = _bas_payload(model, nrow, ncol)
     _refuse_heads_below_bottom(model, ibound, strt, chd)
-    flopy.modflow.ModflowBas(mf, ibound=ibound, strt=strt, hnoflo=options.hnoflo)
+    flopy.modflow.ModflowBas(
+        mf, ibound=ibound, strt=strt, hnoflo=options.hnoflo, ichflg=options.fixed_head_flow
+    )
     if chd:
         flopy.modflow.ModflowChd(mf, stress_period_data=chd)
     hk = np.asarray(model.K, dtype=float).reshape(nlay, nrow, ncol)
@@ -374,6 +643,7 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         mf,
         laytyp=np.ones(nlay, dtype=int),
         laywet=np.zeros(nlay, dtype=int),
+        layavg=AVERAGINGS[options.cell_averaging],
         hk=hk,
         sy=sy,
         ss=ss,
@@ -386,7 +656,11 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         noparcheck=False,
     )
     if writes_recharge(model):
-        flopy.modflow.ModflowRch(mf, rech=_package_periods(model.recharge, nrow, ncol))
+        flopy.modflow.ModflowRch(
+            mf,
+            rech=_package_periods(model.recharge, nrow, ncol),
+            nrchop=3 if options.recharge_layer == "highest" else 1,
+        )
     evaporation = model.evaporation
     if evaporation is not None:
         flopy.modflow.ModflowEvt(
@@ -403,7 +677,14 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
         flopy.modflow.ModflowDrn(mf, stress_period_data=drn)
     wel = _well_spd(model, ncol)
     if wel is not None:
-        flopy.modflow.ModflowWel(mf, ipakcb=1, stress_period_data=wel)
+        flopy.modflow.ModflowWel(
+            mf,
+            ipakcb=1,
+            stress_period_data=wel,
+            options=None
+            if options.well_reduction is None
+            else [f"specify {options.well_reduction} 0"],
+        )
     oc = flopy.modflow.ModflowOc(
         mf,
         stress_period_data=output_control_words(t.nstp),
@@ -466,7 +747,7 @@ def saved_heads(sim: Sim) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]
     file = sim.folder / f"{sim.native['sim_name']}.hds"
     heads, times, stamps = modflow_files.saved_heads(file, *sim.model.column.botm.shape)
     for mark in (sim.options.hdry, sim.options.hnoflo):
-        heads[np.isclose(heads, mark, atol=1.0)] = np.nan
+        heads[np.isclose(heads, mark, atol=sim.options.mark_tolerance)] = np.nan
     return heads, times, stamps
 
 
@@ -847,3 +1128,13 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
             return None
         cell = col
     return max(int(layers[cell]), 0)
+
+
+AVERAGINGS = {"harmonic": 0, "logarithmic": 1, "arithmetic_logarithmic": 2}
+"""`cell_averaging` -> LAYAVG of the UPW package."""
+
+XMD_METHODS = {"cg": 0, "orthomin": 1, "bicgstab": 2}
+"""`acceleration` of [solver.xmd] -> IACL of the NWT package."""
+
+XMD_ORDERINGS = {"none": 0, "rcm": 1, "md": 2}
+"""`ordering` of [solver.xmd] -> NORDER of the NWT package."""

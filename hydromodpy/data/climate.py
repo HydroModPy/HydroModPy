@@ -26,7 +26,7 @@ from pydantic import Field, model_validator
 
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert, needs_one, rises, user
 
 from . import http
 from .chronicles import read_chronicles
@@ -43,8 +43,6 @@ from .source import (
 )
 
 SIM2_CRS = "EPSG:2154"
-SIM2_URL = "https://api.geosas.fr/edr/collections/safran-isba/cube"
-SIM2_TIMEOUT_S = 120.0
 EXPLORE2_NATIVE_CRS = "EPSG:27572"
 EXPLORE2_CELL_M = 8000.0
 J_CM2_TO_MJ_M2 = 0.01  # 1 J/cm2 = 1e4 J/m2 = 0.01 MJ/m2
@@ -94,34 +92,44 @@ EXPLORE2_VARIABLES = ("precipitation", "pet", "recharge", "runoff")
 class Series(FileOptions):
     """What the four sources of a climate variable share."""
 
-    components: list[str] | None = Field(
-        None, description="Parts of a SIM2 product. Unset: the default."
+    components: list[str] | None = user(
+        None,
+        unset="the total precipitation, the two radiations, else the one part",
+        examples=[["liquid", "solid"]],
+        description="Parts of a SIM2 product to load: liquid, solid and total for the "
+        "precipitation, atmospheric and visible for the radiation.",
     )
-    nodata: float | int | str | None = Field(
-        None, description="No-data code of a NetCDF that declares none."
+    nodata: float | int | str | None = user(
+        None,
+        unset="the code written in the file",
+        examples=[-9999],
+        description="Value that marks a missing cell in a NetCDF that declares none.",
     )
 
 
 class NetcdfName(Options):
     """Shared by the two sources that may read a NetCDF of the user."""
 
-    variable: str | None = Field(
-        None, description="Name of the variable in a NetCDF. Unset: the name of the kind."
+    variable: str | None = user(
+        None,
+        unset="the name of the data kind",
+        examples=["precipitation_amount"],
+        description="Name of the variable to read in a NetCDF.",
     )
 
 
 class FileSeries(NetcdfName, Series):
     """`source = "file"`: a folder of chronicles, one chronicle, a NetCDF or a GeoTIFF."""
 
-    source: Literal["file"]
+    ties = (
+        needs_one(
+            None,
+            "path",
+            why="a folder with its location file and chronicles, one .csv, a .nc or a .tif",
+        ),
+    )
 
-    @model_validator(mode="after")
-    def _has_path(self) -> FileSeries:
-        if self.path is None:
-            raise ValueError(
-                "file source needs 'path' (a folder with its location file and chronicles, one .csv, a .nc or a .tif)"
-            )
-        return self
+    source: Literal["file"]
 
 
 class UrlSeries(NetcdfName, Series, UrlOptions):
@@ -137,6 +145,7 @@ class Sim2Series(Series):
 
     @model_validator(mode="after")
     def _no_path(self) -> Sim2Series:
+        """The sim2 source reads no file, so it takes no path."""
         if self.path is not None:
             raise ValueError("sim2 source reads no file: drop 'path', or use source = 'file'")
         return self
@@ -145,13 +154,9 @@ class Sim2Series(Series):
 class Explore2Series(Series):
     """`source = "explore2"`: a local DRIAS Explore2 NetCDF, no network."""
 
-    source: Literal["explore2"]
+    ties = (needs_one(None, "path", why="a local DRIAS Explore2 NetCDF file"),)
 
-    @model_validator(mode="after")
-    def _has_path(self) -> Explore2Series:
-        if self.path is None:
-            raise ValueError("explore2 source needs 'path' (a local DRIAS Explore2 NetCDF file)")
-        return self
+    source: Literal["explore2"]
 
 
 ClimateSeries = Annotated[
@@ -165,11 +170,13 @@ class Section(Window):
     variable: ClassVar[str] = ""
     sources: list[ClimateSeries] = Field(
         default_factory=list,
+        examples=[[{"source": "sim2"}]],
         description="Data sources of the variable. All are read, and their mean is used.",
     )
 
     @model_validator(mode="after")
     def _served(self) -> Section:
+        """explore2 serves four variables, and components are parts that the variable has."""
         for entry in self.sources:
             if not isinstance(entry, Series):  # the synthetic source of the recharge
                 continue
@@ -191,51 +198,56 @@ class Section(Window):
 
 
 class PrecipitationData(Section):
-    """[data.precipitation]"""
+    """[data.precipitation] the rain and the snow that fall on the area."""
 
     variable: ClassVar[str] = "precipitation"
 
 
 class TemperatureData(Section):
-    """[data.temperature]"""
+    """[data.temperature] the air temperature over the area."""
 
     variable: ClassVar[str] = "temperature"
 
 
 class HumidityData(Section):
-    """[data.humidity]"""
+    """[data.humidity] the humidity of the air over the area."""
 
     variable: ClassVar[str] = "humidity"
 
 
 class RadiationData(Section):
-    """[data.radiation]"""
+    """[data.radiation] the radiation that reaches the ground."""
 
     variable: ClassVar[str] = "radiation"
 
 
 class WindData(Section):
-    """[data.wind]"""
+    """[data.wind] the wind speed over the area."""
 
     variable: ClassVar[str] = "wind"
 
 
 class SoilMoistureData(Section):
-    """[data.soil_moisture]"""
+    """[data.soil_moisture] the water held in the soil."""
 
     variable: ClassVar[str] = "soil_moisture"
 
 
 class PetData(Section):
-    """[data.pet] sources, or a formula computed from the temperature."""
+    """[data.pet] potential evapotranspiration, loaded or computed from the temperature."""
 
     variable: ClassVar[str] = "pet"
-    formula: str | None = Field(
-        None, description="Compute the pet from the daily temperature instead of loading it."
+    formula: str | None = user(
+        None,
+        unset="the sources are loaded",
+        examples=["oudin"],
+        description="Formula that computes the potential evapotranspiration from the daily "
+        "temperature, oudin or hamon.",
     )
 
     @model_validator(mode="after")
     def _sources_xor_formula(self) -> PetData:
+        """[data.pet] takes its values from sources or from a formula, not from both."""
         if self.sources and self.formula is not None:
             raise ValueError(
                 "[data.pet] takes its pet from sources or computes it with a formula: write sources, or formula = 'oudin', one of the two"
@@ -244,11 +256,14 @@ class PetData(Section):
 
 
 class RunoffData(Section):
-    """[data.runoff]"""
+    """[data.runoff] the water that runs off the ground to the streams."""
 
     variable: ClassVar[str] = "runoff"
-    station: str | None = Field(
-        None, description="Chronicle this section reads in a station source. Unset: [site] gauge."
+    station: str | None = user(
+        None,
+        unset="[site] gauge",
+        examples=["J001401001"],
+        description="Station whose chronicle this section reads in a station source.",
     )
 
 
@@ -260,27 +275,40 @@ class ClosureOptions(Options):
     """
 
     shorthand = "station"
-    choices = ({"factor": (), "station": ("start", "end")},)
+    choices = ({"factor": (), "station": ("start", "end", "fewest_days")},)
+    ties = (rises("start", "end", equal=True),)
 
     station: str = Field(
         "gauge", description='Discharge station the volume is closed on. "gauge": [site] gauge.'
     )
-    start: date | None = Field(
-        None, description="First day the factor is computed on. Unset: the run."
+    start: date | None = user(
+        None,
+        unset="the first day of the run",
+        examples=["2010-01-01"],
+        description="First day the factor is computed on.",
     )
-    end: date | None = Field(None, description="Last day, included. Unset: the run.")
-    factor: float | None = Field(
+    end: date | None = user(
+        None,
+        unset="the last day of the run",
+        examples=["2015-12-31"],
+        description="Last day the factor is computed on, included.",
+    )
+    factor: float | None = user(
         None,
         gt=0.0,
         allow_inf_nan=False,
-        description="Factor written by hand, -. No station is read.",
+        unit="-",
+        unset="computed from the station",
+        examples=[0.9],
+        description="Factor on the recharge and the runoff written by hand. No station is read.",
     )
-
-    @model_validator(mode="after")
-    def _ordered_window(self) -> ClosureOptions:
-        if self.start is not None and self.end is not None and self.end < self.start:
-            raise ValueError(f"end ({self.end}) is before start ({self.start}): swap them")
-        return self
+    fewest_days: int = expert(
+        365,
+        ge=1,
+        unit="days",
+        description="Fewest days the gauge and the recharge have in common. Under one year the "
+        "water stored in the ground weighs on the factor.",
+    )
 
 
 # -- SIM2 -----------------------------------------------------------------------------------------
@@ -309,10 +337,12 @@ def _cube(request: Request, call: Call, parameters: list[str]):
         "f": "Netcdf4",
         "datetime": f"{request.start:%Y-%m-%d}/{request.end:%Y-%m-%d}",
     }
-    resp = http.get(call, SIM2_URL, params, timeout=SIM2_TIMEOUT_S)
+    network = http.network_of(call)
+    url = network.addresses.sim2
+    resp = http.get(call, url, params, timeout=network.climate_time_limit)
     if resp.status_code >= 400:
         raise DataError(
-            f"SIM2 EDR API error {resp.status_code} for {SIM2_URL}: {resp.text[:200]}. Check the box and the period",
+            f"SIM2 EDR API error {resp.status_code} for {url}: {resp.text[:200]}. Check the box and the period",
             code="E204",
         )
     request.folder.mkdir(parents=True, exist_ok=True)
@@ -331,7 +361,7 @@ def _sim2_member(variable: str, member: Member) -> Callable:
     @source(
         variable,
         "sim2",
-        hosts=("api.geosas.fr",),
+        service="sim2",
         license="etalab-2.0",
         period="required",
         kind="fields",

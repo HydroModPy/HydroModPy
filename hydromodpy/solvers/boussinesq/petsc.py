@@ -24,6 +24,7 @@ import threading
 import numpy as np
 
 from hydromodpy.errors import SolverError
+from hydromodpy.options import Numbers, dev
 from hydromodpy.solvers.boussinesq.balance import (
     Assembly,
     Mesh,
@@ -37,35 +38,72 @@ from hydromodpy.solvers.boussinesq.balance import (
     mean_assembly,
     residual,
 )
+from hydromodpy.units import Length
 
 NO_UPPER_BOUND_M = 1.0e30
 """Upper bound (m) of a water table that only the drain law holds."""
 
-ACTIVE_BOUND_M = 1.0e-9
-"""A head this close to a bound sits on it (m)."""
-
-PIVOT_SHIFT = 1.0e-10
-"""Shift of a zero pivot of the direct LU."""
-
-WARM_START_RELEASE_FRACTION = 0.05
-"""Release depth of the first guess of q_ex, as a fraction of the aquifer thickness."""
-
-MIN_HEAD_SCALE_M = 1.0
-"""Smallest head scale (m) of the complementarity rows."""
-
-MIN_RATE_SCALE_M_S = 1.0e-12
-"""Smallest rate scale (m/s) of the complementarity rows."""
-
 FB_MIN_RADIUS = 1.0e-12
 """Keeps the derivative of sqrt(a^2 + b^2) finite at a = b = 0."""
 
-VI_MIN_FUNCTION_EVALUATIONS = 10000
-"""The active set may switch many times before it settles."""
+
+class PetscSolve(Numbers):
+    """The scales and the margins of the PETSc engine."""
+
+    bound_gap: Length = dev(
+        1.0e-9,
+        ge=0,
+        description="Distance under which a head is on the ground or on the bottom of the aquifer.",
+    )
+    bound_margin: float = dev(
+        10.0,
+        ge=0,
+        unit="-",
+        description="The same distance, in times of `tolerance_head`, once the solver stopped. The "
+        "larger of the two is taken.",
+    )
+    pivot_shift: float = dev(
+        1.0e-10,
+        gt=0,
+        unit="-",
+        description="Number that replaces a zero pivot when the matrix is factorised.",
+    )
+    first_seepage: float = dev(
+        0.05,
+        gt=0,
+        unit="-",
+        description="Release depth of the first guess of the seepage, as a share of the thickest "
+        'column. It is read with surface = "complementarity".',
+    )
+    least_head_scale: Length = dev(
+        1.0,
+        gt=0,
+        description="Least height the heads are divided by, so that heads and rates are of order one "
+        "in the equations. The scale is the thickest column when it is more.",
+    )
+    least_rate_scale: float = dev(
+        1.0e-12,
+        gt=0,
+        unit="m/s",
+        description="Least rate the seepage is divided by, when there is no recharge and no well.",
+    )
+    evaluations: int = dev(
+        10_000,
+        ge=1,
+        description="Evaluations of the balance a bounded solve may take, at least: the cells on the "
+        "ground may change many times before they settle.",
+    )
+    evaluations_per_iteration: int = dev(
+        20, ge=1, description="The same for each Newton iteration. The larger of the two is taken."
+    )
 
 
 def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """regularized_partition: SNES Newton with a backtracking line search on F(h) = 0."""
-    guess = interiorize_initial_guess(mesh, head0) if step.dt is None else head0
+    numbers = rt.options.newton_solve
+    guess = head0
+    if step.dt is None:
+        guess = interiorize_initial_guess(mesh, head0, numbers.kink_gap)
     initial = max(float(np.abs(residual(mesh, step, guess)).max()), np.finfo(float).tiny)
 
     def jacobian_of(head):
@@ -76,7 +114,7 @@ def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Solve
         shift = 0.0
         if np.any(diagonal == 0.0):
             relative = float(np.abs(residual(mesh, step, head)).max()) / initial
-            shift = diagonal_shift(diagonal, relative)
+            shift = diagonal_shift(diagonal, relative, numbers)
         return (data, rows, cols), shift
 
     head, code, label, iterations = _snes(
@@ -91,7 +129,7 @@ def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Solve
 def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """complementarity: SNES Newton on 3n unknowns (h, q_ex / q_scale, q_dry / q_scale)."""
     n = mesh.n
-    head_scale, rate_scale = _complementarity_scales(mesh, step)
+    head_scale, rate_scale = _complementarity_scales(mesh, step, rt.options.petsc)
     fixed = fixed_cells(step)
 
     def split(state):
@@ -135,7 +173,7 @@ def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) ->
         )
         return tuple(np.concatenate(part) for part in zip(*blocks, strict=True)), 0.0
 
-    state0 = _complementarity_guess(mesh, step, head0, rate_scale)
+    state0 = _complementarity_guess(mesh, step, head0, rate_scale, rt.options.petsc)
     state, code, label, iterations = _snes(
         "newtonls", state0, lambda s: evaluate(s)[1], jacobian_of, rt
     )
@@ -155,33 +193,34 @@ def _fischer_burmeister(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.nd
     return radius - a - b, a / safe - 1.0, b / safe - 1.0
 
 
-def _head_scale(mesh: Mesh) -> float:
+def _head_scale(mesh: Mesh, least: float) -> float:
     """The thickest column (m), the head scale of the complementarity rows."""
-    return max(float(np.max(mesh.z_top - mesh.z_bot)), MIN_HEAD_SCALE_M)
+    return max(float(np.max(mesh.z_top - mesh.z_bot)), least)
 
 
-def _complementarity_scales(mesh: Mesh, step: Step) -> tuple[float, float]:
+def _complementarity_scales(mesh: Mesh, step: Step, numbers: PetscSolve) -> tuple[float, float]:
     """Head (m) and rate (m/s) that make both arguments of phi of order one."""
-    head_scale = _head_scale(mesh)
+    head_scale = _head_scale(mesh, numbers.least_head_scale)
     rates = [
         np.max(np.abs(step.recharge)),
         np.max(np.abs(step.wells) / mesh.area),
         np.max(mesh.K),
         0.0 if step.dt is None else np.max(mesh.Sy) * head_scale / step.dt,
-        MIN_RATE_SCALE_M_S,
+        numbers.least_rate_scale,
     ]
     return head_scale, float(max(rates))
 
 
 def _complementarity_guess(
-    mesh: Mesh, step: Step, head0: np.ndarray, rate_scale: float
+    mesh: Mesh, step: Step, head0: np.ndarray, rate_scale: float, numbers: PetscSolve
 ) -> np.ndarray:
     """First guess: heads within the bounds, seepage of a wide release depth, dry cells on z_bot."""
     fixed = fixed_cells(step)
     fed = np.any(step.recharge > 0.0) or np.any(step.wells > 0.0)
     q_ex = np.zeros(mesh.n)
     if step.dt is None or fed:
-        wide = dataclasses.replace(step, radius=WARM_START_RELEASE_FRACTION * _head_scale(mesh))
+        thickest = _head_scale(mesh, numbers.least_head_scale)
+        wide = dataclasses.replace(step, radius=numbers.first_seepage * thickest)
         q_ex = np.where(fixed, 0.0, assemble(mesh, wide, head0).excess_rate)
     head = np.where(
         fixed,
@@ -195,7 +234,7 @@ def _complementarity_guess(
     # A free cell that would still lose water when dry starts on its bottom.
     drying = ~fixed & (shortfall(np.where(fixed, head, mesh.z_bot)) > 0.0)
     head = np.where(drying, mesh.z_bot, head)
-    dry = ~fixed & (head <= mesh.z_bot + ACTIVE_BOUND_M)
+    dry = ~fixed & (head <= mesh.z_bot + numbers.bound_gap)
     q_dry = np.where(dry, np.maximum(shortfall(head), 0.0) / mesh.area, 0.0)
     return np.concatenate([head, q_ex / rate_scale, q_dry / rate_scale])
 
@@ -208,7 +247,7 @@ def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Sol
     if step.dt is None:
         fixed = fixed_cells(step)
         fed = np.any(step.recharge > 0.0) or np.any(step.wells > 0.0)
-        above = np.any(step.prescribed[fixed] > mesh.z_bot[fixed] + ACTIVE_BOUND_M)
+        above = np.any(step.prescribed[fixed] > mesh.z_bot[fixed] + rt.options.petsc.bound_gap)
         if not (fed or above):
             # Nothing feeds the aquifer: the dry state h = z_bot solves the obstacle problem,
             # and Newton cannot find it on a Jacobian of zeros.
@@ -274,7 +313,8 @@ def _bounds(mesh: Mesh, step: Step) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 def _bound_margin(rt) -> float:
     """Head margin (m) under which a cell counts as on its bound."""
-    return max(ACTIVE_BOUND_M, 10.0 * rt.tol_state)
+    numbers = rt.options.petsc
+    return max(numbers.bound_gap, numbers.bound_margin * rt.tol_state)
 
 
 def _with_reactions(
@@ -472,17 +512,19 @@ def _configure(PETSc, snes, snes_type: str, rt) -> None:
 
     `setFromOptions` is never called, so PETSC_OPTIONS cannot change a run.
     """
+    numbers = rt.options.petsc
     snes.setType(snes_type)
     snes.setTolerances(atol=rt.tol, rtol=0.0, stol=0.0, max_it=rt.max_iterations)
     if snes_type == "newtonls":
         snes.getLineSearch().setType("bt")
     else:
-        snes.setMaxFunctionEvaluations(max(VI_MIN_FUNCTION_EVALUATIONS, 20 * rt.max_iterations))
+        by_iteration = numbers.evaluations_per_iteration * rt.max_iterations
+        snes.setMaxFunctionEvaluations(max(numbers.evaluations, by_iteration))
     ksp = snes.getKSP()
     ksp.setType("preonly")
     pc = ksp.getPC()
     pc.setType("lu")
-    pc.setFactorShift(PETSc.Mat.FactorShiftType.NONZERO, PIVOT_SHIFT)
+    pc.setFactorShift(PETSc.Mat.FactorShiftType.NONZERO, numbers.pivot_shift)
 
 
 def _reason_name(reasons, code: int) -> str:

@@ -15,17 +15,25 @@ import pickle
 import runpy
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from hydromodpy.calibration.targets import OBSERVED
 from hydromodpy.call import Bounds, Call, Clock, check_stop
 from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase, project_class
-from hydromodpy.errors import ConfigError, DisplayError, NotFoundError, PipelineError
-from hydromodpy.events import Lines, logged, to_stream
+from hydromodpy.config.sites import WindowOptions
+from hydromodpy.errors import (
+    ConfigError,
+    DisplayError,
+    NotFoundError,
+    PipelineError,
+    ResultsError,
+)
+from hydromodpy.events import Lines, logged, to_stream, warn
 from hydromodpy.io import atomic_write_text, sha256_value
 from hydromodpy.options import field_at
 from hydromodpy.pipeline.figures import draw_run
@@ -33,6 +41,8 @@ from hydromodpy.platform import terminate_as_interrupt
 from hydromodpy.runs.folder import log_of
 from hydromodpy.runs.identity import files_named, source_digest
 from hydromodpy.runs.run import Run
+from hydromodpy.runs.score import outputs_of_run, steps_in
+from hydromodpy.scoring import METRICS
 
 RECORD_SCHEMA = "hydromodpy.campaign_case.v1"
 """The schema id of the record of a case."""
@@ -198,6 +208,62 @@ def _scores_of(run: Run) -> dict[str, float]:
         ): float(row.value)
         for row in frame.itertuples()
     }
+
+
+def window_scores(run: Run, windows: Sequence[WindowOptions]) -> dict[str, float]:
+    """`<variable>_<metric>_<window>` -> the score of a run against its records on each window.
+
+    The station comes first when the run has several. A cell stays empty when a record has no
+    value in the window. A window with no day in the run is refused.
+    """
+    outputs = outputs_of_run(run)
+    if outputs.ends is None:
+        raise ConfigError(
+            f"[[sites.windows]] score days and the run {run.name} has no dates, give [run] start "
+            "and end",
+            code="E101",
+        )
+    for window in windows:
+        period = (window.start, window.end)
+        if not any(
+            steps_in(outputs.starts, outputs.ends, how, period, window.months).any()
+            for how in ("mean", "point")
+        ):
+            raise ConfigError(
+                f"the window {window.name} has no day in the run {run.name}, which goes from "
+                f"{outputs.starts[0]} to {outputs.ends[-1]}: change its start, end or months",
+                code="E101",
+            )
+    if "records" not in run.tables():
+        return {}
+    records = run.table("records")
+    records = records[records["variable"].isin(OBSERVED)].drop_duplicates(
+        ["variable", "station_id"]
+    )
+    several = records["station_id"].nunique() > 1
+    gauges = int((records["variable"] == "discharge").sum())
+    out = {}
+    for row in records.itertuples():
+        variable = OBSERVED[row.variable]
+        # as a calibration does: several gauges are each read in the cells that drain to them
+        at = (row.x, row.y) if variable == "discharge" and gauges > 1 else None
+        for window in windows:
+            for metric in window.metrics:
+                if variable not in METRICS[metric].series:
+                    continue
+                parts = [*([row.station_id] if several else []), variable, metric, window.name]
+                try:
+                    out["_".join(parts)] = run.score(
+                        variable,
+                        metric,
+                        row.station_id,
+                        period=(window.start, window.end),
+                        months=window.months,
+                        at=at,
+                    )
+                except (ResultsError, NotFoundError) as error:
+                    warn(f"{run.name}, window {window.name}: {error.message}")
+    return out
 
 
 def _parameters_of(run: Run) -> dict[str, float]:

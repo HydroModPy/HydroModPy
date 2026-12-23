@@ -20,12 +20,10 @@ from typing import Literal
 import numpy as np
 
 from hydromodpy.runs.folder import sealed
+from hydromodpy.runs.options import RunOptions
 from hydromodpy.runs.run import Run
 
 Name = Literal["failed", "exploratory", "calibrated", "evaluated"]
-
-BUDGET_ERROR = 1.0
-"""Percent. A water budget off by more is said: 1 % is the usual limit of a groundwater model."""
 
 
 @dataclass(frozen=True)
@@ -108,9 +106,15 @@ def budget_error(run: Run) -> float | None:
     return None if values.empty else float(np.max(values))
 
 
+def _limit_of(run: Run) -> float:
+    """`[run] budget_warning` of the project the run played, %."""
+    written = run.config().get("run", {}).get("budget_warning")
+    return RunOptions.model_fields["budget_warning"].default if written is None else float(written)
+
+
 def _budget(run: Run) -> str | None:
     error = budget_error(run)
-    if error is None or error <= BUDGET_ERROR:
+    if error is None or error <= _limit_of(run):
         return None
     return f"its water budget is off by {error:.3g} %"
 

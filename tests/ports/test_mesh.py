@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 from hydromodpy import registry
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError
-from hydromodpy.grid import Grid
+from hydromodpy.grid import Grid, TouchNumbers
 from hydromodpy.mesh import ENGINES, MeshOptions
 from hydromodpy.mesh.inputs import MeshInputs, RasterGrid
 from hydromodpy.mesh.plan import plan
@@ -78,6 +78,27 @@ def test_an_engine_covers_its_domain(name):
     assert areas.sum() == pytest.approx(SIDE * SIDE, rel=1e-9)
     if grid.faces is not None:
         assert np.all(grid.faces.cell_a < grid.n_cells)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_grid_keeps_the_touch_distances_of_its_options(name):
+    options, mesh_plan = square_plan(name)
+    options = options.model_copy(update={"touch": TouchNumbers(barrier_side=0.4)})
+    assert ENGINES[name](options, mesh_plan).touch.barrier_side == 0.4
+
+
+@pytest.mark.parametrize(
+    ("name", "table"),
+    [
+        ("triangle", {"triangle": {"edge_per_cell": 1.2}}),
+        ("voronoi", {"mirror_pairs": {"outline_sample": 1.0}, "voronoi": {"lloyd_steps": 1}}),
+    ],
+)
+def test_the_numbers_of_an_engine_reach_its_mesh(name, table):
+    options, mesh_plan = square_plan(name)
+    asked = MeshOptions(engine=name, cell_size=100.0, **table)
+    one, two = (ENGINES[name](o, mesh_plan).centres for o in (options, asked))
+    assert one.shape != two.shape or not np.allclose(one, two)
 
 
 def test_an_external_engine_is_served(monkeypatch):

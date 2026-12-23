@@ -37,16 +37,17 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import model_validator
 
 from hydromodpy.budget import percent_error
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
+from hydromodpy.options import Numbers, expert, needs
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, bring, execute, time_limit, transport, work_folder
 from hydromodpy.solvers.modflow_nwt import flow as nwt
-from hydromodpy.solvers.transport import SoluteOptions, decay_per_s
+from hydromodpy.solvers.transport import Duration, SoluteOptions, decay_per_s
 from hydromodpy.time import lengths
 
 KIND = "transport"
@@ -58,26 +59,8 @@ MUTABLE = frozenset()
 WRITES = ("concentration", "mass_balance")
 BINARIES = ("mt3dusgs",)
 
-COURANT_NUMBER = 0.75
-"""PERCEL of the ADV package: MT3D-USGS cuts a flow step so the solute crosses at most
-this fraction of a cell per transport step, which keeps the explicit schemes stable."""
-
-MAX_TRANSPORT_STEPS = 50_000
-"""MXSTRN per stress period: the transport steps a period may need at the courant number
-above. MT3D-USGS stops the period silently when it reaches the limit, so `run` refuses
-such a run."""
-
 TRANSPORT = "mt3dms"
 """The name of this transport in `TRANSPORTS` and in [transport]."""
-
-GCG_CCLOSE = 1.0e-5
-"""CCLOSE of the GCG package: in MT3D-USGS the closure is relative to the concentration,
-so the value is dimensionless and needs no unit conversion."""
-
-GCG_OUTER_ITERATIONS = 10
-GCG_INNER_ITERATIONS = 50
-"""MXITER and ITER1 of the GCG package: the matrix changes between two outer iterations only for
-a sorption or a reaction that is not linear, so a few are enough here."""
 
 COLUMN_WIDTH = 10
 """Characters of one number in the fixed format of the BTN file (F10.0)."""
@@ -91,10 +74,6 @@ CONCENTRATION_FILE = "MT3D001.UCN"
 
 INACTIVE_CONCENTRATION = 1.0e30
 """CINACT: the concentration MT3D-USGS writes in an inactive or dried cell of the UCN."""
-
-MIN_SATURATED_FRACTION = 0.01
-"""THKMIN: a cell whose saturated thickness is under this fraction of its thickness is dry for
-the transport."""
 
 MXSTRN_EXCEEDED = "EXCEEDS SPECIFIED MAXIMUM (MXSTRN)"
 """The sentence the MT3D-USGS listing prints when a period stopped at MXSTRN."""
@@ -111,6 +90,87 @@ SOLUTE_UNIT = "kg s-1"
 """The unit of the solute rows of the mass_balance table, rates like the water rows."""
 
 
+class TransportSteps(Numbers):
+    """The steps of the transport, which cut each time step of the flow."""
+
+    courant: float = expert(
+        0.75,
+        gt=0,
+        le=1,
+        unit="cell",
+        description="Most cells the solute may cross in one transport step (PERCEL), so the "
+        "Courant number. A smaller one is more exact and takes more steps.",
+    )
+    most: int = expert(
+        50_000,
+        ge=1,
+        description="Transport steps one stress period may take (MXSTRN). A run that needs more is "
+        "refused, since MT3D-USGS leaves the period before its end.",
+    )
+    first: Duration | None = expert(
+        None,
+        gt=0,
+        unset="the longest one the Courant number allows",
+        examples=["1 h"],
+        description="First transport step of each flow step (DT0).",
+    )
+    growth: float = expert(
+        1.0,
+        ge=1,
+        unit="-",
+        description="Factor between two transport steps (TTSMULT). It is read with the schemes upstream "
+        "and central.",
+    )
+    longest: Duration | None = expert(
+        None,
+        gt=0,
+        unset="no limit",
+        examples=["5 days"],
+        description="Longest transport step (TTSMAX). It is read with the schemes upstream and central.",
+    )
+
+
+class LinearSolve(Numbers):
+    """When the linear solver of the concentration stops (GCG)."""
+
+    closure: float = expert(
+        1.0e-5,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Relative change of the concentration under which the solve stops (CCLOSE). "
+        "The manual advises 1e-4 to 1e-6.",
+    )
+    outer_iterations: int = expert(
+        10,
+        ge=1,
+        description="Outer iterations (MXITER). The matrix changes between two of them for a law "
+        "that is not linear only, so a few are enough.",
+    )
+    inner_iterations: int = expert(
+        50, ge=1, description="Inner iterations in one outer iteration (ITER1)."
+    )
+    preconditioner: Literal["jacobi", "ssor", "cholesky"] = expert(
+        "cholesky",
+        description="Preconditioner (ISOLVE). The incomplete Cholesky one converges the fastest and "
+        "takes the most memory.",
+    )
+    relaxation: float = expert(
+        1.0,
+        gt=0,
+        lt=2,
+        unit="-",
+        description="Relaxation factor of the ssor preconditioner (ACCL).",
+    )
+    full_dispersion: bool = expert(
+        False,
+        description="Solve the cross terms of the dispersion in the matrix (NCRS), which takes more "
+        "memory. Else they go on the right hand side.",
+    )
+
+    ties = (needs("relaxation", ("preconditioner", "ssor")),)
+
+
 class Options(SoluteOptions):
     """[transport.<label>] with solver = "mt3dms": one solute behind a MODFLOW-NWT flow.
 
@@ -121,9 +181,42 @@ class Options(SoluteOptions):
 
     # TVD by default: the ULTIMATE scheme keeps a solute front sharp, the upstream one
     # smears it over a cell at every step.
-    scheme: Literal["upstream", "central", "TVD"] = Field(
+    scheme: Literal["upstream", "central", "TVD"] = expert(
         "TVD", description="Advection: robust, least diffusive, or sharp fronts."
     )
+    dry_share: float = expert(
+        0.01,
+        ge=0,
+        lt=1,
+        unit="-",
+        description="Saturated share of the thickness of a cell under which the cell is dry for the "
+        "transport (THKMIN).",
+    )
+    keep_dry_mass: bool = expert(
+        True,
+        description="A cell that dries keeps its solute and gives it back when it rewets (DRYCell). "
+        "Without it MT3D-USGS takes a dried cell out of the transport.",
+    )
+    cross_dispersion: bool = expert(
+        True,
+        description="Compute the cross terms of the dispersion. Without them (NOCROSS) no concentration "
+        "goes below zero, and a plume across the grid spreads wrong.",
+    )
+    time_steps: TransportSteps = expert(
+        TransportSteps(), description="How a time step of the flow is cut for the transport."
+    )
+    linear_solve: LinearSolve = expert(LinearSolve(), description="When the linear solver stops.")
+
+    @model_validator(mode="after")
+    def _the_steps_are_read(self) -> Options:
+        """time_steps.growth and time_steps.longest need the scheme upstream or central, since TVD takes
+        its step from the Courant number alone."""
+        steps = self.time_steps
+        if self.scheme == "TVD" and (steps.growth != 1.0 or steps.longest is not None):
+            raise ValueError(
+                'time_steps.growth and time_steps.longest need scheme = "upstream" or "central"'
+            )
+        return self
 
 
 def flow_options(options: nwt.Options) -> nwt.Options:
@@ -179,7 +272,7 @@ def _flopy_transport(
         mcomp=1,
         tsmult=np.asarray(t.tsmult, dtype=float),
         nprmas=0,
-        thkmin=MIN_SATURATED_FRACTION,
+        thkmin=options.dry_share,
         icbund=1,
         timprs=None,  # `write_times` adds them with all their digits
         ssflag=["True" if steady else " " for steady in t.steady],
@@ -189,22 +282,26 @@ def _flopy_transport(
         NoWetDryPrint=True,
         MFStyleArr=True,
         savucn=True,
-        DRYCell=True,  # a cell dried by NWT keeps its mass and gets it back on rewetting
+        DRYCell=options.keep_dry_mass,
         chkmas=False,  # the listing holds the same budget
-        mxstrn=MAX_TRANSPORT_STEPS,
+        mxstrn=options.time_steps.most,
+        dt0=options.time_steps.first or 0,
+        ttsmult=options.time_steps.growth,
+        ttsmax=options.time_steps.longest or 0,
         unitnumber=None,
         tunit="S",
         lunit="M",
         munit="KG",
     )
     mixelm, nadvfd = SCHEMES[options.scheme]
-    flopy.mt3d.Mt3dAdv(mt, mixelm=mixelm, nadvfd=nadvfd, percel=COURANT_NUMBER)
+    flopy.mt3d.Mt3dAdv(mt, mixelm=mixelm, nadvfd=nadvfd, percel=options.time_steps.courant)
     flopy.mt3d.Mt3dDsp(
         mt,
         al=options.disp_long,
         trpt=options.disp_transh,
         trpv=options.disp_transv,
         dmcoef=options.diffusion,
+        nocross=not options.cross_dispersion,
     )
     flopy.mt3d.Mt3dRct(
         mt,
@@ -221,7 +318,15 @@ def _flopy_transport(
         crch = {kper: np.full((nrow, ncol), float(conc[kper])) for kper in range(nper)}
     flopy.mt3d.Mt3dSsm(mt, crch=crch, mxss=None)
     flopy.mt3d.Mt3dGcg(
-        mt, mxiter=GCG_OUTER_ITERATIONS, iter1=GCG_INNER_ITERATIONS, isolve=3, cclose=GCG_CCLOSE
+        mt,
+        mxiter=options.linear_solve.outer_iterations,
+        iter1=options.linear_solve.inner_iterations,
+        isolve=PRECONDITIONERS[options.linear_solve.preconditioner],
+        cclose=options.linear_solve.closure,
+        accl=options.linear_solve.relaxation
+        if options.linear_solve.preconditioner == "ssor"
+        else 1,
+        ncrs=int(options.linear_solve.full_dispersion),
     )
     return mt
 
@@ -324,8 +429,9 @@ def run(sim: Sim, on_step=None) -> Sim:
     except SolverError as error:
         if error.code == "E401" and MXSTRN_EXCEEDED in _listing(folder, native["sim_name"]):
             raise SolverError(
-                f"MT3D-USGS stopped after {MAX_TRANSPORT_STEPS} transport steps (MXSTRN) in a "
-                "stress period, before its end; shorten the periods or take larger cells",
+                f"MT3D-USGS stopped after {sim.options.time_steps.most} transport steps (MXSTRN) in "
+                f"a stress period, before its end; raise [transport.{native['label']}.time_steps] "
+                "most, shorten the periods or take larger cells",
                 code="E401",
             ) from error
         raise
@@ -451,6 +557,9 @@ SCHEMES = {
     "central": (0, 2),  # finite differences, central
 }
 """Advection scheme of [transport.mt3dms] -> (MIXELM, NADVFD) of the ADV package."""
+
+PRECONDITIONERS = {"jacobi": 1, "ssor": 2, "cholesky": 3}
+"""`preconditioner` of [linear_solve] -> ISOLVE of the GCG package."""
 
 REACTION_ORDERS = {
     None: 0,  # no reaction

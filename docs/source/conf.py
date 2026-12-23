@@ -143,11 +143,10 @@ html_static_path = ["_static"]
 html_copy_source = False
 html_show_sourcelink = False
 html_sidebars = {"index": [], "**": ["sidebar-nav-bs"]}
-# The parameter pages need the width more than a contents list.
 # fmt: off
 WITH_CONTENTS = (
     "index", "user-guide/**", "understand/**", "get-started/**", "how-to/**", "theory/**",
-    "contribute/**", "about/**", "reference/*",
+    "contribute/**", "about/**", "reference/**",
 )
 _logo = {"image_light": html_logo, "image_dark": "_static/logoHydroModPy_long_dark.png"}
 _github = "https://github.com/HydroModPy/HydroModPy"

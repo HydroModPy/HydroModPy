@@ -11,7 +11,14 @@
     variable = "water_table_depth"
     time = "2002-10-15"
 
-The options of a figure are the arguments of its function in `hydromodpy.figures`.
+The options of a figure are the arguments of its function in `hydromodpy.figures`. The look they
+share is `[figures.style]`, the class `Style` of `figure_style.py`:
+
+    [figures.style]
+    print_dpi = 600
+
+    [figures.style.colours]
+    simulated = "#AA3377"
 """
 
 from __future__ import annotations
@@ -21,7 +28,8 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from hydromodpy.errors import HmpError
-from hydromodpy.options import FolderName, Options
+from hydromodpy.figure_style import OverviewFigures, Style
+from hydromodpy.options import FolderName, Options, expert
 
 
 class FiguresOptions(Options):
@@ -31,19 +39,24 @@ class FiguresOptions(Options):
         default_factory=dict,
         description="One table per file: `figure`, the name of the table when unset, and the "
         "arguments of this figure.",
+        examples=[{"hydrograph": {"scale": "log"}}],
     )
     formats: list[Literal["png", "svg", "pdf"]] = Field(
         default=["png"], min_length=1, description="Files written for each figure."
     )
-    on_error: Literal["warn", "raise"] = Field(
+    on_error: Literal["warn", "raise"] = expert(
         "warn",
         description="What a figure that cannot be drawn does. The run is complete in both cases.",
+    )
+    style: Style = expert(Style(), description="The look shared by every figure.")
+    overview: OverviewFigures = expert(
+        OverviewFigures(), description="What the figures of the overview of a site show."
     )
 
     @model_validator(mode="after")
     def _known_figures_and_options(self) -> FiguresOptions:
+        """Each table of draw names a figure there is and holds only options this figure takes."""
         if self.draw:
-            # matplotlib is read here only, so a project without figures opens faster
             from hydromodpy.figures.request import options_of
 
             for name, table in self.draw.items():

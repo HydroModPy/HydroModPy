@@ -27,7 +27,8 @@ from hydromodpy.solvers.modflow6 import rerun as rerun_file
 from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6 import run_modflow
 from hydromodpy.solvers.modflow6.initial_state import set_start_state
-from hydromodpy.solvers.modflow6.packages import BOUNDARY_PACKAGES, Options, assemble, write
+from hydromodpy.solvers.modflow6.options import Options
+from hydromodpy.solvers.modflow6.packages import BOUNDARY_PACKAGES, assemble, write
 from hydromodpy.store import mask_sentinels
 from hydromodpy.time import lengths
 

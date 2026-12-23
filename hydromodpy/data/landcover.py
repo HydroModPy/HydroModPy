@@ -28,7 +28,9 @@ from pydantic import Field, field_validator, model_validator
 from hydromodpy.call import Call, OutOfBounds, require_path
 from hydromodpy.errors import ConfigError, DataError, NotFoundError
 from hydromodpy.io import sha256_file
+from hydromodpy.options import Options, expert, needs_one, user
 from hydromodpy.terrain.dem import read_raster
+from hydromodpy.units import Length
 
 from . import cache, france, http
 from .lock import key_of, locked_of, reject_frozen
@@ -59,7 +61,8 @@ CCI_CURVE_NUMBERS: dict[int, tuple[int, int, int, int] | None] = {
     170: (46, 65, 76, 82), 180: (57, 72, 82, 86), 190: (70, 82, 88, 91), 200: (77, 86, 91, 94),
     201: (85, 90, 93, 94), 202: (77, 86, 91, 94), 210: None, 220: None,
 }  # fmt: skip
-"""ESA CCI class to its GCN250 curve numbers for soil groups A to D (AMC II, Ia = 0.2 S)."""
+"""ESA CCI class to its GCN250 curve numbers for soil groups A to D (AMC II, Ia = 0.2 S). The
+key `curve_number_table` names a CSV file that replaces it."""
 
 HYSOGS_CODES = {1: 0, 2: 1, 3: 2, 4: 3, 11: 3, 12: 3, 13: 3, 14: 3}
 """HYSOGs250m value to the column of a soil group. 11 to 14 are the dual groups, read as D."""
@@ -114,8 +117,13 @@ def coded(values: np.ndarray, nodata: Any) -> tuple[np.ndarray, list[str]]:
     return classes, [str(int(code)) for code in codes]
 
 
-def soil_groups(shape, transform, crs: str, *, hsg: str | None, hsg_path: Path | None):
-    """The column (0 for A to 3 for D) of each pixel of a grid, -1 where the group is unknown."""
+def soil_groups(
+    shape, transform, crs: str, *, hsg: str | None, hsg_path: Path | None, drained: bool = False
+):
+    """The column (0 for A to 3 for D) of each pixel of a grid, -1 where the group is unknown.
+
+    A dual group of HYSOGs (A/D to D/D) is D, or its first letter when the soils are `drained`.
+    """
     if hsg is not None:
         return np.full(shape, SOIL_GROUPS.index(hsg), dtype=np.int8)
     import rasterio
@@ -134,10 +142,50 @@ def soil_groups(shape, transform, crs: str, *, hsg: str | None, hsg_path: Path |
     table = np.full(256, -1, dtype=np.int8)
     for code, column in HYSOGS_CODES.items():
         table[code] = column
+    if drained:  # 11 to 14 are A/D, B/D, C/D and D/D, in the order of the four columns
+        table[[11, 12, 13, 14]] = [0, 1, 2, 3]
     return table[codes]
 
 
-def curve_number_grid(classes, labels, crosswalk, groups, *, section: str) -> np.ndarray:
+def curve_numbers_of(path: Path | None) -> dict[int, tuple[float, float, float, float] | None]:
+    """The curve number of each CCI class and soil group: the built-in table, or a CSV file.
+
+    The file holds the columns cci, A, B, C, D. It replaces the whole table. A row with four
+    empty cells gives a class no curve number, as water or snow.
+    """
+    if path is None:
+        return CCI_CURVE_NUMBERS
+    import pandas as pd
+
+    frame = pd.read_csv(path, comment="#")
+    columns = ["cci", *SOIL_GROUPS]
+    missing = [c for c in columns if c not in frame.columns]
+    if missing:
+        raise DataError(
+            f"the curve number table {path} lacks the columns {missing}: write {', '.join(columns)}",
+            code="E201",
+        )
+    frame = frame[columns].apply(pd.to_numeric, errors="coerce")
+    table: dict[int, tuple[float, float, float, float] | None] = {}
+    for cci, *numbers in frame.itertuples(index=False):
+        empty = all(math.isnan(n) for n in numbers)
+        if (
+            math.isnan(cci)
+            or int(cci) in table
+            or not (empty or all(0 < n <= 100 for n in numbers))
+        ):
+            raise DataError(
+                f"the curve number table {path} has a row that cannot be read (cci {cci}): one "
+                "row per class, four numbers above 0 up to 100, or four empty cells",
+                code="E201",
+            )
+        table[int(cci)] = None if empty else tuple(numbers)
+    return table
+
+
+def curve_number_grid(
+    classes, labels, crosswalk, groups, *, section: str, curve_numbers: dict = CCI_CURVE_NUMBERS
+) -> np.ndarray:
     """The curve number of each pixel, NODATA where its class or soil group gives none."""
     counts = np.bincount(classes[classes >= 0], minlength=len(labels))
     pivots = [pivot_of(label, crosswalk) for label in labels]
@@ -151,9 +199,18 @@ def curve_number_grid(classes, labels, crosswalk, groups, *, section: str) -> np
             f"{section} sends the classes {listed} of the area to no ESA CCI class: add each under classes",
             code="E209",
         )
+    absent = sorted(
+        {p for i, p in enumerate(pivots) if counts[i] > 0 and p != LEFT_OUT} - set(curve_numbers)
+    )
+    if absent:
+        raise DataError(
+            f"{section} sends classes of the area to the CCI classes {absent}, which the curve "
+            "number table lacks: add their rows, or change classes",
+            code="E209",
+        )
     table = np.full((len(labels) + 1, len(SOIL_GROUPS)), NODATA, dtype=np.float32)
     for i, pivot in enumerate(pivots):
-        rows = None if pivot in (None, LEFT_OUT) else CCI_CURVE_NUMBERS.get(pivot)
+        rows = None if pivot in (None, LEFT_OUT) else curve_numbers.get(pivot)
         if rows is not None:
             table[i, :] = rows
     grid = table[np.where(classes >= 0, classes, len(labels)), np.clip(groups, 0, None)]
@@ -166,11 +223,8 @@ def ratio_of(code: str, ratios: dict[str, float]) -> float | None:
     return ratios[max(keys, key=len)] if keys else None
 
 
-OCSGE_ORIGIN = "https://data.geopf.fr/telechargement/resource/OCSGE"
 SEALED_COVERS = ("CS1.1.1.1", "CS1.1.1.2")
 EDITIONS_TAG = "ocsge_editions"
-PIXEL_M = 10.0
-WORLDCOVER_ORIGIN = "https://esa-worldcover.s3.eu-central-1.amazonaws.com"
 WORLDCOVER_VERSIONS = {2020: "v100", 2021: "v200"}
 TILE_DEGREES = 3
 BUILT_UP_CLASS = 50
@@ -237,8 +291,9 @@ def department_archives(call: Call, bbox, year: int | None, variable: str, sourc
     folder = call.data_root / "ocsge"
     folder.mkdir(parents=True, exist_ok=True)
     archives, editions = [], []
+    server = http.network_of(call).addresses.geoplateforme_downloads
     for code in codes:
-        listing = http.get(call, f"{OCSGE_ORIGIN}?zone=D{code}").text
+        listing = http.get(call, f"{server}/resource/OCSGE?zone=D{code}").text
         name = ocsge_edition(listing, code, year)
         editions.append(name)
         archive = folder / f"{name}.7z"
@@ -251,22 +306,23 @@ def department_archives(call: Call, bbox, year: int | None, variable: str, sourc
                 )
                 http.download(
                     call,
-                    f"https://data.geopf.fr/telechargement/download/OCSGE/{name}/{name}.7z",
+                    f"{server}/download/OCSGE/{name}/{name}.7z",
                     archive,
                 )
         archives.append(archive)
     return archives, editions
 
 
-def ocsge_grid(bbox):
-    """The 10 m grid of `bbox` (EPSG:2154): its transform, height and width."""
+def ocsge_grid(bbox, pixel: float | None = None):
+    """The grid of `bbox` (EPSG:2154) at `pixel` metres: its transform, height and width."""
     from rasterio.transform import from_origin
 
-    xmin = np.floor(bbox[0] / PIXEL_M) * PIXEL_M
-    ymax = np.ceil(bbox[3] / PIXEL_M) * PIXEL_M
-    width = int(np.ceil((bbox[2] - xmin) / PIXEL_M))
-    height = int(np.ceil((ymax - bbox[1]) / PIXEL_M))
-    return from_origin(xmin, ymax, PIXEL_M, PIXEL_M), height, width
+    pixel = _OcsgePixel.model_fields["pixel"].default if pixel is None else pixel
+    xmin = np.floor(bbox[0] / pixel) * pixel
+    ymax = np.ceil(bbox[3] / pixel) * pixel
+    width = int(np.ceil((bbox[2] - xmin) / pixel))
+    height = int(np.ceil((ymax - bbox[1]) / pixel))
+    return from_origin(xmin, ymax, pixel, pixel), height, width
 
 
 def write_grid(target: Path, grid, transform, crs: str, tags: dict | None = None) -> Path:
@@ -285,11 +341,13 @@ def write_grid(target: Path, grid, transform, crs: str, tags: dict | None = None
     return target
 
 
-def burn_map(target: Path, bbox, shapes, *, fill: float, editions: list[str]) -> Path:
-    """Burn `(geometry, value)` pairs on the 10 m grid of `bbox` (EPSG:2154)."""
+def burn_map(
+    target: Path, bbox, shapes, *, fill: float, editions: list[str], pixel: float | None = None
+) -> Path:
+    """Burn `(geometry, value)` pairs on the grid of `bbox` (EPSG:2154) at `pixel` metres."""
     from rasterio.features import rasterize
 
-    transform, height, width = ocsge_grid(bbox)
+    transform, height, width = ocsge_grid(bbox, pixel)
     grid = np.full((height, width), fill, dtype="float32")
     shapes = list(shapes)
     if shapes:
@@ -312,10 +370,11 @@ def worldcover_tiles(bbox) -> list[str]:
     return names
 
 
-def worldcover_url(name: str, year: int) -> str:
-    """The URL of one WorldCover map tile of `year`."""
+def worldcover_url(name: str, year: int, server: str | None = None) -> str:
+    """The URL of one WorldCover map tile of `year` in the store `server`."""
+    server = http.ServiceAddresses().worldcover if server is None else server
     version = WORLDCOVER_VERSIONS[year]
-    return f"{WORLDCOVER_ORIGIN}/{version}/{year}/map/ESA_WorldCover_10m_{year}_{version}_{name}_Map.tif"
+    return f"{server}/{version}/{year}/map/ESA_WorldCover_10m_{year}_{version}_{name}_Map.tif"
 
 
 def worldcover_classes(call: Call, bbox, year: int):
@@ -325,15 +384,16 @@ def worldcover_classes(call: Call, bbox, year: int):
     from rasterio.merge import merge
 
     paths = []
+    server = http.network_of(call).addresses.worldcover
     for name in worldcover_tiles(bbox):
-        url = f"/vsicurl/{http.resolve(call, worldcover_url(name, year)).url}"
+        url = f"/vsicurl/{http.resolve(call, worldcover_url(name, year, server)).url}"
         try:
             paths.append(rasterio.open(url))
         except RasterioIOError as error:
             # the bucket answers 404 over open sea, where there is no tile: that one is skipped
             if "404" not in str(error):
                 raise DataError(
-                    f"WorldCover tile {name} of {WORLDCOVER_ORIGIN} could not be read: {error}. "
+                    f"WorldCover tile {name} of {server} could not be read: {error}. "
                     "A failed download is never an empty map: check the connection and try again",
                     code="E204",
                 ) from error
@@ -351,14 +411,35 @@ def worldcover_classes(call: Call, bbox, year: int):
     return classes[0], transform
 
 
-_CC_YEAR = Field(2021, description="Map read, 2020 (v100) or 2021 (v200).")
+_CC_YEAR = Field(2021, description="WorldCover map read, of 2020 (v100) or of 2021 (v200).")
+_OCSGE_YEAR = Field(
+    ge=2000,
+    le=2100,
+    examples=[2021],
+    description="The latest edition of the OCS GE up to this year is read.",
+)
+
+
+class _OcsgePixel(Options):
+    """Shared by the maps drawn from the OCS GE polygons."""
+
+    pixel: Length = expert(
+        10.0,
+        ge=1,
+        le=1000,
+        description="Pixel size of the map drawn from the OCS GE polygons. A smaller pixel keeps "
+        "narrow covers and takes more memory.",
+    )
 
 
 class MapFile(CrsOptions):
     """A raster of the user, read as it is."""
 
     source: Literal["file"] = "file"
-    path: Path = Field(description="Raster file. Relative to the project file, or data:<path>.")
+    path: Path = Field(
+        examples=["data:maps/cover.tif"],
+        description="Raster file, relative to the project file, or data:<path>.",
+    )
 
 
 class MapUrl(UrlOptions, CrsOptions):
@@ -371,34 +452,51 @@ class _FromCover(MaskedOptions, RefreshOptions):
     """What every source that builds the curve number from a land cover reads."""
 
     choices = ({"hsg": (), "hsg_path": ()},)
+    ties = (needs_one(None, "hsg", "hsg_path", why="the curve number needs a soil group"),)
 
-    hsg: Literal["A", "B", "C", "D"] | None = Field(
-        None, description="Soil group of the whole area, A to D."
-    )
-    hsg_path: Path | None = Field(
+    hsg: Literal["A", "B", "C", "D"] | None = user(
         None,
-        description="HYSOGs250m raster: codes 1-4 give A-D, 11-14 read as D, no-data as unknown.",
+        unset="hsg_path gives the groups",
+        examples=["C"],
+        description="Hydrologic soil group of the whole area, A (sandy) to D (clayey).",
     )
-    classes: dict[str, int] = Field(
+    hsg_path: Path | None = user(
+        None,
+        unset="hsg holds for the whole area",
+        examples=["data:soil/hysogs.tif"],
+        description="HYSOGs250m raster of soil groups: codes 1 to 4 are A to D, 11 to 14 the "
+        "dual groups, no-data unknown.",
+    )
+    dual_soil_groups: Literal["undrained", "drained"] = expert(
+        "undrained",
+        description="How a dual group of HYSOGs (A/D, B/D, C/D) is read: D in its natural wet "
+        "state, or A, B, C when these soils are drained.",
+    )
+    classes: dict[str, int] = expert(
         default_factory=dict,
-        description='Classes sent to another CCI class than the crosswalk, as { "30" = 11 }. 0 leaves a class out.',
+        examples=[{"30": 11}],
+        description="Classes of the land cover sent to another CCI class than the built-in "
+        "correspondence. 0 leaves a class out.",
+    )
+    curve_number_table: Path | None = expert(
+        None,
+        unset="the GCN250 table (Jaafar et al. 2019)",
+        examples=["data:soil/curve_numbers.csv"],
+        description="CSV file of curve numbers, columns cci, A, B, C, D, that replaces the whole "
+        "built-in table.",
     )
 
-    @field_validator("classes")
-    @classmethod
-    def _classes_point_to_the_pivot(cls, classes: dict[str, int]) -> dict[str, int]:
-        unknown = {k: v for k, v in classes.items() if v != LEFT_OUT and v not in CCI_CURVE_NUMBERS}
+    @model_validator(mode="after")
+    def _classes_point_to_the_pivot(self) -> _FromCover:
+        """classes sends a code to 0 or to an ESA CCI class of the curve number table."""
+        if self.curve_number_table is not None:
+            return self  # the classes are those of the file, checked when the map is built
+        unknown = {
+            k: v for k, v in self.classes.items() if v != LEFT_OUT and v not in CCI_CURVE_NUMBERS
+        }
         if unknown:
             raise ValueError(
                 f"classes sends {unknown} to no ESA CCI class: write a CCI code, or 0 to leave it out"
-            )
-        return classes
-
-    @model_validator(mode="after")
-    def _one_soil_group(self) -> _FromCover:
-        if self.hsg is None and self.hsg_path is None:
-            raise ValueError(
-                f"the curve number needs a soil group: write hsg ({chr(44).join(SOIL_GROUPS)}) or hsg_path"
             )
         return self
 
@@ -407,9 +505,13 @@ class CurveNumberLandCover(_FromCover, CrsOptions):
     """A land cover raster of the user, read through its legend `nomenclature`."""
 
     source: Literal["land_cover"] = "land_cover"
-    path: Path = Field(description="Land cover raster, one class code per pixel.")
+    path: Path = Field(
+        examples=["data:maps/land_cover.tif"],
+        description="Land cover raster, one class code per pixel.",
+    )
     nomenclature: Literal["cci", "worldcover", "clc", "custom"] = Field(
-        description="Legend of the raster. custom: classes maps every class."
+        examples=["clc"],
+        description="Legend of the raster. With custom, classes maps every class.",
     )
 
 
@@ -420,11 +522,11 @@ class CurveNumberWorldcover(_FromCover):
     year: Literal[2020, 2021] = _CC_YEAR
 
 
-class CurveNumberOcsge(_FromCover):
-    """OCS GE of the IGN, its covers sent to the ESA CCI pivot, 10 m, France."""
+class CurveNumberOcsge(_FromCover, _OcsgePixel):
+    """OCS GE of the IGN, its covers sent to the ESA CCI pivot, France."""
 
     source: Literal["ocsge"] = "ocsge"
-    year: int = Field(ge=2000, le=2100, description="Latest edition read, up to this year.")
+    year: int = _OCSGE_YEAR
 
 
 class CurveNumberData(DataSection):
@@ -436,14 +538,19 @@ class CurveNumberData(DataSection):
             MapFile | MapUrl | CurveNumberLandCover | CurveNumberWorldcover | CurveNumberOcsge,
             Field(discriminator="source"),
         ]
-    ] = Field(min_length=1, max_length=1, description="Exactly one curve number source.")
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "worldcover", "hsg": "C"}]],
+        description="The one source of the curve number map.",
+    )
 
 
-class ImperviousOcsge(MaskedOptions, RefreshOptions):
-    """OCS GE of the IGN, its sealed covers rasterized at 10 m."""
+class ImperviousOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
+    """OCS GE of the IGN, its sealed covers drawn on a grid."""
 
     source: Literal["ocsge"] = "ocsge"
-    year: int = Field(ge=2000, le=2100, description="Latest edition read, up to this year.")
+    year: int = _OCSGE_YEAR
 
 
 class ImperviousWorldcover(MaskedOptions, RefreshOptions):
@@ -461,19 +568,25 @@ class ImperviousData(DataSection):
         Annotated[
             MapFile | MapUrl | ImperviousOcsge | ImperviousWorldcover, Field(discriminator="source")
         ]
-    ] = Field(min_length=1, max_length=1, description="Exactly one source of the sealed share.")
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "worldcover"}]],
+        description="The one source of the sealed share map.",
+    )
 
 
 COVER_KEY = re.compile(r"^CS(\d+(\.\d+)*)?$")
 
 
-class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions):
-    """OCS GE of the IGN, each cover given the ratio the section writes for it, 10 m."""
+class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
+    """OCS GE of the IGN, each cover given the ratio the section writes for it."""
 
     source: Literal["ocsge"] = "ocsge"
-    year: int = Field(ge=2000, le=2100, description="Latest edition read, up to this year.")
+    year: int = _OCSGE_YEAR
     ratios: dict[str, float] = Field(
         min_length=1,
+        examples=[{"CS2": 0.9, "CS1": 0.3}],
         description="Ratio, 0 to 1, of each OCS GE cover by its code or the start of one. The "
         'longest key that starts a code wins, "CS" gives every cover left.',
     )
@@ -481,6 +594,7 @@ class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions):
     @field_validator("ratios")
     @classmethod
     def _ratios_name_covers_between_0_and_1(cls, ratios: dict[str, float]) -> dict[str, float]:
+        """ratios names OCS GE covers, never a sealed one, each with a share from 0 to 1."""
         bad = [k for k in ratios if not COVER_KEY.match(k)]
         if bad:
             raise ValueError(
@@ -503,7 +617,12 @@ class InfiltrationRatioData(DataSection):
     variable: ClassVar[str] = "infiltration_ratio"
     sources: list[
         Annotated[MapFile | MapUrl | InfiltrationRatioOcsge, Field(discriminator="source")]
-    ] = Field(min_length=1, max_length=1, description="Exactly one source of the ratio.")
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "ocsge", "year": 2021, "ratios": {"CS": 0.8}}]],
+        description="The one source of the infiltration ratio map.",
+    )
 
 
 def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
@@ -545,6 +664,25 @@ def _digest(*parts: Any, hsg_path: Path | None = None) -> str:
         stamp = (str(hsg_path), stat.st_size, int(stat.st_mtime))
     text = json.dumps([*(repr(p) for p in parts), stamp], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def _changed(spec: Any, *keys: str) -> list:
+    """The keys of an entry that are not at their default. They go in the name of a built map."""
+    fields = type(spec).model_fields
+    return [
+        (key, getattr(spec, key))
+        for key in keys
+        if getattr(spec, key) != fields[key].get_default(call_default_factory=True)
+    ]
+
+
+def _cover_digest(spec: Any, call: Call, *parts: Any) -> str:
+    """The digest of a curve number map: its cover `parts`, its soil groups and its table."""
+    table = spec.curve_number_table
+    extra = _changed(spec, "dual_soil_groups")
+    if table is not None:
+        extra.append(("curve_number_table", sha256_file(table)))
+    return _digest(*parts, spec.hsg, spec.classes, *extra, hsg_path=_hsg_path(spec, call))
 
 
 def _answer(variable: str, name: str, target: Path, call: Call, build, force: bool) -> Loaded:
@@ -632,14 +770,23 @@ def _curve_map(
     hsg_path = _hsg_path(spec, call)
 
     def build(path: Path) -> None:
+        curve_numbers = curve_numbers_of(spec.curve_number_table)
         classes, labels, transform, crs, extra = covers()
-        groups = soil_groups(classes.shape, transform, crs, hsg=spec.hsg, hsg_path=hsg_path)
+        groups = soil_groups(
+            classes.shape,
+            transform,
+            crs,
+            hsg=spec.hsg,
+            hsg_path=hsg_path,
+            drained=spec.dual_soil_groups == "drained",
+        )
         grid = curve_number_grid(
             classes,
             labels,
             crosswalk_of(legend, spec.classes),
             groups,
             section="[data.curve_number]",
+            curve_numbers=curve_numbers,
         )
         write_grid(path, grid, transform, crs, {**(tags or {}), **extra})
 
@@ -658,15 +805,7 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
     if not path.is_file():
         raise NotFoundError(f"[data.curve_number] path {path} is not a file. Fix path", code="E211")
     # the bytes of the cover, not its name: an edited raster gives a new map
-    digest = _digest(
-        bbox,
-        sha256_file(path),
-        spec.crs,
-        spec.nomenclature,
-        spec.hsg,
-        spec.classes,
-        hsg_path=_hsg_path(spec, call),
-    )
+    digest = _cover_digest(spec, call, bbox, sha256_file(path), spec.crs, spec.nomenclature)
     target = request.folder / f"curve_number_land_cover_{digest}.tif"
 
     def covers():
@@ -686,7 +825,7 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
 def curve_number_worldcover(spec: CurveNumberWorldcover, request: Request, call: Call) -> Loaded:
     """The curve number of ESA WorldCover over the box of the request."""
     bbox = _box(request, "EPSG:4326")
-    digest = _digest(bbox, spec.year, spec.hsg, spec.classes, hsg_path=_hsg_path(spec, call))
+    digest = _cover_digest(spec, call, bbox, spec.year)
     target = request.folder / f"curve_number_worldcover_{spec.year}_{digest}.tif"
 
     def covers():
@@ -704,7 +843,7 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
     from rasterio.features import rasterize
 
     bbox = _box(request, "EPSG:2154")
-    digest = _digest(bbox, spec.year, spec.hsg, spec.classes, hsg_path=_hsg_path(spec, call))
+    digest = _cover_digest(spec, call, bbox, spec.year, *_changed(spec, "pixel"))
     target = request.folder / f"curve_number_ocsge_{spec.year}_{digest}.tif"
     editions: list[str] = []
 
@@ -714,7 +853,7 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
         frame = pd.concat([cover_polygons(a, bbox) for a in archives])
         labels = sorted({str(c) for c in frame["code_cs"]})
         index = {label: i for i, label in enumerate(labels)}
-        transform, height, width = ocsge_grid(bbox)
+        transform, height, width = ocsge_grid(bbox, spec.pixel)
         classes = np.full((height, width), -1, dtype=np.int64)
         if not frame.empty:
             classes = rasterize(
@@ -732,12 +871,14 @@ def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loa
     import pandas as pd
 
     bbox = _box(request, "EPSG:2154")
-    target = request.folder / f"impervious_ocsge_{spec.year}_{_digest(bbox, spec.year)}.tif"
+    digest = _digest(bbox, spec.year, *_changed(spec, "pixel"))
+    target = request.folder / f"impervious_ocsge_{spec.year}_{digest}.tif"
 
     def build(path: Path) -> None:
         archives, editions = department_archives(call, bbox, spec.year, "impervious", "ocsge")
         sealed = pd.concat([cover_polygons(a, bbox, SEALED_COVERS) for a in archives])
-        burn_map(path, bbox, ((g, 1.0) for g in sealed.geometry), fill=0.0, editions=editions)
+        shapes = ((g, 1.0) for g in sealed.geometry)
+        burn_map(path, bbox, shapes, pixel=spec.pixel, fill=0.0, editions=editions)
 
     return _answer("impervious", "ocsge", target, call, build, spec.refresh)
 
@@ -762,7 +903,8 @@ def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, cal
     import pandas as pd
 
     bbox = _box(request, "EPSG:2154")
-    digest = _digest(bbox, spec.year, json.dumps(spec.ratios, sort_keys=True))
+    ratios = json.dumps(spec.ratios, sort_keys=True)
+    digest = _digest(bbox, spec.year, ratios, *_changed(spec, "pixel"))
     target = request.folder / f"infiltration_ratio_ocsge_{spec.year}_{digest}.tif"
 
     def build(path: Path) -> None:
@@ -785,6 +927,7 @@ def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, cal
             path,
             bbox,
             zip(covers.geometry, values.astype(float), strict=True),
+            pixel=spec.pixel,
             fill=-1.0,
             editions=editions,
         )

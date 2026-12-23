@@ -20,6 +20,7 @@ from pydantic import Field, model_validator
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, NotFoundError
 from hydromodpy.io import sha256_file
+from hydromodpy.options import expert, user
 from hydromodpy.terrain.dem import read_raster
 from hydromodpy.units import to_si
 
@@ -44,7 +45,8 @@ class _RasterFile(CrsOptions):
 
     source: Literal["file"] = "file"
     path: Path = Field(
-        description="Raster file (GeoTIFF, ASC). Relative to the project file, or data:<path>."
+        examples=["data:soil/capacity.tif"],
+        description="Raster file (GeoTIFF, ASC), relative to the project file, or data:<path>.",
     )
 
 
@@ -90,13 +92,26 @@ def first_file(folder: Path, extensions: Sequence[str], variable: str) -> Path:
 
 
 def cached_row(
-    call: Call, variable: str, name: str, bbox: tuple, *, refresh: bool
+    call: Call,
+    variable: str,
+    name: str,
+    bbox: tuple,
+    *,
+    refresh: bool,
+    product_version: str | None = None,
 ) -> cache.Row | None:
     """The cache row of `<variable>/<name>` that covers the box and still holds its bytes."""
     if refresh:
         return None
     locked = locked_of(call)
-    row = cache.find(cache.scan(call.data_root), variable, name, bbox=bbox, locked=locked)
+    row = cache.find(
+        cache.scan(call.data_root),
+        variable,
+        name,
+        bbox=bbox,
+        product_version=product_version,
+        locked=locked,
+    )
     return _current_row(row, locked, key_of(variable, name, None))
 
 
@@ -161,7 +176,12 @@ class SoilCapacityData(DataSection):
 
     variable: ClassVar[str] = "soil_capacity"
     sources: list[Annotated[SoilCapacityFile | SoilCapacityUrl, Field(discriminator="source")]] = (
-        Field(min_length=1, max_length=1, description="Exactly one soil capacity raster.")
+        Field(
+            min_length=1,
+            max_length=1,
+            examples=[[{"source": "file", "path": "data:soil/capacity.tif"}]],
+            description="The one raster of the soil available water capacity.",
+        )
     )
 
 
@@ -170,19 +190,43 @@ class MapEntry(CrsOptions):
 
     choices = ({"path": (), "url": ("sha256", "license")},)
 
-    path: Path | None = Field(
+    path: Path | None = user(
         None,
-        description="Raster file (GeoTIFF, ASC). Relative to the project file, or data:<path>.",
+        unset="the url is read",
+        examples=["data:maps/k.tif"],
+        description="Raster file (GeoTIFF, ASC), relative to the project file, or data:<path>.",
     )
-    url: str | None = Field(None, description="Remote URL of the raster, downloaded into cache.")
-    sha256: str | None = Field(
-        None, pattern=r"^[0-9a-fA-F]{64}$", description="SHA-256 digest pinning the URL."
+    url: str | None = user(
+        None,
+        unset="the path is read",
+        examples=["https://example.org/k.tif"],
+        description="Remote address of the raster, downloaded once into the data cache.",
     )
-    license: str | None = Field(None, description="SPDX licence token for a URL download.")
-    unit: str | None = Field(
-        None, description="Unit of the raster values, converted to SI at load."
+    sha256: str | None = expert(
+        None,
+        pattern=r"^[0-9a-fA-F]{64}$",
+        unset="not checked",
+        examples=["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"],
+        description="SHA-256 digest of the file, 64 hex digits. A download that differs is refused.",
     )
-    nodata: float | None = Field(None, description="No-data sentinel when the file declares none.")
+    license: str | None = expert(
+        None,
+        unset="undetermined",
+        examples=["CC-BY-4.0"],
+        description="Licence of a downloaded file, written beside it in the data cache.",
+    )
+    unit: str | None = user(
+        None,
+        unset="the values are taken as they are",
+        examples=["m/day"],
+        description="Unit of the raster values, converted to SI when the map is loaded.",
+    )
+    nodata: float | None = user(
+        None,
+        unset="the code written in the file",
+        examples=[-9999.0],
+        description="Value that marks a missing cell when the file declares none.",
+    )
 
     @classmethod
     def expand(cls, value: Any) -> Any:
@@ -207,6 +251,7 @@ class MapEntry(CrsOptions):
 
     @model_validator(mode="after")
     def _complete(self) -> MapEntry:
+        """A map has a path or a url, a url is https or pinned, and unit is a known unit."""
         if self.path is None and self.url is None:
             raise ValueError("write path or url for a map")
         if self.url is not None:

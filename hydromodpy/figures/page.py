@@ -17,8 +17,7 @@ from matplotlib.figure import Figure
 
 from hydromodpy.io import atomic_write_text
 
-SCREEN_DPI = 150
-"""Resolution of a figure in a page. The file of a figure for print is `request.write`."""
+from .theme import style_of
 
 STYLE = """
 body { font: 15px/1.5 sans-serif; color: #222; max-width: 60rem; margin: 2rem auto; padding: 0 1rem }
@@ -51,7 +50,7 @@ def write_page(path: Path, title: str, sections: Iterable[tuple[str, Iterable[An
 def _html(part: Part) -> str:
     if isinstance(part, Figure):
         held = io.BytesIO()
-        part.savefig(held, dpi=SCREEN_DPI, format="png")
+        part.savefig(held, dpi=style_of(part).screen_dpi, format="png")
         image = base64.b64encode(held.getvalue()).decode("ascii")
         return f'<figure><img alt="" src="data:image/png;base64,{image}"></figure>'
     if isinstance(part, pd.DataFrame):

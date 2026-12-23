@@ -20,7 +20,7 @@ import pytest
 from hydromodpy.errors import DisplayError
 from hydromodpy.figures import interactive, theme
 from hydromodpy.figures.animations import animation
-from hydromodpy.figures.interactive import MAX_CELLS, refuse_too_large
+from hydromodpy.figures.interactive import refuse_too_large
 from hydromodpy.figures.request import write
 from hydromodpy.figures.timeseries import middle_of, series, series_table
 from hydromodpy.grid import Grid
@@ -108,7 +108,7 @@ def test_a_dry_cell_says_dry_in_the_hover(scratch_dir: Path):
     coloured, dry = fig.data
     assert (len(coloured.i), len(dry.i)) == (15 * 2, 2)
     assert list(dry.i) == [0, 0] and dry.intensity is None
-    assert dry.color == theme.COLOURS["no_data"]
+    assert dry.color == theme.Style().colours.no_data
 
 
 def test_the_interactive_map_uses_the_shown_unit_and_scale(run: Run):
@@ -179,9 +179,9 @@ def test_map_3d_refuses_a_field_without_layers(run: Run):
 
 
 def test_a_mesh_too_large_for_a_browser_is_refused():
-    refuse_too_large(MAX_CELLS)
-    with pytest.raises(DisplayError, match=f"{MAX_CELLS + 1:,} cells") as refused:
-        refuse_too_large(MAX_CELLS + 1)
+    refuse_too_large(100_000)
+    with pytest.raises(DisplayError, match="100,001 cells") as refused:
+        refuse_too_large(100_001)
     assert refused.value.code == "E700"
     assert "figures.map" in refused.value.message
 

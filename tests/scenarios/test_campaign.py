@@ -30,10 +30,10 @@ from hydromodpy.campaign import cluster
 from hydromodpy.campaign.run import last_word, run, run_project, words_of
 from hydromodpy.campaign.sites import read, read_results
 from hydromodpy.cli.main import main
-from hydromodpy.config.load import load
+from hydromodpy.config.load import load, read_assignments
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.runs.run import open
-from tests.small_project import TEXT, small_file
+from tests.small_project import TEXT, small_file, write_record
 
 PROJECT = """\
 [run]
@@ -216,6 +216,40 @@ def test_a_project_with_a_design_samples_its_parameters(scratch):
     assert (result["status"] == "completed").all()
     ks = sorted(result["model.K"])
     assert 1e-5 <= ks[0] < ks[1] <= 1e-3  # two points in the bounds, the log design spreads them
+
+
+def test_the_windows_of_sites_score_each_run_again_without_solving(scratch):
+    days = pd.date_range("2001-01-01", "2001-12-31")
+    gauge = pd.Series(0.002 + 0.001 * np.sin(days.dayofyear / 58), days)
+    loaded = write_record(scratch, "discharge", "m3/s", {"Q": (150, 150, gauge)})
+    text = PROJECT.replace(
+        'name = "campaign"',
+        'name = "campaign"\nstart = 2001-01-01\nend = 2001-12-31\nstep = "1 month"',
+    )
+    write_project(scratch, text)
+    write_sites(scratch, {"a": "1e-4 m/s"})
+    keys = read_assignments([loaded, 'sites.table="sites.csv"'])
+    call = Call.local(scratch)
+    plain = run_project(load(scratch / "project.toml", set=keys), call)
+    assert not [name for name in plain.columns if name.endswith("_summer")]
+
+    windows = [{"name": "summer", "months": [6, 7, 8, 9], "metrics": ["nse", "kge", "rmse"]}]
+    project = load(scratch / "project.toml", set=keys | {"sites.windows": windows})
+    scored = run_project(project, call)
+    assert not (scratch / "runs" / "a_v2").exists()  # the sealed run is read again
+    done = open(scratch / "runs" / "a")
+    assert scored.loc[0, "discharge_nse_summer"] == pytest.approx(
+        done.score("discharge", "nse", "Q", months=[6, 7, 8, 9])
+    )
+    assert np.isfinite(
+        scored.loc[0, ["discharge_kge_summer", "discharge_rmse_summer"]].astype(float)
+    ).all()
+    assert "discharge_nse_summer" in pd.read_parquet(scratch / "campaigns" / "campaign.parquet")
+
+    late = [{"name": "later", "start": "2005-01-01"}]
+    project = load(scratch / "project.toml", set=keys | {"sites.windows": late})
+    with pytest.raises(ConfigError, match="E101.*the window later has no day in the run a"):
+        run_project(project, call)
 
 
 def test_the_slurm_array_plays_one_case_per_task_and_collects_the_table(scratch):

@@ -6,7 +6,8 @@ a conductivity between 1e-7 and 1e-3 m/s is four decades wide and each decade co
 parameter in the order of `Space.names`; the model only sees values in SI.
 
 The prior says where the first points are drawn, on the scale of the search: evenly between the
-bounds (`uniform`), or around their middle (`normal`, whose bounds are at three standard deviations).
+bounds (`uniform`), or around their middle (`normal`, whose bounds are at `deviations` standard
+deviations, three by default).
 """
 
 from __future__ import annotations
@@ -19,9 +20,6 @@ from typing import Literal
 import numpy as np
 
 from hydromodpy.errors import ConfigError
-
-NORMAL_HALF_WIDTH = 3.0
-"""Standard deviations between the middle of a normal prior and its bounds: 99.7 % is inside."""
 
 SAME_VALUE_DIGITS = 12
 """Two values that agree on these digits are one value: the text of a TOML loses the last ones."""
@@ -37,6 +35,7 @@ class Parameter:
     prior: Literal["uniform", "normal"] = "uniform"
     start: float | None = None  # first value a local method tries, the middle when None
     unit: str = ""
+    deviations: float = 3.0  # standard deviations of a normal prior from its middle to a bound
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low < self.high):
@@ -125,8 +124,9 @@ class Space:
             if parameter.prior == "normal":
                 from scipy.stats import truncnorm
 
-                deviations = truncnorm.ppf(unit[:, k], -NORMAL_HALF_WIDTH, NORMAL_HALF_WIDTH)
-                middle, spread = 0.5 * (self.low + self.high), self.width / 2 / NORMAL_HALF_WIDTH
+                sigmas = parameter.deviations
+                deviations = truncnorm.ppf(unit[:, k], -sigmas, sigmas)
+                middle, spread = 0.5 * (self.low + self.high), self.width / 2 / sigmas
                 out[:, k] = middle[k] + deviations * spread[k]
         return out
 
@@ -137,8 +137,8 @@ class Space:
             if parameter.prior == "normal":
                 from scipy.stats import truncnorm
 
-                deviation = (2.0 * out[k] - 1.0) * NORMAL_HALF_WIDTH
-                out[k] = truncnorm.cdf(deviation, -NORMAL_HALF_WIDTH, NORMAL_HALF_WIDTH)
+                sigmas = parameter.deviations
+                out[k] = truncnorm.cdf((2.0 * out[k] - 1.0) * sigmas, -sigmas, sigmas)
         return out
 
     def log_prior(self, point: np.ndarray) -> float:
@@ -147,7 +147,8 @@ class Space:
         if not self.holds(point):
             return -math.inf
         normal = np.array([p.prior == "normal" for p in self.parameters.values()])
-        spread = self.width / 2 / NORMAL_HALF_WIDTH
+        sigmas = np.array([p.deviations for p in self.parameters.values()])
+        spread = self.width / 2 / sigmas
         deviations = (point - 0.5 * (self.low + self.high)) / spread
         return float(-0.5 * np.sum(deviations[normal] ** 2))
 

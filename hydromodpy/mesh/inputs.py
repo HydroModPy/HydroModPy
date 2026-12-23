@@ -1,4 +1,4 @@
-"""The vocabulary the mesh modules share: constants, data classes and the size at a point.
+"""The vocabulary the mesh modules share: names, data classes and the size at a point.
 
 The planner, the line work, the size field and the engines all read these names, so they
 sit below them. `MeshInputs` is what the pipeline hands to the planner, `MeshPlan` what an
@@ -21,7 +21,6 @@ FAMILY_NAMES = ("rivers", "geology", "lakes", "barriers", "watershed_boundary")
 
 GRADED = frozenset({"triangle", "voronoi"})  # engines that grade their cells on a size field
 LUMPED = frozenset({"catchment"})  # engine that meshes the catchment as one cell
-MAP_GRID_M = 1.0e-3  # grid on which the contacts of a vector geology map are noded, in m
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,8 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model.streams import ReachNetwork, diversion_records, resolve_network
 from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.solvers.modflow6.lakes import write_lakes
-from hydromodpy.solvers.modflow6.packages import Options, write_transfers
+from hydromodpy.solvers.modflow6.options import Options
+from hydromodpy.solvers.modflow6.packages import write_transfers
 from hydromodpy.solvers.modflow6.streams import sfr_diversion_rows, sfr_period_rows, write_streams
 from hydromodpy.time import TimeAxis
 from tests.small_lakes_and_streams import (

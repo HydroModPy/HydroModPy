@@ -304,7 +304,7 @@ KERNEL_ROWS = [
         "burn-in as long as the chain",
         lambda: search(bowl, TWO, method="da_mh_gp", chain_length=20, burn_in=20),
         "E602",
-        "burn_in 20 leaves nothing of a chain of 20 states",
+        "burn_in < chain_length, the burn-in has to leave states of the chain",
     ),
     (
         "points pushed apart in one dimension",

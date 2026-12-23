@@ -23,7 +23,7 @@ from hydromodpy.grid import Grid, cell_polygons
 from hydromodpy.model import Model
 from hydromodpy.runs.run import Run
 
-from .theme import COLOURS, LINE, PAPER, scale_bar
+from .theme import Style, scale_bar, style_of
 from .zones import zone_cells, zone_of
 
 
@@ -126,9 +126,25 @@ def _stations(run: Run) -> Any:
 
 # -- what is drawn ----------------------------------------------------------------------------
 
-SUN_AZIMUTH, SUN_ALTITUDE = 315.0, 45.0  # degrees, the north-west light of topographic maps
-RELIEF_PIXELS = 600  # pixels of the shade along the longest side of the map
-RELIEF_EXAGGERATION = 3.0  # the relief of a lowland catchment is flat, so its slopes are raised
+
+def shade_of(
+    altitude: np.ndarray, dx: float, dy: float, style: Style, *, grey: bool = False
+) -> np.ndarray:
+    """The hillshade of a raster of altitudes: grey levels, or black and white over colours.
+
+    The second is (rows, columns, 4): black on the slopes turned away from the sun, white on the
+    others, more opaque as the slope is steeper, so a flat ground keeps its colour.
+    """
+    light = LightSource(style.sun_azimuth, style.sun_altitude).hillshade(
+        altitude, vert_exag=style.relief_exaggeration, dx=dx, dy=dy
+    )
+    if grey:
+        return light
+    flat = np.sin(np.radians(style.sun_altitude))
+    shade = np.zeros((*light.shape, 4))
+    shade[..., :3] = (light > flat)[..., None]
+    shade[..., 3] = np.nan_to_num(np.clip(np.abs(light - flat), 0, style.relief_opacity))
+    return shade
 
 
 def relief(ax: Axes, back: Backdrop) -> None:
@@ -139,21 +155,16 @@ def relief(ax: Axes, back: Backdrop) -> None:
     """
     from scipy.interpolate import griddata
 
+    style = style_of(ax)
     keep = back.active & np.isfinite(back.ground)
     points = back.grid.centres[keep]
     if len(points) < 16 or np.ptp(points, axis=0).min() == 0:
         return  # one row of cells has no relief to shade
     low, high = points.min(axis=0), points.max(axis=0)
-    step = (high - low).max() / RELIEF_PIXELS
+    step = (high - low).max() / style.relief_pixels
     x, y = np.arange(low[0], high[0], step), np.arange(low[1], high[1], step)
     altitude = griddata(points, back.ground[keep], tuple(np.meshgrid(x, y)), method="linear")
-    light = LightSource(SUN_AZIMUTH, SUN_ALTITUDE).hillshade(
-        altitude, vert_exag=RELIEF_EXAGGERATION, dx=step, dy=step
-    )
-    flat = np.sin(np.radians(SUN_ALTITUDE))
-    shade = np.zeros((*light.shape, 4))
-    shade[..., :3] = (light > flat)[..., None]
-    shade[..., 3] = np.nan_to_num(np.clip(np.abs(light - flat), 0, 0.45))
+    shade = shade_of(altitude, step, step, style)
     ax.imshow(
         shade, extent=(x[0], x[-1], y[0], y[-1]), origin="lower", interpolation="bilinear", zorder=2
     )
@@ -164,65 +175,82 @@ def mesh(ax: Axes, back: Backdrop) -> None:
     rings = [back.grid.vertices[c[c >= 0]] for c in back.grid.cells[back.active]]
     ax.add_collection(
         PolyCollection(
-            rings, facecolor="none", edgecolor="black", linewidth=0.15, alpha=0.5, zorder=4
+            rings,
+            facecolor="none",
+            edgecolor=style_of(ax).colours.ink,
+            linewidth=0.15,
+            alpha=0.5,
+            zorder=4,
         )
     )
 
 
 def outline(ax: Axes, back: Backdrop) -> None:
     """The limit of the catchment."""
-    lines_on(ax, back.outline.boundary, COLOURS["outline"], 2.5 * LINE)
+    style = style_of(ax)
+    lines_on(ax, back.outline.boundary, style.colours.outline, 2.5 * style.line_width)
 
 
 def streams(ax: Axes, back: Backdrop) -> None:
     """The mapped streams, on a white edge that keeps them apart from the colours below."""
-    lines_on(ax, back.streams.geometry.union_all(), COLOURS["streams"], 1.6 * LINE, halo=True)
+    style = style_of(ax)
+    width = 1.6 * style.line_width
+    lines_on(ax, back.streams.geometry.union_all(), style.colours.streams, width, halo=True)
 
 
 def outlet(ax: Axes, back: Backdrop) -> None:
     """The outlet of the catchment."""
-    ax.plot(*back.outlet, "v", color=COLOURS["outlet"], markersize=5, markeredgecolor="black",
-            markeredgewidth=LINE, zorder=12)  # fmt: skip
+    style = style_of(ax)
+    ax.plot(*back.outlet, "v", color=style.colours.outlet, markersize=5,
+            markeredgecolor=style.colours.ink, markeredgewidth=style.line_width, zorder=12)  # fmt: skip
 
 
 def stations(ax: Axes, back: Backdrop) -> None:
     """The gauges and the followed points, with their names."""
+    style = style_of(ax)
+    halo = [withStroke(linewidth=2, foreground=style.colours.paper)]
     for name, x, y in back.stations.itertuples(index=False):
-        ax.plot(x, y, "o", color=COLOURS["station"], markersize=4, markeredgecolor="black",
-                markeredgewidth=LINE, zorder=12)  # fmt: skip
-        ax.annotate(str(name), (x, y), (3, 3), textcoords="offset points", fontsize=6, zorder=13,
-                    path_effects=[withStroke(linewidth=2, foreground=PAPER)])  # fmt: skip
+        ax.plot(x, y, "o", color=style.colours.station, markersize=4,
+                markeredgecolor=style.colours.ink, markeredgewidth=style.line_width, zorder=12)  # fmt: skip
+        ax.annotate(str(name), (x, y), (3, 3), textcoords="offset points",
+                    fontsize=style.name_size, zorder=13, path_effects=halo)  # fmt: skip
 
 
 def wells(ax: Axes, back: Backdrop) -> None:
     """The cells a well pumps or injects in."""
-    ax.plot(*back.grid.centres[back.wells].T, "s", color=COLOURS["well"], markersize=4,
-            markeredgecolor="black", markeredgewidth=LINE, zorder=12)  # fmt: skip
+    style = style_of(ax)
+    ax.plot(*back.grid.centres[back.wells].T, "s", color=style.colours.well, markersize=4,
+            markeredgecolor=style.colours.ink, markeredgewidth=style.line_width, zorder=12)  # fmt: skip
 
 
 def lakes(ax: Axes, back: Backdrop) -> None:
     """The cells of the lakes."""
-    _cells(ax, back, back.lakes, COLOURS["lake"])
+    _cells(ax, back, back.lakes, style_of(ax).colours.lake)
 
 
 def barriers(ax: Axes, back: Backdrop) -> None:
     """The mesh edges the walls follow."""
     ax.add_collection(
         LineCollection(
-            back.grid.vertices[back.barriers], color=COLOURS["barrier"], linewidth=1.5, zorder=8
+            back.grid.vertices[back.barriers],
+            color=style_of(ax).colours.barrier,
+            linewidth=1.5,
+            zorder=8,
         )
     )
 
 
 def seepage(ax: Axes, back: Backdrop) -> None:
-    """The cells where the water table reaches the ground, in black."""
-    _cells(ax, back, back.seepage, "black")
+    """The cells where the water table reaches the ground, in black by default."""
+    _cells(ax, back, back.seepage, style_of(ax).colours.seepage_cells)
 
 
 def paths(ax: Axes, back: Backdrop) -> None:
     """The paths of the particles."""
     ax.add_collection(
-        LineCollection(back.paths, color=COLOURS["pathline"], linewidth=0.3, alpha=0.7, zorder=6)
+        LineCollection(
+            back.paths, color=style_of(ax).colours.pathline, linewidth=0.3, alpha=0.7, zorder=6
+        )
     )
 
 
@@ -236,7 +264,8 @@ def lines_on(ax: Axes, geometry: Any, colour: str, width: float, *, halo: bool =
     import shapely
 
     parts = [shapely.get_coordinates(p) for p in shapely.get_parts(geometry)]
-    effects = [withStroke(linewidth=2.2 * width, foreground=PAPER)] if halo else None
+    paper = style_of(ax).colours.paper
+    effects = [withStroke(linewidth=2.2 * width, foreground=paper)] if halo else None
     ax.add_collection(
         LineCollection(parts, color=colour, linewidth=width, zorder=9, path_effects=effects)
     )

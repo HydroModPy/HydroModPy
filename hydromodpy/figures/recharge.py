@@ -173,26 +173,28 @@ def water_balance_loop_table(run: Run) -> pd.DataFrame:
 # -- the figures ------------------------------------------------------------------------------
 
 
-def recharge_estimates(run: Run, *, width: theme.Width = "medium") -> Figure:
+def recharge_estimates(
+    run: Run, *, width: theme.Width = "medium", style: theme.Look = theme.Style()
+) -> Figure:
     """The yearly recharge of each method: its mean and its range over the years, in mm/year.
 
     One slot per method (per piezometer for the water-table fluctuation), the run last. A method
     that gives an effective rainfall rather than a recharge is marked as such.
     """
     table = recharge_estimates_table(run)
-    fig, axes = theme.new_figure(width, 0.62)
+    fig, axes = theme.new_figure(width, 0.62, style=style)
     ax = axes[0, 0]
     labels = []
     for x, row in enumerate(table.itertuples()):
-        colour = theme.COLOURS["simulated"] if row.method == RUN else theme.COLOURS["recharge"]
+        colour = style.colours.simulated if row.method == RUN else style.colours.recharge
         ax.plot(
             [x, x],
             [row.lowest * MM, row.highest * MM],
             color=colour,
-            linewidth=theme.LINE,
+            linewidth=style.line_width,
             zorder=3,
         )
-        ax.plot([x - 0.25, x + 0.25], [row.mean * MM] * 2, color=colour, linewidth=theme.DATA_LINE, zorder=4)  # fmt: skip
+        ax.plot([x - 0.25, x + 0.25], [row.mean * MM] * 2, color=colour, linewidth=style.data_line_width, zorder=4)  # fmt: skip
         ax.scatter([x], [row.mean * MM], s=12, color=colour, zorder=5)
         label = row.method.replace("_", " ") + (f"\n{row.station}" if row.station else "")
         if row.quantity == "effective_rainfall":
@@ -200,15 +202,17 @@ def recharge_estimates(run: Run, *, width: theme.Width = "medium") -> Figure:
         labels.append(label)
     run_mean = table[table["method"] == RUN]["mean"]
     if len(run_mean):
-        ax.axhline(float(run_mean.iloc[0]) * MM, color=theme.COLOURS["simulated"], linewidth=theme.DATA_LINE, ls="--")  # fmt: skip
+        ax.axhline(float(run_mean.iloc[0]) * MM, color=style.colours.simulated, linewidth=style.data_line_width, ls="--")  # fmt: skip
     ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
-    ax.tick_params(axis="x", labelsize=theme.SMALL)
+    ax.tick_params(axis="x", labelsize=style.small_text_size)
     theme.dress(ax, ylabel="Recharge (mm year$^{-1}$)")
     theme.title(ax, left="Recharge estimated from the data", right="mean and range over the years")
     return theme.signed(fig, run)
 
 
-def recharge_signals(run: Run, *, width: theme.Width = "double") -> Figure:
+def recharge_signals(
+    run: Run, *, width: theme.Width = "double", style: theme.Look = theme.Style()
+) -> Figure:
     """The monthly rain, ETP, recharge and runoff of each method, with its mean year on top.
 
     Panels share the time axis: the weather every method reads, the recharge of each method, and
@@ -225,7 +229,13 @@ def recharge_signals(run: Run, *, width: theme.Width = "double") -> Figure:
     with_runoff = bool(finite.size and float(np.abs(finite).max()) > 0.0)
     ratios = [0.26, 0.40, 0.34] if with_runoff else [0.45, 0.55]
     fig, axes = theme.new_figure(
-        width, 0.30, len(ratios), 1, sharex=True, gridspec_kw={"height_ratios": ratios}
+        width,
+        0.30,
+        len(ratios),
+        1,
+        sharex=True,
+        style=style,
+        gridspec_kw={"height_ratios": ratios},
     )
     weather, recharge = axes[0, 0], axes[1, 0]
     runoff = axes[2, 0] if with_runoff else None
@@ -234,9 +244,9 @@ def recharge_signals(run: Run, *, width: theme.Width = "double") -> Figure:
         if not len(held):
             continue
         colour = (
-            theme.COLOURS["recharge"]
+            style.colours.recharge
             if quantity == "precipitation"
-            else theme.COLOURS["evapotranspiration"]
+            else style.colours.evapotranspiration
         )
         label = "rain" if quantity == "precipitation" else "ETP"
         steps_of(weather, held, "value", colour, fill=quantity == "precipitation", label=label)
@@ -247,17 +257,17 @@ def recharge_signals(run: Run, *, width: theme.Width = "double") -> Figure:
             held = table[(table["method"] == method) & (table["quantity"] == quantity)]
             if not len(held):
                 continue
-            colour, style = (
-                (theme.COLOURS["simulated"], "--")
+            colour, dashes = (
+                (style.colours.simulated, "--")
                 if method == RUN
-                else (theme.colours(len(methods))[rank], "-")
+                else (theme.colours(len(methods), style)[rank], "-")
             )
             dates = pd.DatetimeIndex(held["date"])
             middle = dates + pd.to_timedelta(
                 dates.days_in_month / 2, unit="D"
             )  # as the steps above
-            panel.plot(middle, held["value"] * MM, style, color=colour, linewidth=theme.LINE, marker="o", markersize=2.5, label=method.replace("_", " "))  # fmt: skip
-            panel.plot(middle, held["mean_month"] * MM, color=colour, linewidth=theme.DATA_LINE * 1.4)  # fmt: skip
+            panel.plot(middle, held["value"] * MM, dashes, color=colour, linewidth=style.line_width, marker="o", markersize=2.5, label=method.replace("_", " "))  # fmt: skip
+            panel.plot(middle, held["mean_month"] * MM, color=colour, linewidth=style.data_line_width * 1.4)  # fmt: skip
     theme.dress(weather, ylabel="Weather\n(mm month$^{-1}$)")
     theme.title(weather, left="Recharge and runoff of each method", right="monthly sums")
     theme.legend(weather, ncols=2)
@@ -269,7 +279,9 @@ def recharge_signals(run: Run, *, width: theme.Width = "double") -> Figure:
     return theme.signed(fig, run)
 
 
-def water_balance_loop(run: Run, *, width: theme.Width = "medium") -> Figure:
+def water_balance_loop(
+    run: Run, *, width: theme.Width = "medium", style: theme.Look = theme.Style()
+) -> Figure:
     """The monthly rain minus evapotranspiration against the gauged discharge, in mm/month.
 
     Each dot is one month, coloured by its calendar month, and the line joins the mean of each
@@ -277,7 +289,7 @@ def water_balance_loop(run: Run, *, width: theme.Width = "medium") -> Figure:
     dotted line is the 1:1 line.
     """
     table = water_balance_loop_table(run)
-    fig, axes = theme.new_figure(width, 0.78)
+    fig, axes = theme.new_figure(width, 0.78, style=style)
     ax = axes[0, 0]
     x = table["gauged_discharge"].to_numpy(float) * MM
     y = table["rain_minus_etr"].to_numpy(float) * MM
@@ -288,11 +300,20 @@ def water_balance_loop(run: Run, *, width: theme.Width = "medium") -> Figure:
         mean["gauged_discharge"].to_numpy() * MM, mean["gauged_discharge"].iloc[0] * MM
     )
     loop_y = np.append(mean["rain_minus_etr"].to_numpy() * MM, mean["rain_minus_etr"].iloc[0] * MM)
-    ax.plot(loop_x, loop_y, color=theme.COLOURS["simulated"], linewidth=theme.DATA_LINE, zorder=4)
+    ax.plot(
+        loop_x, loop_y, color=style.colours.simulated, linewidth=style.data_line_width, zorder=4
+    )
     for month, row in zip(mean.index, mean.itertuples(), strict=True):
-        ax.annotate(str(month), (row.gauged_discharge * MM, row.rain_minus_etr * MM), fontsize=theme.SMALL, xytext=(2, 2), textcoords="offset points")  # fmt: skip
+        ax.annotate(str(month), (row.gauged_discharge * MM, row.rain_minus_etr * MM), fontsize=style.small_text_size, xytext=(2, 2), textcoords="offset points")  # fmt: skip
     high = float(max(np.nanmax(x), np.nanmax(y)))
-    ax.plot([0.0, high], [0.0, high], color=theme.MUTED, linewidth=theme.LINE, ls=":", zorder=2)
+    ax.plot(
+        [0.0, high],
+        [0.0, high],
+        color=style.colours.muted,
+        linewidth=style.line_width,
+        ls=":",
+        zorder=2,
+    )
     ax.set_xlim(left=0.0)
     theme.dress(ax, xlabel="Gauged discharge Q/A (mm month$^{-1}$)", ylabel="Rain minus ETR (mm month$^{-1}$)")  # fmt: skip
     theme.title(ax, left="Storage loop of the catchment", right=f"{len(table)} months")
@@ -313,11 +334,12 @@ def steps_of(
     label: str | None = None,
 ) -> None:
     """A monthly series as steps held to the end of each month, the last one too."""
+    style = theme.style_of(ax)
     dates = pd.DatetimeIndex(table["date"])
     edges = np.append(dates.to_numpy(), (dates[-1] + pd.offsets.MonthBegin(1)).to_numpy())
     ax.stairs(
         table[column].to_numpy(float) * MM, edges, color=colour, fill=fill,
-        linewidth=theme.DATA_LINE * 1.4 if thick else theme.DATA_LINE,
+        linewidth=style.data_line_width * 1.4 if thick else style.data_line_width,
         baseline=0 if fill else None, label=label,
     )  # fmt: skip
 

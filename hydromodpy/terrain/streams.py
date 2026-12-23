@@ -20,10 +20,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pydantic import Field, field_validator
+from pydantic import field_validator
 
 from hydromodpy.errors import ConfigError, TerrainError
-from hydromodpy.options import Options
+from hydromodpy.options import Options, expert, user
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.units import Length, kind_of, parse, to_si
@@ -274,18 +274,24 @@ def river_trace(network_frame) -> tuple:
 class Streams(Options):
     """[site.streams] the river network drawn from the DEM by flow accumulation."""
 
-    threshold: float | str = Field(
-        description='Initiation threshold: "0.5 km2" of contributing area, or "500 cells".'
+    threshold: float | str = user(
+        description="Where a river starts: the area that drains to the cell, or a number of "
+        "cells that drain to it. A smaller value draws a denser network.",
+        examples=["0.5 km2", "500 cells"],
     )
-    prune: Length | None = Field(
+    prune: Length | None = expert(
         None,
         ge=0,
-        description="Remove the reaches shorter than this, in m. Unset keeps every reach.",
+        unset="every reach kept",
+        description="Reaches shorter than this are removed.",
+        examples=["200 m"],
     )
-    order: bool = Field(True, description="Compute the Strahler order raster.")
-    links: bool = Field(True, description="Compute the stream link identifier raster.")
-    all_vertices: bool = Field(
-        False, description="Keep every raster vertex when vectorizing the network."
+    order: bool = expert(True, description="Compute the Strahler order raster.")
+    links: bool = expert(True, description="Compute the raster that numbers the river links.")
+    all_vertices: bool = expert(
+        False,
+        description="Keep a vertex at every raster cell of the river lines, instead of the "
+        "bends only.",
     )
 
     @field_validator("threshold", mode="before")

@@ -27,7 +27,7 @@ from hydromodpy.model.lake_wall import (
     snap_wall_to_shore,
     wall_rows,
 )
-from hydromodpy.model.lakes import CutoffWallOptions, Lake, LakeOptions
+from hydromodpy.model.lakes import CutoffWallOptions, DamAxis, Lake, LakeOptions
 
 CRS = "EPSG:2154"
 
@@ -141,6 +141,15 @@ def test_resolve_wall_wraps_the_snap_error():
         )
     assert exc.value.code == "E101"
     assert "stops 100.0 m from the lake shore" in str(exc.value)
+
+
+def test_the_dam_axis_is_longer_with_its_extension():
+    square, outlet = box(0, 0, 100, 100), (50.0, -30.0)
+    plain = auto_dam_axis(square, outlet, DamAxis(extension=1.0))
+    assert plain.length == pytest.approx(100.0)
+    assert auto_dam_axis(square, outlet, DamAxis(extension=1.5)).length == pytest.approx(150.0)
+    with pytest.raises(ValueError, match="does not cross"):
+        auto_dam_axis(square, outlet, DamAxis(setback=200.0))
 
 
 def test_auto_dam_axis():

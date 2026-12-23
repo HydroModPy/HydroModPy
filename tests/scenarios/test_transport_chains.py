@@ -25,7 +25,6 @@ from hydromodpy.pipeline.prepare import prepare, solver_of
 from hydromodpy.pipeline.run import run
 from hydromodpy.pipeline.spinup import spinup
 from hydromodpy.solvers import TRANSPORTS, forcing, read, solve
-from hydromodpy.solvers.modflow_nwt import solute as mt3dms
 from hydromodpy.store import MemoryStore
 
 ISLAND = """
@@ -203,11 +202,12 @@ def test_one_run_carries_two_transports_behind_one_flow(scratch):
     assert (done.path / "tables" / "particle_tracks.parquet").is_file()
 
 
-def test_a_transport_that_fails_leaves_the_run_failed_with_its_listing(scratch, monkeypatch):
+def test_a_transport_that_fails_leaves_the_run_failed_with_its_listing(scratch):
     """One transport step per period is not enough for MT3D-USGS, which stops early."""
-    monkeypatch.setattr(mt3dms, "MAX_TRANSPORT_STEPS", 1)
+    section = CHAINS["mt3dms"]["section"] + "\n[transport.NO3.time_steps]\nmost = 1\n"
+    project = write_project(scratch, project_text("failing", "modflow_nwt", section))
     with pytest.raises(SolverError) as caught:
-        run(chain_project(scratch, "mt3dms", "failing"))
+        run(load(project))
     assert caught.value.code == "E401"
     folder = next((scratch / "runs").iterdir())
     outcome = json.loads((folder / "outcome.json").read_text())

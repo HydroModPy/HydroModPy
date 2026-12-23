@@ -20,9 +20,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from urllib.parse import urlsplit
 
 from hydromodpy.call import Call, permits_host
-from hydromodpy.data import SOURCES
+from hydromodpy.data import SOURCES, http
 from hydromodpy.data.climate import PetData
 from hydromodpy.data.geology import GeologyLoaded
 from hydromodpy.data.rasters import MapEntry
@@ -34,6 +35,7 @@ from hydromodpy.events import note, warn
 from hydromodpy.model.climate import (
     Gridded,
     VolumeClosure,
+    WeatherLimits,
     basin_series,
     grids_of,
     on_each_day,
@@ -84,9 +86,6 @@ GAUGED = ("discharge", "recharge", "runoff")
 GRIDS = (".nc", ".tif", ".tiff")
 """Suffixes of the files that hold a grid."""
 
-HUBEAU_HOST = "hubeau.eaufrance.fr"
-"""The host the gauge-area check asks for the published catchment area."""
-
 
 @dataclass(frozen=True)
 class DataStep:
@@ -105,6 +104,7 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     may touch.
     """
     data = config.data
+    call = replace(call, network=data.network)  # the sources read [data.network] from the call
     kinds = data.declared_kinds()
     window = _window_of(config)
     # An undated run gives its recharge the window of its one sample at the start of
@@ -158,7 +158,9 @@ def data_of(config, site: Site, call: Call) -> DataStep:
         loaded["maps"] = _named_maps(data.maps, site, call, sources)
     outline = site.polygons.get("watershed")
     if data.pet is not None and data.pet.formula is not None:
-        loaded["pet"] = computed_pet(loaded.get("temperature"), data.pet.formula)
+        loaded["pet"] = computed_pet(
+            loaded.get("temperature"), data.pet.formula, config.model.weather_limits
+        )
     if data.recharge is not None and data.recharge.formula is not None:
         loaded["recharge"] = _formula_recharge(loaded, data.recharge.formula, window, outline)
     closure = None
@@ -177,7 +179,7 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             loaded["recharge"] = scenario_of(loaded["recharge"], record.scenario)
         if record.factor != 1.0:
             loaded["recharge"] = scaled(loaded["recharge"], record.factor, "[data.recharge] factor")
-    _check_the_gauge(config.site, site, loaded, call)
+    _check_the_gauge(config, site, loaded, call)
     estimates = estimates_of(config)
     compared = None
     if estimates is not None and estimates.compare_loaded:
@@ -220,7 +222,9 @@ def _formula_recharge(
     return Loaded("recharge", records=(steady.record,))
 
 
-def computed_pet(temperature: Loaded | None, formula: str) -> Loaded:
+def computed_pet(
+    temperature: Loaded | None, formula: str, limits: WeatherLimits = WeatherLimits()
+) -> Loaded:
     """The daily potential evapotranspiration of a `[data.pet] formula`, mm/day.
 
     Oudin et al. (2005) or Hamon (1963) from the daily mean air temperature, on the
@@ -233,11 +237,11 @@ def computed_pet(temperature: Loaded | None, formula: str) -> Loaded:
             'which loaded no grid: write temperature = "sim2" or a NetCDF',
             code="E206",
         )
-    fields = tuple(_pet_grid(grid, formula) for grid in grids_of(temperature))
+    fields = tuple(_pet_grid(grid, formula, limits) for grid in grids_of(temperature))
     return Loaded("pet", fields=fields)
 
 
-def _pet_grid(temperature: Gridded, formula: str):
+def _pet_grid(temperature: Gridded, formula: str, limits: WeatherLimits):
     """The daily pet dataset of one daily temperature grid, mm/day."""
     import xarray as xr
 
@@ -248,7 +252,7 @@ def _pet_grid(temperature: Gridded, formula: str):
             "[data.temperature] carries no time axis",
             code="E206",
         )
-    pet = etp_on_grid(grid.values, grid.x, grid.y, grid.crs or "", grid.stamps, formula)
+    pet = etp_on_grid(grid.values, grid.x, grid.y, grid.crs or "", grid.stamps, formula, limits)
     dataset = xr.Dataset(
         {"pet": (("time", "y", "x"), pet)},
         coords={"time": grid.stamps, "y": grid.y, "x": grid.x},
@@ -453,7 +457,7 @@ def _merge(variable: str, parts: list[Loaded]) -> Loaded:
 # -- the gauge-area cross-check -----------------------------------------------------------
 
 
-def _check_the_gauge(options, site: Site, loaded: dict[str, Loaded], call: Call) -> None:
+def _check_the_gauge(config, site: Site, loaded: dict[str, Loaded], call: Call) -> None:
     """Compare [site] gauge with the discharge stations of the run, and check the area.
 
     The gauge is the station the catchment area is checked against (`check_gauge_area`).
@@ -462,7 +466,7 @@ def _check_the_gauge(options, site: Site, loaded: dict[str, Loaded], call: Call)
     without a delineated area or an offline call is not checked.
     """
     records = loaded.get("discharge", Loaded("discharge")).records
-    gauge = options.gauge
+    gauge = config.site.gauge
     if gauge is not None:
         if not records:
             raise ConfigError(
@@ -480,10 +484,12 @@ def _check_the_gauge(options, site: Site, loaded: dict[str, Loaded], call: Call)
     station = (
         gauge if gauge is not None else str(records[0].station_id) if len(records) == 1 else None
     )
-    if station is None or not permits_host(call.bounds, HUBEAU_HOST):
+    hubeau = urlsplit(http.network_of(call).addresses.hubeau).hostname
+    if station is None or not permits_host(call.bounds, hubeau):
         return
+    gap = config.data.discharge.area_warning_gap
     try:
-        check_gauge_area(call, station, area_of(site))
+        check_gauge_area(call, station, area_of(site), warn_relative_gap=gap)
     except HmpError as error:  # a cross-check over the network never stops the run
         _warn(f"the area of the gauge could not be checked: {error}")
 

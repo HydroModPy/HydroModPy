@@ -1,7 +1,7 @@
 """Soil columns of the forcing grid: capacity classes, catchment weights and soil maps.
 
 A forcing grid of ``ny * nx`` cells is represented either as one uniform column per cell
-or as up to ``RU_CLASSES_PER_CELL`` equal-count available-water-capacity (RU) classes per
+or as up to ``capacity.classes`` equal-count available-water-capacity (RU) classes per
 cell sampled from a capacity raster (mm). Each column carries:
 
 - ``cell_fraction``: share of its forcing cell covered by the class (sums to 1 per cell),
@@ -22,10 +22,6 @@ import numpy as np
 
 from hydromodpy.errors import DataError
 from hydromodpy.terrain.dem import Raster
-
-# On a SoilGrids capacity raster over 35 years, 10 classes stay within 1 mm/yr of 50.
-RU_CLASSES_PER_CELL = 10
-DENSIFY_BOUNDS_PTS = 21
 
 
 @dataclass(frozen=True)
@@ -88,7 +84,7 @@ def capacity_classes(
     crs: str,
     bbox: tuple[float, float, float, float] | None,
     weights: np.ndarray,
-    n_classes: int = RU_CLASSES_PER_CELL,
+    n_classes: int = 10,
 ) -> SoilColumns:
     """Partition each forcing cell into up to ``n_classes`` equal-count RU classes (mm)."""
     dx, dy = _grid_steps(x, y, bbox)
@@ -245,9 +241,7 @@ def _raster_pixels(
     box = (
         within
         if same
-        else Transformer.from_crs(crs, raster.crs, always_xy=True).transform_bounds(
-            *within, densify_pts=DENSIFY_BOUNDS_PTS
-        )
+        else Transformer.from_crs(crs, raster.crs, always_xy=True).transform_bounds(*within)
     )
     rows, cols = raster.values.shape
     col0, col1 = sorted(((box[0] - c) / a, (box[2] - c) / a))

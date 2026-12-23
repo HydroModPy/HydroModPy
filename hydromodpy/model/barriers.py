@@ -20,13 +20,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import numpy as np
-from pydantic import BeforeValidator, Field, field_validator, model_validator
+from pydantic import BeforeValidator, field_validator
 
 from hydromodpy.errors import ConfigError
 from hydromodpy.grid import Grid, cell_polygons
 from hydromodpy.mesh.cells import BarrierFace
 from hydromodpy.model.column import Column
-from hydromodpy.options import Options
+from hydromodpy.options import Options, needs, needs_one, user
 from hydromodpy.units import Length, read_si
 
 if TYPE_CHECKING:
@@ -320,24 +320,66 @@ class WallOptions(Options):
         {"leakance": (), "K": ("thickness",)},
         {"depth": (), "base": ()},
     )
+    ties = (
+        needs_one(None, "depth", "base"),
+        needs_one(None, "leakance", "K"),
+        needs("K", "thickness"),
+    )
 
-    line: Path | list[tuple[float, float]] | None = Field(
-        None, description="Trace: a vector or CSV file, or [[x, y], ...] points in the project CRS."
+    line: Path | list[tuple[float, float]] | None = user(
+        None,
+        unset="the wall is drawn by itself, with auto",
+        examples=["dam.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
+        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
+        "CRS of the project.",
     )
-    depth: list[Length] | None = Field(
-        None, description="Depth below top (or crest), m; one value or one per line vertex."
+    depth: list[Length] | None = user(
+        None,
+        unset="the foot of the wall is at base",
+        examples=[[20.0], [15.0, 25.0]],
+        description="Depth of the foot of the wall under its crest: one value, or one for each "
+        "point of the trace.",
     )
-    crest: Length | None = Field(
-        None, description="Crest altitude, m; unset takes the higher cell top of the face."
+    crest: Length | None = user(
+        None,
+        unset="the ground, on the higher of the two cells the wall parts",
+        examples=[86.0],
+        description="Altitude of the top of the wall.",
     )
-    base: Length | None = Field(None, description="Foot altitude, m.")
-    leakance: Leakance | None = Field(None, ge=0.0, description="K / thickness, 1/s; 0 seals.")
-    K: Conductivity | None = Field(None, gt=0.0, description="Wall conductivity, m/s.")
-    thickness: Length | None = Field(None, gt=0.0, description="Wall thickness, m.")
+    base: Length | None = user(
+        None,
+        unset="the foot of the wall follows depth",
+        examples=[55.0],
+        description="Altitude of the foot of the wall.",
+    )
+    leakance: Leakance | None = user(
+        None,
+        ge=0.0,
+        unit="1/s",
+        unset="K over thickness",
+        examples=["1e-9 1/s"],
+        description="Conductivity of the wall over its thickness. 0 lets no water through.",
+    )
+    K: Conductivity | None = user(
+        None,
+        gt=0.0,
+        unit="m/s",
+        unset="the wall is given by leakance",
+        examples=["1e-9 m/s"],
+        description="Hydraulic conductivity of the wall.",
+    )
+    thickness: Length | None = user(
+        None,
+        gt=0.0,
+        unset="the wall is given by leakance",
+        examples=["1 m"],
+        description="Thickness of the wall, along the flow.",
+    )
 
     @field_validator("line")
     @classmethod
     def _two_points(cls, value):
+        """line has two points at least."""
         if isinstance(value, list) and len(value) < 2:
             raise ValueError("line needs at least two [x, y] points")
         return value
@@ -350,17 +392,10 @@ class WallOptions(Options):
     @field_validator("depth")
     @classmethod
     def _positive_depth(cls, value):
+        """depth is a distance under the crest, written positive."""
         if value is not None and (not value or min(value) <= 0.0):
             raise ValueError("depth is a distance below the top or crest, write it positive")
         return value
-
-    @model_validator(mode="after")
-    def _complete_wall(self) -> WallOptions:
-        if self.depth is None and self.base is None:
-            raise ValueError("give depth below the top, or the base altitude")
-        if self.leakance is None and (self.K is None or self.thickness is None):
-            raise ValueError("give leakance, or both K and thickness")
-        return self
 
     def effective_leakance(self) -> float:
         """Hydraulic characteristic in 1/s: `leakance`, or `K / thickness`."""
@@ -370,8 +405,10 @@ class WallOptions(Options):
 class BarrierOptions(WallOptions):
     """[model.barriers.<name>] one horizontal flow barrier on a polyline."""
 
-    line: Path | list[tuple[float, float]] = Field(
-        description="Trace: a vector or CSV file, or [[x, y], ...] points in the project CRS."
+    line: Path | list[tuple[float, float]] = user(
+        examples=["fault.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
+        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
+        "CRS of the project.",
     )
 
 

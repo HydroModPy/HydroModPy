@@ -20,6 +20,7 @@ FIELDS = {
     "deadline": "float | None",
     "work": "Path | None",
     "listeners": "tuple[Listener, ...]",
+    "network": "Any",  # [data.network] of the project, a way to download, never a science value
 }
 
 

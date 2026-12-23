@@ -15,7 +15,7 @@
 
 The loop knows no model. It plays the trials in parallel, gives back the score of a point it has
 already seen, counts the trials, and stops on the rule of the method, on the budget, or after
-`FAILURES_IN_A_ROW` trials that all failed. A calibration of a project is this same loop, with a cost
+`failures_in_a_row` trials that all failed (`StoppingNumbers`). A calibration of a project is this same loop, with a cost
 that plays the solver (`pipeline/trial.py`).
 """
 
@@ -36,20 +36,30 @@ from pydantic import ValidationError
 
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import CalibrationError
+from hydromodpy.options import Numbers, expert
 
 from .method import Answer, Ask, BudgetSpent, Method, Score, Trial, best_of, what_failed
 from .methods import default_method, method_named
 from .parameters import Parameter, Space, rounded
 
-OPEN_BUDGET = 100
-"""Trials given to a method that has no count of its own, when none is asked."""
-
-FAILURES_IN_A_ROW = 5
-"""Trials that end with an error one after the other before the search gives up: what makes five
-neighbours fail is in the project, and the next one would fail too."""
-
 STOP_CHECK_S = 0.2
 """Seconds between two looks at the stop flag while the trials run."""
+
+
+class StoppingNumbers(Numbers):
+    """[calibration.stopping] when a search ends, beside the rule of its method."""
+
+    open_budget: int = expert(
+        100,
+        ge=1,
+        description="Trials of a method that has no count of its own, when max_trials is auto.",
+    )
+    failures_in_a_row: int = expert(
+        5,
+        ge=1,
+        description="Trials that end with an error one after the other before the search gives "
+        "up: what makes five neighbours fail is in the project, and the next one would fail too.",
+    )
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ class Search:
         parallel: int = 1,
         known: Callable[[dict[str, float]], Score | None] | None = None,
         signed: bool = False,
+        stopping: StoppingNumbers = StoppingNumbers(),
         **options: Any,
     ) -> None:
         self.space = parameters if isinstance(parameters, Space) else Space(dict(parameters))
@@ -111,6 +122,7 @@ class Search:
         if parallel < 1:
             raise CalibrationError(f"parallel is {parallel}: play one trial at least", code="E602")
         self.seed, self.parallel, self._known = seed, parallel, known
+        self.stopping = stopping
         self._refuse_a_wrong_space()
         self.max_trials = self._budget(max_trials)
         self.finished: dict[int, Trial] = {}
@@ -141,7 +153,7 @@ class Search:
             )
 
     def _budget(self, asked: int | str) -> int:
-        """The number of trials: the one asked, else the count of the method, else `OPEN_BUDGET`."""
+        """The number of trials: the one asked, else the count of the method, else `open_budget`."""
         if asked != "auto":
             if int(asked) < 1:
                 raise CalibrationError(
@@ -149,7 +161,7 @@ class Search:
                 )
             return int(asked)
         count = self.method.trials
-        return OPEN_BUDGET if count is None else count(self.space, self.options)
+        return self.stopping.open_budget if count is None else count(self.space, self.options)
 
     # -- between the loop and the method ----------------------------------------------------------
 
@@ -222,7 +234,7 @@ class Search:
         while (ended := self.finished.get(self._ended + 1)) is not None and not self.done:
             self._ended += 1
             self._streak = 0 if ended.error is None else self._streak + 1
-            if self._streak >= FAILURES_IN_A_ROW:
+            if self._streak >= self.stopping.failures_in_a_row:
                 says = f"{self._streak} trials failed in a row"
                 self._end(Answer(settled=False, says=says), "failures")
 
@@ -399,6 +411,7 @@ def search(
     known: Callable[[dict[str, float]], Score | None] | None = None,
     on_trial: Callable[[Trial], None] | None = None,
     call: Call | None = None,
+    stopping: StoppingNumbers = StoppingNumbers(),
     **options: Any,
 ) -> Result:
     """Look for the values that make `cost` least.
@@ -414,6 +427,7 @@ def search(
         seed=seed,
         parallel=parallel,
         known=known,
+        stopping=stopping,
         **options,
     )
     return drive(seeking, lambda trial: cost(trial.values), call, on_trial)
